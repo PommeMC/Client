@@ -3,6 +3,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
+use azalea_protocol::common::client_information::ParticleStatus;
 use glam::{DVec3, FloatExt as _, Mat4, dvec3};
 use pomme_item::components::EquipmentSlot;
 use pomme_item::{ItemStack, ItemStackData};
@@ -72,6 +73,7 @@ use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::level::LevelContext;
 use crate::world::tick_rate::TickRateManager;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
@@ -3392,12 +3394,26 @@ fn run_ticks(
             game.block_registry.block_state_table(),
             camera_pos,
         );
-        if !game.deterministic {
-            game.level_runtime.animate_tick(
-                &game.block_registry,
+        {
+            let level_random = game.level_runtime.get_random().clone();
+            let engine_access = core.particle_engine.engine_access();
+            let mut level = LevelContext::new(
                 &game.chunk_store,
-                *game.player.position,
+                game.block_registry.block_state_table(),
+                camera_pos,
+                // The client currently advertises ParticleStatus::All; no quality setting exists.
+                ParticleStatus::All,
+                &level_random,
+                engine_access.as_ref(),
             );
+            if !game.deterministic {
+                game.level_runtime.animate_tick(
+                    &game.block_registry,
+                    *game.player.position,
+                    &mut level,
+                );
+            }
+            core.particle_engine.tick(&mut level);
         }
         game.particle_store
             .tick(&game.chunk_store, game.block_registry.block_state_table());
