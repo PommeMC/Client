@@ -628,15 +628,7 @@ impl GameState {
             tick_rate: TickRateManager::default(),
             item_entity_store: ItemEntityStore::new(),
             non_living_store: crate::entity::non_living::NonLivingStore::new(),
-            particle_store: {
-                let (grass, foliage, dry_foliage) = mesh_dispatcher.colormaps();
-                crate::particle::ParticleStore::new(
-                    mesh_source.uv_map().clone(),
-                    grass,
-                    foliage,
-                    dry_foliage,
-                )
-            },
+            particle_store: crate::particle::ParticleStore::new(mesh_source.uv_map().clone()),
             block_entity_anim: BlockEntityAnimStore::default(),
             level_runtime: crate::world::level::LevelRuntime::new(),
             player: LocalPlayer::new(),
