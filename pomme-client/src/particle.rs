@@ -1,6 +1,5 @@
-//! Particles: a port of vanilla `TerrainParticle`, `BreakingItemParticle`,
-//! `EndRodParticle`, `Particle`, `ClientLevel.addDestroyBlockEffect`, and the
-//! `ClientboundLevelParticles` spawn path.
+//! Legacy terrain/item particles and `ClientLevel.addDestroyBlockEffect`.
+//! The retained `ServerParticleKind` maps native network particle IDs.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -285,14 +284,6 @@ impl Particle {
             }
             _ => levels.lane(),
         }
-    }
-
-    /// Vanilla `SingleQuadParticle.setSprite`.
-    fn set_sprite(&mut self, frame: &AtlasRegion) {
-        self.u0 = frame.u_min;
-        self.u1 = frame.u_max;
-        self.v0 = frame.v_min;
-        self.v1 = frame.v_max;
     }
 
     /// Vanilla `BreakingItemParticle`: the base-constructor velocity (zero
@@ -618,7 +609,6 @@ impl ServerParticleKind {
             _ => None,
         }
     }
-
     /// Vanilla `ParticleType.getOverrideLimiter`.
     fn override_limiter(self) -> bool {
         match self {
@@ -1183,13 +1173,13 @@ impl ParticleStore {
     }
 }
 
-/// `java.util.Random.nextGaussian` (Marsaglia polar method), minus the
-/// second-sample cache.
 /// `LevelRenderer.addParticleInternal`'s 32-block camera cull.
 fn beyond_particle_range(camera_pos: DVec3, pos: DVec3) -> bool {
     camera_pos.distance_squared(pos) > 1024.0
 }
 
+/// `java.util.Random.nextGaussian` (Marsaglia polar method), minus the
+/// second-sample cache.
 pub(crate) fn next_gaussian() -> f64 {
     loop {
         let v1 = 2.0 * fastrand::f64() - 1.0;
@@ -1226,7 +1216,20 @@ fn rot_y(v: DVec3, angle: f64) -> DVec3 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::rc::Rc;
+
+    use azalea_protocol::common::client_information::ParticleStatus;
+
     use super::*;
+    use crate::particles::{
+        MappedParticleResources, ParticleAtlasSprites, ParticleDescription, ParticleEngine,
+        ParticleLight, ParticleResources, ParticleTypes, PreparedParticleDescriptions,
+        SimpleParticleType, register_builtin_providers,
+    };
+    use crate::resources::resource_id;
+    use crate::util::random_source::RandomSource;
+    use crate::world::level::LevelContext;
 
     #[test]
     fn particles_take_vanilla_light_coords() {
@@ -1239,14 +1242,51 @@ mod tests {
         let terrain = Particle::terrain(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, region, [1.0; 3]);
         // No chunk loaded: `Particle.getLightCoords`' sky-only fallback.
         assert_eq!(terrain.light(&world), LightLevels::new(15, 0));
-        let end_rod = Particle::end_rod(DVec3::ZERO, DVec3::ZERO, &[region; 8]);
-        assert_eq!(end_rod.light(&world), LightLevels::FULL_BRIGHT);
         let smoke = Particle::smoke(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8], 1.0);
         assert_eq!(smoke.light(&world), LightLevels::new(15, 0));
         let poof = Particle::poof(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8]);
         assert_eq!(poof.light(&world), LightLevels::new(15, 0));
         let explosion = Particle::explosion(DVec3::ZERO, 1.0, &[region; 16]);
         assert_eq!(explosion.light(&world), LightLevels::FULL_BRIGHT);
+        let types = ParticleTypes::new().unwrap();
+        let mut resources = MappedParticleResources::new();
+        register_builtin_providers(&types, &mut resources);
+        let resources = Rc::new(resources);
+        let mut engine = ParticleEngine::new(Rc::clone(&resources));
+        let sprite = resource_id!("minecraft:glitter_7");
+        resources.apply(
+            PreparedParticleDescriptions {
+                descriptions: BTreeMap::from([(
+                    types.end_rod.info().name().clone(),
+                    ParticleDescription {
+                        textures: vec![sprite.clone()],
+                    },
+                )]),
+            },
+            &ParticleAtlasSprites::new(BTreeMap::from([(sprite, region)]), region),
+            &mut || engine.clear_particles(),
+        );
+        let random = RandomSource::new();
+        let engine_access = engine.engine_access();
+        let mut level = LevelContext::new(
+            &chunks,
+            BlockStateTable::native(),
+            DVec3::ZERO,
+            ParticleStatus::All,
+            &random,
+            engine_access.as_ref(),
+        );
+        let options = SimpleParticleType::new(Rc::clone(&types.end_rod));
+        let end_rod = engine
+            .create_particle(&mut level, &options, DVec3::ZERO, DVec3::ZERO)
+            .unwrap();
+        assert_eq!(
+            end_rod.borrow().get_light_coords(&level, 0.0),
+            ParticleLight {
+                block: 240,
+                sky: 240
+            }
+        );
     }
 
     /// `ParticleTypes.ITEM` scales the base velocity by 0.1 before adding the

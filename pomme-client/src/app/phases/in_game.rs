@@ -32,6 +32,7 @@ use crate::entity::{
 use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
 use crate::particles::render::{ParticleView, ParticlesRenderState};
+use crate::particles::types::SimpleParticleType;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
 };
@@ -3379,22 +3380,6 @@ fn run_ticks(
                 camera_pos,
             );
         }
-        // `ShulkerBullet.tick`'s `END_ROD`.
-        for pos in game.non_living_store.take_end_rod() {
-            game.particle_store.add_server_particle(
-                ServerParticleKind::EndRod,
-                false,
-                pos,
-                glam::DVec3::ZERO,
-                camera_pos,
-            );
-        }
-        // `ClientLevel.tick`'s explosion tracker, after the entities.
-        game.particle_store.tick_explosions(
-            &game.chunk_store,
-            game.block_registry.block_state_table(),
-            camera_pos,
-        );
         {
             let level_random = game.level_runtime.get_random().clone();
             let engine_access = core.particle_engine.engine_access();
@@ -3406,6 +3391,17 @@ fn run_ticks(
                 ParticleStatus::All,
                 &level_random,
                 engine_access.as_ref(),
+            );
+            // `ShulkerBullet.tick`'s `END_ROD`.
+            let end_rod = SimpleParticleType::new(Rc::clone(&core.particle_types.end_rod));
+            for pos in game.non_living_store.take_end_rod() {
+                level.add_particle(&end_rod, pos, DVec3::ZERO);
+            }
+            // `ClientLevel.tick`'s explosion tracker, after the entities.
+            game.particle_store.tick_explosions(
+                &game.chunk_store,
+                game.block_registry.block_state_table(),
+                camera_pos,
             );
             if !game.deterministic {
                 game.level_runtime.animate_tick(
