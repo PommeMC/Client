@@ -18,6 +18,7 @@ mod flow;
 pub mod item_model;
 pub mod json_bundle;
 pub mod model;
+pub(crate) mod particle_appearance;
 pub mod render_assets;
 mod render_props;
 pub mod sound;
