@@ -13,6 +13,7 @@
 pub(crate) mod block_colors;
 pub(crate) mod block_registry;
 mod block_state_table;
+mod blocks;
 mod condition;
 mod flow;
 pub mod item_model;
