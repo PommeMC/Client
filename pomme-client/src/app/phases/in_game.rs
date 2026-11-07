@@ -3406,14 +3406,10 @@ fn run_ticks(
                 camera_pos,
             );
             if !game.deterministic {
-                let smoke = SimpleParticleType::new(Rc::clone(&core.particle_types.smoke));
-                let flame = SimpleParticleType::new(Rc::clone(&core.particle_types.flame));
                 game.level_runtime.animate_tick(
                     &game.block_registry,
                     *game.player.position,
                     &mut level,
-                    &smoke,
-                    &flame,
                 );
             }
             core.particle_engine.tick(&mut level);

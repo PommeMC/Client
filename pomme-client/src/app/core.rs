@@ -1372,7 +1372,7 @@ impl AppCore {
             server_resource_ids: HashMap::new(),
             resource_repository,
             resources,
-            block_definitions: Rc::new(BlockDefinitions::new()),
+            block_definitions: Rc::new(BlockDefinitions::new(&particle_types)),
             particle_engine,
             particle_resources,
             sprite_sources,
