@@ -3406,6 +3406,7 @@ fn run_ticks(
                 camera_pos,
             );
             if !game.deterministic {
+                core.tick_campfires(&mut level);
                 game.level_runtime.animate_tick(
                     &game.block_registry,
                     *game.player.position,
