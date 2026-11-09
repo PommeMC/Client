@@ -583,6 +583,8 @@ pub enum ServerParticleKind {
     Explosion,
     /// `ParticleTypes.EXPLOSION_EMITTER`.
     ExplosionEmitter,
+    Heart,
+    AngryVillager,
 }
 
 impl ServerParticleKind {
@@ -590,13 +592,15 @@ impl ServerParticleKind {
     /// `pomme-protocol/src/data/registries-26.3.json`; ids shift between versions).
     pub fn from_id(id: u32) -> Option<Self> {
         match id {
-            27 => Some(Self::EndRod),
-            29 => Some(Self::ExplosionEmitter),
-            30 => Some(Self::Explosion),
             65 => Some(Self::LargeSmoke),
             69 => Some(Self::Poof),
             39 => Some(Self::Flame),
             72 => Some(Self::Smoke),
+            27 => Some(Self::EndRod),
+            29 => Some(Self::ExplosionEmitter),
+            30 => Some(Self::Explosion),
+            0 => Some(Self::AngryVillager),
+            52 => Some(Self::Heart),
             _ => None,
         }
     }
@@ -870,6 +874,8 @@ impl ParticleStore {
             ServerParticleKind::ExplosionEmitter => {
                 self.pending_emitters.push(ExplosionEmitter { pos, age: 0 })
             }
+            // The legacy store has no provider for canonical-only kinds.
+            _ => {}
         }
     }
 

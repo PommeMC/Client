@@ -4175,15 +4175,6 @@ impl AppCore {
                     let dist = dvec3(x_dist as f64, y_dist as f64, z_dist as f64);
                     let max_speed = max_speed as f64;
                     let options = match kind {
-                        ServerParticleKind::EndRod => {
-                            SimpleParticleType::new(Rc::clone(&self.particle_types.end_rod))
-                        }
-                        ServerParticleKind::Explosion => {
-                            SimpleParticleType::new(Rc::clone(&self.particle_types.explosion))
-                        }
-                        ServerParticleKind::ExplosionEmitter => SimpleParticleType::new(Rc::clone(
-                            &self.particle_types.explosion_emitter,
-                        )),
                         ServerParticleKind::Poof
                         | ServerParticleKind::Smoke
                         | ServerParticleKind::LargeSmoke
@@ -4198,6 +4189,21 @@ impl AppCore {
                                 renderer.camera_render_position(),
                             );
                             continue;
+                        }
+                        ServerParticleKind::EndRod => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.end_rod))
+                        }
+                        ServerParticleKind::Explosion => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.explosion))
+                        }
+                        ServerParticleKind::ExplosionEmitter => SimpleParticleType::new(Rc::clone(
+                            &self.particle_types.explosion_emitter,
+                        )),
+                        ServerParticleKind::Heart => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.heart))
+                        }
+                        ServerParticleKind::AngryVillager => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.angry_villager))
                         }
                     };
                     let level_random = game.level_runtime.get_random().clone();
