@@ -571,8 +571,6 @@ const LARGE_SMOKE_SCALE: f32 = 2.5;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServerParticleKind {
     EndRod,
-    /// `ParticleTypes.POOF`.
-    Poof,
     /// `ParticleTypes.SMOKE`.
     Smoke,
     /// `ParticleTypes.LARGE_SMOKE`.
@@ -623,6 +621,11 @@ pub enum ServerParticleKind {
     PauseMobGrowth,
     ResetMobGrowth,
     DustPlume,
+    CherryLeaves,
+    PaleOakLeaves,
+    Firework,
+    SculkChargePop,
+    Fishing,
     NoxiousGas,
 }
 
@@ -632,7 +635,6 @@ impl ServerParticleKind {
     pub fn from_id(id: u32) -> Option<Self> {
         match id {
             65 => Some(Self::LargeSmoke),
-            69 => Some(Self::Poof),
             39 => Some(Self::Flame),
             72 => Some(Self::Smoke),
             27 => Some(Self::EndRod),
@@ -679,6 +681,11 @@ impl ServerParticleKind {
             58 => Some(Self::ResetMobGrowth),
             114 => Some(Self::DustPlume),
             5 => Some(Self::NoxiousGas),
+            41 => Some(Self::CherryLeaves),
+            42 => Some(Self::PaleOakLeaves),
+            37 => Some(Self::Firework),
+            46 => Some(Self::SculkChargePop),
+            38 => Some(Self::Fishing),
             _ => None,
         }
     }

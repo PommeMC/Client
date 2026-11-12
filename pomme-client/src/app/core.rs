@@ -4175,8 +4175,7 @@ impl AppCore {
                     let dist = dvec3(x_dist as f64, y_dist as f64, z_dist as f64);
                     let max_speed = max_speed as f64;
                     let options = match kind {
-                        ServerParticleKind::Poof
-                        | ServerParticleKind::Smoke
+                        ServerParticleKind::Smoke
                         | ServerParticleKind::LargeSmoke
                         | ServerParticleKind::Flame => {
                             game.particle_store.add_particles_from_packet(
@@ -4189,6 +4188,21 @@ impl AppCore {
                                 renderer.camera_render_position(),
                             );
                             continue;
+                        }
+                        ServerParticleKind::CherryLeaves => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.cherry_leaves))
+                        }
+                        ServerParticleKind::PaleOakLeaves => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.pale_oak_leaves))
+                        }
+                        ServerParticleKind::Firework => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.firework))
+                        }
+                        ServerParticleKind::SculkChargePop => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.sculk_charge_pop))
+                        }
+                        ServerParticleKind::Fishing => {
+                            SimpleParticleType::new(Rc::clone(&self.particle_types.fishing))
                         }
                         ServerParticleKind::EndRod => {
                             SimpleParticleType::new(Rc::clone(&self.particle_types.end_rod))
