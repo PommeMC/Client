@@ -4,7 +4,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use azalea_protocol::common::client_information::ParticleStatus;
 use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
@@ -66,7 +65,7 @@ use crate::world::block::particle_appearance::BlockParticleAppearance;
 use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
-use crate::world::level::LevelContext;
+use crate::world::level::{LevelContext, ParticleStatus};
 
 /// A server pack's status, as `ServerboundResourcePackPacket`.
 fn send_pack_status(connection: &ConnectionHandle, id: uuid::Uuid, action: ResourcePackAction) {
