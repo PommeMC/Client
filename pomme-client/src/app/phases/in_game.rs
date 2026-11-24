@@ -32,7 +32,9 @@ use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
 use crate::particles::render::{ParticleView, ParticlesRenderState};
 use crate::particles::types::SimpleParticleType;
-use crate::player::interaction::{HANDS, HitResult, InteractionHand, InteractionState, send_use_swing};
+use crate::player::interaction::{
+    HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
+};
 use crate::player::inventory::held_stack;
 use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
