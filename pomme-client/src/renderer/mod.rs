@@ -1117,7 +1117,7 @@ impl Renderer {
         draw_particles(&mut pack, true);
         pack.run_full_screen(device, encoder, frame, Stage::Composite);
         // TODO: weather, clouds, dropped items, thrown items, item frames,
-        // paintings, XP orbs, the block-break
+        // paintings, XP orbs, a burning entity's flames, the block-break
         // overlay and entity shadows through their `gbuffers_*` programs; the
         // block outline and chunk borders over the pack's depth; name tags
         // and sign text through `gbuffers_entities_translucent` (Iris's `TEXT` and
