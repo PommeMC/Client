@@ -3173,6 +3173,7 @@ fn run_ticks(
         game.block_entity_anim.tick();
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
+        core.audio.tick_in_game();
         crate::app::core::tick_elytra_winds(&core.audio, game);
         game.title.tick();
         tick_tool_highlight(core, game);

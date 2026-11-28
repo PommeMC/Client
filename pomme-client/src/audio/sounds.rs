@@ -137,6 +137,15 @@ impl SoundsIndex {
         }
     }
 
+    /// The index with `event` subtitled as `key`.
+    #[cfg(test)]
+    pub fn with_test_subtitle(mut self, event: &str, key: &str) -> Self {
+        if let Some(sound) = self.events.get_mut(normalize_event_name(event)) {
+            sound.subtitle = Some(key.into());
+        }
+        self
+    }
+
     /// The subtitle translation key for an event, e.g.
     /// `subtitles.block.anvil.land`.
     pub fn subtitle(&self, event: &str) -> Option<&str> {

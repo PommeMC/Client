@@ -97,6 +97,27 @@ mod tests {
     }
 
     #[test]
+    fn a_long_glide_keeps_its_subtitle_up() {
+        let (mut audio, _events, _commands) = AudioEngine::for_test();
+        audio.sounds = SoundsIndex::for_test_event("item.elytra.flying")
+            .with_test_subtitle("item.elytra.flying", "subtitles.item.elytra.flying");
+        audio.set_subtitles_enabled(true);
+        let pos = Position::new(0.0, 0.0, 0.0);
+        let mut wind = ElytraWind::start(&audio, pos).unwrap();
+        assert_eq!(audio.take_subtitle_events().len(), 1);
+        let mut later = Vec::new();
+        for tick in 1..=60 {
+            audio.tick_in_game();
+            wind.tick(&audio, pos, true, DVec3::new(0.0, 0.0, 2.0));
+            if !audio.take_subtitle_events().is_empty() {
+                later.push(tick);
+            }
+        }
+        // Every 10th tick once the wind can be heard.
+        assert_eq!(later, [30, 40, 50, 60]);
+    }
+
+    #[test]
     fn the_wind_waits_a_second_then_fades_in_with_speed() {
         let fast = DVec3::new(0.0, -1.0, 2.0);
         assert_eq!(volume_and_pitch(19, fast), (0.0, 1.0));
