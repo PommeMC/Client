@@ -93,6 +93,28 @@ pub struct LlamaDecor {
     pub has_chest: bool,
 }
 
+/// Whether `kind`'s renderer has vanilla's `WingsLayer`: players, armor
+/// stands and every `HumanoidMobRenderer`.
+fn wears_wings(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Player
+            | EntityKind::ArmorStand
+            | EntityKind::Zombie
+            | EntityKind::Husk
+            | EntityKind::Drowned
+            | EntityKind::ZombieVillager
+            | EntityKind::Skeleton
+            | EntityKind::Stray
+            | EntityKind::Bogged
+            | EntityKind::Parched
+            | EntityKind::WitherSkeleton
+            | EntityKind::Piglin
+            | EntityKind::PiglinBrute
+            | EntityKind::ZombifiedPiglin
+    )
+}
+
 /// Armor slots in `EntityRenderInfo::armor` order.
 pub const ARMOR_SLOTS: [EquipmentSlot; 4] = [
     EquipmentSlot::Head,
@@ -100,9 +122,10 @@ pub const ARMOR_SLOTS: [EquipmentSlot; 4] = [
     EquipmentSlot::Legs,
     EquipmentSlot::Feet,
 ];
+const CHEST_SLOT: usize = 1;
 const LEGS_SLOT: usize = 2;
 /// Vanilla `HumanoidArmorLayer.submit` order: chest, legs, feet, head.
-pub(crate) const ARMOR_SUBMIT_ORDER: [usize; 4] = [1, LEGS_SLOT, 3, 0];
+pub(crate) const ARMOR_SUBMIT_ORDER: [usize; 4] = [CHEST_SLOT, LEGS_SLOT, 3, 0];
 
 pub fn armor_render_infos(items: &[ItemStack]) -> [Option<ArmorRenderInfo>; 4] {
     std::array::from_fn(|i| armor_render_info(items.get(i), ARMOR_SLOTS[i]))
@@ -175,6 +198,8 @@ pub struct EntityRenderInfo {
     pub is_crouching: bool,
     /// Gliding on an elytra (`HumanoidRenderState.isFallFlying`).
     pub fall_flying: Option<FallFlyingPose>,
+    /// `HumanoidRenderState.elytraRotX`, `Y` and `Z`.
+    pub elytra_rot: glam::Vec3,
     pub walk_anim_pos: f32,
     pub walk_anim_speed: f32,
     pub entity_kind: EntityKind,
@@ -306,6 +331,7 @@ impl Default for EntityRenderInfo {
             is_baby: false,
             is_crouching: false,
             fall_flying: None,
+            elytra_rot: glam::Vec3::ZERO,
             walk_anim_pos: 0.0,
             walk_anim_speed: 0.0,
             entity_kind: EntityKind::Player,
@@ -502,6 +528,7 @@ struct ArmorLayerDef {
 struct ArmorAssetDef {
     humanoid: Vec<ArmorLayerDef>,
     leggings: Vec<ArmorLayerDef>,
+    wings: Vec<ArmorLayerDef>,
     llama_body: Vec<ArmorLayerDef>,
     happy_ghast_body: Vec<ArmorLayerDef>,
 }
@@ -545,6 +572,7 @@ fn rgb_tint(rgb: u32) -> [f32; 4] {
 struct ArmorAsset {
     humanoid: Vec<ArmorTextureLayer>,
     leggings: Vec<ArmorTextureLayer>,
+    wings: Vec<ArmorTextureLayer>,
     llama_body: Vec<ArmorTextureLayer>,
     happy_ghast_body: Vec<ArmorTextureLayer>,
 }
@@ -565,6 +593,8 @@ struct ArmorMeshes {
     baby_llama_decor: ArmorMesh,
     /// `HAPPY_GHAST_HARNESS` adult and baby.
     happy_ghast_harness: [ArmorMesh; 2],
+    /// `ELYTRA` and `ELYTRA_BABY`.
+    elytra: [ArmorMesh; 2],
 }
 
 impl MobEntry {
@@ -783,10 +813,14 @@ fn load_armor_asset_defs(resources: &dyn ResourceManager) -> HashMap<String, Arm
             };
             let humanoid = layers("humanoid");
             let leggings = layers("humanoid_leggings");
+            // TODO: `use_player_texture`, which draws the wearer's cape
+            // instead; pomme has no capes yet.
+            let wings = layers("wings");
             let llama_body = layers("llama_body");
             let happy_ghast_body = layers("happy_ghast_body");
             (!humanoid.is_empty()
                 || !leggings.is_empty()
+                || !wings.is_empty()
                 || !llama_body.is_empty()
                 || !happy_ghast_body.is_empty())
             .then_some((
@@ -794,6 +828,7 @@ fn load_armor_asset_defs(resources: &dyn ResourceManager) -> HashMap<String, Arm
                 ArmorAssetDef {
                     humanoid,
                     leggings,
+                    wings,
                     llama_body,
                     happy_ghast_body,
                 },
@@ -850,6 +885,7 @@ fn load_armor_assets(
                 ArmorAsset {
                     humanoid: def.humanoid.into_iter().map(build).collect(),
                     leggings: def.leggings.into_iter().map(build).collect(),
+                    wings: def.wings.into_iter().map(build).collect(),
                     llama_body: def.llama_body.into_iter().map(build).collect(),
                     happy_ghast_body: def.happy_ghast_body.into_iter().map(build).collect(),
                 },
@@ -887,6 +923,8 @@ fn build_armor_meshes(device: &rhi::backend::Device) -> ArmorMeshes {
         happy_ghast_harness: [false, true].map(|baby| {
             build_armor_mesh(device, entity_model::bake_happy_ghast_harness_model(baby))
         }),
+        elytra: [false, true]
+            .map(|baby| build_armor_mesh(device, entity_model::bake_elytra_model(baby))),
     }
 }
 
@@ -896,6 +934,7 @@ fn destroy_armor_assets(device: &rhi::backend::Device, assets: &mut HashMap<Stri
             .humanoid
             .into_iter()
             .chain(asset.leggings)
+            .chain(asset.wings)
             .chain(asset.llama_body)
             .chain(asset.happy_ghast_body)
     }) {
@@ -2799,6 +2838,8 @@ impl EntityRenderer {
     ) -> Vec<DrawRecord> {
         let mut records = Vec::new();
         for (vi, v) in vis.iter().enumerate() {
+            // Equipment moves with the wearer's own animation.
+            let worn = |model: &BakedEntityModel| self.compute_anim(v.entry.anim, model, v.info);
             if let Some(decor) = &v.info.llama_decor {
                 let mesh = if v.info.is_baby {
                     &self.armor_meshes.baby_llama_decor
@@ -2806,12 +2847,12 @@ impl EntityRenderer {
                     &self.armor_meshes.llama_decor[decor.has_chest as usize]
                 };
                 let layers = self.equipment_layers(&decor.equipment, |asset| &asset.llama_body);
-                self.push_equipment_draws(vi, v, mesh, layers, instances, &mut records);
+                self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
             }
             if let Some(harness) = &v.info.happy_ghast_harness {
                 let mesh = &self.armor_meshes.happy_ghast_harness[v.info.is_baby as usize];
                 let layers = self.equipment_layers(harness, |asset| &asset.happy_ghast_body);
-                self.push_equipment_draws(vi, v, mesh, layers, instances, &mut records);
+                self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
             }
             for slot in ARMOR_SUBMIT_ORDER {
                 let Some(armor) = &v.info.armor[slot] else {
@@ -2824,21 +2865,34 @@ impl EntityRenderer {
                     continue;
                 };
                 let layers = self.armor_layers(armor, slot);
-                self.push_equipment_draws(vi, v, mesh, layers, instances, &mut records);
+                self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
+            }
+            // Vanilla `WingsLayer`: the chest item's `wings` layers.
+            if wears_wings(v.info.entity_kind)
+                && let Some(chest) = &v.info.armor[CHEST_SLOT]
+            {
+                let mesh = &self.armor_meshes.elytra[v.info.is_baby as usize];
+                let layers = self.equipment_layers(chest, |asset| &asset.wings);
+                let anim = |model: &BakedEntityModel| {
+                    entity_model::compute_elytra_anim(model, v.info.elytra_rot, v.info.is_crouching)
+                };
+                self.push_equipment_draws(vi, v, mesh, layers, anim, instances, &mut records);
             }
         }
         records
     }
 
-    /// One draw per part per equipment layer, posed by the mob's animation.
+    /// One draw per part per equipment layer, posed by `anim`.
     // TODO: armor trims and foil (`EquipmentLayerRenderer`) need a trim atlas
     // and an entity glint pass.
+    #[allow(clippy::too_many_arguments)]
     fn push_equipment_draws(
         &self,
         vi: usize,
         v: &VisEntity<'_>,
         mesh: &ArmorMesh,
         layers: impl Iterator<Item = (rhi::backend::BindGroup, [f32; 4])>,
+        anim: impl FnOnce(&BakedEntityModel) -> entity_model::PartAnim,
         instances: &mut Instances,
         records: &mut Vec<DrawRecord>,
     ) {
@@ -2846,8 +2900,7 @@ impl EntityRenderer {
         if layers.peek().is_none() {
             return;
         }
-        let anim = self.compute_anim(v.entry.anim, &mesh.model, v.info);
-        let part_transforms = mesh.model.compute_part_transforms(&anim);
+        let part_transforms = mesh.model.compute_part_transforms(&anim(&mesh.model));
         for (texture_set, tint) in layers {
             for (part, (start, part_count)) in mesh.model.part_ranges.iter().enumerate() {
                 if *part_count == 0 {
@@ -3673,6 +3726,7 @@ impl EntityRenderer {
             .chain(self.armor_meshes.llama_decor.iter_mut())
             .chain([&mut self.armor_meshes.baby_llama_decor])
             .chain(self.armor_meshes.happy_ghast_harness.iter_mut())
+            .chain(self.armor_meshes.elytra.iter_mut())
         {
             std::mem::take(&mut mesh.vertex_buffer).destroy(device);
         }

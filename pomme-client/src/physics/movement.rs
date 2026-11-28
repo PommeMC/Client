@@ -231,6 +231,9 @@ pub fn tick(
     // `LivingEntity.tick`, after `aiStep`.
     player.fall_fly_ticks =
         crate::entity::next_fall_fly_ticks(player.fall_fly_ticks, player.fall_flying);
+    player
+        .elytra
+        .tick(player.fall_flying, player.crouching, *player.velocity);
 }
 
 /// `Entity.applyEffectsFromBlocks`' `Block.stepOn`, which only a slime block

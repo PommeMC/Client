@@ -373,6 +373,7 @@ pub struct LocalPlayer {
     pub fall_flying: bool,
     /// `LivingEntity.fallFlyTicks`.
     pub fall_fly_ticks: u32,
+    pub elytra: crate::entity::elytra::ElytraAnimationState,
     /// `ClientAvatarState.deltaMovementOnPreviousTick`.
     pub prev_velocity: Velocity,
     /// The physical FALL_FLYING pose, chosen by `Player.updatePlayerPose`.
@@ -523,6 +524,7 @@ impl LocalPlayer {
             swimming_pose: false,
             fall_flying: false,
             fall_fly_ticks: 0,
+            elytra: Default::default(),
             prev_velocity: Velocity::new(0.0, 0.0, 0.0),
             fall_flying_pose: false,
             start_fall_flying: false,
@@ -616,6 +618,7 @@ impl LocalPlayer {
         self.swimming_pose = false;
         self.fall_flying = false;
         self.fall_fly_ticks = 0;
+        self.elytra = Default::default();
         self.fall_flying_pose = false;
         self.start_fall_flying = false;
         self.sleep_counter = 0;

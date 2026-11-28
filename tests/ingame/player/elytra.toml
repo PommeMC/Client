@@ -67,7 +67,7 @@ key_up = { action = "key.jump" }
 expect = { player = { fall_flying = true } }
 
 # Still gliding once the server has answered, and drawn from behind lying
-# along the glide, head raised.
+# along the glide, head raised, wings spread.
 [[step]]
 press = { action = "key.togglePerspective" }
 
@@ -87,10 +87,25 @@ press = { action = "key.togglePerspective" }
 [[step]]
 press = { action = "key.togglePerspective" }
 
-# Touching down ends it.
+# Touching down ends it, and the wings fold.
 [[step]]
 expect = { player = { fall_flying = false } }
 timeout_ms = 10000
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "landed"
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+press = { action = "key.togglePerspective" }
 
 [[step]]
 chat = "/clear @s"
