@@ -1011,22 +1011,6 @@ pub struct LivingEntity {
     interp_head_y_rot_steps: i32,
 }
 
-/// A baby's (width, height) from the adult's: vanilla `BABY_DIMENSIONS`,
-/// explicit or scaled, else the generic half scale.
-pub(crate) fn baby_dimensions(kind: EntityKind, width: f32, height: f32) -> (f32, f32) {
-    let scale = match kind {
-        EntityKind::Squid | EntityKind::GlowSquid => return (0.5, 0.5),
-        EntityKind::Goat => return (0.45, 0.65),
-        EntityKind::Armadillo | EntityKind::Fox => 0.6,
-        // Their `getAgeScale`.
-        EntityKind::Dolphin => 0.65,
-        EntityKind::Turtle => 0.3,
-        EntityKind::HappyGhast => 0.2375,
-        _ => 0.5,
-    };
-    (width * scale, height * scale)
-}
-
 pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimensions {
     let mut dims = EntityDimensions::of(entity.entity_type);
     // `ArmorStand.MARKER_DIMENSIONS`.
@@ -1040,7 +1024,7 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
         dims.height -= 0.4;
     }
     if entity.is_baby {
-        (dims.width, dims.height) = baby_dimensions(entity.entity_type, dims.width, dims.height);
+        dims = dims.baby(entity.entity_type);
     }
     dims.height *= entity.stand_height_scale();
     // TODO: `Goat.getDefaultDimensions` scales by 0.7 in `Pose.LONG_JUMPING`;

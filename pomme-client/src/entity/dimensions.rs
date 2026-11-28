@@ -63,6 +63,29 @@ impl EntityDimensions {
         attachment_point(point, y_rot)
     }
 
+    /// A baby's `getDefaultDimensions` from the adult's: its class's
+    /// `BABY_DIMENSIONS` where it has one, else the adult's scaled by
+    /// `getAgeScale`.
+    pub fn baby(self, kind: EntityKind) -> Self {
+        match baby_size(kind) {
+            BabySize::Sized { width, height, .. } => Self::scalable(width, height),
+            BabySize::Scaled { factor, .. } => {
+                Self::scalable(self.width * factor, self.height * factor)
+            }
+        }
+    }
+
+    /// A baby's standing eye height: its `BABY_DIMENSIONS`' own, else the
+    /// type's scaled with its size, as `EntityDimensions.scale` scales it.
+    pub fn baby_eye_height(kind: EntityKind) -> f32 {
+        match baby_size(kind) {
+            BabySize::Sized { eye_height, .. } => eye_height,
+            BabySize::Scaled { factor, eye_height } => {
+                eye_height.unwrap_or_else(|| Self::eye_height(kind) * factor)
+            }
+        }
+    }
+
     /// Vanilla `EntityDimensions.makeBoundingBox`: centred on `pos` in x and
     /// z, rising `height` from it.
     pub fn make_bounding_box(&self, pos: DVec3) -> Aabb {
@@ -88,6 +111,63 @@ pub fn attachment_point([x, y, z]: [f32; 3], y_rot: f32) -> DVec3 {
 
 /// `(registry id, width, height)`, sorted by id.
 #[rustfmt::skip]
+/// How a type sizes its babies.
+enum BabySize {
+    /// `EntityDimensions.scalable(width, height).withEyeHeight(eye_height)`.
+    Sized {
+        width: f32,
+        height: f32,
+        eye_height: f32,
+    },
+    /// The adult's scaled by `factor`, then any `withEyeHeight`.
+    Scaled {
+        factor: f32,
+        eye_height: Option<f32>,
+    },
+}
+
+/// Each class's `BABY_DIMENSIONS`, else `LivingEntity.getAgeScale`.
+fn baby_size(kind: EntityKind) -> BabySize {
+    use EntityKind::*;
+    let sized = |width, height, eye_height| BabySize::Sized {
+        width,
+        height,
+        eye_height,
+    };
+    let scaled = |factor, eye_height| BabySize::Scaled { factor, eye_height };
+    match kind {
+        Axolotl => sized(0.375, 0.21, 0.09375),
+        Chicken => sized(0.3, 0.4, 0.28125),
+        Cow | Mooshroom => sized(0.45, 0.7, 0.69),
+        Cat | Ocelot => sized(0.3, 0.35, 0.34375),
+        Goat => sized(0.45, 0.65, 0.59375),
+        Pig => sized(0.45, 0.45, 0.40625),
+        PolarBear => sized(0.7, 0.7, 0.34375),
+        Rabbit => sized(0.24, 0.4, 0.39),
+        Sheep => sized(0.45, 0.65, 0.65625),
+        Squid | GlowSquid => sized(0.5, 0.5, 0.37),
+        Wolf => sized(0.3, 0.425, 0.34375),
+        Hoglin | Zoglin => sized(0.75, 0.85, 0.625),
+        Strider => sized(0.45, 0.85, 0.4375),
+        Zombie | Drowned => sized(0.49, 0.98, 0.775),
+        Husk => sized(0.49, 0.98, 0.825),
+        ZombieVillager => sized(0.49, 0.98, 0.67),
+        Piglin | ZombifiedPiglin => sized(0.49, 0.98, 0.78),
+        Villager => sized(0.49, 0.98, 0.63),
+        Armadillo => scaled(0.6, Some(0.21875)),
+        Dolphin => scaled(0.65, Some(0.09375)),
+        Fox => scaled(0.6, Some(0.34375)),
+        HappyGhast => scaled(0.2375, Some(0.46875)),
+        Panda => scaled(0.5, Some(0.28125)),
+        ArmorStand => scaled(0.5, Some(0.9875)),
+        Horse | SkeletonHorse | ZombieHorse => scaled(0.7, None),
+        Turtle => scaled(0.3, None),
+        // `getAgeScale` alone.
+        Camel | CamelHusk => scaled(0.6, None),
+        _ => scaled(0.5, None),
+    }
+}
+
 const SIZES: &[(&str, f32, f32)] = &[
     ("minecraft:acacia_boat", 1.375, 0.5625),
     ("minecraft:acacia_chest_boat", 1.375, 0.5625),
@@ -463,6 +543,42 @@ const VEHICLE_ATTACHMENTS: &[(&str, [f32; 3])] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn baby(kind: EntityKind) -> (f32, f32, f32) {
+        let size = EntityDimensions::of(kind).baby(kind);
+        (
+            size.width,
+            size.height,
+            EntityDimensions::baby_eye_height(kind),
+        )
+    }
+
+    #[test]
+    fn babies_take_their_classes_own_sizes() {
+        // `Zombie.BABY_DIMENSIONS`, not half the adult's 0.6 by 1.95.
+        assert_eq!(baby(EntityKind::Zombie), (0.49, 0.98, 0.775));
+        assert_eq!(baby(EntityKind::Pig), (0.45, 0.45, 0.40625));
+        assert_eq!(baby(EntityKind::Villager), (0.49, 0.98, 0.63));
+    }
+
+    #[test]
+    fn other_babies_scale_with_their_age_scale() {
+        let scaled = |kind: EntityKind, factor: f32| {
+            let adult = EntityDimensions::of(kind);
+            (
+                adult.width * factor,
+                adult.height * factor,
+                EntityDimensions::eye_height(kind) * factor,
+            )
+        };
+        // `Horse.BABY_DIMENSIONS` scales by 0.7, eye height with it.
+        assert_eq!(baby(EntityKind::Horse), scaled(EntityKind::Horse, 0.7));
+        // `Camel.getAgeScale` is 0.6; the rest halve, a bee's set eye height too.
+        assert_eq!(baby(EntityKind::Camel), scaled(EntityKind::Camel, 0.6));
+        assert_eq!(baby(EntityKind::Bee), scaled(EntityKind::Bee, 0.5));
+        // A scaled size with its own eye height.
+        assert_eq!(baby(EntityKind::Fox).2, 0.34375);
+    }
 
     #[test]
     fn sizes_are_sorted_for_lookup() {

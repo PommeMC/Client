@@ -4063,27 +4063,7 @@ const PLAYER_MODEL_SCALE: f32 = 0.9375;
 /// spectator's camera on the entity it spectates.
 pub(crate) fn standing_eye_height(kind: EntityKind, is_baby: bool) -> f32 {
     match kind {
-        EntityKind::Villager if is_baby => 0.63,
-        // Explicit `BABY_DIMENSIONS` eye heights.
-        EntityKind::Fox | EntityKind::PolarBear if is_baby => 0.34375,
-        EntityKind::Panda if is_baby => 0.28125,
-        EntityKind::Armadillo if is_baby => 0.21875,
-        EntityKind::Goat if is_baby => 0.59375,
-        EntityKind::HappyGhast if is_baby => 0.46875,
-        EntityKind::Axolotl | EntityKind::Dolphin if is_baby => 0.09375,
-        EntityKind::Mooshroom if is_baby => 0.69,
-        EntityKind::ArmorStand if is_baby => 0.9875,
-        // Explicit `eyeHeight`s, halved; the 0.85 ratio would miss them.
-        EntityKind::Sniffer
-        | EntityKind::Bee
-        | EntityKind::Parrot
-        | EntityKind::Llama
-        | EntityKind::TraderLlama
-            if is_baby =>
-        {
-            dimensions::EntityDimensions::eye_height(kind) * 0.5
-        }
-        _ if is_baby => entity_bounds(kind, is_baby).1 * dimensions::DEFAULT_EYE_HEIGHT_RATIO,
+        _ if is_baby => dimensions::EntityDimensions::baby_eye_height(kind),
         _ => dimensions::EntityDimensions::eye_height(kind),
     }
 }
@@ -4091,21 +4071,6 @@ pub(crate) fn standing_eye_height(kind: EntityKind, is_baby: bool) -> f32 {
 /// Vanilla (width, height) hitbox per supported mob, scaled for babies; used to
 /// build the cull bounding sphere.
 pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
-    // Vanilla babies declare explicit BABY_DIMENSIONS rather than a scale;
-    // list kinds whose constant isn't the half-scale the fallback below
-    // assumes. Every new baby mob must be checked against its class.
-    if is_baby {
-        match kind {
-            EntityKind::Chicken => return (0.3, 0.4),
-            EntityKind::Rabbit => return (0.24, 0.4),
-            EntityKind::Zombie
-            | EntityKind::Husk
-            | EntityKind::Drowned
-            | EntityKind::ZombieVillager
-            | EntityKind::Villager => return (0.49, 0.98),
-            _ => {}
-        }
-    }
     let (w, h) = match kind {
         EntityKind::Pig => (0.9, 0.9),
         EntityKind::Cow => (0.9, 1.4),
@@ -4125,20 +4090,11 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
         EntityKind::Wolf => (0.6, 0.85),
         EntityKind::Cat | EntityKind::Ocelot => (0.6, 0.7),
         EntityKind::Rabbit => (0.49, 0.6),
-        // Horse babies scale 0.7 since 26.1 (`Horse.BABY_DIMENSIONS`; 1.21.x
-        // halved, harmless for the cull sphere); donkey/mule babies are the
-        // generic half scale.
-        EntityKind::Horse | EntityKind::SkeletonHorse | EntityKind::ZombieHorse if is_baby => {
-            return (1.3964844 * 0.7, 1.6 * 0.7);
-        }
         EntityKind::Horse
         | EntityKind::Mule
         | EntityKind::SkeletonHorse
         | EntityKind::ZombieHorse => (1.3964844, 1.6),
         EntityKind::Donkey => (1.3964844, 1.5),
-        // Baby squid dimensions are an explicit 0.5x0.5 in vanilla, not the
-        // generic half scale.
-        EntityKind::Squid | EntityKind::GlowSquid if is_baby => return (0.5, 0.5),
         EntityKind::Squid | EntityKind::GlowSquid => (0.8, 0.8),
         EntityKind::Bat => (0.5, 0.9),
         EntityKind::Sniffer => (1.9, 1.75),
@@ -4155,7 +4111,8 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
         }
     };
     if is_baby {
-        crate::entity::baby_dimensions(kind, w, h)
+        let baby = dimensions::EntityDimensions::scalable(w, h).baby(kind);
+        (baby.width, baby.height)
     } else {
         (w, h)
     }
