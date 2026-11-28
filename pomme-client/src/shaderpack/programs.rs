@@ -56,6 +56,8 @@ impl Gbuffers {
 
 /// Iris's full-screen stages: `prepare*` before the gbuffers, `deferred*`
 /// after the opaque ones and `composite*` after them all.
+// TODO: Iris's `begin*`, after the clear, and `shadowcomp*`, after the
+// shadow pass.
 #[derive(Clone, Copy)]
 pub enum Stage {
     Prepare,
