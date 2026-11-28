@@ -2,6 +2,7 @@ pub mod boat;
 pub mod body_rotation;
 pub mod components;
 pub mod dimensions;
+pub mod elytra;
 pub mod ender_dragon;
 pub mod glowing;
 pub mod light;
@@ -852,6 +853,7 @@ pub struct LivingEntity {
     pub is_fall_flying: bool,
     /// `LivingEntity.fallFlyTicks`.
     pub fall_fly_ticks: u32,
+    pub elytra: elytra::ElytraAnimationState,
     pub is_on_fire: bool,
     /// Dye id, wolf/cat collars (vanilla default red).
     pub collar_color: u8,
@@ -1173,6 +1175,7 @@ impl LivingEntity {
             is_glowing: false,
             is_fall_flying: false,
             fall_fly_ticks: 0,
+            elytra: Default::default(),
             is_on_fire: false,
             collar_color: 14,
             is_interested: false,
@@ -1411,6 +1414,8 @@ impl LivingEntity {
             );
             self.interp_head_y_rot_steps -= 1;
         }
+        self.elytra
+            .tick(self.is_fall_flying, self.is_crouching, self.velocity);
     }
 
     /// Arm-swing progress 0..1 for the current frame. `swing_time` counts down,

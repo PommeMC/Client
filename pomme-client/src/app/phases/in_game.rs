@@ -5038,6 +5038,7 @@ pub fn update_game(
                     sleeping_eye_height: standing_eye_height(e.entity_type, e.is_baby),
                     is_baby: e.is_baby,
                     is_crouching: e.is_crouching,
+                    elytra_rot: e.elytra.rot(partial_tick),
                     fall_flying: e.is_fall_flying.then(|| {
                         // `LivingEntity.getViewYRot` looks along the head.
                         FallFlyingPose::new(
@@ -5170,6 +5171,7 @@ pub fn update_game(
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
             is_passenger: game.riding_vehicle_id.is_some(),
             is_crouching: game.player.crouching && (!game.dead || game.player.death_time > 0),
+            elytra_rot: game.player.elytra.rot(partial_tick),
             fall_flying: game.player.fall_flying.then(|| {
                 FallFlyingPose::new(
                     game.player.fall_fly_ticks,
