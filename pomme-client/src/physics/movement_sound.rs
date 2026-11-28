@@ -8,9 +8,8 @@
 //! Pitch jitter uses `fastrand`, as Pomme's other sounds do, where vanilla
 //! draws from the entity's random.
 //!
-//! TODO: the client's other sounds for its own player: the elytra wind
-//! (`ElytraOnPlayerSoundInstance`), underwater ambience and the honey block's
-//! wall slide.
+//! TODO: the client's other sounds for its own player: underwater ambience
+//! and the honey block's wall slide.
 
 use glam::DVec3;
 

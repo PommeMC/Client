@@ -1,4 +1,5 @@
 mod decoder;
+pub mod elytra_wind;
 pub mod embedded_openal;
 mod openal;
 mod sounds;
@@ -170,6 +171,13 @@ enum AudioCommand {
         entity_id: i32,
         position: [f32; 3],
     },
+    /// A ticking sound's new volume, pitch and place, entry factors applied.
+    Update {
+        id: u64,
+        volume: f32,
+        pitch: f32,
+        position: [f32; 3],
+    },
     StopEntity(i32),
     StopAll,
     ReloadAssets,
@@ -185,6 +193,18 @@ enum AudioEvent {
     EntitySoundEnded(i32),
 }
 
+/// A playing instance, with the resolved entry's volume and pitch that
+/// [`AudioEngine::update_sound`] scales by.
+pub struct PlayingSound {
+    pub id: u64,
+    event: String,
+    category: SoundCategory,
+    looping: bool,
+    entry_volume: f32,
+    entry_pitch: f32,
+    attenuation_distance: f32,
+}
+
 /// Plays menu and in-world sounds using a dedicated OpenAL worker thread.
 /// The public facade contains no native handles; OpenAL device/context/source/
 /// buffer state is created, used, and dropped only by the worker.
@@ -195,6 +215,9 @@ pub struct AudioEngine {
     sounds: SoundsIndex,
     volumes: [f32; SoundCategory::COUNT],
     subtitles_enabled: bool,
+    /// `SoundEngine.tickCount`: in-game ticks, for a looping sound's
+    /// subtitle every 10.
+    in_game_ticks: u32,
     subtitle_events: std::sync::Mutex<Vec<QueuedSubtitle>>,
     /// The last 64 sound events played, oldest first, for the harness.
     #[cfg(feature = "test-harness")]
@@ -282,6 +305,7 @@ impl AudioEngine {
             sounds,
             volumes,
             subtitles_enabled: false,
+            in_game_ticks: 0,
             subtitle_events: std::sync::Mutex::new(Vec::new()),
             #[cfg(feature = "test-harness")]
             recent_sounds: Default::default(),
@@ -352,7 +376,7 @@ impl AudioEngine {
         self.poll_events();
         let (forward, up) = listener_vectors(y_rot_deg, x_rot_deg);
         self.send(AudioCommand::SetListener {
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
             forward,
             up,
         });
@@ -412,7 +436,60 @@ impl AudioEngine {
         pitch: f32,
         seed: u64,
     ) {
-        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None);
+        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None, false);
+    }
+
+    /// Plays a looping sound for a vanilla `AbstractTickableSoundInstance`,
+    /// which moves and changes it through [`Self::update_sound`] each tick.
+    pub fn play_looping_sound(
+        &self,
+        sound_ref: &SoundRef,
+        category: u8,
+        pos: Position,
+        volume: f32,
+        pitch: f32,
+    ) -> Option<PlayingSound> {
+        let seed = fastrand::u64(..);
+        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None, true)
+    }
+
+    /// `SoundEngine.tickInGameSound`'s count, before it ticks the sounds.
+    pub fn tick_in_game(&mut self) {
+        self.in_game_ticks = self.in_game_ticks.wrapping_add(1);
+    }
+
+    /// `SoundEngine.tick` for a ticking instance: its volume, pitch and place,
+    /// and every 10 ticks a looping one that can be heard is subtitled again.
+    pub fn update_sound(&self, sound: &PlayingSound, pos: Position, volume: f32, pitch: f32) {
+        let volume = volume * sound.entry_volume;
+        self.send(AudioCommand::Update {
+            id: sound.id,
+            volume,
+            pitch: pitch * sound.entry_pitch,
+            position: source_position(pos),
+        });
+        let audible = source_gain(&self.volumes, sound.category, volume) > 0.0;
+        if sound.looping && self.in_game_ticks.is_multiple_of(10) && audible {
+            self.queue_subtitle(
+                &sound.event,
+                pos,
+                attenuation_range(volume, sound.attenuation_distance),
+            );
+        }
+    }
+
+    /// Hands a sound's subtitle, if it has one, to the subtitle overlay.
+    fn queue_subtitle(&self, event: &str, pos: Position, range: f32) {
+        if self.subtitles_enabled
+            && let Some(key) = self.sounds.subtitle(event)
+            && let Ok(mut queue) = self.subtitle_events.lock()
+        {
+            queue.push(QueuedSubtitle {
+                key: key.to_string(),
+                pos,
+                range,
+            });
+        }
     }
 
     /// Returns the playing instance's id, for [`Self::stop`].
@@ -427,20 +504,23 @@ impl AudioEngine {
         seed: u64,
     ) -> Option<u64> {
         // Only a dispatched sound gets an end report to balance the count.
-        let id = self.play_positioned_sound(
-            sound_ref,
-            category,
-            target.pos,
-            volume,
-            pitch,
-            seed,
-            Some(target.id),
-        )?;
+        let id = self
+            .play_positioned_sound(
+                sound_ref,
+                category,
+                target.pos,
+                volume,
+                pitch,
+                seed,
+                Some(target.id),
+                false,
+            )?
+            .id;
         *self.entity_sound_targets.entry(target.id).or_default() += 1;
         Some(id)
     }
 
-    /// The instance id if the sound resolved and was handed to the worker.
+    /// The instance if the sound resolved and was handed to the worker.
     #[allow(clippy::too_many_arguments)]
     fn play_positioned_sound(
         &self,
@@ -451,7 +531,8 @@ impl AudioEngine {
         pitch: f32,
         seed: u64,
         entity_id: Option<i32>,
-    ) -> Option<u64> {
+        looping: bool,
+    ) -> Option<PlayingSound> {
         let sound = self.resolve_sound(sound_ref, Some(seed))?;
         let instance_volume = volume * sound.entry_volume;
         #[cfg(feature = "test-harness")]
@@ -459,16 +540,11 @@ impl AudioEngine {
 
         // Vanilla notifies subtitle listeners before category-volume/distance
         // culling. The subtitle's own range uses the resolved sound's distance.
-        if self.subtitles_enabled
-            && let Some(key) = self.sounds.subtitle(sound_ref.event_name())
-            && let Ok(mut queue) = self.subtitle_events.lock()
-        {
-            queue.push(QueuedSubtitle {
-                key: key.to_string(),
-                pos,
-                range: instance_volume.max(1.0) * sound.attenuation_distance,
-            });
-        }
+        self.queue_subtitle(
+            sound_ref.event_name(),
+            pos,
+            attenuation_range(instance_volume, sound.attenuation_distance),
+        );
 
         let id = self.allocate_id();
         self.send(AudioCommand::Play(PlayCommand {
@@ -478,15 +554,26 @@ impl AudioEngine {
             category: SoundCategory::from_index(category),
             volume: instance_volume,
             pitch: pitch * sound.entry_pitch,
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
             relative: false,
-            looping: false,
+            looping,
             stream: sound.stream,
-            attenuation_distance: Some(instance_volume.max(1.0) * sound.attenuation_distance),
+            attenuation_distance: Some(attenuation_range(
+                instance_volume,
+                sound.attenuation_distance,
+            )),
             entity_id,
             report_completion: false,
         }));
-        self.command_tx.is_some().then_some(id)
+        self.command_tx.is_some().then(|| PlayingSound {
+            id,
+            event: sound_ref.event_name().to_owned(),
+            category: SoundCategory::from_index(category),
+            looping,
+            entry_volume: sound.entry_volume,
+            entry_pitch: sound.entry_pitch,
+            attenuation_distance: sound.attenuation_distance,
+        })
     }
 
     /// Notes a played sound for the harness, keeping the last 64, as vanilla's
@@ -523,7 +610,7 @@ impl AudioEngine {
         }
         self.send(AudioCommand::UpdateEntityPosition {
             entity_id,
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
         });
     }
 
@@ -718,10 +805,17 @@ struct ActiveSound {
     source: Source,
     sound_id: String,
     category: SoundCategory,
-    base_gain: f32,
+    /// The instance's volume, before the category's.
+    volume: f32,
     entity_id: Option<i32>,
     report_completion: bool,
     kind: ActiveKind,
+}
+
+impl ActiveSound {
+    fn gain(&self, volumes: &[f32; SoundCategory::COUNT]) -> f32 {
+        source_gain(volumes, self.category, self.volume)
+    }
 }
 
 enum ActiveKind {
@@ -849,6 +943,25 @@ impl AudioWorker {
                     }
                 }
             }
+            AudioCommand::Update {
+                id,
+                volume,
+                pitch,
+                position,
+            } => {
+                if let Some(sound) = self.active.get_mut(&id) {
+                    sound.volume = volume;
+                    let gain = sound.gain(&self.volumes);
+                    let updated = sound
+                        .source
+                        .set_gain(gain)
+                        .and_then(|()| sound.source.set_pitch(clamped_source_pitch(pitch)))
+                        .and_then(|()| sound.source.set_position(position));
+                    if let Err(e) = updated {
+                        tracing::warn!("failed to update a ticking sound: {e}");
+                    }
+                }
+            }
             AudioCommand::StopEntity(entity_id) => {
                 let ids: Vec<u64> = self
                     .active
@@ -900,8 +1013,7 @@ impl AudioWorker {
     fn play(&mut self, play: PlayCommand) -> bool {
         // Frees the sources finished sounds still hold before the pool check.
         self.tick();
-        let base_gain = clamped_source_volume(play.volume);
-        let gain = category_gain(&self.volumes, play.category) * base_gain;
+        let gain = source_gain(&self.volumes, play.category, play.volume);
         if gain == 0.0 && play.category != SoundCategory::Music {
             return false;
         }
@@ -987,7 +1099,7 @@ impl AudioWorker {
                 source,
                 sound_id: play.sound_id,
                 category: play.category,
-                base_gain,
+                volume: play.volume,
                 entity_id: play.entity_id,
                 report_completion: play.report_completion,
                 kind,
@@ -1054,7 +1166,7 @@ impl AudioWorker {
 
     fn refresh_gains(&mut self) {
         for sound in self.active.values() {
-            let gain = category_gain(&self.volumes, sound.category) * sound.base_gain;
+            let gain = sound.gain(&self.volumes);
             if let Err(e) = sound.source.set_gain(gain) {
                 tracing::warn!("failed to update OpenAL source gain: {e}");
             }
@@ -1184,6 +1296,22 @@ fn canonical_sound_id(sound_id: &str) -> String {
     } else {
         format!("minecraft:{sound_id}")
     }
+}
+
+/// A world position as OpenAL takes it.
+fn source_position(pos: Position) -> [f32; 3] {
+    [pos.x as f32, pos.y as f32, pos.z as f32]
+}
+
+/// `SoundEngine.calculateVolume`: an instance's volume, clamped, times its
+/// category's.
+fn source_gain(volumes: &[f32; SoundCategory::COUNT], category: SoundCategory, volume: f32) -> f32 {
+    category_gain(volumes, category) * clamped_source_volume(volume)
+}
+
+/// `Sound.getAttenuationDistance(volume)`: how far a sound is heard.
+fn attenuation_range(volume: f32, attenuation_distance: f32) -> f32 {
+    volume.max(1.0) * attenuation_distance
 }
 
 fn clamped_source_volume(volume: f32) -> f32 {

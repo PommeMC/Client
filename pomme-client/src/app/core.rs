@@ -424,6 +424,20 @@ pub(crate) fn play_movement_sounds(audio: &crate::audio::AudioEngine, game: &mut
     }
 }
 
+/// Starts the wind of a glide that began since the last tick, then ticks
+/// every wind playing (`SoundEngine.tick`).
+pub(crate) fn tick_elytra_winds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
+    let player = &mut game.player;
+    if std::mem::take(&mut player.start_elytra_wind)
+        && let Some(wind) = crate::audio::elytra_wind::ElytraWind::start(audio, player.position)
+    {
+        game.elytra_winds.push(wind);
+    }
+    let (pos, fall_flying, velocity) = (player.position, player.fall_flying, *player.velocity);
+    game.elytra_winds
+        .retain_mut(|wind| wind.tick(audio, pos, fall_flying, velocity));
+}
+
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
 fn block_break_effect(
@@ -3933,6 +3947,10 @@ impl AppCore {
                     game.server_dialog = None;
                     game.start_level_load();
                     game.player.reset_for_respawn(keep_entity_data);
+                    // The old player is gone, and its glide's wind with it.
+                    for wind in game.elytra_winds.drain(..) {
+                        wind.stop(&self.audio);
+                    }
                     sync_respawn_attributes(&mut game.player, keep_attribute_modifiers);
                     game.interaction.reset_player_transients_for_respawn();
                     // A fresh LocalPlayer gets a fresh KeyboardInput and packet
