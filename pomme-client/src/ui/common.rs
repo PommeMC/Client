@@ -1,6 +1,4 @@
-use pomme_item::components::{
-    CustomName, Damage, ItemName, MaxDamage, Profile, ProfileContents, ProfileProperty, Unbreakable,
-};
+use pomme_item::components::{CustomName, ItemName, Profile, ProfileContents, ProfileProperty};
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::ItemKind;
 use pomme_registry::tags::items::BUNDLES;
@@ -939,18 +937,8 @@ fn bundle_bar(data: &ItemStackData) -> Option<(i32, [f32; 4])> {
 
 /// Vanilla `Item` durability bar metrics for a damageable stack.
 fn durability_bar(data: &ItemStackData) -> Option<(i32, [f32; 4])> {
-    if data.component::<Unbreakable>().is_some() {
-        return None;
-    }
-    let max_damage = data.component::<MaxDamage>()?.amount;
-    let damage = data.component::<Damage>()?.amount;
-    if max_damage <= 0 {
-        return None;
-    }
-
-    // ItemStack#getDamageValue clamps the component before Item's bar math.
-    let damage = damage.clamp(0, max_damage);
-    if damage == 0 {
+    let (damage, max_damage) = data.durability()?;
+    if max_damage <= 0 || damage == 0 {
         return None;
     }
 

@@ -369,6 +369,13 @@ pub struct LocalPlayer {
     pub invisible: bool,
     /// The physical SWIMMING pose, chosen by `Player.updatePlayerPose`.
     pub swimming_pose: bool,
+    /// The shared fall-flying flag: gliding on an elytra.
+    pub fall_flying: bool,
+    /// The physical FALL_FLYING pose, chosen by `Player.updatePlayerPose`.
+    pub fall_flying_pose: bool,
+    /// `LocalPlayer.aiStep` started gliding this tick, so its
+    /// `START_FALL_FLYING` command is still to go out.
+    pub start_fall_flying: bool,
     /// `Entity.DATA_AIR_SUPPLY_ID`, as the server last sent it.
     pub air_supply: i32,
     /// Vanilla LocalPlayer.portalEffectIntensity: drives the full-screen
@@ -510,6 +517,9 @@ impl LocalPlayer {
             on_fire: false,
             invisible: false,
             swimming_pose: false,
+            fall_flying: false,
+            fall_flying_pose: false,
+            start_fall_flying: false,
             air_supply: MAX_AIR_SUPPLY,
             portal_effect_intensity: 0.0,
             prev_portal_effect_intensity: 0.0,
@@ -545,6 +555,8 @@ impl LocalPlayer {
         let kept_swimming = self.swimming;
         let kept_crouching = self.crouching;
         let kept_swimming_pose = self.swimming_pose;
+        let kept_fall_flying = self.fall_flying;
+        let kept_fall_flying_pose = self.fall_flying_pose;
         let kept_air_supply = self.air_supply;
         let kept_sleeping_pos = self.sleeping_pos;
 
@@ -596,6 +608,9 @@ impl LocalPlayer {
         self.under_water = false;
         self.swimming = false;
         self.swimming_pose = false;
+        self.fall_flying = false;
+        self.fall_flying_pose = false;
+        self.start_fall_flying = false;
         self.sleep_counter = 0;
         self.on_ground = false;
 
@@ -612,6 +627,8 @@ impl LocalPlayer {
             self.swimming = kept_swimming;
             self.crouching = kept_crouching;
             self.swimming_pose = kept_swimming_pose;
+            self.fall_flying = kept_fall_flying;
+            self.fall_flying_pose = kept_fall_flying_pose;
             self.air_supply = kept_air_supply;
             self.sleeping_pos = kept_sleeping_pos;
         } else {
@@ -629,8 +646,8 @@ impl LocalPlayer {
     }
 
     /// The shared entity flags (bit 0 on fire, bit 3 sprinting, bit 4
-    /// swimming, bit 5 invisible, bit 6 glowing) the server sets on the local
-    /// player.
+    /// swimming, bit 5 invisible, bit 6 glowing, bit 7 fall flying) the server
+    /// sets on the local player.
     // TODO: vanilla's sprint speed modifier only follows a local
     // `setSprinting`; this server flag also drives pomme's movement speed.
     pub fn sync_shared_flags(&mut self, flags: u8) {
@@ -639,6 +656,7 @@ impl LocalPlayer {
         self.swimming = flags & 0x10 != 0;
         self.glowing = crate::entity::shared_flags_glowing(flags);
         self.invisible = crate::entity::shared_flags_invisible(flags);
+        self.fall_flying = flags & 0x80 != 0;
     }
 
     pub fn snapshot_render_state(&mut self) {
@@ -692,8 +710,54 @@ impl LocalPlayer {
         !self.flying
     }
 
+    /// `FireworkRocketEntity.tick`'s push on the glider it's attached to.
+    pub fn firework_boost(&mut self) {
+        if !self.fall_flying {
+            return;
+        }
+        let look = crate::physics::movement::view_vector(
+            self.look_dir.x_rot_deg(),
+            self.look_dir.y_rot_deg(),
+        );
+        let movement = *self.velocity;
+        *self.velocity = movement + (look * 0.1 + (look * 1.5 - movement) * 0.5);
+    }
+
+    /// `Player.canGlide`: off the ground, not riding, levitating or flying,
+    /// and wearing a glider in the slot it equips to
+    /// (`LivingEntity.canGlideUsing`) that the next damage won't break.
+    pub fn can_glide(&self, is_passenger: bool, selected: u8) -> bool {
+        use pomme_item::components::{EquipmentSlot, Equippable};
+        use pomme_registry::builtin::DataComponentKind;
+        if self.flying || self.on_ground || is_passenger || self.effects.has("levitation") {
+            return false;
+        }
+        EquipmentSlot::ALL.iter().any(|&slot| {
+            self.inventory
+                .equipped(slot, selected)
+                .is_some_and(|stack| {
+                    stack.has_component(DataComponentKind::Glider)
+                        && stack
+                            .component::<Equippable>()
+                            .is_some_and(|equippable| equippable.slot == slot)
+                        && !stack.next_damage_will_break()
+                })
+        })
+    }
+
+    /// FALL_FLYING is sized as SWIMMING is.
+    fn swimming_sized_pose(&self) -> bool {
+        self.swimming_pose || self.fall_flying_pose
+    }
+
+    /// `LivingEntity.isVisuallySwimming`: the SWIMMING pose, or FALL_FLYING
+    /// held after gliding stops.
+    pub fn is_visually_swimming(&self) -> bool {
+        self.swimming_pose || (!self.fall_flying && self.fall_flying_pose)
+    }
+
     pub fn height(&self) -> f64 {
-        if self.swimming_pose {
+        if self.swimming_sized_pose() {
             SWIMMING_HEIGHT
         } else if self.crouching {
             CROUCH_HEIGHT
@@ -709,7 +773,7 @@ impl LocalPlayer {
     pub fn target_eye_height(&self) -> f32 {
         if self.is_sleeping() {
             SLEEPING_EYE_HEIGHT
-        } else if self.swimming_pose {
+        } else if self.swimming_sized_pose() {
             SWIMMING_EYE_HEIGHT
         } else if self.crouching {
             CROUCH_EYE_HEIGHT

@@ -7516,5 +7516,9 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
         targets: &targets,
         teams_allow_damage: &teams_allow_damage,
     };
-    game.non_living_store.tick(&world)
+    let discarded = game.non_living_store.tick(&world);
+    for _ in 0..game.non_living_store.rockets_attached_to(player_id) {
+        game.player.firework_boost();
+    }
+    discarded
 }

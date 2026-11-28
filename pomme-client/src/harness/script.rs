@@ -247,6 +247,7 @@ struct PlayerFields {
     spectating: Option<String>,
     post_effect: Option<String>,
     using_item: Option<bool>,
+    fall_flying: Option<bool>,
 }
 
 /// The block state name the client holds at `at`, e.g. `air`.
@@ -993,7 +994,8 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                         .post_effect
                         .as_ref()
                         .is_none_or(|e| seen.post_effect == e)
-                    && want.using_item.is_none_or(|u| seen.using_item == u),
+                    && want.using_item.is_none_or(|u| seen.using_item == u)
+                    && want.fall_flying.is_none_or(|f| seen.fall_flying == f),
                 || format!("player is {seen:?}"),
             )
         }

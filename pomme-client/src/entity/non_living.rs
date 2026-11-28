@@ -160,7 +160,8 @@ pub struct NonLivingEntity {
     pub arrow_color: i32,
     pub trident_loyalty: u8,
     // Fireworks.
-    pub attached_to_entity: bool,
+    /// `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET`: the entity it boosts.
+    pub attached_to: Option<i32>,
     pub shot_at_angle: bool,
     // Experience orbs.
     pub xp_value: i32,
@@ -223,7 +224,7 @@ impl NonLivingEntity {
             pierced: Vec::new(),
             arrow_color: -1,
             trident_loyalty: 0,
-            attached_to_entity: false,
+            attached_to: None,
             shot_at_angle: false,
             xp_value: 0,
             following_player: None,
@@ -509,6 +510,14 @@ impl NonLivingStore {
         self.entities.iter().map(|(&id, e)| (id, e))
     }
 
+    /// The rockets attached to entity `id`, each boosting it once a tick.
+    pub fn rockets_attached_to(&self, id: i32) -> usize {
+        self.entities
+            .values()
+            .filter(|e| e.attached_to == Some(id))
+            .count()
+    }
+
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
         self.entities.get(&id)
     }
@@ -646,7 +655,7 @@ impl NonLivingStore {
             (9, MetaValue::OptionalUnsignedInt(attached))
                 if e.kind == EntityKind::FireworkRocket =>
             {
-                e.attached_to_entity = attached.is_some();
+                e.attached_to = attached.map(|id| id as i32);
             }
             (10, MetaValue::Bool(angled)) if e.kind == EntityKind::FireworkRocket => {
                 e.shot_at_angle = angled;
@@ -1154,7 +1163,7 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
 fn tick_firework(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
     // `baseTick` runs first.
     update_in_water(e, world, true);
-    if e.attached_to_entity {
+    if e.attached_to.is_some() {
         return;
     }
     if !e.shot_at_angle {
@@ -1764,9 +1773,11 @@ mod tests {
     fn attached_fireworks_hide() {
         let mut store = spawn(EntityKind::FireworkRocket, DVec3::ZERO, 0);
         store.apply_entity_data(1, 9, MetaValue::OptionalUnsignedInt(Some(5)));
-        assert!(store.get(1).unwrap().attached_to_entity);
+        assert_eq!(store.get(1).unwrap().attached_to, Some(5));
+        assert_eq!(store.rockets_attached_to(5), 1);
         store.apply_entity_data(1, 9, MetaValue::OptionalUnsignedInt(None));
-        assert!(!store.get(1).unwrap().attached_to_entity);
+        assert_eq!(store.get(1).unwrap().attached_to, None);
+        assert_eq!(store.rockets_attached_to(5), 0);
     }
 
     /// Entities in unloaded chunks don't age or end their first tick.
