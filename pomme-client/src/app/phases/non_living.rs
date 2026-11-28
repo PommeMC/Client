@@ -121,7 +121,7 @@ fn push_entity(
             .push(arrow(e, position, partial, outline, light())),
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
-            if e.attached_to_entity {
+            if e.attached_to.is_some() {
                 return;
             }
             let mut pose = Mat4::from_translation(relative) * Mat4::from_mat3(frame.orientation);

@@ -4653,6 +4653,9 @@ impl AppCore {
             .tick_player_state(input.is_cursor_captured(), held_stack);
 
         Self::send_abilities_packet(connection, game);
+        if std::mem::take(&mut game.player.start_fall_flying) {
+            self.send_player_command(connection, game, PlayerCommand::StartFallFlying);
+        }
         Self::send_input_packet(input, connection, game);
         if game.riding_vehicle_id.is_some() {
             self.send_passenger_packets(connection, game);

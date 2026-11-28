@@ -128,7 +128,7 @@ pub fn tick(
 
     let (sin_y_rot, cos_y_rot) = vanilla_yaw_sin_cos(player.look_dir.y_rot_deg());
 
-    update_fly_state(
+    let just_toggled_flight = update_fly_state(
         player,
         raw_jump_held,
         world,
@@ -137,6 +137,14 @@ pub fn tick(
         sin_y_rot,
         cos_y_rot,
     );
+    if raw_jump_held
+        && !just_toggled_flight
+        && !player.was_jump_pressed
+        && !on_climbable(player, world.chunks, world.block_state_table, tags)
+        && try_to_start_fall_flying(player, is_passenger, input.selected_slot())
+    {
+        player.start_fall_flying = true;
+    }
 
     // `LocalPlayer.aiStep`'s `goDownInWater`, before the living jump.
     if player.in_water
@@ -185,6 +193,11 @@ pub fn tick(
         player.no_jump_delay = 0;
     }
 
+    // `LivingEntity.updateFallFlying`'s `checkFallDistanceAccumulation`; the
+    // rest of it is the server's.
+    if player.fall_flying && player.velocity.y > -0.5 && player.fall_distance > 1.0 {
+        player.fall_distance = 1.0;
+    }
     player.move_forward = forward;
     player.move_strafe = strafe;
     travel(
@@ -276,6 +289,18 @@ fn travel(
             sin_y_rot,
             cos_y_rot,
         );
+    } else if player.fall_flying {
+        travel_fall_flying(
+            player,
+            input,
+            world,
+            tags,
+            is_passenger,
+            forward,
+            strafe,
+            sin_y_rot,
+            cos_y_rot,
+        );
     } else {
         tick_land(
             player,
@@ -289,6 +314,105 @@ fn travel(
             cos_y_rot,
         );
     }
+}
+
+/// `Player.tryToStartFallFlying`.
+fn try_to_start_fall_flying(player: &mut LocalPlayer, is_passenger: bool, selected: u8) -> bool {
+    // TODO: `isInLiquid` is lava too.
+    if !player.fall_flying && player.can_glide(is_passenger, selected) && !player.in_water {
+        player.fall_flying = true;
+        return true;
+    }
+    false
+}
+
+/// `LivingEntity.travelFallFlying`: a ladder ends the glide.
+#[allow(clippy::too_many_arguments)]
+fn travel_fall_flying(
+    player: &mut LocalPlayer,
+    input: &InputState,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+    is_passenger: bool,
+    forward: f32,
+    strafe: f32,
+    sin_y_rot: f32,
+    cos_y_rot: f32,
+) {
+    if on_climbable(player, world.chunks, world.block_state_table, tags) {
+        tick_land(
+            player,
+            input,
+            world,
+            tags,
+            is_passenger,
+            forward,
+            strafe,
+            sin_y_rot,
+            cos_y_rot,
+        );
+        player.fall_flying = false;
+        return;
+    }
+    *player.velocity = fall_flying_movement(player, *player.velocity);
+    apply_collision(
+        player,
+        input,
+        world,
+        tags,
+        is_passenger,
+        forward,
+        strafe,
+        sin_y_rot,
+        cos_y_rot,
+    );
+}
+
+/// `LivingEntity.updateFallFlyingMovement`: lift from looking level, speed
+/// from diving, and the turn toward where the player looks.
+fn fall_flying_movement(player: &LocalPlayer, mut movement: DVec3) -> DVec3 {
+    let look = view_vector(player.look_dir.x_rot_deg(), player.look_dir.y_rot_deg());
+    let lean_angle = player.look_dir.x_rot_deg() * DEG_TO_RAD;
+    let look_hor_length = (look.x * look.x + look.z * look.z).sqrt();
+    let move_hor_length = (movement.x * movement.x + movement.z * movement.z).sqrt();
+    // `Mth.square(Math.cos(leanAngle))`.
+    let lean_cos = f64::from(lean_angle).cos();
+    let lift_force = lean_cos * lean_cos;
+    movement.y += gravity(player) * (-1.0 + lift_force * 0.75);
+    if movement.y < 0.0 && look_hor_length > 0.0 {
+        let convert = movement.y * -0.1 * lift_force;
+        movement += DVec3::new(
+            look.x * convert / look_hor_length,
+            convert,
+            look.z * convert / look_hor_length,
+        );
+    }
+    if lean_angle < 0.0 && look_hor_length > 0.0 {
+        let convert = move_hor_length * f64::from(-mth_sin(lean_angle)) * 0.04;
+        movement += DVec3::new(
+            -look.x * convert / look_hor_length,
+            convert * 3.2,
+            -look.z * convert / look_hor_length,
+        );
+    }
+    if look_hor_length > 0.0 {
+        movement.x += (look.x / look_hor_length * move_hor_length - movement.x) * 0.1;
+        movement.z += (look.z / look_hor_length * move_hor_length - movement.z) * 0.1;
+    }
+    movement * DVec3::new(f64::from(0.99f32), f64::from(0.98f32), f64::from(0.99f32))
+}
+
+/// `Entity.calculateViewVector`, in float as vanilla works it out.
+pub(crate) fn view_vector(x_rot_deg: f32, y_rot_deg: f32) -> DVec3 {
+    let x_rot = x_rot_deg * DEG_TO_RAD;
+    let y_rot = -y_rot_deg * DEG_TO_RAD;
+    let (y_sin, y_cos) = (mth_sin(y_rot), mth_cos(y_rot));
+    let (x_sin, x_cos) = (mth_sin(x_rot), mth_cos(x_rot));
+    DVec3::new(
+        f64::from(y_sin * x_cos),
+        f64::from(-x_sin),
+        f64::from(y_cos * x_cos),
+    )
 }
 
 /// Touching down cancels flight, even in creative.
@@ -357,7 +481,8 @@ fn update_fly_state(
     vehicle: Option<Vehicle>,
     sin_y_rot: f32,
     cos_y_rot: f32,
-) {
+) -> bool {
+    let mut toggled = false;
     if player.may_fly {
         if player.game_mode == 3 {
             // Spectator flight is forced on. TODO: spectator noclip
@@ -375,6 +500,7 @@ fn update_fly_state(
                 }
                 player.abilities_dirty = true;
                 player.jump_trigger_time = 0;
+                toggled = true;
             }
         }
     }
@@ -382,6 +508,7 @@ fn update_fly_state(
     if player.jump_trigger_time > 0 {
         player.jump_trigger_time -= 1;
     }
+    toggled
 }
 
 fn jump_from_ground(
@@ -427,7 +554,6 @@ fn on_climbable_state(
     block_state_table: BlockStateTable,
     tags: &BlockTags,
 ) -> Option<pomme_block::BlockState> {
-    // TODO: `onClimbable` also rejects fall-flying in `can_glide_through`.
     if player.flying || is_spectator(player.game_mode) {
         return None;
     }
@@ -436,6 +562,10 @@ fn on_climbable_state(
     let y = player.position.y.floor() as i32;
     let z = player.position.z.floor() as i32;
     let state = chunk_store.get_block_state(x, y, z);
+    let state_id = block_state_table.block_state_data(state).id();
+    if player.fall_flying && tags.contains("minecraft:can_glide_through", state_id) {
+        return None;
+    }
     if is_climbable_state(block_state_table.block_state_data(state), tags) {
         return Some(state);
     }
@@ -598,7 +728,7 @@ fn tick_water(
     // `Player.travel`'s swim pitch steering; no upward pull at the surface
     // unless jumping.
     if player.swimming {
-        let target_vy = vanilla_look_y(player.look_dir.x_rot_deg());
+        let target_vy = view_vector(player.look_dir.x_rot_deg(), player.look_dir.y_rot_deg()).y;
         let surface_y = (player.position.y + 1.0 - 0.1).floor() as i32;
         let surface_fluid = world
             .block_data(BlockPos::new(
@@ -1076,6 +1206,7 @@ fn update_sprint_state(
         && forward_pressed
         && sprinting_possible(player.flying)
         && !slow_due_to_using_item
+        && (!player.fall_flying || player.under_water)
         && (!is_moving_slowly(player) || player.under_water);
 
     if can_start_sprinting {
@@ -1133,7 +1264,7 @@ fn update_movement_crouching_state(
 
 // Vanilla `Player.updatePlayerPose`: an unfitting desired pose falls back to
 // crouching, then swimming; spectators and passengers take it directly.
-// Sleeping/fall-flying aren't simulated.
+// Sleeping isn't simulated.
 fn update_player_pose(
     player: &mut LocalPlayer,
     input: &InputState,
@@ -1151,19 +1282,23 @@ fn update_player_pose(
     } else {
         STANDING_HEIGHT
     };
-    let (swimming_pose, crouching) = if player.swimming {
-        (true, false)
+    // FALL_FLYING is SWIMMING's size, so it fits once the check above has.
+    let (swimming_pose, fall_flying_pose, crouching) = if player.swimming {
+        (true, false, false)
+    } else if player.fall_flying {
+        (false, true, false)
     } else if is_passenger
         || player.game_mode == 3
         || can_fit_with_height(world, player, desired_height, descending)
     {
-        (false, wants_crouch)
+        (false, false, wants_crouch)
     } else if can_fit_with_height(world, player, CROUCH_HEIGHT, descending) {
-        (false, true)
+        (false, false, true)
     } else {
-        (true, false)
+        (true, false, false)
     };
     player.swimming_pose = swimming_pose;
+    player.fall_flying_pose = fall_flying_pose;
     player.crouching = crouching;
 }
 
@@ -1493,7 +1628,7 @@ fn block_jump_factor(player: &LocalPlayer, world: CollisionWorld<'_>, tags: &Blo
 /// `Player.getBlockSpeedFactor` over `LivingEntity`'s, which
 /// MOVEMENT_EFFICIENCY lerps toward 1; pomme has no fall flying.
 fn block_speed_factor(player: &LocalPlayer, world: CollisionWorld<'_>, tags: &BlockTags) -> f32 {
-    if player.flying {
+    if player.flying || player.fall_flying {
         return 1.0;
     }
     let factor = entity_block_speed_factor(
@@ -1568,7 +1703,7 @@ fn is_minor_horizontal_collision(
 fn is_moving_slowly(player: &LocalPlayer) -> bool {
     // `LocalPlayer.isMovingSlowly`: the private crouching flag, or visually
     // crawling (swimming pose without the swimming flag).
-    player.movement_crouching || (player.swimming_pose && !player.in_water)
+    player.movement_crouching || (player.is_visually_swimming() && !player.in_water)
 }
 
 /// `ClientInput.moveVector` as `(left, forward)`. Pomme's analog stick is
@@ -1684,11 +1819,6 @@ pub(crate) fn mth_cos(angle: f32) -> f32 {
 fn vanilla_yaw_sin_cos(yaw_degrees: f32) -> (f32, f32) {
     let angle = yaw_degrees * DEG_TO_RAD;
     (mth_sin(angle), mth_cos(angle))
-}
-
-fn vanilla_look_y(pitch_degrees: f32) -> f64 {
-    let angle = pitch_degrees * DEG_TO_RAD;
-    -f64::from(mth_sin(angle))
 }
 
 /// What a piston's move of the player reads: the world and its tags, whether
@@ -2572,7 +2702,7 @@ mod tests {
             None,
         );
 
-        let target_vy = vanilla_look_y(-38.0);
+        let target_vy = view_vector(-38.0, 0.0).y;
         let expected = target_vy * 0.06 * f64::from(WATER_VERTICAL_DRAG);
         assert!(
             (player.velocity.y - expected).abs() < 1.0e-12,
@@ -3078,7 +3208,7 @@ mod tests {
         assert_eq!(dx.to_bits(), 0xbfa999996d18578d);
         assert_eq!(dz.to_bits(), 0x3fa999996d18578d);
 
-        assert_eq!(vanilla_look_y(30.0).to_bits(), 0xbfdfff8be0000000);
+        assert_eq!(view_vector(30.0, 0.0).y.to_bits(), 0xbfdfff8be0000000);
     }
 
     #[test]
@@ -3436,5 +3566,168 @@ mod tests {
         movement_sound::emit(&mut player, world, &tags, false, mv);
         assert_eq!(player.movement_sounds.pending.len(), 1);
         assert_eq!(player.movement_sounds.pending[0].event, "block.stone.step");
+    }
+
+    const CHEST: usize = crate::player::inventory::ARMOR_START + 1;
+
+    fn elytra() -> pomme_item::ItemStack {
+        pomme_item::ItemStack::new(pomme_registry::builtin::ItemKind::Elytra, 1)
+    }
+
+    /// A player at y 80 in the air, an elytra on.
+    fn glider() -> LocalPlayer {
+        let mut player = LocalPlayer::new();
+        player.position = dvec3(8.5, 80.0, 8.5).into();
+        player.on_ground = false;
+        player.inventory.set_slot(CHEST, elytra());
+        player
+    }
+
+    fn bits(v: DVec3) -> [u64; 3] {
+        [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
+    }
+
+    fn tick_in(player: &mut LocalPlayer, chunks: &ChunkStore, tags: &BlockTags, jump: bool) {
+        let mut input = InputState::released();
+        input.set_key_pressed_for_test(KeyCode::Space, jump);
+        tick(
+            player,
+            &input,
+            test_world(chunks, &BlockEntityAnimStore::default()),
+            tags,
+            1.0,
+            false,
+            None,
+        );
+    }
+
+    /// A tick with jump pressed, nothing around.
+    fn jump_in_open_air(player: &mut LocalPlayer) {
+        tick_in(player, &ChunkStore::new(2), &BlockTags::default(), true);
+    }
+
+    #[test]
+    fn a_fresh_jump_in_the_air_with_an_elytra_starts_gliding() {
+        let mut player = glider();
+        jump_in_open_air(&mut player);
+        assert!(player.fall_flying);
+        assert!(player.start_fall_flying);
+        assert!(player.fall_flying_pose);
+        assert_eq!(player.height(), crate::player::SWIMMING_HEIGHT);
+    }
+
+    #[test]
+    fn gliding_needs_a_fresh_jump_in_the_air_and_an_elytra_that_holds() {
+        let starts = |change: &dyn Fn(&mut LocalPlayer)| {
+            let mut player = glider();
+            change(&mut player);
+            jump_in_open_air(&mut player);
+            player.fall_flying
+        };
+        assert!(!starts(&|p| p.on_ground = true));
+        assert!(!starts(&|p| p.was_jump_pressed = true));
+        assert!(!starts(&|p| p.flying = true));
+        assert!(!starts(&|p| p
+            .inventory
+            .set_slot(CHEST, pomme_item::ItemStack::Empty)));
+        // 432 durability: the next damage breaks it at 431.
+        let worn = |damage| elytra().with(&pomme_item::components::Damage { amount: damage });
+        assert!(!starts(&|p| p.inventory.set_slot(CHEST, worn(431))));
+        assert!(starts(&|p| p.inventory.set_slot(CHEST, worn(430))));
+        // Worn anywhere but the chest, it doesn't glide.
+        assert!(!starts(&|p| {
+            p.inventory.set_slot(CHEST, pomme_item::ItemStack::Empty);
+            p.inventory
+                .set_slot(crate::player::inventory::OFFHAND, elytra());
+        }));
+    }
+
+    #[test]
+    fn gliding_moves_as_vanilla_does() {
+        // `LivingEntity.updateFallFlyingMovement` on the game's own `Mth`,
+        // 30 ticks from (0.2, -0.3, 0.6): level, diving and climbing.
+        for (x_rot, y_rot, expected) in [
+            (
+                0.0,
+                0.0,
+                [0x3f79affd7c007381, 0xbfc394950539e158, 0x3fedfac81dd902db],
+            ),
+            (
+                35.0,
+                20.0,
+                [0xbfd6a560dee3599a, 0xbfda9377d62c9920, 0x3ff0229cea5b1ac1],
+            ),
+            (
+                -25.0,
+                -70.0,
+                [0x3fd8077e8cbb499c, 0xbfa67ff7ad66b447, 0x3fc39bc56b7d3512],
+            ),
+        ] {
+            let mut player = LocalPlayer::new();
+            player.look_dir = crate::entity::components::LookDirection::new(y_rot, x_rot);
+            let mut movement = dvec3(0.2, -0.3, 0.6);
+            for _ in 0..30 {
+                movement = fall_flying_movement(&player, movement);
+            }
+            assert_eq!(bits(movement), expected, "looking {x_rot} {y_rot}");
+        }
+    }
+
+    #[test]
+    fn a_rocket_boosts_only_a_glider_as_vanilla_does() {
+        let mut player = LocalPlayer::new();
+        player.look_dir = crate::entity::components::LookDirection::new(-70.0, -25.0);
+        player.velocity = Velocity::new(0.2, -0.3, 0.6);
+        player.firework_boost();
+        assert_eq!(*player.velocity, dvec3(0.2, -0.3, 0.6));
+
+        player.fall_flying = true;
+        player.firework_boost();
+        assert_eq!(
+            bits(*player.velocity),
+            [0x3fea5d27db333334, 0x3fcac7a21999999a, 0x3fe207ffc0000000]
+        );
+    }
+
+    #[test]
+    fn a_ladder_ends_a_glide_unless_it_can_be_glided_through() {
+        let chunks = ChunkStore::with_origin_chunk();
+        chunks.set_block_state(
+            8,
+            80,
+            8,
+            BlockStateTable::native()
+                .find_state("ladder", &[("facing", "north"), ("waterlogged", "false")]),
+            BlockStateTable::native(),
+        );
+        let glide = |tags: &BlockTags| {
+            let mut player = glider();
+            player.fall_flying = true;
+            tick_in(&mut player, &chunks, tags, false);
+            player.fall_flying
+        };
+        let climbable = crate::world::block::block_tags_for_test(
+            BlockStateTable::native(),
+            &[("climbable", &["ladder"])],
+        );
+        assert!(!glide(&climbable));
+        let glide_through = crate::world::block::block_tags_for_test(
+            BlockStateTable::native(),
+            &[
+                ("climbable", &["ladder"]),
+                ("can_glide_through", &["ladder"]),
+            ],
+        );
+        assert!(glide(&glide_through));
+    }
+
+    #[test]
+    fn the_glide_pose_held_after_gliding_crawls() {
+        let mut player = LocalPlayer::new();
+        player.fall_flying_pose = true;
+        player.fall_flying = true;
+        assert!(!player.is_visually_swimming());
+        player.fall_flying = false;
+        assert!(player.is_visually_swimming());
     }
 }

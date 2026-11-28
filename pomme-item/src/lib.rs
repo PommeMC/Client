@@ -220,6 +220,24 @@ impl ItemStackData {
         self.component_bytes(kind).is_some()
     }
 
+    /// `ItemStack.getDamageValue` and `getMaxDamage`, when
+    /// `isDamageableItem`.
+    pub fn durability(&self) -> Option<(i32, i32)> {
+        if self.has_component(DataComponentKind::Unbreakable) {
+            return None;
+        }
+        let max = self.component::<components::MaxDamage>()?.amount;
+        let damage = self.component::<components::Damage>()?.amount;
+        // `Mth.clamp`, which checks the minimum first.
+        Some((if damage < 0 { 0 } else { damage.min(max) }, max))
+    }
+
+    /// `ItemStack.nextDamageWillBreak`.
+    pub fn next_damage_will_break(&self) -> bool {
+        self.durability()
+            .is_some_and(|(damage, max)| damage >= max - 1)
+    }
+
     /// `ItemStack.isSameItemSameComponents`.
     // TODO: compares each component's bytes, so two values that are equal
     // but written differently (a map's entries in another order) don't

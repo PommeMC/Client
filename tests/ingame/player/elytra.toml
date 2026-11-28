@@ -1,0 +1,83 @@
+# A jump in the air glides only with an elytra on: without one nothing
+# happens, with one the player glides, the server keeps the glide going,
+# and landing ends it. In creative, so the drops don't hurt; the jumps are
+# too far apart to toggle flight.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 1210.5 -60 0.5 0 0"
+
+# The chunks are loaded once the client has them.
+[[step]]
+expect = { block = "grass_block", at = [1210, -61, 3] }
+
+[[step]]
+chat = "/tp @s 1210.5 -30 0.5 0 0"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+key_down = { action = "key.jump" }
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+key_up = { action = "key.jump" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+expect = { player = { fall_flying = false } }
+timeout_ms = 1
+
+# Back up, and on with an elytra.
+[[step]]
+chat = "/item replace entity @s armor.chest with minecraft:elytra"
+
+[[step]]
+expect = { slot = 6, item = "elytra" }
+
+[[step]]
+chat = "/tp @s 1210.5 -30 0.5 0 30"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+key_down = { action = "key.jump" }
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+key_up = { action = "key.jump" }
+
+[[step]]
+expect = { player = { fall_flying = true } }
+
+# Still gliding once the server has answered.
+[[step]]
+wait_ms = 500
+
+[[step]]
+expect = { player = { fall_flying = true } }
+timeout_ms = 1
+
+# Touching down ends it.
+[[step]]
+expect = { player = { fall_flying = false } }
+timeout_ms = 10000
+
+[[step]]
+chat = "/clear @s"
