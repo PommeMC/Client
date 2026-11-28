@@ -531,6 +531,7 @@ impl Renderer {
             &ctx.device,
             swapchain_state.targets(),
             resources,
+            &atlas,
             &lightmap,
         );
 
@@ -1904,6 +1905,8 @@ impl Renderer {
             .rebind_atlas(&self.ctx.device, &self.atlas);
         self.held_item_pipeline.reload_display(&model_inputs);
         self.particle_pipeline
+            .rebind_atlas(&self.ctx.device, &self.atlas);
+        self.custom_geometry_pipeline
             .rebind_atlas(&self.ctx.device, &self.atlas);
         // The pack binds the old atlas; it rebuilds on the next frame.
         if let Some((_, pack)) = &mut self.shader_pack

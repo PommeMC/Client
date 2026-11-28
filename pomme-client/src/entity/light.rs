@@ -19,12 +19,18 @@ pub fn entity_light(
     dark_ticks: i32,
 ) -> LightLevels {
     let levels = world.levels(eye.floor().as_ivec3().to_array());
-    let block = if on_fire && !fire_immune(kind) {
+    let block = if is_on_fire(kind, on_fire) {
         15
     } else {
         levels.block()
     };
     LightLevels::new(levels.sky(), block_light_level(kind, block, dark_ticks))
+}
+
+/// The client's `Entity.isOnFire`: the shared fire flag, on a kind that
+/// isn't fire immune.
+pub fn is_on_fire(kind: EntityKind, on_fire_flag: bool) -> bool {
+    on_fire_flag && !fire_immune(kind)
 }
 
 /// `EntityType.Builder.fireImmune` in `EntityTypes`: these never show as on

@@ -5043,6 +5043,9 @@ pub fn update_game(
                     sleeping_eye_height: standing_eye_height(e.entity_type, e.is_baby),
                     is_baby: e.is_baby,
                     is_crouching: e.is_crouching,
+                    flame: (super::flame::displays_fire(e.entity_type, e.is_on_fire)
+                        && !game.tab_list.is_spectator(e))
+                    .then(|| crate::entity::living_entity_dimensions(e)),
                     elytra_rot: e.elytra.rot(partial_tick),
                     fall_flying: e.is_fall_flying.then(|| {
                         // `LivingEntity.getViewYRot` looks along the head.
@@ -5208,6 +5211,14 @@ pub fn update_game(
                 PackShadow::FirstPersonPlayer
             },
             light: player_light,
+            flame: (shown
+                && !spectating
+                && super::flame::displays_fire(EntityKind::Player, game.player.on_fire))
+            .then(|| {
+                let bounds = game.player.bounding_box();
+                let size = bounds.max - bounds.min;
+                crate::entity::dimensions::EntityDimensions::scalable(size.x as f32, size.y as f32)
+            }),
             armor: armor_render_infos(game.player.inventory.armor_slots()),
             has_red_overlay: has_red_overlay(game.player.hurt_time, game.player.death_time),
             death_time: render_death_time(game.player.death_time, partial_tick),
@@ -5277,6 +5288,8 @@ pub fn update_game(
     let moving_block_renders =
         moving_block_renders(game, gfx.renderer.camera_render_position(), partial_tick);
 
+    let flames =
+        super::flame::Flames::new(gfx.renderer.uv_map(), gfx.renderer.camera_orientation());
     let non_living = if benchmark_running {
         super::non_living::NonLivingRenders::default()
     } else {
@@ -5287,6 +5300,7 @@ pub fn update_game(
             anchor: gfx.renderer.camera_anchor(),
             orientation: gfx.renderer.camera_orientation(),
             partial: partial_tick,
+            flames,
             outline: &|glowing, uuid| {
                 outline(glowing, false, &|| {
                     scoreboard_name(&game.tab_list, uuid, None)
@@ -5297,7 +5311,15 @@ pub fn update_game(
     };
     entity_renders.extend(non_living.entities);
     item_renders.extend(non_living.items);
-    gfx.renderer.set_custom_geometry(non_living.quads);
+    let mut custom_quads = non_living.quads;
+    let anchor = gfx.renderer.camera_anchor();
+    for info in &entity_renders {
+        if let Some(size) = info.flame {
+            let relative = (*info.position - anchor).as_vec3();
+            flames.push(&mut custom_quads, relative, size, info.light);
+        }
+    }
+    gfx.renderer.set_custom_geometry(custom_quads);
 
     let mut shadow_casters = if core.menu.entity_shadows && !benchmark_running {
         shadow_casters(
