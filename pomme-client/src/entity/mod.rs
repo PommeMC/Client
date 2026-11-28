@@ -1013,6 +1013,9 @@ pub struct LivingEntity {
 
 /// A baby's (width, height) from the adult's: vanilla `BABY_DIMENSIONS`,
 /// explicit or scaled, else the generic half scale.
+// TODO: 26.x sizes most babies itself (a `BABY_DIMENSIONS` on the zombies,
+// cows, pigs, villagers and others, e.g. `Zombie`'s 0.49 by 0.98) rather
+// than halving the adult; only the ones below are ported.
 pub(crate) fn baby_dimensions(kind: EntityKind, width: f32, height: f32) -> (f32, f32) {
     let scale = match kind {
         EntityKind::Squid | EntityKind::GlowSquid => return (0.5, 0.5),

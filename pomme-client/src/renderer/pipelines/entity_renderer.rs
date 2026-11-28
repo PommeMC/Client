@@ -313,6 +313,9 @@ pub struct EntityRenderInfo {
     pub visibility: Visibility,
     /// Vanilla `EntityRenderState.lightCoords`.
     pub light: LightLevels,
+    /// `EntityRenderState.displayFireAnimation`: the box a burning entity's
+    /// flames fit.
+    pub flame: Option<crate::entity::dimensions::EntityDimensions>,
     pub pack_shadow: PackShadow,
 }
 
@@ -404,6 +407,7 @@ impl Default for EntityRenderInfo {
             visibility: Visibility::Visible,
             shadow: Default::default(),
             light: LightLevels::FULL_BRIGHT,
+            flame: None,
             pack_shadow: PackShadow::Entity,
         }
     }
