@@ -893,6 +893,8 @@ impl Renderer {
     ) -> bool {
         use pipelines::entity_renderer::PackLayer;
         use pipelines::shaderpack::{PackFrame, PackGeometry, PackRenderer};
+
+        use crate::shaderpack::programs::Stage;
         let RenderMode::World {
             sky,
             moving_blocks,
@@ -1072,6 +1074,7 @@ impl Renderer {
             pack.copy_opaque_depth(encoder, true);
             water(&mut pack, PackGeometry::ShadowWater, View::Shadow);
         }
+        pack.run_full_screen(device, encoder, frame, Stage::Prepare);
         // Drawn underwater too, as Iris does; the pack fogs it.
         // TODO: skipped in lava and powder snow, or under an effect that
         // blocks the sky (`LevelRenderer.addSkyPass`).
@@ -1108,10 +1111,10 @@ impl Renderer {
         }
         draw_particles(&mut pack, false);
         pack.copy_opaque_depth(encoder, false);
-        pack.run_full_screen(device, encoder, frame, true);
+        pack.run_full_screen(device, encoder, frame, Stage::Deferred);
         water(&mut pack, PackGeometry::Water, View::Camera);
         draw_particles(&mut pack, true);
-        pack.run_full_screen(device, encoder, frame, false);
+        pack.run_full_screen(device, encoder, frame, Stage::Composite);
         // TODO: weather, clouds, dropped items, thrown items, item frames,
         // paintings, XP orbs, the block-break
         // overlay and entity shadows through their `gbuffers_*` programs; the
