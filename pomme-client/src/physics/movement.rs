@@ -84,6 +84,7 @@ pub fn tick(
     if is_passenger {
         player.velocity = Velocity::new(0.0, 0.0, 0.0);
     }
+    player.prev_velocity = player.velocity;
     // `LocalPlayer.aiStep`: an auto-jump presses jump for its tick.
     player.auto_jumping = player.auto_jump_time > 0;
     if player.auto_jumping {
@@ -227,6 +228,9 @@ pub fn tick(
     player.was_forward_pressed = forward_pressed;
     player.was_shift_pressed = input.performing_action(input::Action::Sneak);
     player.was_jump_pressed = raw_jump_held;
+    // `LivingEntity.tick`, after `aiStep`.
+    player.fall_fly_ticks =
+        crate::entity::next_fall_fly_ticks(player.fall_fly_ticks, player.fall_flying);
 }
 
 /// `Entity.applyEffectsFromBlocks`' `Block.stepOn`, which only a slime block
@@ -3613,6 +3617,7 @@ mod tests {
         assert!(player.fall_flying);
         assert!(player.start_fall_flying);
         assert!(player.fall_flying_pose);
+        assert_eq!(player.fall_fly_ticks, 1);
         assert_eq!(player.height(), crate::player::SWIMMING_HEIGHT);
     }
 

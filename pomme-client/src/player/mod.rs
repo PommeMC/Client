@@ -371,6 +371,10 @@ pub struct LocalPlayer {
     pub swimming_pose: bool,
     /// The shared fall-flying flag: gliding on an elytra.
     pub fall_flying: bool,
+    /// `LivingEntity.fallFlyTicks`.
+    pub fall_fly_ticks: u32,
+    /// `ClientAvatarState.deltaMovementOnPreviousTick`.
+    pub prev_velocity: Velocity,
     /// The physical FALL_FLYING pose, chosen by `Player.updatePlayerPose`.
     pub fall_flying_pose: bool,
     /// `LocalPlayer.aiStep` started gliding this tick, so its
@@ -518,6 +522,8 @@ impl LocalPlayer {
             invisible: false,
             swimming_pose: false,
             fall_flying: false,
+            fall_fly_ticks: 0,
+            prev_velocity: Velocity::new(0.0, 0.0, 0.0),
             fall_flying_pose: false,
             start_fall_flying: false,
             air_supply: MAX_AIR_SUPPLY,
@@ -609,6 +615,7 @@ impl LocalPlayer {
         self.swimming = false;
         self.swimming_pose = false;
         self.fall_flying = false;
+        self.fall_fly_ticks = 0;
         self.fall_flying_pose = false;
         self.start_fall_flying = false;
         self.sleep_counter = 0;

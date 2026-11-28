@@ -108,6 +108,59 @@ pub fn armor_render_infos(items: &[ItemStack]) -> [Option<ArmorRenderInfo>; 4] {
     std::array::from_fn(|i| armor_render_info(items.get(i), ARMOR_SLOTS[i]))
 }
 
+/// A glider's render state: `AvatarRenderState`'s flight data and
+/// `HumanoidRenderState.speedValue`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FallFlyingPose {
+    /// `fallFlyingTimeInTicks`.
+    pub ticks: f32,
+    /// `flyingYRot`, radians: from where the glider looks to where it moves,
+    /// when both are off vertical.
+    pub y_rot: Option<f32>,
+    /// What the limbs' swing is divided by.
+    pub speed_value: f32,
+}
+
+impl FallFlyingPose {
+    /// `AvatarRenderer.extractFlightData` and `extractHumanoidRenderState`,
+    /// for a glider looking at the interpolated `x_rot_deg`, `y_rot_deg`.
+    pub fn new(
+        fall_fly_ticks: u32,
+        partial_tick: f32,
+        (x_rot_deg, y_rot_deg): (f32, f32),
+        prev_velocity: glam::DVec3,
+        velocity: glam::DVec3,
+    ) -> Self {
+        let look = crate::physics::movement::view_vector(x_rot_deg, y_rot_deg);
+        // `Vec3.lerp`.
+        let movement = prev_velocity + (velocity - prev_velocity) * f64::from(partial_tick);
+        let horizontal = |v: glam::DVec3| glam::DVec3::new(v.x, 0.0, v.z);
+        let min = f64::from(1.0e-5_f32);
+        let y_rot = (horizontal(movement).length_squared() > min
+            && horizontal(look).length_squared() > min)
+            .then(|| {
+                let dot = horizontal(movement)
+                    .normalize()
+                    .dot(horizontal(look).normalize());
+                let sign = movement.x * look.z - movement.z * look.x;
+                // `Math.signum`, which is 0 for 0.
+                let signum = if sign == 0.0 { 0.0 } else { sign.signum() };
+                (signum * dot.abs().min(1.0).acos()) as f32
+            });
+        let speed_value = (velocity.length_squared() as f32) / 0.2;
+        Self {
+            ticks: fall_fly_ticks as f32 + partial_tick,
+            y_rot,
+            speed_value: (speed_value * speed_value * speed_value).max(1.0),
+        }
+    }
+
+    /// `AvatarRenderState.fallFlyingScale`.
+    pub fn scale(self) -> f32 {
+        (self.ticks * self.ticks / 100.0).clamp(0.0, 1.0)
+    }
+}
+
 pub struct EntityRenderInfo {
     pub position: Position,
     pub head_x_rot_deg: f32,
@@ -120,6 +173,8 @@ pub struct EntityRenderInfo {
     pub sleeping_eye_height: f32,
     pub is_baby: bool,
     pub is_crouching: bool,
+    /// Gliding on an elytra (`HumanoidRenderState.isFallFlying`).
+    pub fall_flying: Option<FallFlyingPose>,
     pub walk_anim_pos: f32,
     pub walk_anim_speed: f32,
     pub entity_kind: EntityKind,
@@ -250,6 +305,7 @@ impl Default for EntityRenderInfo {
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
             is_baby: false,
             is_crouching: false,
+            fall_flying: None,
             walk_anim_pos: 0.0,
             walk_anim_speed: 0.0,
             entity_kind: EntityKind::Player,
@@ -2851,10 +2907,11 @@ impl EntityRenderer {
             ),
             AnimationType::Humanoid => entity_model::compute_humanoid_anim(
                 model,
-                info.head_x_rot_deg,
+                // `HumanoidModel.setupAnim` pins a glider's head at -45.
+                info.fall_flying.map_or(info.head_x_rot_deg, |_| -45.0),
                 local_head_y,
                 info.walk_anim_pos,
-                info.walk_anim_speed,
+                info.walk_anim_speed / info.fall_flying.map_or(1.0, |glide| glide.speed_value),
                 info.is_crouching,
                 info.is_passenger,
             ),
@@ -3172,6 +3229,19 @@ impl EntityRenderer {
             base *= glam::Mat4::from_rotation_y(angle.to_radians())
                 * glam::Mat4::from_rotation_z(flip_degrees(info.entity_kind).to_radians())
                 * glam::Mat4::from_rotation_y(270.0_f32.to_radians());
+        }
+        // `AvatarRenderer.setupRotations`: a gliding player leans into the
+        // glide and turns toward where it moves.
+        if let Some(glide) = info
+            .fall_flying
+            .filter(|_| info.entity_kind == EntityKind::Player)
+        {
+            base *= glam::Mat4::from_rotation_x(
+                (glide.scale() * (-90.0 - info.head_x_rot_deg)).to_radians(),
+            );
+            if let Some(y_rot) = glide.y_rot {
+                base *= glam::Mat4::from_rotation_y(y_rot);
+            }
         }
         // body_transform sits before the parts (whose root transforms carry
         // the convention's X flip), matching vanilla's setupRotations order.
@@ -4553,7 +4623,7 @@ mod tests {
 
     use pomme_registry::builtin::EntityKind;
 
-    use super::{EntityRenderInfo, EntityRenderer, PLAYER_MODEL_SCALE};
+    use super::{EntityRenderInfo, EntityRenderer, FallFlyingPose, PLAYER_MODEL_SCALE};
 
     #[test]
     fn player_matrix_applies_vanilla_avatar_scale() {
@@ -4730,5 +4800,42 @@ mod tests {
     #[test]
     fn all_mob_meshes_bake() {
         super::mob_definitions();
+    }
+
+    #[test]
+    fn a_glide_ramps_in_over_ten_ticks() {
+        let pose = |ticks| {
+            FallFlyingPose::new(ticks, 0.0, (0.0, 0.0), glam::DVec3::ZERO, glam::DVec3::ZERO)
+        };
+        assert_eq!(pose(5).scale(), 0.25);
+        assert_eq!(pose(10).scale(), 1.0);
+        assert_eq!(pose(40).scale(), 1.0);
+    }
+
+    #[test]
+    fn a_glider_turns_from_its_look_to_its_motion() {
+        let south = glam::DVec3::new(0.0, -0.1, 1.0);
+        let east = glam::DVec3::new(1.0, -0.1, 0.0);
+        // Looking south (yaw 0): moving south is no turn, `Math.signum(0)`.
+        let along = FallFlyingPose::new(0, 0.0, (0.0, 0.0), south, south);
+        assert_eq!(along.y_rot, Some(0.0));
+        let across = FallFlyingPose::new(0, 0.0, (0.0, 0.0), east, east);
+        assert!((across.y_rot.unwrap() - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        // Looking straight down there's no horizontal look to turn from.
+        assert_eq!(
+            FallFlyingPose::new(0, 0.0, (90.0, 0.0), south, south).y_rot,
+            None
+        );
+        // The motion eases from last tick's.
+        let halfway = FallFlyingPose::new(0, 0.5, (0.0, 0.0), south, east);
+        assert!((halfway.y_rot.unwrap() - std::f32::consts::FRAC_PI_4).abs() < 1e-3);
+    }
+
+    #[test]
+    fn a_fast_glider_swings_its_limbs_slower() {
+        let pose = |v: glam::DVec3| FallFlyingPose::new(0, 0.0, (0.0, 0.0), v, v).speed_value;
+        assert_eq!(pose(glam::DVec3::new(0.0, 0.0, 0.3)), 1.0);
+        // (0.4 / 0.2) cubed.
+        assert_eq!(pose(glam::DVec3::new(0.0, 0.0, 0.4_f64.sqrt())), 8.0);
     }
 }
