@@ -668,6 +668,10 @@ impl Source {
         self.sourcef(AL_GAIN, gain)
     }
 
+    pub fn set_pitch(&self, pitch: f32) -> Result<(), String> {
+        self.sourcef(AL_PITCH, pitch)
+    }
+
     pub fn set_position(&self, position: [f32; 3]) -> Result<(), String> {
         // SAFETY: source id is live and position is passed by value.
         unsafe {

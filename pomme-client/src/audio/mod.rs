@@ -1,4 +1,5 @@
 mod decoder;
+pub mod elytra_wind;
 pub mod embedded_openal;
 mod openal;
 mod sounds;
@@ -170,6 +171,13 @@ enum AudioCommand {
         entity_id: i32,
         position: [f32; 3],
     },
+    /// A ticking sound's new volume, pitch and place, entry factors applied.
+    Update {
+        id: u64,
+        volume: f32,
+        pitch: f32,
+        position: [f32; 3],
+    },
     StopEntity(i32),
     StopAll,
     ReloadAssets,
@@ -183,6 +191,14 @@ enum AudioEvent {
     /// stopped, or was refused. The engine counts these rather than tracking
     /// an idle flag, which would race a sound dispatched in between.
     EntitySoundEnded(i32),
+}
+
+/// A playing instance, with the resolved entry's volume and pitch that
+/// [`AudioEngine::update_sound`] scales by.
+pub struct PlayingSound {
+    pub id: u64,
+    entry_volume: f32,
+    entry_pitch: f32,
 }
 
 /// Plays menu and in-world sounds using a dedicated OpenAL worker thread.
@@ -352,7 +368,7 @@ impl AudioEngine {
         self.poll_events();
         let (forward, up) = listener_vectors(y_rot_deg, x_rot_deg);
         self.send(AudioCommand::SetListener {
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
             forward,
             up,
         });
@@ -412,7 +428,31 @@ impl AudioEngine {
         pitch: f32,
         seed: u64,
     ) {
-        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None);
+        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None, false);
+    }
+
+    /// Plays a looping sound for a vanilla `AbstractTickableSoundInstance`,
+    /// which moves and changes it through [`Self::update_sound`] each tick.
+    pub fn play_looping_sound(
+        &self,
+        sound_ref: &SoundRef,
+        category: u8,
+        pos: Position,
+        volume: f32,
+        pitch: f32,
+    ) -> Option<PlayingSound> {
+        let seed = fastrand::u64(..);
+        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None, true)
+    }
+
+    /// `SoundEngine.tick` for a ticking instance: its volume, pitch and place.
+    pub fn update_sound(&self, sound: &PlayingSound, pos: Position, volume: f32, pitch: f32) {
+        self.send(AudioCommand::Update {
+            id: sound.id,
+            volume: volume * sound.entry_volume,
+            pitch: pitch * sound.entry_pitch,
+            position: source_position(pos),
+        });
     }
 
     /// Returns the playing instance's id, for [`Self::stop`].
@@ -427,20 +467,23 @@ impl AudioEngine {
         seed: u64,
     ) -> Option<u64> {
         // Only a dispatched sound gets an end report to balance the count.
-        let id = self.play_positioned_sound(
-            sound_ref,
-            category,
-            target.pos,
-            volume,
-            pitch,
-            seed,
-            Some(target.id),
-        )?;
+        let id = self
+            .play_positioned_sound(
+                sound_ref,
+                category,
+                target.pos,
+                volume,
+                pitch,
+                seed,
+                Some(target.id),
+                false,
+            )?
+            .id;
         *self.entity_sound_targets.entry(target.id).or_default() += 1;
         Some(id)
     }
 
-    /// The instance id if the sound resolved and was handed to the worker.
+    /// The instance if the sound resolved and was handed to the worker.
     #[allow(clippy::too_many_arguments)]
     fn play_positioned_sound(
         &self,
@@ -451,7 +494,8 @@ impl AudioEngine {
         pitch: f32,
         seed: u64,
         entity_id: Option<i32>,
-    ) -> Option<u64> {
+        looping: bool,
+    ) -> Option<PlayingSound> {
         let sound = self.resolve_sound(sound_ref, Some(seed))?;
         let instance_volume = volume * sound.entry_volume;
         #[cfg(feature = "test-harness")]
@@ -478,15 +522,19 @@ impl AudioEngine {
             category: SoundCategory::from_index(category),
             volume: instance_volume,
             pitch: pitch * sound.entry_pitch,
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
             relative: false,
-            looping: false,
+            looping,
             stream: sound.stream,
             attenuation_distance: Some(instance_volume.max(1.0) * sound.attenuation_distance),
             entity_id,
             report_completion: false,
         }));
-        self.command_tx.is_some().then_some(id)
+        self.command_tx.is_some().then_some(PlayingSound {
+            id,
+            entry_volume: sound.entry_volume,
+            entry_pitch: sound.entry_pitch,
+        })
     }
 
     /// Notes a played sound for the harness, keeping the last 64, as vanilla's
@@ -523,7 +571,7 @@ impl AudioEngine {
         }
         self.send(AudioCommand::UpdateEntityPosition {
             entity_id,
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
         });
     }
 
@@ -724,6 +772,12 @@ struct ActiveSound {
     kind: ActiveKind,
 }
 
+impl ActiveSound {
+    fn gain(&self, volumes: &[f32; SoundCategory::COUNT]) -> f32 {
+        category_gain(volumes, self.category) * self.base_gain
+    }
+}
+
 enum ActiveKind {
     Static { _buffer: Rc<Buffer> },
     Stream(StreamPlayback),
@@ -846,6 +900,25 @@ impl AudioWorker {
                 {
                     if let Err(e) = sound.source.set_position(position) {
                         tracing::warn!("failed to update entity-bound sound position: {e}");
+                    }
+                }
+            }
+            AudioCommand::Update {
+                id,
+                volume,
+                pitch,
+                position,
+            } => {
+                if let Some(sound) = self.active.get_mut(&id) {
+                    sound.base_gain = clamped_source_volume(volume);
+                    let gain = sound.gain(&self.volumes);
+                    let updated = sound
+                        .source
+                        .set_gain(gain)
+                        .and_then(|()| sound.source.set_pitch(clamped_source_pitch(pitch)))
+                        .and_then(|()| sound.source.set_position(position));
+                    if let Err(e) = updated {
+                        tracing::warn!("failed to update a ticking sound: {e}");
                     }
                 }
             }
@@ -1054,7 +1127,7 @@ impl AudioWorker {
 
     fn refresh_gains(&mut self) {
         for sound in self.active.values() {
-            let gain = category_gain(&self.volumes, sound.category) * sound.base_gain;
+            let gain = sound.gain(&self.volumes);
             if let Err(e) = sound.source.set_gain(gain) {
                 tracing::warn!("failed to update OpenAL source gain: {e}");
             }
@@ -1184,6 +1257,11 @@ fn canonical_sound_id(sound_id: &str) -> String {
     } else {
         format!("minecraft:{sound_id}")
     }
+}
+
+/// A world position as OpenAL takes it.
+fn source_position(pos: Position) -> [f32; 3] {
+    [pos.x as f32, pos.y as f32, pos.z as f32]
 }
 
 fn clamped_source_volume(volume: f32) -> f32 {

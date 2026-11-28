@@ -146,6 +146,7 @@ pub fn tick(
     {
         player.start_fall_flying = true;
     }
+    player.was_fall_flying = player.fall_flying;
 
     // `LocalPlayer.aiStep`'s `goDownInWater`, before the living jump.
     if player.in_water
@@ -327,7 +328,7 @@ fn travel(
 fn try_to_start_fall_flying(player: &mut LocalPlayer, is_passenger: bool, selected: u8) -> bool {
     // TODO: `isInLiquid` is lava too.
     if !player.fall_flying && player.can_glide(is_passenger, selected) && !player.in_water {
-        player.fall_flying = true;
+        player.set_fall_flying(true);
         return true;
     }
     false
@@ -3621,6 +3622,11 @@ mod tests {
         assert!(player.start_fall_flying);
         assert!(player.fall_flying_pose);
         assert_eq!(player.fall_fly_ticks, 1);
+        // The wind starts with the local glide; the server's echo of the flag
+        // doesn't start another.
+        assert!(std::mem::take(&mut player.start_elytra_wind));
+        player.sync_shared_flags(0x80);
+        assert!(!player.start_elytra_wind);
         assert_eq!(player.height(), crate::player::SWIMMING_HEIGHT);
     }
 

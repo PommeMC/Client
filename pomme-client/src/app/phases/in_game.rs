@@ -193,6 +193,8 @@ pub struct GameState {
     pub entity_kinds: HashMap<i32, EntityKind>,
     /// Entity ids whose shared `DATA_SILENT` flag is currently true.
     pub silent_entities: HashSet<i32>,
+    /// The local player's playing `ElytraOnPlayerSoundInstance`s.
+    pub elytra_winds: Vec<crate::audio::elytra_wind::ElytraWind>,
     pub position_set: bool,
     /// Vanilla `ClientPacketListener.levelLoadTracker`: present from login or
     /// respawn until the level is ready and `player_loaded` has been sent.
@@ -568,6 +570,7 @@ impl GameState {
             entity_positions: HashMap::new(),
             entity_kinds: HashMap::new(),
             silent_entities: HashSet::new(),
+            elytra_winds: Vec::new(),
             position_set: false,
             level_load: None,
             client_loaded: false,
@@ -3170,6 +3173,7 @@ fn run_ticks(
         game.block_entity_anim.tick();
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
+        crate::app::core::tick_elytra_winds(&core.audio, game);
         game.title.tick();
         tick_tool_highlight(core, game);
         // LocalPlayer.handlePortalTransitionEffect belongs to aiStep, which is

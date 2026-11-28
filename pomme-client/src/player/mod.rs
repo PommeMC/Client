@@ -381,6 +381,10 @@ pub struct LocalPlayer {
     /// `LocalPlayer.aiStep` started gliding this tick, so its
     /// `START_FALL_FLYING` command is still to go out.
     pub start_fall_flying: bool,
+    /// `LocalPlayer.wasFallFlying`, as of the last tick's start check.
+    pub was_fall_flying: bool,
+    /// A glide began since the last tick, so its elytra wind is still to start.
+    pub start_elytra_wind: bool,
     /// `Entity.DATA_AIR_SUPPLY_ID`, as the server last sent it.
     pub air_supply: i32,
     /// Vanilla LocalPlayer.portalEffectIntensity: drives the full-screen
@@ -528,6 +532,8 @@ impl LocalPlayer {
             prev_velocity: Velocity::new(0.0, 0.0, 0.0),
             fall_flying_pose: false,
             start_fall_flying: false,
+            was_fall_flying: false,
+            start_elytra_wind: false,
             air_supply: MAX_AIR_SUPPLY,
             portal_effect_intensity: 0.0,
             prev_portal_effect_intensity: 0.0,
@@ -621,6 +627,8 @@ impl LocalPlayer {
         self.elytra = Default::default();
         self.fall_flying_pose = false;
         self.start_fall_flying = false;
+        self.was_fall_flying = false;
+        self.start_elytra_wind = false;
         self.sleep_counter = 0;
         self.on_ground = false;
 
@@ -666,7 +674,16 @@ impl LocalPlayer {
         self.swimming = flags & 0x10 != 0;
         self.glowing = crate::entity::shared_flags_glowing(flags);
         self.invisible = crate::entity::shared_flags_invisible(flags);
-        self.fall_flying = flags & 0x80 != 0;
+        self.set_fall_flying(flags & 0x80 != 0);
+    }
+
+    /// The shared fall-flying flag set, and `LocalPlayer.onSyncedDataUpdated`:
+    /// gliding when it wasn't last tick starts the elytra wind.
+    pub fn set_fall_flying(&mut self, fall_flying: bool) {
+        self.fall_flying = fall_flying;
+        if fall_flying && !self.was_fall_flying {
+            self.start_elytra_wind = true;
+        }
     }
 
     pub fn snapshot_render_state(&mut self) {
