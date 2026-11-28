@@ -848,6 +848,10 @@ pub struct LivingEntity {
     pub is_sprinting: bool,
     pub is_invisible: bool,
     pub is_glowing: bool,
+    /// The shared fall-flying flag: gliding on an elytra.
+    pub is_fall_flying: bool,
+    /// `LivingEntity.fallFlyTicks`.
+    pub fall_fly_ticks: u32,
     pub is_on_fire: bool,
     /// Dye id, wolf/cat collars (vanilla default red).
     pub collar_color: u8,
@@ -904,7 +908,11 @@ pub struct LivingEntity {
     pub armor: [Option<ArmorRenderInfo>; 4],
     /// Packet-driven velocity (vanilla remote entities never integrate their
     /// own); feeds the squid body-rotation sim.
+    // TODO: a remote player eases into each packet's velocity over three
+    // ticks (`RemotePlayer.lerpMotion`).
     pub velocity: DVec3,
+    /// `ClientAvatarState.deltaMovementOnPreviousTick`.
+    pub prev_velocity: DVec3,
     /// Vanilla `wasTouchingWater`, probed per tick for aquatic kinds.
     pub is_in_water: bool,
     /// Boat control state (vanilla `AbstractBoat`); only meaningful while
@@ -1163,6 +1171,8 @@ impl LivingEntity {
             is_sprinting: false,
             is_invisible: false,
             is_glowing: false,
+            is_fall_flying: false,
+            fall_fly_ticks: 0,
             is_on_fire: false,
             collar_color: 14,
             is_interested: false,
@@ -1202,6 +1212,7 @@ impl LivingEntity {
             equipment: HashMap::new(),
             armor: Default::default(),
             velocity: DVec3::ZERO,
+            prev_velocity: DVec3::ZERO,
             is_in_water: false,
             boat_sim: boat::BoatSim::default(),
             x_body_rot: 0.0,
@@ -1361,6 +1372,8 @@ impl LivingEntity {
         self.prev_look_dir = self.look_dir;
         self.prev_head_y_rot_deg = self.head_y_rot_deg;
         self.prev_body_y_rot_deg = self.body_y_rot_deg;
+        self.prev_velocity = self.velocity;
+        self.fall_fly_ticks = next_fall_fly_ticks(self.fall_fly_ticks, self.is_fall_flying);
 
         let interpolated = self.interpolate();
         // `EnderDragon.aiStep` replaces `LivingEntity.aiStep`.
@@ -2325,6 +2338,7 @@ impl EntityStore {
                 entity.is_sprinting = f & 0x08 != 0;
                 entity.is_invisible = shared_flags_invisible(f);
                 entity.is_glowing = shared_flags_glowing(f);
+                entity.is_fall_flying = f & 0x80 != 0;
             }
             (_, 3, Bool(b)) => entity.custom_name_visible = b,
             (k, 5, Bool(b)) if is_boat(k) => entity.boat_sim.no_gravity = b,
@@ -2929,6 +2943,11 @@ pub fn wrap_degrees(deg: f32) -> f32 {
         d += 360.0;
     }
     d
+}
+
+/// `LivingEntity.tick`'s `fallFlyTicks`: counting while gliding, else 0.
+pub fn next_fall_fly_ticks(ticks: u32, fall_flying: bool) -> u32 {
+    if fall_flying { ticks + 1 } else { 0 }
 }
 
 pub fn lerp_angle(from: f32, to: f32, alpha: f32) -> f32 {
@@ -3864,6 +3883,25 @@ mod tests {
         items.spawn_item(2, uuid::Uuid::nil(), Position::default(), DVec3::ZERO);
         items.set_shared_flags(2, SHARED_FLAG_GLOWING);
         assert!(items.items[&2].is_glowing);
+    }
+
+    #[test]
+    fn a_gliding_player_counts_its_glide_ticks() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Player, Position::default());
+        store.apply_entity_data(1, 0, MetaValue::Byte(0x80));
+        let player = store.living.get_mut(&1).unwrap();
+        assert!(player.is_fall_flying);
+        player.velocity = DVec3::new(0.0, -0.2, 1.0);
+        player.tick_interpolation();
+        let before = player.velocity;
+        player.tick_interpolation();
+        assert_eq!(player.fall_fly_ticks, 2);
+        assert_eq!(player.prev_velocity, before);
+        store.apply_entity_data(1, 0, MetaValue::Byte(0));
+        let player = store.living.get_mut(&1).unwrap();
+        player.tick_interpolation();
+        assert_eq!(player.fall_fly_ticks, 0);
     }
 
     #[test]

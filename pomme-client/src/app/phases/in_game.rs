@@ -40,8 +40,8 @@ use crate::renderer::distant::gpu::View as DistantView;
 use crate::renderer::entity_model::{lerp, triangle_wave};
 use crate::renderer::pipelines::block_entity;
 use crate::renderer::pipelines::entity_renderer::{
-    EntityRenderInfo, MAX_OVERLAYS, PackShadow, WHITE_TINT, armor_render_infos, dye_color_tint,
-    jeb_sheep_tint, standing_eye_height, wool_color_tint,
+    EntityRenderInfo, FallFlyingPose, MAX_OVERLAYS, PackShadow, WHITE_TINT, armor_render_infos,
+    dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
 };
 use crate::renderer::pipelines::entity_shadow::{ShadowCaster, ShadowScene};
 use crate::renderer::pipelines::lightmap::LightmapInfo;
@@ -5000,6 +5000,12 @@ pub fn update_game(
                 let (radius, strength) = crate::entity::shadow::of_living(e);
 
                 let name = || e.scoreboard_name(&game.tab_list);
+                let head_y_rot_deg =
+                    lerp_angle(e.prev_head_y_rot_deg, e.head_y_rot_deg, partial_tick);
+                let x_rot_deg = e
+                    .prev_look_dir
+                    .x_rot_deg()
+                    .lerp(e.look_dir.x_rot_deg(), partial_tick);
                 EntityRenderInfo {
                     position: interp_pos + extras.render_offset,
                     outline_color: outline(
@@ -5022,17 +5028,8 @@ pub fn update_game(
                         e.is_on_fire,
                         e.dark_ticks,
                     ),
-                    head_y_rot_deg: lerp_angle(
-                        e.prev_head_y_rot_deg,
-                        e.head_y_rot_deg,
-                        partial_tick,
-                    ),
-                    head_x_rot_deg: sleeping_head_pitch_deg(
-                        is_sleeping,
-                        e.prev_look_dir
-                            .x_rot_deg()
-                            .lerp(e.look_dir.x_rot_deg(), partial_tick),
-                    ),
+                    head_y_rot_deg,
+                    head_x_rot_deg: sleeping_head_pitch_deg(is_sleeping, x_rot_deg),
                     body_y_rot_deg: extras.body_y_rot_deg.unwrap_or_else(|| {
                         lerp_angle(e.prev_body_y_rot_deg, e.body_y_rot_deg, partial_tick)
                     }),
@@ -5041,6 +5038,16 @@ pub fn update_game(
                     sleeping_eye_height: standing_eye_height(e.entity_type, e.is_baby),
                     is_baby: e.is_baby,
                     is_crouching: e.is_crouching,
+                    fall_flying: e.is_fall_flying.then(|| {
+                        // `LivingEntity.getViewYRot` looks along the head.
+                        FallFlyingPose::new(
+                            e.fall_fly_ticks,
+                            partial_tick,
+                            (x_rot_deg, head_y_rot_deg),
+                            e.prev_velocity,
+                            e.velocity,
+                        )
+                    }),
                     walk_anim_pos: e.walk_pos(partial_tick),
                     walk_anim_speed: e.walk_speed(partial_tick),
                     entity_kind: e.entity_type,
@@ -5163,6 +5170,21 @@ pub fn update_game(
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
             is_passenger: game.riding_vehicle_id.is_some(),
             is_crouching: game.player.crouching && (!game.dead || game.player.death_time > 0),
+            fall_flying: game.player.fall_flying.then(|| {
+                FallFlyingPose::new(
+                    game.player.fall_fly_ticks,
+                    partial_tick,
+                    (
+                        game.player
+                            .prev_look_dir
+                            .x_rot_deg()
+                            .lerp(game.player.look_dir.x_rot_deg(), partial_tick),
+                        interp_y_rot_deg,
+                    ),
+                    *game.player.prev_velocity,
+                    *game.player.velocity,
+                )
+            }),
             walk_anim_pos: game.player_walk_pos - game.player_walk_speed * (1.0 - partial_tick),
             walk_anim_speed: (game.player_prev_walk_speed
                 + (game.player_walk_speed - game.player_prev_walk_speed) * partial_tick)
