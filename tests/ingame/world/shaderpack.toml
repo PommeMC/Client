@@ -144,6 +144,20 @@ expect = { terrain = "settled" }
 [[step]]
 screenshot = "no_final"
 
+# The same pack with a `prepare` pass, which fills colortex7 magenta before
+# the gbuffers draw, and a `gbuffers_skybasic` that copies it: a magenta sky.
+[[step]]
+option = { shader_pack = "pomme_prepare" }
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+expect = { terrain = "settled" }
+
+[[step]]
+screenshot = "prepare"
+
 [[step]]
 option = { shader_pack = "" }
 

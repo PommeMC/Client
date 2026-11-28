@@ -1,8 +1,9 @@
 //! A loaded shader pack's render path, Iris's pipeline in milestone 1: the
 //! `shadow` program draws terrain into the shadow maps from the sun or moon,
 //! the `gbuffers_*` programs draw the sky, terrain, entities, block entities
-//! and particles into the pack's `colortex` targets, `deferred*` and
-//! `composite*` passes run over them, and `final` writes the swapchain.
+//! and particles into the pack's `colortex` targets, with `prepare*` passes
+//! before them and `deferred*` and `composite*` passes over them, and `final`
+//! writes the swapchain.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,7 +28,7 @@ use crate::shaderpack::directives::{
 use crate::shaderpack::expr::Value;
 use crate::shaderpack::glsl::translate::{SamplerKind, UniformType};
 use crate::shaderpack::prelude::Geometry;
-use crate::shaderpack::programs::{Gbuffers, full_screen_names};
+use crate::shaderpack::programs::{Gbuffers, Stage};
 use crate::shaderpack::uniforms::CustomUniforms;
 use crate::shaderpack::{self, CompiledProgram, PackError, ProgramText, ShaderPack};
 
@@ -378,8 +379,8 @@ pub struct PackRenderer {
     /// The atlas as a set-3 albedo group, for terrain.
     pub atlas_group: rhi::backend::BindGroup,
     geometry: BTreeMap<PackGeometry, Program>,
-    deferred: Vec<Program>,
-    composite: Vec<Program>,
+    /// Each stage's full-screen programs, by `Stage`.
+    full_screen: [Vec<Program>; Stage::ALL.len()],
     final_pass: Option<Program>,
     lightmap: (rhi::backend::TextureHandle, rhi::backend::Sampler),
     shadow_settings: ShadowSettings,
@@ -403,8 +404,7 @@ pub struct PackRenderer {
 #[derive(Clone, Copy)]
 enum ProgramRef {
     Geometry(PackGeometry),
-    Deferred(usize),
-    Composite(usize),
+    FullScreen(Stage, usize),
     Final,
 }
 
@@ -471,15 +471,17 @@ impl PackRenderer {
         })
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-        let screen = |prefix: &str, geometry| -> Result<Vec<CompiledProgram>, String> {
-            full_screen_names(prefix)
+        let mut full_screen: [Vec<CompiledProgram>; Stage::ALL.len()] = Default::default();
+        for stage in Stage::ALL {
+            full_screen[stage as usize] = stage
+                .names()
                 .filter_map(|name| pack.program(dimension, &name).transpose())
-                .map(|t| t.and_then(|t| shaderpack::compile(&t, geometry, AlphaTest::OFF)))
+                .map(|t| {
+                    t.and_then(|t| shaderpack::compile(&t, Geometry::FullScreen, AlphaTest::OFF))
+                })
                 .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())
-        };
-        let deferred = screen("deferred", Geometry::FullScreen)?;
-        let composite = screen("composite", Geometry::FullScreen)?;
+                .map_err(|e| e.to_string())?;
+        }
         let final_pass = pack
             .program(dimension, "final")
             .map(|t| t.unwrap_or_else(shaderpack::copy_program))
@@ -492,9 +494,9 @@ impl PackRenderer {
         let mut used: Vec<u8> = Vec::new();
         let mut used_shadow: Vec<u8> = Vec::new();
         for (geometry, c) in gbuffers.iter().map(|(g, c)| (Some(*g), c)).chain(
-            deferred
+            full_screen
                 .iter()
-                .chain(&composite)
+                .flatten()
                 .chain([&final_pass])
                 .map(|c| (None, c)),
         ) {
@@ -602,8 +604,7 @@ impl PackRenderer {
             albedo_layout,
             atlas_group,
             geometry: BTreeMap::new(),
-            deferred: Vec::new(),
-            composite: Vec::new(),
+            full_screen: Default::default(),
             final_pass: None,
             lightmap: lightmap.texture(),
             shadow_settings: settings.shadow.clone(),
@@ -642,7 +643,7 @@ impl PackRenderer {
             );
         }
 
-        match this.build_programs(device, gbuffers, deferred, composite, final_pass) {
+        match this.build_programs(device, gbuffers, full_screen, final_pass) {
             Ok(()) => Ok(this),
             Err(e) => {
                 this.destroy(device);
@@ -655,21 +656,18 @@ impl PackRenderer {
         &mut self,
         device: &rhi::backend::Device,
         gbuffers: Vec<(PackGeometry, CompiledProgram)>,
-        deferred: Vec<CompiledProgram>,
-        composite: Vec<CompiledProgram>,
+        full_screen: [Vec<CompiledProgram>; Stage::ALL.len()],
         final_pass: CompiledProgram,
     ) -> Result<(), String> {
         for (geometry, compiled) in gbuffers {
             let program = self.program(device, compiled, Some(geometry))?;
             self.geometry.insert(geometry, program);
         }
-        for compiled in deferred {
-            let program = self.program(device, compiled, None)?;
-            self.deferred.push(program);
-        }
-        for compiled in composite {
-            let program = self.program(device, compiled, None)?;
-            self.composite.push(program);
+        for (stage, programs) in full_screen.into_iter().enumerate() {
+            for compiled in programs {
+                let program = self.program(device, compiled, None)?;
+                self.full_screen[stage].push(program);
+            }
         }
         self.final_pass =
             Some(self.build(device, final_pass, self.swapchain_targets, None, vec![0])?);
@@ -1076,8 +1074,7 @@ impl PackRenderer {
         for program in self
             .geometry
             .values_mut()
-            .chain(&mut self.deferred)
-            .chain(&mut self.composite)
+            .chain(self.full_screen.iter_mut().flatten())
             .chain(&mut self.final_pass)
         {
             let bytes = values.block(&program.compiled, &self.custom);
@@ -1108,8 +1105,7 @@ impl PackRenderer {
     fn program_ref(&self, program: ProgramRef) -> Option<&Program> {
         match program {
             ProgramRef::Geometry(g) => self.geometry.get(&g),
-            ProgramRef::Deferred(i) => self.deferred.get(i),
-            ProgramRef::Composite(i) => self.composite.get(i),
+            ProgramRef::FullScreen(stage, i) => self.full_screen[stage as usize].get(i),
             ProgramRef::Final => self.final_pass.as_ref(),
         }
     }
@@ -1117,8 +1113,7 @@ impl PackRenderer {
     fn program_mut(&mut self, program: ProgramRef) -> Option<&mut Program> {
         match program {
             ProgramRef::Geometry(g) => self.geometry.get_mut(&g),
-            ProgramRef::Deferred(i) => self.deferred.get_mut(i),
-            ProgramRef::Composite(i) => self.composite.get_mut(i),
+            ProgramRef::FullScreen(stage, i) => self.full_screen[stage as usize].get_mut(i),
             ProgramRef::Final => self.final_pass.as_mut(),
         }
     }
@@ -1369,25 +1364,16 @@ impl PackRenderer {
         }
     }
 
-    /// Runs the `deferred*` passes, or the `composite*` ones.
+    /// Runs `stage`'s passes.
     pub fn run_full_screen(
         &mut self,
         device: &rhi::backend::Device,
         encoder: &rhi::backend::CommandEncoder,
         frame: usize,
-        deferred: bool,
+        stage: Stage,
     ) {
-        let count = if deferred {
-            self.deferred.len()
-        } else {
-            self.composite.len()
-        };
-        for i in 0..count {
-            let program = if deferred {
-                ProgramRef::Deferred(i)
-            } else {
-                ProgramRef::Composite(i)
-            };
+        for i in 0..self.full_screen[stage as usize].len() {
+            let program = ProgramRef::FullScreen(stage, i);
             let Some(sampler_set) = self.bind_samplers(device, program, true) else {
                 continue;
             };
@@ -1464,8 +1450,7 @@ impl PackRenderer {
         for program in self
             .geometry
             .values_mut()
-            .chain(&mut self.deferred)
-            .chain(&mut self.composite)
+            .chain(self.full_screen.iter_mut().flatten())
             .chain(&mut self.final_pass)
         {
             program.destroy_sampler_sets(device);
@@ -1473,9 +1458,9 @@ impl PackRenderer {
     }
 
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
-        let programs: Vec<Program> = std::mem::take(&mut self.deferred)
+        let programs: Vec<Program> = std::mem::take(&mut self.full_screen)
             .into_iter()
-            .chain(std::mem::take(&mut self.composite))
+            .flatten()
             .chain(self.final_pass.take())
             .chain(std::mem::take(&mut self.geometry).into_values())
             .collect();

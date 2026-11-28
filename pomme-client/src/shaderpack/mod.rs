@@ -310,7 +310,7 @@ mod corpus {
     //! `just shaderpack-corpus <dir>`: compiles every milestone-1 program of
     //! every pack in a local folder and reports which fail.
 
-    use programs::full_screen_names;
+    use programs::Stage;
 
     use super::*;
 
@@ -335,8 +335,8 @@ mod corpus {
                 Err(e) => println!("  LOAD {program:?}: {e}"),
             }
         }
-        for prefix in ["deferred", "composite"] {
-            for name in full_screen_names(prefix) {
+        for stage in Stage::ALL {
+            for name in stage.names() {
                 if let Ok(Some(text)) = pack.program(dimension, &name) {
                     out.push((text, Geometry::FullScreen));
                 }
