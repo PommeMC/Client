@@ -474,23 +474,34 @@ impl<'a> BlockRenderView<'a> {
 
     /// Whether the state's assets give it geometry to mesh.
     pub(crate) fn has_block_model(self, state: BlockState) -> bool {
-        self.get_baked_model(state, None).is_some()
-            || self.get_multipart_quads(state, None).is_some()
+        self.get_baked_model(state, ModelSeed::First).is_some()
+            || self.get_multipart_quads(state, ModelSeed::First).is_some()
     }
 
-    /// The state's variant model as vanilla `ModelBlockRenderer` picks it for
-    /// the block at `pos`, or the first of a weighted list without one.
+    /// The state's variant model as `seed` picks it from a weighted list.
     pub(crate) fn get_baked_model(
         self,
         state: BlockState,
-        pos: Option<[i32; 3]>,
+        seed: ModelSeed,
     ) -> Option<&'a BakedModel> {
         let models = self
             .assets
             .state_render(self.block_state_table, state)?
             .model
             .as_deref()?;
-        Some(models.pick_at(pos, position_random))
+        Some(models.pick_with(|| seed.random()))
+    }
+
+    /// The state's model quads, its variant model's or its multipart cases'.
+    pub(crate) fn model_quads(
+        self,
+        state: BlockState,
+        seed: ModelSeed,
+    ) -> Option<Vec<&'a model::BakedQuad>> {
+        match self.get_baked_model(state, seed) {
+            Some(model) => Some(model.quads.iter().collect()),
+            None => self.get_multipart_quads(state, seed),
+        }
     }
 
     /// Vanilla `MultiPartModel.collectParts`: every matching case reseeded
@@ -499,20 +510,21 @@ impl<'a> BlockRenderView<'a> {
     pub(crate) fn get_multipart_quads(
         self,
         state: BlockState,
-        pos: Option<[i32; 3]>,
+        seed: ModelSeed,
     ) -> Option<Vec<&'a model::BakedQuad>> {
         let block_state_data = self.block_state_table.block_state_data(state);
         let entries = &self
             .assets
             .blockstate_layer(block_state_data.id, &block_state_data.properties)?
             .multipart;
-        let mut seed = None;
+        let mut draw = None;
         let mut quads = Vec::new();
         for entry in entries {
             if entry.when.matches(&block_state_data.properties) {
-                let model = entry.models.pick_at(pos, |pos| {
-                    let seed = *seed.get_or_insert_with(|| position_random(pos).next_long());
-                    crate::util::JavaRandom::new(seed)
+                let model = entry.models.pick_with(|| {
+                    let draw =
+                        *draw.get_or_insert_with(|| seed.random().map(|mut r| r.next_long()));
+                    draw.map(crate::util::JavaRandom::new)
                 });
                 quads.extend(model.quads.iter());
             }
@@ -542,13 +554,33 @@ impl<'a> BlockRenderView<'a> {
     }
 }
 
-/// Vanilla `ModelBlockRenderer`'s random, seeded by `BlockState.getSeed`.
-// TODO: doors, double plants and beds override `getSeed` to share one seed
-// between their halves; no vanilla blockstate of theirs is weighted, so only
-// a resource pack's would differ.
-#[inline]
-fn position_random([x, y, z]: [i32; 3]) -> crate::util::JavaRandom {
-    crate::util::JavaRandom::new(super::position_seed(x, y, z))
+/// Where a block model's weighted choices draw from.
+#[derive(Clone, Copy)]
+pub(crate) enum ModelSeed {
+    /// The first choice, drawing nothing.
+    First,
+    /// A placed block's: `ModelBlockRenderer`'s random, seeded by
+    /// `BlockState.getSeed`.
+    // TODO: doors, double plants and beds override `getSeed` to share one
+    // seed between their halves; no vanilla blockstate of theirs is weighted,
+    // so only a resource pack's would differ.
+    At([i32; 3]),
+    /// A fixed seed: `BlockModelResolver.update`'s 42 for a block an entity
+    /// draws.
+    Fixed(i64),
+}
+
+impl ModelSeed {
+    #[inline]
+    fn random(self) -> Option<crate::util::JavaRandom> {
+        match self {
+            Self::First => None,
+            Self::At([x, y, z]) => {
+                Some(crate::util::JavaRandom::new(super::position_seed(x, y, z)))
+            }
+            Self::Fixed(seed) => Some(crate::util::JavaRandom::new(seed)),
+        }
+    }
 }
 
 fn opaque_rgb(color: u32) -> u32 {

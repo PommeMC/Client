@@ -70,6 +70,8 @@ pub enum MetaValue {
     /// `Direction.get3DDataValue`.
     Direction(u32),
     OptionalUnsignedInt(Option<u32>),
+    /// A state id in the connection's version.
+    BlockState(u32),
 }
 
 /// `ArmorStand`'s synced client flags and poses, and its last hit.

@@ -5,7 +5,9 @@ use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::pipelines::hand;
 use crate::renderer::pipelines::item_display::{DisplayKeys, DisplayResolver, DisplayTransform};
-use crate::renderer::pipelines::item_entity::{self, ItemEntityPipeline, ItemPipelineShared};
+use crate::renderer::pipelines::item_entity::{
+    self, ItemEntityPipeline, ItemMarks, ItemPipelineShared,
+};
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::rhi;
 use crate::world::block::model::{CardinalLightType, ModelInputs};
@@ -229,7 +231,7 @@ impl HeldItemPipeline {
                 Mat3::from_mat4(hand_pose),
                 light.lane(),
                 &item.item_tints,
-                0,
+                ItemMarks::default(),
             );
             pass.set_vertex_buffer(0, buffer);
             pass.draw(vertex_count, 1, 0, instance);
@@ -267,7 +269,7 @@ impl HeldItemPipeline {
                 normal_basis,
                 LightLevels::FULL_BRIGHT.lane(),
                 &item.item_tints,
-                0,
+                ItemMarks::default(),
             );
             pass.set_vertex_buffer(0, buffer);
             pass.draw(vertex_count, 1, 0, instance);

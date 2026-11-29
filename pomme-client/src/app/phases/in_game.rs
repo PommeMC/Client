@@ -40,8 +40,8 @@ use crate::renderer::distant::gpu::View as DistantView;
 use crate::renderer::entity_model::{lerp, triangle_wave};
 use crate::renderer::pipelines::block_entity;
 use crate::renderer::pipelines::entity_renderer::{
-    EntityRenderInfo, FallFlyingPose, MAX_OVERLAYS, PackShadow, WHITE_TINT, armor_render_infos,
-    dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
+    EntityRenderInfo, FallFlyingPose, MAX_OVERLAYS, NO_OVERLAY, PackShadow, WHITE_TINT,
+    armor_render_infos, dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
 };
 use crate::renderer::pipelines::entity_shadow::{ShadowCaster, ShadowScene};
 use crate::renderer::pipelines::lightmap::LightmapInfo;
@@ -5302,6 +5302,7 @@ pub fn update_game(
             orientation: gfx.renderer.camera_orientation(),
             partial: partial_tick,
             flames,
+            block_render: game.block_registry.render_view(),
             outline: &|glowing, uuid| {
                 outline(glowing, false, &|| {
                     scoreboard_name(&game.tab_list, uuid, None)
@@ -6049,6 +6050,7 @@ fn emit_item_copies(
             tints: tints.clone(),
             model_matrix: base * copy_offset * ground_transform,
             light,
+            overlay: NO_OVERLAY,
         });
     };
 
@@ -6896,9 +6898,8 @@ fn sulfur_cube_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtr
     } else {
         0.0
     };
-    // `TntRenderer.getSwellAmount`.
     let swell = if fuse > 0.0 && fuse < 10.0 {
-        1.0 + (1.0 - fuse / 10.0).clamp(0.0, 1.0).powi(4) * 0.3
+        1.0 + super::non_living::tnt_swell_amount(fuse)
     } else {
         1.0
     };

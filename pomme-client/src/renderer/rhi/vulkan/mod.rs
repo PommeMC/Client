@@ -1869,6 +1869,7 @@ fn vertex_format(format: VertexFormat) -> vk::Format {
         VertexFormat::Float32x4 => vk::Format::R32G32B32A32Sfloat,
         VertexFormat::Sint32x3 => vk::Format::R32G32B32Sint,
         VertexFormat::Uint32 => vk::Format::R32Uint,
+        VertexFormat::Uint32x2 => vk::Format::R32G32Uint,
         VertexFormat::Sint16x2 => vk::Format::R16G16Sint,
         VertexFormat::Uint16 => vk::Format::R16Uint,
         VertexFormat::Unorm16 => vk::Format::R16Unorm,

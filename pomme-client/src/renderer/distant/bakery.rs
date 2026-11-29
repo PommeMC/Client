@@ -8,7 +8,7 @@ use pomme_block::BlockState;
 use crate::renderer::chunk::atlas::{AtlasUVMap, SpritePixels};
 use crate::world::block::FluidKind;
 use crate::world::block::model::{BakedQuad, Direction, face_positions, face_uvs};
-use crate::world::block::render_assets::{BlockRenderView, Tint};
+use crate::world::block::render_assets::{BlockRenderView, ModelSeed, Tint};
 
 /// Each face texture's side, in texels.
 pub(crate) const MODEL_TEXTURE_SIZE: usize = 16;
@@ -383,10 +383,9 @@ impl Bakery {
                 add(quad, fluid == FluidKind::Water, true);
             }
         } else {
-            let quads: Vec<&BakedQuad> = match view.get_baked_model(state, None) {
-                Some(model) => model.quads.iter().collect(),
-                None => view.get_multipart_quads(state, None).unwrap_or_default(),
-            };
+            let quads = view
+                .model_quads(state, ModelSeed::First)
+                .unwrap_or_default();
             for quad in quads {
                 let name = quad.texture.name();
                 let Some(sprite) = uv_map.sprite_pixels(name) else {

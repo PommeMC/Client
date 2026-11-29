@@ -2196,6 +2196,7 @@ impl Renderer {
                     tints: item.item_tints.into(),
                     model_matrix: hands[arm] * display.to_matrix(),
                     light: info.light,
+                    overlay: pipelines::entity_renderer::NO_OVERLAY,
                 });
             }
         }
@@ -2239,6 +2240,34 @@ impl Renderer {
     /// Local item-mesh classification and bounds used by dropped-item layout.
     pub fn item_mesh_info(&self, name: &str) -> Option<pipelines::item_entity::ItemMeshInfo> {
         self.item_entity_pipeline.mesh_info(name)
+    }
+
+    /// `BlockModelResolver.update`: `state`'s model as an entity draws it,
+    /// picked as from seed 42; `None` for a state without one.
+    pub fn block_model(
+        &mut self,
+        view: BlockRenderView<'_>,
+        state: pomme_block::BlockState,
+    ) -> Option<pipelines::item_entity::BlockModel> {
+        let table = view.block_state_table();
+        let mesh: Arc<str> = format!("block_state/{}/{}", table.version(), state.id()).into();
+        if self.item_entity_pipeline.mesh_info(&mesh).is_none() {
+            let seed = crate::world::block::render_assets::ModelSeed::Fixed(42);
+            let quads = view.model_quads(state, seed)?;
+            self.item_entity_pipeline.ensure_quads_mesh(
+                &self.ctx.device,
+                &mesh,
+                quads.into_iter(),
+                &self.atlas.uv_map,
+            );
+        }
+        let data = table.block_state_data(state);
+        let emitted = if data.render().emissive_rendering {
+            LightLevels::FULL_BRIGHT
+        } else {
+            LightLevels::new(0, data.light_props().emission)
+        };
+        Some(pipelines::item_entity::BlockModel { mesh, emitted })
     }
 
     pub fn ensure_item_mesh(&mut self, name: &str) -> pipelines::item_entity::ItemMeshInfo {
