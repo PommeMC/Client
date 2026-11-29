@@ -214,6 +214,9 @@ pub fn build_smithing(
         let [x, y, w, h] = ERROR_ICON;
         panel.image(elements, SpriteId::SmithingError, x, y, w, h);
     }
+    // The armor stand, last in `extractBackground`: under the slots, the
+    // carried item and the tooltips.
+    elements.push(MenuElement::PictureInPicture);
 
     let mut ctx = SlotCtx::new(elements, &panel, cursor, kind, slots, cursor_item, drag);
     ctx.player_rows(slots, 4, 31, 84.0);

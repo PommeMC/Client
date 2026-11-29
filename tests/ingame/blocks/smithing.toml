@@ -1,7 +1,7 @@
 # The smithing table: empty, with its template hint; a netherite upgrade
 # shift-clicked in turning a diamond sword netherite, held by the armor
 # stand preview; inputs that make no recipe, showing the error icon; and a
-# chestplate upgrade, worn by the preview.
+# chestplate upgrade, worn by the preview, then carried over it.
 
 [[step]]
 wait_ms = 2000
@@ -189,6 +189,18 @@ wait_ms = 300
 
 [[step]]
 screenshot = "armor"
+
+[[step]]
+click = { slot = 3, op = "pickup_left" }
+
+[[step]]
+cursor = [271, 92]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "carried"
 
 [[step]]
 close_menu = true
