@@ -5123,6 +5123,7 @@ pub fn update_game(
                     golem_attack_ticks: extras.golem_attack_ticks,
                     golem_offer_flower_ticks: extras.golem_offer_flower_ticks,
                     body_transform: extras.body_transform,
+                    white_overlay_progress: extras.white_overlay_progress,
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
                     attack_time: e.swing_progress(partial_tick),
                     // `EnderDragonRenderer.affectedByCulling`.
@@ -6238,6 +6239,7 @@ struct EntityExtras {
     flap: f32,
     flap_speed: f32,
     body_transform: Option<glam::Mat4>,
+    white_overlay_progress: f32,
     render_offset: glam::DVec3,
     armor_stand: crate::renderer::entity_model::ArmorStandPose,
     nose_wobble_speed: f32,
@@ -6508,11 +6510,7 @@ fn entity_extras(
             hop_elapsed_secs: e.hop_anim_start.map(|s| anim_clock_secs(e, s, alpha)),
             ..Default::default()
         },
-        // Charged-creeper aura overlay (slot 0) only when powered.
-        EntityKind::Creeper if e.powered => EntityExtras {
-            overlay_tints: SLOT0_TINTS,
-            ..Default::default()
-        },
+        EntityKind::Creeper => creeper_extras(e, alpha),
         _ if crate::entity::is_boat(e.entity_type) => {
             let boat = &e.boat_sim;
             EntityExtras {
@@ -6855,6 +6853,30 @@ fn copper_golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExt
             get_no_item: interaction(2),
             drop_item: interaction(3),
             drop_no_item: interaction(4),
+        },
+        ..Default::default()
+    }
+}
+
+/// Vanilla `CreeperRenderer.scale` and `getWhiteOverlayProgress`: a lit
+/// creeper wobbles as it swells and flashes white, and a charged one wears
+/// its aura (slot 0).
+fn creeper_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
+    let swelling = e.creeper.swelling(alpha);
+    let wobble = 1.0 + crate::physics::movement::mth_sin(swelling * 100.0) * swelling * 0.01;
+    let g = swelling.clamp(0.0, 1.0);
+    let g = g * g * g * g;
+    let width = (1.0 + g * 0.4) * wobble;
+    let height = (1.0 + g * 0.1) / wobble;
+    EntityExtras {
+        overlay_tints: slot0_tints(e.powered),
+        body_transform: Some(glam::Mat4::from_scale(glam::Vec3::new(
+            width, height, width,
+        ))),
+        white_overlay_progress: if (swelling * 10.0) as i32 % 2 == 0 {
+            0.0
+        } else {
+            swelling.clamp(0.5, 1.0)
         },
         ..Default::default()
     }
