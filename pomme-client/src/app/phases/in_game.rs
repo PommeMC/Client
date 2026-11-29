@@ -5286,7 +5286,7 @@ pub fn update_game(
         )
     };
 
-    let moving_block_renders =
+    let mut moving_block_renders =
         moving_block_renders(game, gfx.renderer.camera_render_position(), partial_tick);
 
     let flames =
@@ -5303,6 +5303,7 @@ pub fn update_game(
             partial: partial_tick,
             flames,
             block_render: game.block_registry.render_view(),
+            mesh_dispatcher: &game.mesh_dispatcher,
             outline: &|glowing, uuid| {
                 outline(glowing, false, &|| {
                     scoreboard_name(&game.tab_list, uuid, None)
@@ -5313,6 +5314,7 @@ pub fn update_game(
     };
     entity_renders.extend(non_living.entities);
     item_renders.extend(non_living.items);
+    moving_block_renders.extend(non_living.moving_blocks);
     let mut custom_quads = non_living.quads;
     let anchor = gfx.renderer.camera_anchor();
     for info in &entity_renders {
@@ -6104,9 +6106,13 @@ fn moving_block_renders(
         let mut mesh = |state, cell, base| {
             renders.push(crate::renderer::chunk::moving_blocks::MovingBlockRender {
                 origin,
-                mesh: game
-                    .mesh_dispatcher
-                    .mesh_moving_block(&game.chunk_store, state, cell, base),
+                mesh: game.mesh_dispatcher.mesh_moving_block(
+                    &game.chunk_store,
+                    state,
+                    cell,
+                    cell,
+                    base,
+                ),
             });
         };
         let progress = moving.progress(partial_tick);

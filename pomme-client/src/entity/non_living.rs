@@ -98,6 +98,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::ExperienceOrb
                 | EntityKind::Painting
                 | EntityKind::Tnt
+                | EntityKind::FallingBlock
         )
 }
 
@@ -178,12 +179,14 @@ pub struct NonLivingEntity {
     pub painting: Option<PaintingShape>,
     /// `ItemFrame.DATA_ROTATION`, 0..7.
     pub frame_rotation: i32,
-    // Lit TNT.
+    // Lit TNT and falling blocks.
     /// `PrimedTnt.DATA_FUSE_ID`, in ticks.
     pub fuse: i32,
-    /// `PrimedTnt.DATA_BLOCK_STATE_ID`'s state id; `None` for its default,
-    /// TNT's own.
+    /// The state id it shows: `PrimedTnt.DATA_BLOCK_STATE_ID` (`None` for
+    /// its default, TNT's own) or a falling block's spawn data.
     pub block_state: Option<u32>,
+    /// `FallingBlockEntity.getStartPos`: where it spawned.
+    pub start_pos: BlockPos,
 }
 
 impl NonLivingEntity {
@@ -244,6 +247,7 @@ impl NonLivingEntity {
             frame_rotation: 0,
             fuse: 80,
             block_state: None,
+            start_pos: BlockPos::new(0, 0, 0),
         }
     }
 
@@ -555,6 +559,10 @@ impl NonLivingStore {
         if entity.is_hanging() {
             entity.block_pos = BlockPos::containing(*position);
             entity.set_direction(Direction::from_3d(data));
+        } else if kind == EntityKind::FallingBlock {
+            // `FallingBlockEntity.recreateFromPacket`.
+            entity.block_state = Some(data as u32);
+            entity.start_pos = BlockPos::containing(*position);
         } else if kind == EntityKind::ExperienceOrb {
             // Native servers send 0 here and the value as data; the
             // translation carries an older wire's `add_experience_orb`
@@ -730,7 +738,7 @@ impl NonLivingStore {
     }
 
     /// The client tick; returns the ids it discarded (a returned trident,
-    /// spent TNT).
+    /// spent TNT, a falling block of air).
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
         self.entities.retain(|&id, e| {
@@ -751,6 +759,7 @@ impl NonLivingStore {
             let alive = match e.kind {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
                 EntityKind::Tnt => tick_tnt(e, world),
+                EntityKind::FallingBlock => tick_falling_block(e, world),
                 kind if thrown_item_style(kind).is_some() => {
                     tick_thrown(e, id, world);
                     true
@@ -1285,15 +1294,34 @@ fn move_self(e: &mut NonLivingEntity, world: &TickWorld<'_>, size: f64) {
     }
 }
 
-/// `PrimedTnt.tick` as the client runs it; false once the fuse is spent,
-/// when the client discards it.
-// TODO: its SMOKE particle each tick, and `applyEffectsFromBlocks`.
-fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
+/// The fall lit TNT and falling blocks share: `applyGravity`, `move(SELF)`
+/// and the air drag.
+// TODO: `applyEffectsFromBlocks` between the move and the drag.
+fn fall(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
     if !e.no_gravity {
         e.velocity.y -= 0.04;
     }
     move_self(e, world, f64::from(EntityDimensions::of(e.kind).width));
     e.velocity *= f64::from(0.98f32);
+}
+
+/// `FallingBlockEntity.tick` as the client runs it: landing is the
+/// server's. False for a block of air, which it discards.
+fn tick_falling_block(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
+    let table = world.block_state_table;
+    let state = e.block_state.and_then(|id| table.try_state(id));
+    if state.is_none_or(|state| table.block_state_data(state).is_air()) {
+        return false;
+    }
+    fall(e, world);
+    true
+}
+
+/// `PrimedTnt.tick` as the client runs it; false once the fuse is spent,
+/// when the client discards it.
+// TODO: its SMOKE particle each tick.
+fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
+    fall(e, world);
     if e.on_ground {
         e.velocity *= DVec3::new(0.7, -0.5, 0.7);
     }
@@ -1387,6 +1415,30 @@ mod tests {
         let tnt = store.get(1).unwrap();
         assert_eq!(tnt.position.y, 64.0);
         assert_eq!(tnt.velocity, DVec3::ZERO);
+    }
+
+    #[test]
+    fn a_falling_block_keeps_its_block_and_start_and_falls() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let sand = BlockStateTable::native().find_state("sand", &[]);
+        let at = DVec3::new(2.5, 70.0, 3.5);
+        let mut store = spawn(EntityKind::FallingBlock, at, i32::from(sand.id()));
+        let block = store.get(1).unwrap();
+        assert_eq!(block.block_state, Some(u32::from(sand.id())));
+        assert_eq!(block.start_pos, BlockPos::new(2, 70, 3));
+        assert!(store.tick(&world).is_empty());
+        let block = store.get(1).unwrap();
+        assert_eq!(block.position.y, 70.0 - 0.04);
+        assert_eq!(block.velocity.y, -0.04 * f64::from(0.98f32));
+    }
+
+    #[test]
+    fn a_falling_block_of_air_is_discarded() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::FallingBlock, DVec3::new(0.5, 70.0, 0.5), 0);
+        assert_eq!(store.tick(&world), [1]);
     }
 
     #[test]

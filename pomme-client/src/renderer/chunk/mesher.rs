@@ -1122,6 +1122,7 @@ impl MeshDispatcher {
         chunk_store: &ChunkStore,
         state: pomme_block::BlockState,
         cell: [i32; 3],
+        seed_pos: [i32; 3],
         base: [f32; 3],
     ) -> MovingBlockMesh {
         let [x, y, z] = cell;
@@ -1145,6 +1146,7 @@ impl MeshDispatcher {
             &mut sink,
             model_pos,
             state,
+            ModelSeed::At(seed_pos),
             &snapshot,
             self.render_view.as_view(),
             &self.uv_map,
@@ -2021,7 +2023,16 @@ fn mesh_chunk_snapshot(
                         }
                         if matches!(kind, MeshKind::Solid)
                             && !emit_block_model(
-                                &mut sink, model_pos, state, snapshot, registry, uv_map, bx, by, bz,
+                                &mut sink,
+                                model_pos,
+                                state,
+                                ModelSeed::At([bx, by, bz]),
+                                snapshot,
+                                registry,
+                                uv_map,
+                                bx,
+                                by,
+                                bz,
                             )
                         {
                             let id = block_state_data.id();
@@ -2082,6 +2093,7 @@ fn emit_block_model(
     sink: &mut MeshSink,
     model_pos: [f32; 3],
     state: pomme_block::BlockState,
+    seed: ModelSeed,
     snapshot: &ChunkStoreSnapshot,
     registry: BlockRenderView<'_>,
     uv_map: &AtlasUVMap,
@@ -2089,7 +2101,6 @@ fn emit_block_model(
     by: i32,
     bz: i32,
 ) -> bool {
-    let seed = ModelSeed::At([bx, by, bz]);
     if let Some(baked) = registry.get_baked_model(state, seed) {
         emit_quads(
             sink,
