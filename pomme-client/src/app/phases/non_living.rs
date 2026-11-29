@@ -2,7 +2,8 @@
 //! ([`crate::entity::non_living`]), as their vanilla renderers'
 //! `extractRenderState` and `submit` build them: arrows and tridents through
 //! the entity model pipeline, thrown items, fireworks, item frames and lit
-//! TNT through the item one, paintings and orbs as custom geometry.
+//! TNT through the item one, falling blocks as moving blocks, paintings and
+//! orbs as custom geometry.
 
 use std::sync::Arc;
 
@@ -13,8 +14,11 @@ use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
 use crate::entity::non_living::{self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame};
+use crate::position::BlockPos;
 use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
+use crate::renderer::chunk::mesher::MeshDispatcher;
+use crate::renderer::chunk::moving_blocks::MovingBlockRender;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
@@ -29,14 +33,15 @@ pub struct NonLivingRenders {
     pub entities: Vec<EntityRenderInfo>,
     pub items: Vec<ItemRenderInfo>,
     pub quads: Vec<CustomQuad>,
-    /// `ExperienceOrbRenderer`'s shadow casters.
+    pub moving_blocks: Vec<MovingBlockRender>,
     pub shadows: Vec<ShadowCaster>,
 }
 
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
 const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
-/// `TntRenderer`'s `shadowRadius` and the default `shadowStrength`.
-const TNT_SHADOW: (f32, f32) = (0.5, 1.0);
+/// `TntRenderer`'s and `FallingBlockRenderer`'s `shadowRadius`, and the
+/// default `shadowStrength`.
+const BLOCK_SHADOW: (f32, f32) = (0.5, 1.0);
 
 pub struct Frame<'a> {
     pub world_light: &'a WorldLight<'a>,
@@ -48,6 +53,7 @@ pub struct Frame<'a> {
     pub partial: f32,
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
+    pub mesh_dispatcher: &'a MeshDispatcher,
     /// The glowing outline's colour for an entity, by its glowing flag and
     /// UUID.
     pub outline: &'a dyn Fn(bool, uuid::Uuid) -> Option<u32>,
@@ -154,7 +160,11 @@ fn push_entity(
         kind if is_item_frame(kind) => item_frame(out, renderer, e, relative, light(), outline),
         EntityKind::Tnt => {
             tnt(out, renderer, frame, e, relative, partial, light(), outline);
-            push_shadow(out, e, position, TNT_SHADOW);
+            push_shadow(out, e, position, BLOCK_SHADOW);
+        }
+        EntityKind::FallingBlock => {
+            falling_block(out, frame, e, position);
+            push_shadow(out, e, position, BLOCK_SHADOW);
         }
         EntityKind::ExperienceOrb => {
             out.quads
@@ -212,6 +222,17 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
     };
     if position.distance_squared(frame.camera) >= reach * reach {
         return false;
+    }
+    // `FallingBlockRenderer.shouldRender`: not over the same block in place.
+    if e.kind == EntityKind::FallingBlock {
+        let cell = BlockPos::containing(*e.position);
+        let placed = frame
+            .world_light
+            .chunks
+            .get_block_state(cell.x, cell.y, cell.z);
+        if falling_state(frame, e) == Some(placed) {
+            return false;
+        }
     }
     let corner = |at: DVec3| (at - frame.camera).as_vec3().to_array();
     crate::renderer::chunk::occlusion_graph::aabb_in_frustum(
@@ -313,6 +334,46 @@ fn tnt(
     };
     out.items
         .push(block.submit(pose, light, overlay, outline_color));
+}
+
+/// The state a falling block shows, if valid.
+fn falling_state(frame: &Frame<'_>, e: &NonLivingEntity) -> Option<pomme_block::BlockState> {
+    let table = frame.block_render.block_state_table();
+    e.block_state.and_then(|id| table.try_state(id))
+}
+
+/// `FallingBlockRenderer.submit`: the block meshed as a moving block, lit
+/// from the cell at its top and picking its model from where it started
+/// (`extractRenderState`).
+// TODO: a glowing one's outline; moving blocks have no outline pass.
+fn falling_block(
+    out: &mut NonLivingRenders,
+    frame: &Frame<'_>,
+    e: &NonLivingEntity,
+    position: Position,
+) {
+    let table = frame.block_render.block_state_table();
+    let Some(state) = falling_state(frame, e) else {
+        return;
+    };
+    if table.block_state_data(state).is_invisible() {
+        return;
+    }
+    let height = f64::from(EntityDimensions::of(e.kind).height);
+    let cell = BlockPos::containing(*e.position + DVec3::Y * height);
+    let base = (*position + DVec3::new(-0.5, 0.0, -0.5) - cell.corner()).as_vec3();
+    let start = e.start_pos;
+    let origin = [cell.x, cell.y, cell.z];
+    out.moving_blocks.push(MovingBlockRender {
+        origin,
+        mesh: frame.mesh_dispatcher.mesh_moving_block(
+            frame.world_light.chunks,
+            state,
+            origin,
+            [start.x, start.y, start.z],
+            base.to_array(),
+        ),
+    });
 }
 
 /// `TntRenderer.getSwellAmount`.

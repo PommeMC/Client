@@ -1,0 +1,43 @@
+# Falling blocks draw as their block: sand held in the air, casting its
+# shadow, and an anvil turned east dropped a block, which lands and is
+# placed as it fell (from any higher it may chip).
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1491 -60 5.5 180 10"
+
+[[step]]
+expect = { block = "grass_block", at = [1491, -61, 0] }
+
+[[step]]
+chat = "/summon falling_block 1490.5 -59 0.5 {BlockState:\"minecraft:sand\",NoGravity:1b,Tags:[\"falling\"]}"
+
+[[step]]
+expect = { entity = "falling_block" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "held"
+
+[[step]]
+chat = "/kill @e[tag=falling]"
+
+[[step]]
+chat = "/setblock 1492 -59 0 minecraft:anvil[facing=east]"
+
+[[step]]
+expect = { block = "anvil", at = [1492, -60, 0] }
+timeout_ms = 5000
+
+[[step]]
+screenshot = "landed"
+
+[[step]]
+chat = "/setblock 1492 -60 0 minecraft:air"
