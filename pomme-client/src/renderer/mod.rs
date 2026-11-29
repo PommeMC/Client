@@ -42,7 +42,7 @@ use pipelines::book_preview::BookPreviewPipeline;
 use pipelines::chunk::ChunkPipeline;
 use pipelines::clouds::CloudPipeline;
 use pipelines::entity_outline::EntityOutline;
-use pipelines::entity_renderer::{ArmorRenderInfo, EntityRenderInfo, EntityRenderer};
+use pipelines::entity_renderer::{ArmorRenderInfo, DrawTarget, EntityRenderInfo, EntityRenderer};
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
@@ -180,6 +180,33 @@ pub struct BookPreview {
     pub flip: f32,
 }
 
+/// An entity drawn in a GUI box (vanilla `GuiGraphicsExtractor.entity`).
+pub struct EntityPreview {
+    /// The box, `[x, y, w, h]` in framebuffer pixels, the entity clipped to
+    /// it.
+    pub rect: [f32; 4],
+    /// The entity, posed in the box by its `gui_pose`.
+    pub info: EntityRenderInfo,
+}
+
+/// An [`EntityPreview`] with its held items resolved: each one's item, arm
+/// (right first) and hand transform in the box's space.
+struct EntityPreviewDraw {
+    preview: EntityPreview,
+    hands: Vec<(pipelines::held_item::HeldItemInfo, bool, glam::Mat4)>,
+}
+
+/// `PictureInPictureRenderer`'s orthographic box over the whole framebuffer:
+/// pixels with y down, z from -1000 to 1000 toward the viewer.
+fn gui_view_proj(sw: f32, sh: f32) -> glam::Mat4 {
+    glam::Mat4::from_cols(
+        glam::Vec4::new(2.0 / sw, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 2.0 / sh, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, -1.0 / 2000.0, 0.0),
+        glam::Vec4::new(-1.0, -1.0, 0.5, 1.0),
+    )
+}
+
 /// A GUI preview box's `[x, y, w, h]` clamped to the swapchain, as the scissor
 /// rect its 3D content draws within; None when fully off screen.
 fn preview_box_rect(rect: [f32; 4], extent: rhi::Extent) -> Option<rhi::Rect> {
@@ -234,6 +261,7 @@ enum RenderMode<'a> {
         distant_terrain: u32,
         player_preview: Option<PlayerPreview>,
         book_preview: Option<BookPreview>,
+        entity_preview: Option<EntityPreviewDraw>,
         eyes_in_water: bool,
     },
     MainMenu {
@@ -1070,7 +1098,7 @@ impl Renderer {
         // TODO: `shadowDistanceRenderMul` and `entityShadowDistanceMul`.
         if let Some(planes) = shadow_planes {
             terrain(&mut pack, PackGeometry::ShadowTerrain, View::Shadow);
-            let casters = Some(pack.shadow_casters);
+            let casters = DrawTarget::Shadow(pack.shadow_casters);
             draw_entities(&mut pack, PackGeometry::ShadowEntities, &planes, casters);
             draw_block_entities(&mut pack, PackGeometry::ShadowBlockEntities);
             pack.copy_opaque_depth(encoder, true);
@@ -1094,7 +1122,12 @@ impl Renderer {
 
         let frustum = self.camera.frustum_planes();
         terrain(&mut pack, PackGeometry::Terrain, View::Camera);
-        draw_entities(&mut pack, PackGeometry::Entities, &frustum, None);
+        draw_entities(
+            &mut pack,
+            PackGeometry::Entities,
+            &frustum,
+            DrawTarget::Camera,
+        );
         draw_block_entities(&mut pack, PackGeometry::BlockEntities);
         // TODO: `separateEntityDraws`, which draws these after translucent
         // terrain instead.
@@ -1770,6 +1803,7 @@ impl Renderer {
         distant_terrain: u32,
         player_preview: Option<PlayerPreview>,
         book_preview: Option<BookPreview>,
+        entity_preview: Option<EntityPreview>,
         eyes_in_water: bool,
     ) -> Result<(), RendererError> {
         // Refresh the far plane before this frame's view/projection and fog.
@@ -1777,6 +1811,7 @@ impl Renderer {
         let held_items = held_items
             .map(|held| held.map(|(name, stack)| self.held_item(name, &stack, player_team_color)));
         let item_entities = &*self.with_mob_layers(block_render, item_entities, entities);
+        let entity_preview = entity_preview.map(|preview| self.with_preview_hands(preview));
         sky.fog_color = fog::fog_color(&sky, self.camera.forward(), render_distance);
         // Vanilla clears to the fog colour, which shows below the sky disc's
         // rim; underwater, the water fog colour.
@@ -1819,9 +1854,28 @@ impl Renderer {
                 distant_terrain,
                 player_preview,
                 book_preview,
+                entity_preview,
                 eyes_in_water,
             },
         )
+    }
+
+    /// `preview` with the items its entity holds (`ItemInHandLayer`), posed
+    /// in the box.
+    fn with_preview_hands(&mut self, preview: EntityPreview) -> EntityPreviewDraw {
+        let poses = self
+            .entity_renderer
+            .hand_poses(&preview.info, glam::DVec3::ZERO);
+        let hands = poses
+            .into_iter()
+            .flat_map(|poses| poses.into_iter().zip(preview.info.held_items.iter()))
+            .enumerate()
+            .filter_map(|(arm, (hand, held))| {
+                let (name, stack) = held.as_ref()?;
+                Some((self.held_item(name.clone(), stack, None), arm == 0, hand))
+            })
+            .collect();
+        EntityPreviewDraw { preview, hands }
     }
 
     pub fn render_menu(
@@ -2709,6 +2763,7 @@ impl Renderer {
                 distant_terrain,
                 player_preview,
                 book_preview,
+                entity_preview,
                 eyes_in_water,
             } => {
                 let cull_ms = if pack_drawn {
@@ -2826,7 +2881,7 @@ impl Renderer {
                         anchor,
                         eye,
                         ent_cull_dist,
-                        None,
+                        DrawTarget::Camera,
                     );
 
                     self.block_entity_pipeline.draw(
@@ -3095,6 +3150,44 @@ impl Renderer {
                     pass.set_scissor_rect(scissor);
                 }
 
+                if let Some(draw) = entity_preview
+                    && let Some(rect) = preview_box_rect(draw.preview.rect, self.swapchain.extent)
+                {
+                    pass.clear_depth(rect);
+                    pass.set_scissor_rect(rect);
+                    let view_proj = gui_view_proj(sw, sh);
+                    self.entity_renderer.draw_in_gui(
+                        &mut pass,
+                        frame,
+                        &draw.preview.info,
+                        view_proj,
+                    );
+                    let hands: Vec<_> = draw
+                        .hands
+                        .iter()
+                        .map(|(item, right_arm, hand)| PreviewHand {
+                            item,
+                            right_arm: *right_arm,
+                            in_use: false,
+                            hand: *hand,
+                        })
+                        .collect();
+                    if !hands.is_empty() {
+                        // Already in the box's view space, where its items
+                        // are lit.
+                        self.held_item_pipeline.draw_preview(
+                            &self.ctx.device,
+                            &mut pass,
+                            frame,
+                            view_proj,
+                            glam::Mat3::IDENTITY,
+                            &hands,
+                            &self.item_entity_pipeline,
+                        );
+                    }
+                    pass.set_scissor_rect(scissor);
+                }
+
                 self.menu_pipeline.draw_from(
                     &self.ctx.device,
                     &mut pass,
@@ -3281,4 +3374,18 @@ impl Drop for Renderer {
 /// render-distance cap just trims anything stray.
 fn entity_cull_distance(render_distance: u32) -> f32 {
     (render_distance * 16) as f32 + 16.0
+}
+
+#[cfg(test)]
+mod gui_view_proj_tests {
+    #[test]
+    fn the_gui_box_maps_pixels_to_clip_space_with_the_viewer_nearest() {
+        let view_proj = super::gui_view_proj(800.0, 600.0);
+        let clip = |x, y, z| view_proj.project_point3(glam::Vec3::new(x, y, z));
+        assert_eq!(clip(0.0, 0.0, 0.0), glam::Vec3::new(-1.0, -1.0, 0.5));
+        assert_eq!(clip(800.0, 600.0, 0.0), glam::Vec3::new(1.0, 1.0, 0.5));
+        // Toward the viewer (+z) is nearer: a smaller depth.
+        assert_eq!(clip(400.0, 300.0, 1000.0).z, 0.0);
+        assert_eq!(clip(400.0, 300.0, -1000.0).z, 1.0);
+    }
 }

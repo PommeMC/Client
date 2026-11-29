@@ -14,6 +14,8 @@ use super::container::{
     push_panel,
 };
 use crate::player::menu_click::ContainerKind;
+use crate::renderer::EntityPreview;
+use crate::renderer::pipelines::entity_renderer::EntityRenderInfo;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 
 /// `SmithingScreen`'s error icon, `[x, y, w, h]`.
@@ -23,6 +25,10 @@ const ERROR_ICON: [f32; 4] = [65.0, 46.0, 28.0, 21.0];
 const SLOTS: [(f32, f32); 4] = [(8.0, 48.0), (26.0, 48.0), (44.0, 48.0), (98.0, 48.0)];
 /// `SmithingScreen.TOOLTIP_WIDTH`.
 const TOOLTIP_WIDTH: f32 = 115.0;
+/// `SmithingScreen.ARMOR_STAND_LEFT`, `_TOP`, `_RIGHT` and `_BOTTOM`.
+const ARMOR_STAND_BOX: [f32; 4] = [121.0, 20.0, 161.0, 80.0];
+/// `SmithingScreen.ARMOR_STAND_SCALE`.
+const ARMOR_STAND_SCALE: f32 = 25.0;
 
 /// `SmithingScreen.EMPTY_SLOT_SMITHING_TEMPLATES`.
 const TEMPLATE_ICONS: &[SpriteId] = &[
@@ -158,6 +164,11 @@ impl SmithingState {
     }
 }
 
+pub struct SmithingResult {
+    pub container: ContainerResult,
+    pub armor_stand: EntityPreview,
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_smithing(
     elements: &mut Vec<MenuElement>,
@@ -176,7 +187,7 @@ pub fn build_smithing(
     last_click: &mut Option<(u16, Instant)>,
     gs: f32,
     text_width_fn: &dyn Fn(&str, f32) -> f32,
-) -> ContainerResult {
+) -> SmithingResult {
     let panel = push_panel(
         elements,
         screen_w,
@@ -230,7 +241,7 @@ pub fn build_smithing(
         push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
     }
 
-    gesture_result(
+    let container = gesture_result(
         input,
         hovered,
         &panel,
@@ -240,7 +251,75 @@ pub fn build_smithing(
         cursor_item,
         drag,
         last_click,
-    )
+    );
+    SmithingResult {
+        container,
+        armor_stand: armor_stand_preview(&panel, item(SLOTS.len() - 1)),
+    }
+}
+
+/// `SmithingScreen.updateArmorStandPreview`: an armor stand with arms and
+/// no base plate, wearing the result if it's armor, else holding it in its
+/// left hand, posed as `extractBackground` draws it.
+// TODO: a head result with no equipment asset goes on as a head item
+// (`updateForTopItem`); no vanilla recipe makes one.
+fn armor_stand_preview(panel: &Panel, result: &ItemStack) -> EntityPreview {
+    use glam::{Mat4, Vec3};
+
+    use crate::renderer::pipelines::entity_renderer::{ARMOR_SLOTS, armor_render_info};
+
+    let equipped = result
+        .component::<pomme_item::components::Equippable>()
+        .map(|equippable| equippable.slot);
+    let mut armor = [const { None }; 4];
+    let mut held_items = [None, None];
+    match ARMOR_SLOTS.iter().position(|&slot| Some(slot) == equipped) {
+        Some(i) => armor[i] = armor_render_info(Some(result), ARMOR_SLOTS[i]),
+        None => held_items[1] = crate::player::inventory::held_stack(result),
+    }
+
+    let [x0, y0, x1, y1] = ARMOR_STAND_BOX;
+    let s = panel.scale;
+    let centre = Vec3::new(
+        panel.ox + (x0 + x1) / 2.0 * s,
+        panel.oy + (y0 + y1) / 2.0 * s,
+        0.0,
+    );
+    let scale = s * ARMOR_STAND_SCALE;
+    // `PictureInPictureRenderer.prepare`'s box pose, then `GuiEntityRenderer`'s
+    // `ARMOR_STAND_TRANSLATION` and `ARMOR_STAND_ANGLE`.
+    let gui_pose = Mat4::from_translation(centre)
+        * Mat4::from_scale(Vec3::new(scale, scale, -scale))
+        * Mat4::from_translation(Vec3::Y)
+        * Mat4::from_rotation_x(0.43633232)
+        * Mat4::from_rotation_z(std::f32::consts::PI);
+    let body_y_rot_deg = 210.0;
+    EntityPreview {
+        rect: [
+            x0 * s + panel.ox,
+            y0 * s + panel.oy,
+            (x1 - x0) * s,
+            (y1 - y0) * s,
+        ],
+        info: EntityRenderInfo {
+            entity_kind: pomme_registry::builtin::EntityKind::ArmorStand,
+            body_y_rot_deg,
+            head_x_rot_deg: 25.0,
+            armor,
+            held_items,
+            armor_stand: crate::renderer::entity_model::ArmorStandPose {
+                poses: crate::entity::ArmorStandState::default().poses,
+                show_arms: true,
+                show_base_plate: false,
+                y_rot_deg: body_y_rot_deg,
+            },
+            // `GuiGraphicsExtractor.entity`'s full-bright light.
+            light: crate::renderer::chunk::block_lighter::LightLevels::FULL_BRIGHT,
+            skip_cull: true,
+            gui_pose: Some(gui_pose),
+            ..EntityRenderInfo::default()
+        },
+    }
 }
 
 /// `SmithingScreen.extractOnboardingTooltips`: the error's over its icon,
@@ -278,6 +357,31 @@ mod tests {
 
     fn stack(kind: ItemKind) -> ItemStack {
         ItemStack::Present(ItemStackData::new(kind, 1))
+    }
+
+    fn panel() -> Panel {
+        Panel {
+            scale: 2.0,
+            ox: 100.0,
+            oy: 50.0,
+            w: 352.0,
+            h: 332.0,
+        }
+    }
+
+    #[test]
+    fn the_preview_wears_armor_and_holds_anything_else_in_its_left_hand() {
+        let worn = armor_stand_preview(&panel(), &stack(ItemKind::NetheriteChestplate));
+        assert!(worn.info.armor[1].is_some());
+        assert_eq!(worn.info.held_items, [None, None]);
+        let held = armor_stand_preview(&panel(), &stack(ItemKind::NetheriteSword));
+        assert!(held.info.armor.iter().all(Option::is_none));
+        assert_eq!(
+            held.info.held_items[1].as_ref().unwrap().0,
+            "netherite_sword"
+        );
+        // The box, at the panel's scale.
+        assert_eq!(held.rect, [342.0, 90.0, 80.0, 120.0]);
     }
 
     #[test]

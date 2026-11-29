@@ -1,6 +1,7 @@
 # The smithing table: empty, with its template hint; a netherite upgrade
-# shift-clicked in turning a diamond sword netherite; and inputs that make
-# no recipe, showing the error icon.
+# shift-clicked in turning a diamond sword netherite, held by the armor
+# stand preview; inputs that make no recipe, showing the error icon; and a
+# chestplate upgrade, worn by the preview.
 
 [[step]]
 wait_ms = 2000
@@ -131,6 +132,63 @@ wait_ms = 500
 
 [[step]]
 screenshot = "error"
+
+[[step]]
+close_menu = true
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+expect = { slot = 36, item = "netherite_upgrade_smithing_template" }
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+expect = { slot = 36, item = "air" }
+
+[[step]]
+chat = "/give @s minecraft:netherite_upgrade_smithing_template"
+
+[[step]]
+chat = "/give @s minecraft:diamond_chestplate"
+
+[[step]]
+chat = "/give @s minecraft:netherite_ingot"
+
+[[step]]
+expect = { slot = 38, item = "netherite_ingot" }
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "smithing" }
+
+[[step]]
+click = { slot = 31, op = "quick_move" }
+
+[[step]]
+click = { slot = 32, op = "quick_move" }
+
+[[step]]
+click = { slot = 33, op = "quick_move" }
+
+[[step]]
+expect = { slot = 3, item = "netherite_chestplate" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "armor"
 
 [[step]]
 close_menu = true

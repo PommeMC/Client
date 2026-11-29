@@ -29,7 +29,7 @@ void main() {
     v_uv = uv;
     v_color = color;
     v_light = light_lane_color(light);
-    v_diffuse = entity_diffuse(light, mat4(1.0), normal.xyz, rel, camera_block.w != 0);
+    v_diffuse = entity_diffuse(light, mat4(1.0), normal.xyz, rel, camera_block.w);
     v_fog = total_fog_value(rel, fog_env, camera_pos.w, fog_color.w);
     v_fog_color = fog_color.rgb;
 }

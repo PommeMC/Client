@@ -303,6 +303,9 @@ pub struct EntityRenderInfo {
     /// Extra scale applied after the entity rotation (slime size + squish),
     /// shared by base and overlay draws.
     pub body_transform: Option<glam::Mat4>,
+    /// Where a GUI box puts the entity, in its pixel space
+    /// ([`EntityRenderer::draw_in_gui`]): before everything else.
+    pub gui_pose: Option<glam::Mat4>,
     /// Interpolated entity age in ticks; drives the undead idle arm bob.
     pub age_in_ticks: f32,
     /// Arm-swing progress 0..1; drives the zombie attack swing.
@@ -406,6 +409,7 @@ impl Default for EntityRenderInfo {
             golem_offer_flower_ticks: 0,
             base_tint: WHITE_TINT,
             body_transform: None,
+            gui_pose: None,
             age_in_ticks: 0.0,
             attack_time: 0.0,
             skip_cull: false,
@@ -445,6 +449,15 @@ pub enum Visibility {
     Seen,
     /// Invisible to the viewer.
     Hidden,
+}
+
+/// Where [`EntityRenderer::draw`] draws: for the camera, into a shader
+/// pack's shadow map, or in a GUI box.
+#[derive(Clone, Copy, PartialEq)]
+pub enum DrawTarget {
+    Camera,
+    Shadow(super::shaderpack::ShadowCasters),
+    Gui,
 }
 
 /// Vanilla's `0x26` alpha on a `Seen` mob's body.
@@ -1020,6 +1033,11 @@ pub struct EntityRenderer {
     instance_buffers: Vec<rhi::backend::Buffer>,
     /// The same for a shader pack's shadow pass, which draws first.
     shadow_instance_buffers: Vec<rhi::backend::Buffer>,
+    /// The camera and instances for an entity drawn in a GUI box
+    /// ([`Self::draw_in_gui`]).
+    gui_camera_sets: Vec<rhi::backend::BindGroup>,
+    gui_camera_buffers: Vec<rhi::backend::Buffer>,
+    gui_instance_buffers: Vec<rhi::backend::Buffer>,
     texture_sampler: rhi::backend::Sampler,
     /// REPEAT-wrap sampler for the scrolling swirl overlay.
     texture_sampler_repeat: rhi::backend::Sampler,
@@ -2570,12 +2588,16 @@ impl EntityRenderer {
 
         let defs = mob_definitions();
 
-        let (camera_sets, camera_buffers) = util::create_uniform_sets(
-            device,
-            camera_layout,
-            size_of::<CameraUniform>() as u64,
-            "entity_camera_uniform",
-        );
+        let camera_uniforms = |label| {
+            util::create_uniform_sets(
+                device,
+                camera_layout,
+                size_of::<CameraUniform>() as u64,
+                label,
+            )
+        };
+        let (camera_sets, camera_buffers) = camera_uniforms("entity_camera_uniform");
+        let (gui_camera_sets, gui_camera_buffers) = camera_uniforms("entity_gui_camera_uniform");
         // Per-instance data is a vertex buffer (bound at binding 1), not an SSBO:
         // MoltenVK can't translate a storage-buffer read in a vertex shader.
         let instances = |label| {
@@ -2588,6 +2610,7 @@ impl EntityRenderer {
         };
         let instance_buffers = instances("entity_instances");
         let shadow_instance_buffers = instances("entity_shadow_instances");
+        let gui_instance_buffers = instances("entity_gui_instances");
 
         let texture_sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST);
         let texture_sampler_repeat =
@@ -2672,6 +2695,9 @@ impl EntityRenderer {
             pack_binding: None,
             instance_buffers,
             shadow_instance_buffers,
+            gui_camera_sets,
+            gui_camera_buffers,
+            gui_instance_buffers,
             texture_sampler,
             texture_sampler_repeat,
             mobs,
@@ -2729,6 +2755,31 @@ impl EntityRenderer {
     pub fn update_camera(&mut self, frame: usize, uniform: &CameraUniform) {
         let bytes = bytemuck::bytes_of(uniform);
         self.camera_buffers[frame].write(bytes);
+    }
+
+    /// Vanilla `GuiEntityRenderer`: `info`, posed in GUI pixel space by its
+    /// [`EntityRenderInfo::gui_pose`], drawn through `view_proj` and lit by
+    /// `Lighting.Entry.ENTITY_IN_UI`. The caller clears and scissors the box.
+    pub fn draw_in_gui(
+        &mut self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        info: &EntityRenderInfo,
+        view_proj: glam::Mat4,
+    ) {
+        let uniform = CameraUniform::with_view_proj(view_proj).with_entity_in_ui_light();
+        self.gui_camera_buffers[frame].write(bytemuck::bytes_of(&uniform));
+        let everywhere = [[0.0, 0.0, 0.0, 1.0]; 6];
+        self.draw(
+            pass,
+            frame,
+            std::slice::from_ref(info),
+            &everywhere,
+            glam::DVec3::ZERO,
+            glam::DVec3::ZERO,
+            f32::MAX,
+            DrawTarget::Gui,
+        );
     }
 
     pub fn update_player_skin(
@@ -3265,7 +3316,8 @@ impl EntityRenderer {
             // with the body like vanilla.
             body_y_rot_deg += (info.age_in_ticks.floor() * 3.25).cos() * std::f32::consts::PI * 0.4;
         }
-        let translation = glam::Mat4::from_translation((*info.position - anchor).as_vec3());
+        let translation = info.gui_pose.unwrap_or(glam::Mat4::IDENTITY)
+            * glam::Mat4::from_translation((*info.position - anchor).as_vec3());
         // Vanilla `LivingEntityRenderer.submit`'s bed offset, then
         // `setupRotations`: death wins over the sleeping pose.
         // TODO: vanilla keys these on `Pose.SLEEPING`; pomme on SLEEPING_POS,
@@ -3470,9 +3522,9 @@ impl EntityRenderer {
         anchor: glam::DVec3,
         eye: glam::DVec3,
         cull_dist: f32,
-        shadow: Option<super::shaderpack::ShadowCasters>,
+        target: DrawTarget,
     ) {
-        if shadow.is_none() {
+        if target == DrawTarget::Camera {
             self.outline_records = Default::default();
             self.pack_layers = Default::default();
         }
@@ -3491,9 +3543,10 @@ impl EntityRenderer {
                 let Some(entry) = self.mobs.get(&info.entity_kind) else {
                     continue;
                 };
-                let drawn = match shadow {
-                    Some(casters) => casters.casts(info.pack_shadow),
-                    None => info.pack_shadow != PackShadow::FirstPersonPlayer,
+                let drawn = match target {
+                    DrawTarget::Shadow(casters) => casters.casts(info.pack_shadow),
+                    DrawTarget::Camera => info.pack_shadow != PackShadow::FirstPersonPlayer,
+                    DrawTarget::Gui => true,
                 };
                 if !drawn || !info.skip_cull && !entity_visible(info, frustum, eye, cull_dist) {
                     continue;
@@ -3631,22 +3684,29 @@ impl EntityRenderer {
             );
         }
         let bytes = bytemuck::cast_slice(&instances.data[..count]);
-        let buffer = if shadow.is_some() {
-            &mut self.shadow_instance_buffers[frame]
-        } else {
-            self.instance_count = count;
-            self.outline_records = outline;
-            // TODO: under a shader pack, through its translucent entity
-            // program.
-            self.water_mask_records = if self.pack_binding.is_none() {
-                water_mask
-            } else {
-                Vec::new()
-            };
-            &mut self.instance_buffers[frame]
+        let buffer = match target {
+            DrawTarget::Shadow(_) => &mut self.shadow_instance_buffers[frame],
+            DrawTarget::Gui => &mut self.gui_instance_buffers[frame],
+            DrawTarget::Camera => {
+                self.instance_count = count;
+                self.outline_records = outline;
+                // TODO: under a shader pack, through its translucent entity
+                // program.
+                self.water_mask_records = if self.pack_binding.is_none() {
+                    water_mask
+                } else {
+                    Vec::new()
+                };
+                &mut self.instance_buffers[frame]
+            }
         };
         buffer.write(bytes);
         let buffer = buffer.handle();
+        let camera = if target == DrawTarget::Gui {
+            self.gui_camera_sets[frame]
+        } else {
+            self.camera_sets[frame]
+        };
 
         let pack_pipeline = self.pack_binding.map(|pack| pack.pipeline);
         for (layer, pipeline, records) in [
@@ -3667,12 +3727,12 @@ impl EntityRenderer {
             (Some(PackLayer::Swirl), self.swirl_pipeline, swirl),
         ] {
             match layer {
-                Some(layer) if pack_pipeline.is_some() && shadow.is_none() => {
+                Some(layer) if pack_pipeline.is_some() && target == DrawTarget::Camera => {
                     self.pack_layers[layer as usize].extend(records);
                 }
                 _ => {
                     let pipeline = pack_pipeline.unwrap_or(pipeline);
-                    self.record_pass(pass, frame, buffer, pipeline, &records, count);
+                    self.record_pass(pass, camera, buffer, pipeline, &records, count);
                 }
             }
         }
@@ -3685,7 +3745,7 @@ impl EntityRenderer {
         let buffer = self.instance_buffers[frame].handle();
         self.record_pass(
             pass,
-            frame,
+            self.camera_sets[frame],
             buffer,
             self.water_mask_pipeline,
             &self.water_mask_records,
@@ -3717,7 +3777,14 @@ impl EntityRenderer {
         };
         let buffer = self.instance_buffers[frame].handle();
         let records = std::mem::take(&mut self.pack_layers[layer as usize]);
-        self.record_pass(pass, frame, buffer, pipeline, &records, self.instance_count);
+        self.record_pass(
+            pass,
+            self.camera_sets[frame],
+            buffer,
+            pipeline,
+            &records,
+            self.instance_count,
+        );
     }
 
     /// Whether the last `draw` left any glowing outline to draw.
@@ -3731,14 +3798,21 @@ impl EntityRenderer {
     pub fn draw_outlines(&self, pass: &mut rhi::backend::RenderPassEncoder, frame: usize) {
         let buffer = self.instance_buffers[frame].handle();
         for (pipeline, records) in self.outline_pipelines.iter().zip(&self.outline_records) {
-            self.record_pass(pass, frame, buffer, *pipeline, records, self.instance_count);
+            self.record_pass(
+                pass,
+                self.camera_sets[frame],
+                buffer,
+                *pipeline,
+                records,
+                self.instance_count,
+            );
         }
     }
 
     fn record_pass(
         &self,
         pass: &mut rhi::backend::RenderPassEncoder,
-        frame: usize,
+        camera: rhi::backend::BindGroup,
         instances: rhi::backend::BufferHandle,
         pipeline: rhi::backend::RenderPipeline,
         records: &[DrawRecord],
@@ -3763,10 +3837,7 @@ impl EntityRenderer {
                         pass.set_bind_groups(0, &pack.sets);
                         pass.set_bind_group(3, r.texture_set);
                     }
-                    None => pass.set_bind_groups(
-                        0,
-                        &[self.camera_sets[frame], r.texture_set, self.lightmap_set],
-                    ),
+                    None => pass.set_bind_groups(0, &[camera, r.texture_set, self.lightmap_set]),
                 }
                 pass.set_vertex_buffer(0, r.vertex_buffer);
                 last_vb = r.vertex_buffer;
@@ -3818,6 +3889,9 @@ impl EntityRenderer {
         util::destroy_buffers(device, &mut self.camera_buffers);
         util::destroy_buffers(device, &mut self.instance_buffers);
         util::destroy_buffers(device, &mut self.shadow_instance_buffers);
+        util::destroy_buffers(device, &mut self.gui_camera_buffers);
+        util::destroy_buffers(device, &mut self.gui_instance_buffers);
+        util::destroy_bind_groups(device, self.gui_camera_sets.drain(..));
 
         for mesh in self
             .armor_meshes
