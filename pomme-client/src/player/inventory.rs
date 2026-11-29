@@ -173,6 +173,16 @@ pub fn can_fit_inside_container_items(kind: ItemKind) -> bool {
     !pomme_registry::tags::items::SHULKER_BOXES.contains(&kind)
 }
 
+/// A stack as an entity holds it for drawing: its item's name and data, or
+/// `None` for an empty hand.
+pub fn held_stack(stack: &ItemStack) -> Option<(String, ItemStackData)> {
+    let ItemStack::Present(data) = stack else {
+        return None;
+    };
+    let name = item_resource_name(data.kind);
+    (name != "air").then(|| (name, data.clone()))
+}
+
 pub fn item_resource_name(kind: ItemKind) -> String {
     kind.to_string()
         .strip_prefix("minecraft:")

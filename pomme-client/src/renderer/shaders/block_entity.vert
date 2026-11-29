@@ -40,7 +40,7 @@ void main() {
     v_overlay = overlay_color;
     v_alpha_cutoff = uv_params.z;
     v_light = light_lane_color(uv_params.w);
-    v_diffuse = entity_diffuse(uv_params.w, model, normal.xyz, rel, camera_block.w != 0);
+    v_diffuse = entity_diffuse(uv_params.w, model, normal.xyz, rel, camera_block.w);
     v_fog = total_fog_value(rel, fog_env, camera_pos.w, fog_color.w);
     v_fog_color = fog_color.rgb;
 }

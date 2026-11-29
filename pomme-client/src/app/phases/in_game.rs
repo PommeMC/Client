@@ -27,6 +27,7 @@ use crate::player::LocalPlayer;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
 };
+use crate::player::inventory::held_stack;
 use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
 use crate::position::{BlockPos, ChunkPos};
@@ -4267,6 +4268,7 @@ pub fn update_game(
 
     let mut player_preview = None;
     let mut book_preview = None;
+    let mut entity_preview = None;
     let mut screen_pointer = false;
     if (game.inventory_open || game.open_container.is_some()) && !dialog_open {
         let cursor = core.input.cursor_pos();
@@ -4544,27 +4546,31 @@ pub fn update_game(
                     gs,
                     &|t, s| gfx.renderer.menu_text_width(t, s),
                 ),
-                ContainerScreen::Smithing => crate::ui::smithing::build_smithing(
-                    &mut elements,
-                    sw,
-                    sh,
-                    core.input.cursor_pos(),
-                    &input,
-                    container.click_kind(&game.recipe_book),
-                    &container.slots,
-                    &container.data,
-                    &container.title,
-                    container
-                        .smithing
-                        .as_ref()
-                        .expect("smithing screen has state"),
-                    partial_tick,
-                    &game.cursor_item,
-                    &mut game.inv_drag,
-                    &mut game.inv_last_click,
-                    gs,
-                    &|t, s| gfx.renderer.menu_text_width(t, s),
-                ),
+                ContainerScreen::Smithing => {
+                    let result = crate::ui::smithing::build_smithing(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        container.click_kind(&game.recipe_book),
+                        &container.slots,
+                        &container.data,
+                        &container.title,
+                        container
+                            .smithing
+                            .as_ref()
+                            .expect("smithing screen has state"),
+                        partial_tick,
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                        &|t, s| gfx.renderer.menu_text_width(t, s),
+                    );
+                    entity_preview = Some(result.armor_stand);
+                    result.container
+                }
                 ContainerScreen::Enchantment => {
                     let result = crate::ui::enchantment::build_enchantment(
                         &mut elements,
@@ -5154,6 +5160,7 @@ pub fn update_game(
                     golem_attack_ticks: extras.golem_attack_ticks,
                     golem_offer_flower_ticks: extras.golem_offer_flower_ticks,
                     body_transform: extras.body_transform,
+                    gui_pose: None,
                     white_overlay_progress: extras.white_overlay_progress,
                     layer_block: layer_block(e, game.block_registry.block_state_table()),
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
@@ -5747,6 +5754,7 @@ pub fn update_game(
         distant_terrain,
         player_preview,
         book_preview,
+        entity_preview,
         game.player.eyes_in_water,
     ) {
         tracing::error!("Render error: {e}");
@@ -6024,14 +6032,6 @@ mod dropped_item_tests {
 }
 
 /// A stack's item name and data, for drawing it in a hand; `None` when empty.
-fn held_stack(stack: &pomme_item::ItemStack) -> Option<(String, pomme_item::ItemStackData)> {
-    let pomme_item::ItemStack::Present(data) = stack else {
-        return None;
-    };
-    let name = crate::player::inventory::item_resource_name(data.kind);
-    (name != "air").then(|| (name, data.clone()))
-}
-
 pub(super) fn dropped_item_geometry(
     renderer: &Renderer,
     item_name: &str,
