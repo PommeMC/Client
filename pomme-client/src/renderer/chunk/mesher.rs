@@ -13,7 +13,7 @@ use crate::shaderpack::block_ids::{BlockIds, PackBlockIds};
 use crate::world::block::model::{
     CardinalLighting, Direction, direction_from_positions, face_positions, face_uvs,
 };
-use crate::world::block::render_assets::{BlockRenderView, OwnedBlockRenderView, Tint};
+use crate::world::block::render_assets::{BlockRenderView, ModelSeed, OwnedBlockRenderView, Tint};
 use crate::world::block::{
     BlockStateData, BlockStateTable, FaceCover, FaceMask, FluidKind, MeshKind,
 };
@@ -2089,8 +2089,8 @@ fn emit_block_model(
     by: i32,
     bz: i32,
 ) -> bool {
-    let pos = Some([bx, by, bz]);
-    if let Some(baked) = registry.get_baked_model(state, pos) {
+    let seed = ModelSeed::At([bx, by, bz]);
+    if let Some(baked) = registry.get_baked_model(state, seed) {
         emit_quads(
             sink,
             model_pos,
@@ -2102,7 +2102,7 @@ fn emit_block_model(
             by,
             bz,
         );
-    } else if let Some(quads) = registry.get_multipart_quads(state, pos) {
+    } else if let Some(quads) = registry.get_multipart_quads(state, seed) {
         emit_quads(
             sink,
             model_pos,

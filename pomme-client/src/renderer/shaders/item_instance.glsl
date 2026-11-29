@@ -3,6 +3,7 @@
 layout(location = 5) in mat4 model;
 layout(location = 9) in mat3 normal_matrix;
 layout(location = 12) in float instance_light;
-layout(location = 13) in uint item_tint_base;
-layout(location = 14) in uint item_tint_count;
-layout(location = 15) in uint outline_color;
+// The copy's slice of the tint palette: base, count.
+layout(location = 13) in uvec2 item_tint_slice;
+layout(location = 14) in uint outline_color;
+layout(location = 15) in vec4 instance_overlay;

@@ -594,6 +594,7 @@ pub enum VertexFormat {
     Float32x4,
     Sint32x3,
     Uint32,
+    Uint32x2,
     Sint16x2,
     Uint16,
     Unorm16,
@@ -613,7 +614,7 @@ impl VertexFormat {
             | Self::Unorm16x2
             | Self::Unorm8x4
             | Self::Snorm8x4 => 4,
-            Self::Float32x2 => 8,
+            Self::Float32x2 | Self::Uint32x2 => 8,
             Self::Float32x3 | Self::Sint32x3 => 12,
             Self::Float32x4 => 16,
         }

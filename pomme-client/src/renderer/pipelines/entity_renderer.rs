@@ -671,7 +671,7 @@ fn expected_variant_count(kind: EntityKind) -> Option<usize> {
 /// Vanilla `OverlayTexture` hurt pixel (ARGB 0xB2FF0000): rgb is the overlay
 /// color, `a` is how much of the base color survives the mix.
 const HURT_OVERLAY: [f32; 4] = [1.0, 0.0, 0.0, 178.0 / 255.0];
-const NO_OVERLAY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+pub(crate) const NO_OVERLAY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 pub(super) const ENTITY_ALPHA_CUTOFF: f32 = 0.5;
 pub(crate) const ARMOR_ALPHA_CUTOFF: f32 = 0.1;
 
@@ -4060,9 +4060,16 @@ fn swirl_offset(kind: EntityKind, t: f32) -> [f32; 2] {
 /// the base model passes; its layers pass 0.
 fn overlay_color(info: &EntityRenderInfo, white_overlay_progress: f32) -> [f32; 4] {
     if info.has_red_overlay {
-        return HURT_OVERLAY;
+        HURT_OVERLAY
+    } else {
+        white_overlay(white_overlay_progress)
     }
-    let u = (white_overlay_progress * 15.0) as i32;
+}
+
+/// `OverlayTexture`'s white row at `u(progress)`: how much of the base colour
+/// survives the white.
+pub(crate) fn white_overlay(progress: f32) -> [f32; 4] {
+    let u = (progress * 15.0) as i32;
     let survives = ((1.0 - u as f32 / 15.0 * 0.75) * 255.0) as i32;
     [1.0, 1.0, 1.0, survives as f32 / 255.0]
 }

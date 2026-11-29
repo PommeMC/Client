@@ -7,9 +7,12 @@ use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::{AtlasRegion, AtlasUVMap, SpriteAlphaMask, TextureAtlas};
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::entity_model::pack_normal;
+use crate::renderer::pipelines::entity_renderer::NO_OVERLAY;
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
-use crate::world::block::model::{BakedModel, Direction, TextureId, direction_from_positions};
+use crate::world::block::model::{
+    BakedModel, BakedQuad, Direction, TextureId, direction_from_positions,
+};
 
 /// Item-only vertex format. Vanilla's ENTITY item format keeps UV0 as floats
 /// and carries a baked face normal; both matter here because generated sprite
@@ -39,6 +42,39 @@ pub struct ItemRenderInfo {
     pub tints: Arc<[u32]>,
     pub model_matrix: Mat4,
     pub light: LightLevels,
+    /// `OverlayTexture`'s colour, for a block an entity draws flashing.
+    pub overlay: [f32; 4],
+}
+
+/// A block state's model as an entity draws it (`BlockModelRenderState`):
+/// its item mesh, centred as an item's is, and the light its block emits.
+#[derive(Clone)]
+pub struct BlockModel {
+    pub(crate) mesh: Arc<str>,
+    /// `blockLightCoords`.
+    pub(crate) emitted: LightLevels,
+}
+
+impl BlockModel {
+    /// `BlockModelRenderState.submit` with `pose` at the block's corner, lit
+    /// by `light` raised to the block's own.
+    // TODO: tinted blocks (`tintLayers`); only untinted ones draw true.
+    pub fn submit(
+        &self,
+        pose: Mat4,
+        light: LightLevels,
+        overlay: [f32; 4],
+        outline_color: Option<u32>,
+    ) -> ItemRenderInfo {
+        ItemRenderInfo {
+            item_name: self.mesh.clone(),
+            outline_color,
+            tints: Arc::from([]),
+            model_matrix: pose * Mat4::from_translation(glam::Vec3::splat(0.5)),
+            light: light.max(self.emitted),
+            overlay,
+        }
+    }
 }
 
 /// What the item-entity renderer needs to place a mesh: whether it baked from a
@@ -82,11 +118,28 @@ struct ItemInstance {
     normal_matrix: [f32; 9],
     /// The light lane (`LightLevels::lane`).
     light: f32,
-    /// The copy's slice of the tint palette.
-    tint_base: u32,
-    tint_count: u32,
+    /// The copy's slice of the tint palette: base, count.
+    tints: [u32; 2],
     /// The glowing outline's `0xRRGGBB`, read only by the outline pass.
     outline_color: u32,
+    overlay: [f32; 4],
+}
+
+/// What a copy adds over its mesh beyond light and tints: the glowing
+/// outline's `0xRRGGBB`, 0 for none, and its overlay colour.
+#[derive(Clone, Copy)]
+pub(super) struct ItemMarks {
+    pub outline_color: u32,
+    pub overlay: [f32; 4],
+}
+
+impl Default for ItemMarks {
+    fn default() -> Self {
+        Self {
+            outline_color: 0,
+            overlay: NO_OVERLAY,
+        }
+    }
 }
 
 impl ItemInstance {
@@ -104,9 +157,9 @@ impl ItemInstance {
                 rhi::VertexFormat::Float32x3,
                 rhi::VertexFormat::Float32x3,
                 rhi::VertexFormat::Float32,
+                rhi::VertexFormat::Uint32x2,
                 rhi::VertexFormat::Uint32,
-                rhi::VertexFormat::Uint32,
-                rhi::VertexFormat::Uint32,
+                rhi::VertexFormat::Float32x4,
             ],
         ),
     };
@@ -116,17 +169,17 @@ impl ItemInstance {
         model: &Mat4,
         normal_basis: Mat3,
         light: f32,
-        tints: (u32, u32),
-        outline_color: u32,
+        tints: [u32; 2],
+        marks: ItemMarks,
     ) -> Self {
         Self {
             model: model.to_cols_array(),
             normal_matrix: (normal_basis * Mat3::from_mat4(*model).inverse().transpose())
                 .to_cols_array(),
             light,
-            tint_base: tints.0,
-            tint_count: tints.1,
-            outline_color,
+            tints,
+            outline_color: marks.outline_color,
+            overlay: marks.overlay,
         }
     }
 }
@@ -421,15 +474,15 @@ impl ItemPipelineShared {
         normal_basis: Mat3,
         light: f32,
         tints: &[u32],
-        outline_color: u32,
+        marks: ItemMarks,
     ) -> u32 {
         let tint_base = self.tints.push(frame, tints);
         let instance = ItemInstance::new(
             model,
             normal_basis,
             light,
-            (tint_base, tints.len() as u32),
-            outline_color,
+            [tint_base, tints.len() as u32],
+            marks,
         );
         self.instances.push(frame, &[instance])
     }
@@ -538,15 +591,23 @@ impl ItemEntityPipeline {
         model: &BakedModel,
         uv_map: &AtlasUVMap,
     ) {
+        self.ensure_quads_mesh(device, name, model.quads.iter(), uv_map);
+    }
+
+    /// [`Self::ensure_mesh`] from loose quads: a block state's model parts.
+    pub fn ensure_quads_mesh<'q>(
+        &mut self,
+        device: &rhi::backend::Device,
+        name: &str,
+        mut quads: impl Iterator<Item = &'q BakedQuad> + Clone,
+        uv_map: &AtlasUVMap,
+    ) {
         if self.meshes.contains_key(name) {
             return;
         }
-        let vertices = build_item_mesh(model, |texture| uv_map.region(texture));
+        let vertices = build_item_mesh(quads.clone(), |texture| uv_map.region(texture));
         if !vertices.is_empty() {
-            let translucent = model
-                .quads
-                .iter()
-                .any(|quad| uv_map.region(quad.texture).translucent);
+            let translucent = quads.any(|quad| uv_map.region(quad.texture).translucent);
             self.insert_mesh(device, name, &vertices, true, translucent);
         }
     }
@@ -562,7 +623,7 @@ impl ItemEntityPipeline {
         if self.meshes.contains_key(name) {
             return;
         }
-        let vertices = build_item_mesh(model, |_| AtlasRegion::UNIT);
+        let vertices = build_item_mesh(model.quads.iter(), |_| AtlasRegion::UNIT);
         if !vertices.is_empty() {
             self.insert_mesh(device, name, &vertices, true, false);
         }
@@ -629,7 +690,10 @@ impl ItemEntityPipeline {
                 Mat3::IDENTITY,
                 item.light.lane(),
                 &item.tints,
-                item.outline_color.unwrap_or(0),
+                ItemMarks {
+                    outline_color: item.outline_color.unwrap_or(0),
+                    overlay: item.overlay,
+                },
             );
         }
 
@@ -733,12 +797,12 @@ fn tint_index_or_none(index: Option<u32>) -> u32 {
 }
 
 /// `model`'s quads, each texture's UVs placed in the region `region_of` gives.
-fn build_item_mesh(
-    model: &BakedModel,
+fn build_item_mesh<'q>(
+    quads: impl Iterator<Item = &'q BakedQuad>,
     region_of: impl Fn(TextureId) -> AtlasRegion,
 ) -> Vec<ItemVertex> {
     let mut vertices = Vec::new();
-    for quad in &model.quads {
+    for quad in quads {
         let region = region_of(quad.texture);
         let u_span = region.u_max - region.u_min;
         let v_span = region.v_max - region.v_min;
@@ -1118,13 +1182,17 @@ mod tests {
             glam::Quat::from_rotation_y(0.7),
             glam::Vec3::new(1.0, 2.0, 3.0),
         );
-        let instance = ItemInstance::new(&model, Mat3::IDENTITY, 0.8, (3, 2), 0xFF0000);
+        let marks = ItemMarks {
+            outline_color: 0xFF0000,
+            ..ItemMarks::default()
+        };
+        let instance = ItemInstance::new(&model, Mat3::IDENTITY, 0.8, [3, 2], marks);
         let normal_matrix = glam::Mat3::from_cols_array(&instance.normal_matrix);
         let (normal, tangent) = (glam::Vec3::Y, glam::Vec3::new(1.0, 0.0, 1.0));
         let surface = glam::Mat3::from_mat4(model) * tangent;
         assert!((normal_matrix * normal).dot(surface).abs() < 1e-5);
         assert_eq!(instance.light, 0.8);
-        assert_eq!((instance.tint_base, instance.tint_count), (3, 2));
+        assert_eq!(instance.tints, [3, 2]);
     }
 
     fn unpack_uv(vertex: &ItemVertex) -> [f32; 2] {

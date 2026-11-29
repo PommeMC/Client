@@ -36,6 +36,8 @@ pub enum Serializer {
     Rotations,
     /// `Direction.STREAM_CODEC`: the 3D data value.
     Direction,
+    /// `BLOCK_STATE`: a state id.
+    BlockState,
     /// `OPTIONAL_UNSIGNED_INT`: 0 for none, else the value + 1.
     OptionalUnsignedInt,
     /// `PaintingVariant.STREAM_CODEC`, a direct-capable holder.
@@ -61,6 +63,7 @@ impl Serializer {
             | Self::Pose
             | Self::Variant(_)
             | Self::Direction
+            | Self::BlockState
             | Self::OptionalUnsignedInt => &Shape::VarInt,
             Self::Rotations => &Shape::Struct(&[Shape::Float, Shape::Float, Shape::Float]),
             Self::PaintingVariant => &PAINTING_VARIANT,
@@ -106,6 +109,8 @@ pub enum Value {
     Rotations([f32; 3]),
     /// `Direction.get3DDataValue`.
     Direction(u32),
+    /// A state id in the connection's version.
+    BlockState(u32),
     OptionalUnsignedInt(Option<u32>),
     PaintingVariant(PaintingVariant),
     /// A value the client doesn't read.
@@ -173,8 +178,7 @@ macro_rules! serializers_26_2 {
     S::Direction,
     // OPTIONAL_LIVING_ENTITY_REFERENCE: EntityReference.java:34
     S::Skip(Optional(&Uuid)),
-    // BLOCK_STATE
-    S::Skip(VarInt),
+    S::BlockState,
     // OPTIONAL_BLOCK_STATE: 0 for none, not a bool.
     S::Skip(VarInt),
     S::Skip(Ref(&PARTICLE)),
@@ -274,6 +278,7 @@ impl ItemCodec {
             S::Variant(variant) => Value::Variant(*variant, r.varint()?),
             S::Rotations => Value::Rotations([r.f32()?, r.f32()?, r.f32()?]),
             S::Direction => Value::Direction(r.varint()?),
+            S::BlockState => Value::BlockState(r.varint()?),
             S::OptionalUnsignedInt => Value::OptionalUnsignedInt(r.varint()?.checked_sub(1)),
             // `ByteBufCodecs.holder`: 0, then a direct value, else the id + 1.
             S::PaintingVariant => Value::PaintingVariant(match r.varint()? {
@@ -383,6 +388,8 @@ mod tests {
             ),
             // `Direction.NORTH`
             (12, Value::Direction(2)),
+            // `Blocks.STONE`'s default state
+            (14, Value::BlockState(1)),
             (19, Value::OptionalUnsignedInt(Some(4))),
             // `Pose.SLEEPING`
             (20, Value::Pose(2)),

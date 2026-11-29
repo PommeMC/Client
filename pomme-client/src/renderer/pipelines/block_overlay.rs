@@ -10,7 +10,7 @@ use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
 use crate::resources::{ResourceId, ResourceManager, resource_id};
 use crate::world::block::BlockStateData;
 use crate::world::block::model::{BakedQuad, Direction, direction_from_positions};
-use crate::world::block::render_assets::BlockRenderView;
+use crate::world::block::render_assets::{BlockRenderView, ModelSeed};
 
 const STAGE_COUNT: u32 = 10;
 /// Vertex-buffer capacity (a multiple of 6). Block models stay well under this;
@@ -202,12 +202,8 @@ fn build_overlay_vertices(
     );
     let mut verts = Vec::new();
 
-    let block_pos = Some([pos.x, pos.y, pos.z]);
-    if let Some(model) = registry.get_baked_model(state, block_pos) {
-        for quad in &model.quads {
-            push_quad(&mut verts, origin, quad);
-        }
-    } else if let Some(quads) = registry.get_multipart_quads(state, block_pos) {
+    let seed = ModelSeed::At([pos.x, pos.y, pos.z]);
+    if let Some(quads) = registry.model_quads(state, seed) {
         for quad in quads {
             push_quad(&mut verts, origin, quad);
         }

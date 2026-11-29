@@ -599,16 +599,18 @@ impl WeightedModels {
         &self.entries[0].0
     }
 
-    /// The model at `pos`, drawn with `random(pos)` only when there's a
-    /// choice; the first without a position.
-    pub fn pick_at(
+    /// The model `random` draws, asked for only when there's a choice; the
+    /// first without one.
+    pub fn pick_with(
         &self,
-        pos: Option<[i32; 3]>,
-        random: impl FnOnce([i32; 3]) -> crate::util::JavaRandom,
+        random: impl FnOnce() -> Option<crate::util::JavaRandom>,
     ) -> &BakedModel {
-        match pos {
-            Some(pos) if self.entries.len() > 1 => self.pick(&mut random(pos)),
-            _ => self.first(),
+        if self.entries.len() > 1
+            && let Some(mut random) = random()
+        {
+            self.pick(&mut random)
+        } else {
+            self.first()
         }
     }
 

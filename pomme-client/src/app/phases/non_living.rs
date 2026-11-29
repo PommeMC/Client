@@ -1,8 +1,8 @@
 //! Each frame's draws for the non-living entities
 //! ([`crate::entity::non_living`]), as their vanilla renderers'
 //! `extractRenderState` and `submit` build them: arrows and tridents through
-//! the entity model pipeline, thrown items, fireworks and item frames through
-//! the item one, paintings and orbs as custom geometry.
+//! the entity model pipeline, thrown items, fireworks, item frames and lit
+//! TNT through the item one, paintings and orbs as custom geometry.
 
 use std::sync::Arc;
 
@@ -18,9 +18,10 @@ use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
-use crate::renderer::pipelines::entity_renderer::EntityRenderInfo;
+use crate::renderer::pipelines::entity_renderer::{EntityRenderInfo, NO_OVERLAY, white_overlay};
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
+use crate::world::block::render_assets::BlockRenderView;
 
 /// The draws one frame's non-living entities add.
 #[derive(Default)]
@@ -34,6 +35,8 @@ pub struct NonLivingRenders {
 
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
 const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
+/// `TntRenderer`'s `shadowRadius` and the default `shadowStrength`.
+const TNT_SHADOW: (f32, f32) = (0.5, 1.0);
 
 pub struct Frame<'a> {
     pub world_light: &'a WorldLight<'a>,
@@ -44,6 +47,7 @@ pub struct Frame<'a> {
     pub orientation: Mat3,
     pub partial: f32,
     pub flames: super::flame::Flames,
+    pub block_render: BlockRenderView<'a>,
     /// The glowing outline's colour for an entity, by its glowing flag and
     /// UUID.
     pub outline: &'a dyn Fn(bool, uuid::Uuid) -> Option<u32>,
@@ -148,18 +152,14 @@ fn push_entity(
             push_ground_item(out, renderer, e, pose, light(), outline);
         }
         kind if is_item_frame(kind) => item_frame(out, renderer, e, relative, light(), outline),
+        EntityKind::Tnt => {
+            tnt(out, renderer, frame, e, relative, partial, light(), outline);
+            push_shadow(out, e, position, TNT_SHADOW);
+        }
         EntityKind::ExperienceOrb => {
             out.quads
                 .push(orb(e, relative, frame.orientation, partial, light()));
-            // `extractShadow` skips an invisible entity.
-            if !e.is_invisible() {
-                out.shadows.push(ShadowCaster {
-                    position: *position,
-                    radius: ORB_SHADOW.0,
-                    strength: ORB_SHADOW.1,
-                    ..Default::default()
-                });
-            }
+            push_shadow(out, e, position, ORB_SHADOW);
         }
         EntityKind::Painting => {
             if let Some(shape) = &e.painting {
@@ -173,6 +173,24 @@ fn push_entity(
             }
         }
         _ => {}
+    }
+}
+
+/// `EntityRenderer.extractShadow`'s caster, `(radius, strength)`; an
+/// invisible entity casts none.
+fn push_shadow(
+    out: &mut NonLivingRenders,
+    e: &NonLivingEntity,
+    position: Position,
+    (radius, strength): (f32, f32),
+) {
+    if !e.is_invisible() {
+        out.shadows.push(ShadowCaster {
+            position: *position,
+            radius,
+            strength,
+            ..Default::default()
+        });
     }
 }
 
@@ -252,7 +270,62 @@ fn push_ground_item(
         tints,
         model_matrix: pose * ground,
         light,
+        overlay: NO_OVERLAY,
     });
+}
+
+/// `TntRenderer.submit`: the block, swelling over the fuse's last 10 ticks
+/// and flashing white for every other 5.
+#[allow(clippy::too_many_arguments)]
+fn tnt(
+    out: &mut NonLivingRenders,
+    renderer: &mut Renderer,
+    frame: &Frame<'_>,
+    e: &NonLivingEntity,
+    relative: Vec3,
+    partial: f32,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
+    let table = frame.block_render.block_state_table();
+    // `PrimedTnt.DEFAULT_BLOCK_STATE`: TNT's default state.
+    let state = e
+        .block_state
+        .and_then(|id| table.try_state(id))
+        .or_else(|| table.state_with("tnt", &[("unstable", "false")]));
+    let Some(block) = state.and_then(|state| renderer.block_model(frame.block_render, state))
+    else {
+        return;
+    };
+    let fuse = e.fuse as f32 - partial + 1.0;
+    let mut pose = Mat4::from_translation(relative + Vec3::new(0.0, 0.5, 0.0));
+    if fuse < 10.0 {
+        pose *= Mat4::from_scale(Vec3::splat(1.0 + tnt_swell_amount(fuse)));
+    }
+    pose *= Mat4::from_rotation_y((-90.0f32).to_radians())
+        * Mat4::from_translation(Vec3::new(-0.5, -0.5, 0.5))
+        * Mat4::from_rotation_y(90.0f32.to_radians());
+    // `TntMinecartRenderer.submitWhiteSolidBlock`.
+    let overlay = if tnt_is_lit(fuse) {
+        white_overlay(1.0)
+    } else {
+        NO_OVERLAY
+    };
+    out.items
+        .push(block.submit(pose, light, overlay, outline_color));
+}
+
+/// `TntRenderer.getSwellAmount`.
+pub fn tnt_swell_amount(fuse: f32) -> f32 {
+    let g = (1.0 - fuse / 10.0).clamp(0.0, 1.0);
+    let g = g * g;
+    let g = g * g;
+    g * 0.3
+}
+
+/// `TntRenderer.isLit`.
+fn tnt_is_lit(fuse: f32) -> bool {
+    fuse >= 0.0 && (fuse / 5.0) as i32 % 2 == 0
 }
 
 /// `ItemFrameRenderer.submit`: the frame model against the wall, then the
@@ -282,6 +355,7 @@ fn item_frame(
             tints: Arc::from([]),
             model_matrix: pose,
             light,
+            overlay: NO_OVERLAY,
         });
     }
     let Some((name, stack)) = &e.item else {
@@ -306,6 +380,7 @@ fn item_frame(
         } else {
             light
         },
+        overlay: NO_OVERLAY,
     });
 }
 
@@ -471,6 +546,23 @@ fn painting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lit_tnt_swells_over_its_last_ten_ticks() {
+        assert_eq!(tnt_swell_amount(10.0), 0.0);
+        assert_eq!(tnt_swell_amount(5.0), 0.5 * 0.5 * 0.5 * 0.5 * 0.3);
+        assert!((tnt_swell_amount(0.0) - 0.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn lit_tnt_flashes_white_for_every_other_five_ticks() {
+        let lit: Vec<bool> = [0.0, 4.9, 5.0, 9.9, 10.0, 80.0]
+            .into_iter()
+            .map(tnt_is_lit)
+            .collect();
+        assert_eq!(lit, [true, true, false, false, true, true]);
+        assert!(!tnt_is_lit(-0.5));
+    }
 
     /// The orb's sheet cells: column `icon % 4`, row `icon / 4`.
     #[test]

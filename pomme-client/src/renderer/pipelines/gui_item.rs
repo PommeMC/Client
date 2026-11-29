@@ -6,7 +6,9 @@ use glam::{Mat3, Mat4, Vec3};
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::chunk::block_lighter::UNLIT_LANE;
-use crate::renderer::pipelines::item_entity::{self, ItemEntityPipeline, ItemPipelineShared};
+use crate::renderer::pipelines::item_entity::{
+    self, ItemEntityPipeline, ItemMarks, ItemPipelineShared,
+};
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, util};
 use crate::world::block::model::DisplayTransform;
@@ -132,9 +134,14 @@ impl GuiItemPipeline {
             display,
         );
 
-        let instance =
-            self.shared
-                .push_item(frame, &model, Mat3::IDENTITY, UNLIT_LANE, item_tints, 0);
+        let instance = self.shared.push_item(
+            frame,
+            &model,
+            Mat3::IDENTITY,
+            UNLIT_LANE,
+            item_tints,
+            ItemMarks::default(),
+        );
         pass.set_vertex_buffer(0, buffer);
         pass.draw(vertex_count, 1, 0, instance);
     }
