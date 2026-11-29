@@ -101,14 +101,33 @@ impl Panel {
         w: f32,
         h: f32,
     ) {
+        self.faded_image(elements, sprite, [x, y, w, h], 1.0);
+    }
+
+    /// A sprite at a GUI-unit `[x, y, w, h]`, drawn at `alpha`.
+    pub fn faded_image(
+        &self,
+        elements: &mut Vec<MenuElement>,
+        sprite: SpriteId,
+        [x, y, w, h]: [f32; 4],
+        alpha: f32,
+    ) {
         elements.push(MenuElement::Image {
             x: self.ox + x * self.scale,
             y: self.oy + y * self.scale,
             w: w * self.scale,
             h: h * self.scale,
             sprite,
-            tint: WHITE,
+            tint: [1.0, 1.0, 1.0, alpha],
         });
+    }
+
+    /// Vanilla `AbstractContainerScreen.isHovering`: the GUI-unit rectangle
+    /// grown a unit on each side holds `cursor`.
+    pub fn is_hovering(&self, cursor: (f32, f32), [x, y, w, h]: [f32; 4]) -> bool {
+        let gx = (cursor.0 - self.ox) / self.scale;
+        let gy = (cursor.1 - self.oy) / self.scale;
+        gx >= x - 1.0 && gx < x + w + 1.0 && gy >= y - 1.0 && gy < y + h + 1.0
     }
 }
 

@@ -109,6 +109,7 @@ pub enum ContainerScreen {
     Dispenser,
     BrewingStand,
     Crafter,
+    Smithing,
 }
 
 impl ContainerScreen {
@@ -126,6 +127,7 @@ impl ContainerScreen {
             Self::Dispenser => ContainerKind::Dispenser,
             Self::BrewingStand => ContainerKind::BrewingStand(None),
             Self::Crafter => ContainerKind::Crafter { disabled: 0 },
+            Self::Smithing => ContainerKind::Smithing(None),
         }
     }
 }
@@ -149,6 +151,8 @@ pub struct OpenContainer {
     pub anvil: Option<crate::ui::anvil::AnvilState>,
     /// The book animation's state; Some only for the enchantment screen.
     pub enchant: Option<crate::ui::enchantment::EnchantState>,
+    /// The cycling slot icons; Some only for the smithing screen.
+    pub smithing: Option<crate::ui::smithing::SmithingState>,
     /// This menu's latest server state id, echoed in container clicks.
     pub state_id: u32,
 }
@@ -169,6 +173,7 @@ impl OpenContainer {
                 disabled: crate::ui::crafter::disabled_slots(&self.data),
             },
             ContainerScreen::BrewingStand => ContainerKind::BrewingStand(Some(recipes)),
+            ContainerScreen::Smithing => ContainerKind::Smithing(Some(recipes)),
             screen => screen.click_kind(),
         }
     }
@@ -3215,6 +3220,11 @@ fn run_ticks(
             // prioritized while the screen is open.
             game.xp_display_start_tick = game.tick_count as i64;
         }
+        if let Some(c) = &mut game.open_container
+            && let Some(state) = &mut c.smithing
+        {
+            state.tick(&c.slots);
+        }
         AppCore::send_client_tick_end(connection);
     }
     gfx.renderer.tick_lightmap(lightmap_info(
@@ -4528,6 +4538,27 @@ pub fn update_game(
                     container.anvil.as_ref().expect("anvil screen has state"),
                     game.player.experience_level,
                     crate::player::is_creative(game.player.game_mode),
+                    &game.cursor_item,
+                    &mut game.inv_drag,
+                    &mut game.inv_last_click,
+                    gs,
+                    &|t, s| gfx.renderer.menu_text_width(t, s),
+                ),
+                ContainerScreen::Smithing => crate::ui::smithing::build_smithing(
+                    &mut elements,
+                    sw,
+                    sh,
+                    core.input.cursor_pos(),
+                    &input,
+                    container.click_kind(&game.recipe_book),
+                    &container.slots,
+                    &container.data,
+                    &container.title,
+                    container
+                        .smithing
+                        .as_ref()
+                        .expect("smithing screen has state"),
+                    partial_tick,
                     &game.cursor_item,
                     &mut game.inv_drag,
                     &mut game.inv_last_click,

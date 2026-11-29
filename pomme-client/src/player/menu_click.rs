@@ -25,6 +25,15 @@ const TABLE_GRID: std::ops::Range<usize> = 1..10;
 
 const BREWING_INPUT: &str = "minecraft:brewing_input";
 const BREWING_REAGENT: &str = "minecraft:brewing_reagent";
+/// `SmithingMenu`'s input slots' `RecipePropertySet`s: template, base,
+/// addition.
+const SMITHING_INPUTS: [&str; 3] = [
+    "minecraft:smithing_template",
+    "minecraft:smithing_base",
+    "minecraft:smithing_addition",
+];
+/// `SmithingMenu.RESULT_SLOT`.
+const SMITHING_RESULT_SLOT: usize = 3;
 const BREWING_POTION_INPUTS: &str = "minecraft:brewing_potion_inputs";
 const BREWING_FUEL: &str = "minecraft:brewing_fuel";
 
@@ -156,14 +165,21 @@ pub enum ContainerKind<'a> {
     Player,
     CraftingTable,
     Furnace,
-    Chest { rows: u8 },
+    Chest {
+        rows: u8,
+    },
     ShulkerBox,
     Anvil,
     Enchantment,
     Hopper,
     Dispenser,
     BrewingStand(Option<&'a RecipeBookState>),
-    Crafter { disabled: u16 },
+    Crafter {
+        disabled: u16,
+    },
+    /// The synced recipe property sets its input slots test against, or
+    /// `None` in a kind only used for its slot layout.
+    Smithing(Option<&'a RecipeBookState>),
 }
 
 impl ContainerKind<'_> {
@@ -177,6 +193,7 @@ impl ContainerKind<'_> {
             Self::Hopper | Self::BrewingStand(_) => 41,
             Self::Dispenser => 45,
             Self::Crafter { .. } => 46,
+            Self::Smithing(_) => 40,
         }
     }
 
@@ -191,6 +208,7 @@ impl ContainerKind<'_> {
             Self::Enchantment => 2,
             Self::Hopper | Self::BrewingStand(_) => 5,
             Self::Dispenser | Self::Crafter { .. } => 9,
+            Self::Smithing(_) => 4,
         }
     }
 
@@ -218,6 +236,7 @@ impl ContainerKind<'_> {
         match self {
             Self::Player | Self::CraftingTable => Some(0),
             Self::Anvil => Some(2),
+            Self::Smithing(_) => Some(SMITHING_RESULT_SLOT),
             Self::Crafter { .. } => Some(45),
             Self::Furnace
             | Self::Chest { .. }
@@ -310,6 +329,10 @@ impl ContainerKind<'_> {
             }
             (Self::Crafter { .. }, 0..=8) => !self.crafter_slot_disabled(s),
             (Self::Crafter { .. }, 45) => false,
+            (Self::Smithing(recipes), 0..SMITHING_RESULT_SLOT) => {
+                smithing_accepts(recipes, s, item)
+            }
+            (Self::Smithing(_), SMITHING_RESULT_SLOT) => false,
             (Self::Player, ARMOR_START..ARMOR_END) => {
                 worn_slot(item) == Some(ARMOR_EQUIPMENT[s - ARMOR_START])
             }
@@ -910,14 +933,14 @@ fn crafting_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
 
 /// Shift-click, repeating until it stops making progress (vanilla loops too).
 /// Chests move between the contents and player regions like `ChestMenu`
-/// (player-bound reversed); the anvil only ever tries the input slots
-/// (`canMoveIntoInputSlots` is true, making `ItemCombinerMenu`'s main/hotbar
-/// branches dead code); the furnace moves its own slots to the player region
-/// like `AbstractFurnaceMenu` (result reversed; player-slot clicks never get
-/// predicted); the brewing stand does too, player-bound reversed, and routes
-/// player slots by what each slot takes (`BrewingStandMenu`). The crafter
-/// routes like a chest (`CrafterMenu`). The player and crafting menus route
-/// as [`player_quick_move`] and [`crafting_quick_move`] do.
+/// (player-bound reversed); the anvil and smithing table as
+/// [`item_combiner_quick_move`] does; the furnace moves its own slots to the
+/// player region like `AbstractFurnaceMenu` (result reversed; player-slot
+/// clicks never get predicted); the brewing stand does too, player-bound
+/// reversed, and routes player slots by what each slot takes
+/// (`BrewingStandMenu`). The crafter routes like a chest (`CrafterMenu`). The
+/// player and crafting menus route as [`player_quick_move`] and
+/// [`crafting_quick_move`] do.
 fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
     for _ in 0..menu.len() {
         let before = menu.get(s).map(ItemStack::count).unwrap_or(0);
@@ -937,12 +960,10 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
                     move_item_stack_to(kind, menu, s, 0..split, false);
                 }
             }
-            ContainerKind::Anvil => {
-                if s < 3 {
-                    move_item_stack_to(kind, menu, s, 3..menu.len(), false);
-                } else {
-                    move_item_stack_to(kind, menu, s, 0..2, false);
-                }
+            ContainerKind::Anvil => item_combiner_quick_move(kind, menu, s, true),
+            ContainerKind::Smithing(recipes) => {
+                let into_inputs = smithing_can_move_into_inputs(recipes, menu, s);
+                item_combiner_quick_move(kind, menu, s, into_inputs);
             }
             ContainerKind::Furnace => {
                 move_item_stack_to(kind, menu, s, 3..menu.len(), s == 2);
@@ -987,6 +1008,46 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
 /// stacks across `range` (back to front when `reverse`), then place what's
 /// left into the first empty slot that accepts it, each up to the slot's
 /// limit. Returns whether anything moved.
+/// Vanilla `ItemCombinerMenu.quickMoveStack`: the result goes to the player
+/// region from its end, the inputs to it from its start, and a player stack
+/// to the inputs when `into_inputs` (`canMoveIntoInputSlots`), else between
+/// the main inventory and the hotbar.
+fn item_combiner_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize, into_inputs: bool) {
+    let result = kind.inv_start() - 1;
+    let hotbar = usize::from(kind.hotbar_menu_slot(0));
+    let player = result + 1..kind.inv_end();
+    if s == result {
+        move_item_stack_to(kind, menu, s, player, true);
+    } else if s < result {
+        move_item_stack_to(kind, menu, s, player, false);
+    } else if into_inputs {
+        move_item_stack_to(kind, menu, s, 0..result, false);
+    } else if s < hotbar {
+        move_item_stack_to(kind, menu, s, hotbar..player.end, false);
+    } else {
+        move_item_stack_to(kind, menu, s, player.start..hotbar, false);
+    }
+}
+
+/// Whether a smithing input slot takes `item`: its property set has it, or
+/// there's none to test with.
+fn smithing_accepts(recipes: Option<&RecipeBookState>, s: usize, item: &ItemStackData) -> bool {
+    recipes
+        .and_then(|recipes| recipes.data.item_sets.get(SMITHING_INPUTS[s]))
+        .is_none_or(|set| set.contains(&(item.kind as u32)))
+}
+
+/// `SmithingMenu.canMoveIntoInputSlots`: some empty input slot takes the
+/// stack in slot `s`.
+fn smithing_can_move_into_inputs(recipes: Option<&RecipeBookState>, menu: &Menu, s: usize) -> bool {
+    let Some(ItemStack::Present(item)) = menu.get(s) else {
+        return false;
+    };
+    (0..SMITHING_RESULT_SLOT).any(|slot| {
+        menu.get(slot).is_some_and(ItemStack::is_empty) && smithing_accepts(recipes, slot, item)
+    })
+}
+
 fn move_item_stack_to(
     kind: ContainerKind,
     menu: &mut Menu,
@@ -1656,6 +1717,69 @@ mod quick_move_tests {
             slots,
             ClickOperation::QuickMove(QuickMoveClick::Left { slot }),
         )
+    }
+
+    /// 26.3's smithing property sets, a few items each.
+    fn smithing_recipes() -> RecipeBookState {
+        let mut recipes = RecipeBookState::default();
+        let ids = |kinds: &[ItemKind]| kinds.iter().map(|&kind| kind as u32).collect();
+        recipes.data.item_sets = SMITHING_INPUTS
+            .into_iter()
+            .map(str::to_owned)
+            .zip([
+                ids(&[ItemKind::NetheriteUpgradeSmithingTemplate]),
+                ids(&[ItemKind::DiamondSword]),
+                ids(&[ItemKind::NetheriteIngot]),
+            ])
+            .collect();
+        recipes
+    }
+
+    #[test]
+    fn smithing_slots_take_what_their_property_sets_hold() {
+        let recipes = smithing_recipes();
+        let kind = ContainerKind::Smithing(Some(&recipes));
+        let item = |kind| ItemStackData::new(kind, 1);
+        assert!(kind.may_place(0, &item(ItemKind::NetheriteUpgradeSmithingTemplate)));
+        assert!(!kind.may_place(0, &item(ItemKind::DiamondSword)));
+        assert!(kind.may_place(1, &item(ItemKind::DiamondSword)));
+        assert!(kind.may_place(2, &item(ItemKind::NetheriteIngot)));
+        assert!(!kind.may_place(SMITHING_RESULT_SLOT, &item(ItemKind::NetheriteIngot)));
+        // With no sets synced, the server decides.
+        assert!(ContainerKind::Smithing(None).may_place(1, &item(ItemKind::Dirt)));
+    }
+
+    #[test]
+    fn smithing_shift_clicks_fill_the_inputs_or_cross_the_inventory() {
+        let recipes = smithing_recipes();
+        let kind = ContainerKind::Smithing(Some(&recipes));
+        let empty = vec![ItemStack::Empty; kind.slot_count()];
+        let hotbar = kind.hotbar_menu_slot(0);
+        let result = SMITHING_RESULT_SLOT as u16;
+        let sword = || ItemStack::new(ItemKind::DiamondSword, 1);
+
+        let mut slots = empty.clone();
+        slots[usize::from(hotbar)] = sword();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(1, sword()), (hotbar, ItemStack::Empty)]
+        );
+
+        // A full input slot takes no more, so it crosses to the main
+        // inventory instead.
+        let mut slots = empty.clone();
+        slots[1] = sword();
+        slots[usize::from(hotbar)] = sword();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(4, sword()), (hotbar, ItemStack::Empty)]
+        );
+
+        // Taking the result uses up the inputs, which is left to the server,
+        // as with the anvil's.
+        let mut slots = empty;
+        slots[SMITHING_RESULT_SLOT] = ItemStack::new(ItemKind::NetheriteSword, 1);
+        assert!(shift_click(kind, &slots, result).is_empty());
     }
 
     #[test]

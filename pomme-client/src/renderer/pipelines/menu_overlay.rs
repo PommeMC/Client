@@ -2531,6 +2531,23 @@ pub enum SpriteId {
     AnvilTextField,
     AnvilTextFieldDisabled,
     AnvilError,
+    SmithingBackground,
+    SmithingError,
+    EmptySmithingTemplateArmorTrim,
+    EmptySmithingTemplateNetheriteUpgrade,
+    EmptySword,
+    EmptyPickaxe,
+    EmptyAxe,
+    EmptyHoe,
+    EmptyShovel,
+    EmptySpear,
+    EmptyNautilusArmor,
+    EmptyIngot,
+    EmptyRedstoneDust,
+    EmptyQuartz,
+    EmptyDiamond,
+    EmptyEmerald,
+    EmptyAmethystShard,
     EnchantingTableBackground,
     EnchantmentSlot,
     EnchantmentSlotDisabled,
@@ -3245,6 +3262,90 @@ fn build_sprite_atlas(
         (
             SpriteId::AnvilError,
             resource_id!("minecraft:textures/gui/sprites/container/anvil/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::SmithingError,
+            resource_id!("minecraft:textures/gui/sprites/container/smithing/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySmithingTemplateArmorTrim,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/slot/smithing_template_armor_trim.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySmithingTemplateNetheriteUpgrade,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/slot/smithing_template_netherite_upgrade.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySword,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/sword.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyPickaxe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/pickaxe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyAxe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/axe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyHoe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/hoe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyShovel,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/shovel.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySpear,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/spear.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyNautilusArmor,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/nautilus_armor.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyIngot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/ingot.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyRedstoneDust,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/redstone_dust.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyQuartz,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/quartz.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyDiamond,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/diamond.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyEmerald,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/emerald.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyAmethystShard,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/amethyst_shard.png"),
             0.0,
         ),
         (
@@ -4266,6 +4367,13 @@ fn build_sprite_atlas(
         (
             SpriteId::AnvilBackground,
             resource_id!("minecraft:textures/gui/container/anvil.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::SmithingBackground,
+            resource_id!("minecraft:textures/gui/container/smithing.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
