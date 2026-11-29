@@ -15,7 +15,9 @@ use crate::entity::light::entity_light;
 use crate::entity::non_living::{self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame};
 use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
-use crate::renderer::pipelines::custom_geometry::{CustomQuad, CustomTexture, CustomVertex};
+use crate::renderer::pipelines::custom_geometry::{
+    CustomQuad, CustomRender, CustomTexture, CustomVertex,
+};
 use crate::renderer::pipelines::entity_renderer::EntityRenderInfo;
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
@@ -41,6 +43,7 @@ pub struct Frame<'a> {
     pub anchor: DVec3,
     pub orientation: Mat3,
     pub partial: f32,
+    pub flames: super::flame::Flames,
     /// The glowing outline's colour for an entity, by its glowing flag and
     /// UUID.
     pub outline: &'a dyn Fn(bool, uuid::Uuid) -> Option<u32>,
@@ -98,9 +101,19 @@ fn push_entity(
         entity_light(frame.world_light, e.kind, eye, e.is_on_fire(), 0)
     };
     let relative = (*position - frame.anchor).as_vec3();
-    // TODO: a burning entity's flame (`EntityRenderDispatcher.submit`'s
-    // `submitFlame`), which every fireball shows: `AbstractHurtingProjectile`
-    // sets itself alight each tick. Pomme draws no entity fire yet.
+    // `EntityRenderDispatcher.submit`'s `submitFlame` for an entity it drew,
+    // which every fireball is: `AbstractHurtingProjectile` sets itself alight
+    // each tick.
+    let flames = |out: &mut NonLivingRenders| {
+        if super::flame::displays_fire(e.kind, e.is_on_fire()) {
+            frame.flames.push(
+                &mut out.quads,
+                relative,
+                EntityDimensions::of(e.kind),
+                light(),
+            );
+        }
+    };
     // TODO: a glowing painting's or orb's outline; the custom geometry has no
     // outline pass.
     if let Some(style) = non_living::thrown_item_style(e.kind) {
@@ -112,9 +125,11 @@ fn push_entity(
                 * Mat4::from_scale(Vec3::splat(style.scale))
                 * Mat4::from_mat3(frame.orientation);
             push_ground_item(out, renderer, e, pose, light(), outline);
+            flames(out);
         }
         return;
     }
+    flames(out);
     match e.kind {
         kind if is_arrow(kind) => out
             .entities
@@ -325,7 +340,7 @@ fn orb(
     };
     CustomQuad {
         texture: CustomTexture::ExperienceOrb,
-        translucent: true,
+        render: CustomRender::Translucent,
         corners: [
             vertex(-0.5, -0.25, u0, v1),
             vertex(0.5, -0.25, u1, v1),
@@ -380,7 +395,7 @@ fn painting(
             };
             let quad = |texture: &CustomTexture, corners| CustomQuad {
                 texture: texture.clone(),
-                translucent: false,
+                render: CustomRender::Solid,
                 corners,
             };
             let front_u0 = (du * (width - segment_x) as f64) as f32;

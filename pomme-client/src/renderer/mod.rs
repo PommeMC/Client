@@ -531,6 +531,7 @@ impl Renderer {
             &ctx.device,
             swapchain_state.targets(),
             resources,
+            &atlas,
             &lightmap,
         );
 
@@ -1116,7 +1117,7 @@ impl Renderer {
         draw_particles(&mut pack, true);
         pack.run_full_screen(device, encoder, frame, Stage::Composite);
         // TODO: weather, clouds, dropped items, thrown items, item frames,
-        // paintings, XP orbs, the block-break
+        // paintings, XP orbs, a burning entity's flames, the block-break
         // overlay and entity shadows through their `gbuffers_*` programs; the
         // block outline and chunk borders over the pack's depth; name tags
         // and sign text through `gbuffers_entities_translucent` (Iris's `TEXT` and
@@ -1904,6 +1905,8 @@ impl Renderer {
             .rebind_atlas(&self.ctx.device, &self.atlas);
         self.held_item_pipeline.reload_display(&model_inputs);
         self.particle_pipeline
+            .rebind_atlas(&self.ctx.device, &self.atlas);
+        self.custom_geometry_pipeline
             .rebind_atlas(&self.ctx.device, &self.atlas);
         // The pack binds the old atlas; it rebuilds on the next frame.
         if let Some((_, pack)) = &mut self.shader_pack

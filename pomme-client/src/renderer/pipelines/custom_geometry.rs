@@ -1,12 +1,15 @@
 //! Entity geometry built per frame rather than from a model, as vanilla's
 //! `submitCustomGeometry` callers emit it: paintings (`PaintingRenderer`,
-//! `entitySolidZOffsetForward` on the paintings atlas) and experience orbs
-//! (`ExperienceOrbRenderer`, `entityTranslucent`). Each vertex carries its
-//! own light, since a painting samples one per block it covers.
+//! `entitySolidZOffsetForward` on the paintings atlas), experience orbs
+//! (`ExperienceOrbRenderer`, `entityTranslucent`) and a burning entity's
+//! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas).
+//! Each vertex carries its own light, since a painting samples one per block
+//! it covers.
 
 use std::collections::HashMap;
 
 use crate::renderer::camera::CameraUniform;
+use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::{rhi, shader, util};
 use crate::resources::{ResourceManager, resource_id};
@@ -22,6 +25,19 @@ pub enum CustomTexture {
     ExperienceOrb,
     /// The paintings atlas's missing sprite, for a variant with no texture.
     Missing,
+    /// The blocks atlas, animated in place.
+    BlockAtlas,
+}
+
+/// Which render type a quad draws with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CustomRender {
+    /// `entitySolidZOffsetForward`: a painting sits over its wall.
+    Solid,
+    /// `entityCutoutCull`.
+    Cutout,
+    /// `entityTranslucent`, drawn far to near.
+    Translucent,
 }
 
 #[repr(C)]
@@ -45,7 +61,7 @@ impl CustomVertex {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CustomQuad {
     pub texture: CustomTexture,
-    pub translucent: bool,
+    pub render: CustomRender,
     pub corners: [CustomVertex; 4],
 }
 
@@ -56,13 +72,13 @@ struct LoadedTexture {
 
 struct Run {
     texture: rhi::backend::BindGroup,
-    translucent: bool,
+    render: CustomRender,
     vertices: std::ops::Range<u32>,
 }
 
 pub struct CustomGeometryPipeline {
-    solid: rhi::backend::RenderPipeline,
-    translucent: rhi::backend::RenderPipeline,
+    /// By `CustomRender`.
+    pipelines: [rhi::backend::RenderPipeline; 3],
     pipeline_layout: rhi::backend::PipelineLayout,
     camera_layout: rhi::backend::BindGroupLayout,
     tex_layout: rhi::backend::BindGroupLayout,
@@ -71,6 +87,7 @@ pub struct CustomGeometryPipeline {
     lightmap_set: rhi::backend::BindGroup,
     sampler: rhi::backend::Sampler,
     textures: HashMap<CustomTexture, LoadedTexture>,
+    atlas_set: rhi::backend::BindGroup,
     vertices: super::item_entity::FrameArena<CustomVertex>,
     runs: Vec<Run>,
 }
@@ -80,6 +97,7 @@ impl CustomGeometryPipeline {
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
         resources: &dyn ResourceManager,
+        atlas: &TextureAtlas,
         lightmap: &Lightmap,
     ) -> Self {
         let camera_layout = rhi::backend::create_bind_group_layout(device, util::VERTEX_UNIFORM);
@@ -102,8 +120,7 @@ impl CustomGeometryPipeline {
         );
         let sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST);
         let mut pipeline = Self {
-            solid: create_pipeline(device, targets, pipeline_layout, false),
-            translucent: create_pipeline(device, targets, pipeline_layout, true),
+            pipelines: create_pipelines(device, targets, pipeline_layout),
             pipeline_layout,
             camera_layout,
             tex_layout,
@@ -112,10 +129,12 @@ impl CustomGeometryPipeline {
             lightmap_set: lightmap.group,
             sampler,
             textures: HashMap::new(),
+            atlas_set: rhi::backend::BindGroup::default(),
             vertices,
             runs: Vec::new(),
         };
         pipeline.reload_textures(device, resources);
+        pipeline.rebind_atlas(device, atlas);
         pipeline
     }
 
@@ -177,8 +196,23 @@ impl CustomGeometryPipeline {
         }
     }
 
+    pub fn rebind_atlas(&mut self, device: &rhi::backend::Device, atlas: &TextureAtlas) {
+        self.atlas_set.replace(
+            device,
+            self.tex_layout,
+            &util::texture_binding(atlas.texture.handle(), self.sampler),
+        );
+    }
+
+    fn texture_set(&self, texture: &CustomTexture) -> Option<rhi::backend::BindGroup> {
+        match texture {
+            CustomTexture::BlockAtlas => Some(self.atlas_set),
+            _ => self.textures.get(texture).map(|loaded| loaded.set),
+        }
+    }
+
     pub fn has_texture(&self, texture: &CustomTexture) -> bool {
-        self.textures.contains_key(texture)
+        self.texture_set(texture).is_some()
     }
 
     pub fn update_camera(&mut self, frame: usize, uniform: &CameraUniform) {
@@ -204,11 +238,11 @@ impl CustomGeometryPipeline {
         };
         let mut order: Vec<&CustomQuad> = quads
             .iter()
-            .filter(|quad| self.textures.contains_key(&quad.texture))
+            .filter(|quad| self.has_texture(&quad.texture))
             .collect();
         order.sort_by(|a, b| {
-            a.translucent.cmp(&b.translucent).then_with(|| {
-                if a.translucent {
+            a.render.cmp(&b.render).then_with(|| {
+                if a.render == CustomRender::Translucent {
                     let distance = |q| center(q).distance_squared(camera);
                     distance(b).total_cmp(&distance(a))
                 } else {
@@ -222,14 +256,16 @@ impl CustomGeometryPipeline {
             for i in [0, 1, 2, 0, 2, 3] {
                 vertices.push(quad.corners[i]);
             }
-            let texture = self.textures[&quad.texture].set;
+            let Some(texture) = self.texture_set(&quad.texture) else {
+                continue;
+            };
             match self.runs.last_mut() {
-                Some(run) if run.texture == texture && run.translucent == quad.translucent => {
+                Some(run) if run.texture == texture && run.render == quad.render => {
                     run.vertices.end = vertices.len() as u32;
                 }
                 _ => self.runs.push(Run {
                     texture,
-                    translucent: quad.translucent,
+                    render: quad.render,
                     vertices: start..vertices.len() as u32,
                 }),
             }
@@ -245,17 +281,13 @@ impl CustomGeometryPipeline {
         pass.set_vertex_buffer(0, self.vertices.buffer(frame).handle());
         let mut bound = None;
         for run in &self.runs {
-            if bound != Some(run.translucent) {
-                pass.set_pipeline(if run.translucent {
-                    &self.translucent
-                } else {
-                    &self.solid
-                });
+            if bound != Some(run.render) {
+                pass.set_pipeline(&self.pipelines[run.render as usize]);
                 // Bound after the pipeline, whose layout they're checked
                 // against.
                 pass.set_bind_group(0, self.camera_sets[frame]);
                 pass.set_bind_group(2, self.lightmap_set);
-                bound = Some(run.translucent);
+                bound = Some(run.render);
             }
             pass.set_bind_group(1, run.texture);
             pass.draw(
@@ -272,10 +304,12 @@ impl CustomGeometryPipeline {
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
     ) {
-        self.solid.destroy(device);
-        self.translucent.destroy(device);
-        self.solid = create_pipeline(device, targets, self.pipeline_layout, false);
-        self.translucent = create_pipeline(device, targets, self.pipeline_layout, true);
+        for pipeline in std::mem::replace(
+            &mut self.pipelines,
+            create_pipelines(device, targets, self.pipeline_layout),
+        ) {
+            pipeline.destroy(device);
+        }
     }
 
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
@@ -283,8 +317,10 @@ impl CustomGeometryPipeline {
         util::destroy_buffers(device, &mut self.camera_buffers);
         self.vertices.destroy(device);
         self.sampler.destroy(device);
-        self.solid.destroy(device);
-        self.translucent.destroy(device);
+        self.atlas_set.destroy(device);
+        for pipeline in std::mem::take(&mut self.pipelines) {
+            pipeline.destroy(device);
+        }
         self.pipeline_layout.destroy(device);
         util::destroy_bind_groups(device, self.camera_sets.drain(..));
         self.camera_layout.destroy(device);
@@ -292,12 +328,26 @@ impl CustomGeometryPipeline {
     }
 }
 
+fn create_pipelines(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+) -> [rhi::backend::RenderPipeline; 3] {
+    [
+        CustomRender::Solid,
+        CustomRender::Cutout,
+        CustomRender::Translucent,
+    ]
+    .map(|render| create_pipeline(device, targets, layout, render))
+}
+
 fn create_pipeline(
     device: &rhi::backend::Device,
     targets: rhi::backend::PipelineTargets,
     layout: rhi::backend::PipelineLayout,
-    translucent: bool,
+    render: CustomRender,
 ) -> rhi::backend::RenderPipeline {
+    let translucent = render == CustomRender::Translucent;
     rhi::backend::create_render_pipeline(
         device,
         targets,
@@ -306,15 +356,15 @@ fn create_pipeline(
             depth: Some(rhi::DepthState {
                 // `VIEW_OFFSET_Z_LAYERING_FORWARD`: a painting's front sits
                 // over the wall behind it.
-                bias: (!translucent).then_some(rhi::DepthBias {
+                bias: (render == CustomRender::Solid).then_some(rhi::DepthBias {
                     constant: -1,
                     slope: -1.0,
                 }),
                 ..rhi::DepthState::WRITE
             }),
             blend: translucent.then_some(rhi::BlendState::TRANSLUCENT),
-            // Paintings cull their back faces like `ENTITY_SOLID`; an orb's
-            // quad faces the camera.
+            // Paintings and flames cull their back faces; an orb's quad faces
+            // the camera.
             cull_mode: if translucent {
                 rhi::CullMode::None
             } else {
