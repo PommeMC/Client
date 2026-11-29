@@ -35,8 +35,8 @@ pub struct NonLivingRenders {
 
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
 const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
-/// `TntRenderer`'s `shadowRadius`.
-const TNT_SHADOW_RADIUS: f32 = 0.5;
+/// `TntRenderer`'s `shadowRadius` and the default `shadowStrength`.
+const TNT_SHADOW: (f32, f32) = (0.5, 1.0);
 
 pub struct Frame<'a> {
     pub world_light: &'a WorldLight<'a>,
@@ -154,24 +154,12 @@ fn push_entity(
         kind if is_item_frame(kind) => item_frame(out, renderer, e, relative, light(), outline),
         EntityKind::Tnt => {
             tnt(out, renderer, frame, e, relative, partial, light(), outline);
-            out.shadows.push(ShadowCaster {
-                position: *position,
-                radius: TNT_SHADOW_RADIUS,
-                ..Default::default()
-            });
+            push_shadow(out, e, position, TNT_SHADOW);
         }
         EntityKind::ExperienceOrb => {
             out.quads
                 .push(orb(e, relative, frame.orientation, partial, light()));
-            // `extractShadow` skips an invisible entity.
-            if !e.is_invisible() {
-                out.shadows.push(ShadowCaster {
-                    position: *position,
-                    radius: ORB_SHADOW.0,
-                    strength: ORB_SHADOW.1,
-                    ..Default::default()
-                });
-            }
+            push_shadow(out, e, position, ORB_SHADOW);
         }
         EntityKind::Painting => {
             if let Some(shape) = &e.painting {
@@ -185,6 +173,24 @@ fn push_entity(
             }
         }
         _ => {}
+    }
+}
+
+/// `EntityRenderer.extractShadow`'s caster, `(radius, strength)`; an
+/// invisible entity casts none.
+fn push_shadow(
+    out: &mut NonLivingRenders,
+    e: &NonLivingEntity,
+    position: Position,
+    (radius, strength): (f32, f32),
+) {
+    if !e.is_invisible() {
+        out.shadows.push(ShadowCaster {
+            position: *position,
+            radius,
+            strength,
+            ..Default::default()
+        });
     }
 }
 
