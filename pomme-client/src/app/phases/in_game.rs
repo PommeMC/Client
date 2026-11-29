@@ -5419,6 +5419,29 @@ pub fn update_game(
                     return None;
                 }
                 let props = block_state_data.properties();
+                let banner = crate::world::block_entity::BannerBlock::of(id, props);
+                let banner_render = |banner: crate::world::block_entity::BannerBlock,
+                                     be: &crate::world::block_entity::StoredBlockEntity,
+                                     pos: BlockPos| {
+                    let layer = |asset_id, color| (asset_id, dye_color_tint(color));
+                    let patterns =
+                        crate::world::block_entity::banner_layers(&be.nbt, &game.registries)
+                            .into_iter()
+                            .map(|pattern| layer(pattern.asset_id, pattern.color));
+                    crate::renderer::pipelines::block_entity::BannerRender {
+                        phase: crate::world::block_entity::banner_phase(
+                            pos,
+                            game.sky_state.game_time as i64,
+                            partial_tick,
+                        ),
+                        layers: std::iter::once(layer(
+                            crate::renderer::pipelines::block_entity::BANNER_PATTERN_BASE.into(),
+                            banner.color,
+                        ))
+                        .chain(patterns)
+                        .collect(),
+                    }
+                };
                 let variant = block_entity::variant_for_block(be.kind, id, props);
                 let yaw = block_entity::yaw_for_block(be.kind, props);
                 let openness_at = |p: &BlockPos| {
@@ -5456,7 +5479,11 @@ pub fn update_game(
                         lid_open,
                         light,
                         placement: crate::world::block_entity::SignBlock::of(id, props)
-                            .map(|sign| (sign.model_index(), sign.body_transformation())),
+                            .map(|sign| (sign.model_index(), sign.body_transformation()))
+                            .or_else(|| {
+                                banner.map(|banner| (banner.model_index(), banner.transformation()))
+                            }),
+                        banner: banner.map(|banner| banner_render(banner, be, *pos)),
                     },
                 ))
             })

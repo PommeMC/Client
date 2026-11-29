@@ -31,6 +31,16 @@ pub struct BlockEntityRenderInfo {
     /// `body_transformation`), in place of the variant's model turned by
     /// `yaw`.
     pub placement: Option<(u32, glam::Mat4)>,
+    pub banner: Option<BannerRender>,
+}
+
+/// A banner's sway and the layers drawn over its flag.
+pub struct BannerRender {
+    /// `BannerRenderState.phase`.
+    pub phase: f32,
+    /// Each layer's pattern `asset_id` and dye tint, [`BANNER_PATTERN_BASE`]
+    /// first.
+    pub layers: Vec<(String, [f32; 4])>,
 }
 
 /// The block entities to draw, the first `camera_len` of them the ones the
@@ -51,6 +61,13 @@ impl<'a> BlockEntityList<'a> {
 struct TextureSlot {
     texture: rhi::backend::Texture,
     set: rhi::backend::BindGroup,
+}
+
+impl TextureSlot {
+    fn destroy(&mut self, device: &rhi::backend::Device) {
+        std::mem::take(&mut self.texture).destroy(device);
+        self.set.destroy(device);
+    }
 }
 
 struct KindEntry {
@@ -91,6 +108,19 @@ macro_rules! sign_textures {
 }
 
 const SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("");
+
+/// `Sheets.BANNER_BASE`: the pole, bar and flag.
+const BANNER_TEXTURES: &[&[ResourceId]] = &[&[resource_id!(
+    "minecraft:textures/entity/banner/banner_base.png"
+)]];
+
+/// `Sheets.BANNER_PATTERN_BASE`'s `asset_id`: the layer in the banner's own
+/// dye, under its patterns.
+pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
+
+/// Where the banner pattern textures are, `Sheets.BANNER_MAPPER`'s
+/// `entity/banner` under `textures/`.
+const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
 const HANGING_SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("hanging/");
 
 /// A texture only the assets from before 26.2 have. From 26.2 a sign is a
@@ -188,6 +218,86 @@ const SHULKER_TEXTURES: &[&[ResourceId]] = &[
 
 fn name_index(table: &[&str], name: &str) -> Option<u32> {
     table.iter().position(|&n| n == name).map(|i| i as u32)
+}
+
+/// The model an item draws with: its placement's, else its variant's.
+fn placed_model<'a>(entry: &'a KindEntry, info: &BlockEntityRenderInfo) -> &'a BakedEntityModel {
+    let model_index = info.placement.map_or(info.variant, |(model, _)| model);
+    &entry.models[model_index as usize % entry.models.len()]
+}
+
+/// Where `model` goes for `info`, relative to `anchor`.
+fn model_matrix(
+    info: &BlockEntityRenderInfo,
+    model: &BakedEntityModel,
+    anchor: glam::DVec3,
+) -> glam::Mat4 {
+    let block_min =
+        glam::DVec3::new(info.pos.x as f64, info.pos.y as f64, info.pos.z as f64) - anchor;
+    let block_center = (block_min + glam::DVec3::new(0.5, 0.0, 0.5)).as_vec3();
+    match (info.placement, model.convention) {
+        (Some((_, placement)), _) => glam::Mat4::from_translation(block_min.as_vec3()) * placement,
+        // With the 180 yaw offset and the convention's baked-in flip
+        // this reproduces vanilla's block-entity `scale(1,-1,-1)`.
+        (None, ModelConvention::EntityYDown) => {
+            glam::Mat4::from_translation(block_center)
+                * glam::Mat4::from_rotation_y((180.0f32 - info.yaw).to_radians())
+        }
+        // Vanilla `ChestRenderer`: rotate by -facing.toYRot() about the
+        // block center; coords are relative to the block's min corner.
+        (None, ModelConvention::BlockYUp) => {
+            glam::Mat4::from_translation(block_center)
+                * glam::Mat4::from_rotation_y((-info.yaw).to_radians())
+                * glam::Mat4::from_translation(glam::Vec3::new(-0.5, 0.0, -0.5))
+        }
+    }
+}
+
+/// One part's draw constants, the shared entity shader's push block: its
+/// matrix, `tint`, no overlay, and no UV scroll at the entity cutoff.
+fn push_part(
+    pass: &mut rhi::backend::RenderPassEncoder,
+    matrix: glam::Mat4,
+    tint: [f32; 4],
+    light: LightLevels,
+) {
+    let no_overlay = [0.0f32, 0.0, 0.0, 1.0];
+    let uv_params = [0.0f32, 0.0, ENTITY_ALPHA_CUTOFF, light.lane()];
+    let mut bytes = [0u8; 112];
+    bytes[..64].copy_from_slice(bytemuck::cast_slice(&matrix.to_cols_array()));
+    bytes[64..80].copy_from_slice(bytemuck::cast_slice(&tint));
+    bytes[80..96].copy_from_slice(bytemuck::cast_slice(&no_overlay));
+    bytes[96..112].copy_from_slice(bytemuck::cast_slice(&uv_params));
+    pass.set_push_constants(rhi::ShaderStages::VERTEX, 0, &bytes);
+}
+
+/// The parts' pose: a chest's or shulker box's lid, or a banner's flag.
+fn part_anim(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> PartAnim {
+    match &info.banner {
+        Some(banner) => flag_anim(model, banner.phase),
+        None => lid_anim(info.kind, info.lid_open),
+    }
+}
+
+fn flag_part(model: &BakedEntityModel) -> Option<usize> {
+    model
+        .parts
+        .iter()
+        .position(|part| part.name == block_entity_model::BANNER_FLAG)
+}
+
+/// `BannerFlagModel.setupAnim`: the flag swings on its top edge.
+fn flag_anim(model: &BakedEntityModel, phase: f32) -> PartAnim {
+    use std::f32::consts::PI;
+
+    let Some(flag) = flag_part(model) else {
+        return PartAnim::default();
+    };
+    let x_rot = (-0.0125 + 0.01 * crate::physics::movement::mth_cos(PI * 2.0 * phase)) * PI;
+    PartAnim {
+        rotation: vec![(flag, glam::Vec3::new(x_rot, 0.0, 0.0))],
+        ..Default::default()
+    }
 }
 
 /// Build a [`PartAnim`] applying chest/shulker lid motion. `openness` is the
@@ -356,11 +466,19 @@ fn base_kind_definitions() -> Vec<KindDef> {
             tex_variants: SHULKER_TEXTURES,
             tex_size: 64,
         },
+        KindDef {
+            kind: BlockEntityKind::Banner,
+            models: block_entity_model::bake_banner_models().into(),
+            tex_variants: BANNER_TEXTURES,
+            tex_size: 64,
+        },
     ]
 }
 
 pub struct BlockEntityPipeline {
     pipeline: rhi::backend::RenderPipeline,
+    /// `RenderPipelines.BANNER_PATTERN`: blended, no depth write.
+    pattern_pipeline: rhi::backend::RenderPipeline,
     pipeline_layout: rhi::backend::PipelineLayout,
     camera_layout: rhi::backend::BindGroupLayout,
     texture_layout: rhi::backend::BindGroupLayout,
@@ -373,6 +491,8 @@ pub struct BlockEntityPipeline {
     pub pack_binding: Option<super::shaderpack::PackBinding>,
     texture_sampler: rhi::backend::Sampler,
     entries: HashMap<BlockEntityKind, KindEntry>,
+    /// Banner pattern textures by `asset_id`.
+    banner_patterns: HashMap<String, TextureSlot>,
 }
 
 impl BlockEntityPipeline {
@@ -393,13 +513,7 @@ impl BlockEntityPipeline {
             }),
         );
 
-        let pipeline = create_pipeline(
-            device,
-            targets,
-            pipeline_layout,
-            BlendMode::Opaque,
-            ModelInput::PushConstant,
-        );
+        let [pipeline, pattern_pipeline] = create_pipelines(device, targets, pipeline_layout);
 
         let defs = kind_definitions(resources);
 
@@ -429,6 +543,22 @@ impl BlockEntityPipeline {
             );
             entries.insert(def.kind, entry);
         }
+        let banner_patterns = banner_pattern_ids(resources)
+            .into_iter()
+            .map(|(asset_id, id)| {
+                let slot = build_texture_slot(
+                    device,
+                    texture_layout,
+                    texture_sampler,
+                    resources,
+                    &[id],
+                    64,
+                    &mut pending_uploads,
+                    &mut staging_to_free,
+                );
+                (asset_id, slot)
+            })
+            .collect();
 
         util::upload_images_batched(device, &pending_uploads);
 
@@ -436,6 +566,7 @@ impl BlockEntityPipeline {
 
         Self {
             pipeline,
+            pattern_pipeline,
             pipeline_layout,
             camera_layout,
             texture_layout,
@@ -445,6 +576,7 @@ impl BlockEntityPipeline {
             pack_binding: None,
             texture_sampler,
             entries,
+            banner_patterns,
         }
     }
 
@@ -486,70 +618,81 @@ impl BlockEntityPipeline {
                 bound_set = rhi::backend::BindGroup::default();
             }
             if bound_set != slot.set {
-                match &self.pack_binding {
-                    Some(pack) => {
-                        pass.set_bind_groups(0, &pack.sets);
-                        pass.set_bind_group(3, slot.set);
-                    }
-                    None => pass.set_bind_groups(
-                        0,
-                        &[self.camera_sets[frame], slot.set, self.lightmap_set],
-                    ),
-                }
+                self.bind_texture(pass, frame, slot.set);
                 bound_set = slot.set;
             }
 
-            let model_index = info.placement.map_or(info.variant, |(model, _)| model);
-            let model = &entry.models[model_index as usize % entry.models.len()];
-
-            let block_center = (glam::DVec3::new(
-                info.pos.x as f64 + 0.5,
-                info.pos.y as f64,
-                info.pos.z as f64 + 0.5,
-            ) - anchor)
-                .as_vec3();
-            let model_mat = match (info.placement, model.convention) {
-                (Some((_, placement)), _) => {
-                    let block_min =
-                        glam::DVec3::new(info.pos.x as f64, info.pos.y as f64, info.pos.z as f64)
-                            - anchor;
-                    glam::Mat4::from_translation(block_min.as_vec3()) * placement
+            let model = placed_model(entry, info);
+            let model_mat = model_matrix(info, model, anchor);
+            let part_transforms = model.compute_part_transforms(&part_anim(info, model));
+            for (i, &(start, count)) in model.part_ranges.iter().enumerate() {
+                if count > 0 {
+                    push_part(pass, model_mat * part_transforms[i], WHITE_TINT, info.light);
+                    pass.draw(count, 1, start, 0);
                 }
-                // With the 180 yaw offset and the convention's baked-in flip
-                // this reproduces vanilla's block-entity `scale(1,-1,-1)`.
-                (None, ModelConvention::EntityYDown) => {
-                    glam::Mat4::from_translation(block_center)
-                        * glam::Mat4::from_rotation_y((180.0f32 - info.yaw).to_radians())
-                }
-                // Vanilla `ChestRenderer`: rotate by -facing.toYRot() about the
-                // block center; coords are relative to the block's min corner.
-                (None, ModelConvention::BlockYUp) => {
-                    glam::Mat4::from_translation(block_center)
-                        * glam::Mat4::from_rotation_y((-info.yaw).to_radians())
-                        * glam::Mat4::from_translation(glam::Vec3::new(-0.5, 0.0, -0.5))
-                }
-            };
-
-            let anim = lid_anim(info.kind, info.lid_open);
-            let part_transforms = model.compute_part_transforms(&anim);
-            for (i, (start, count)) in model.part_ranges.iter().enumerate() {
-                if *count == 0 {
-                    continue;
-                }
-                let part_mat = model_mat * part_transforms[i];
-                let cols = part_mat.to_cols_array();
-                // Shared entity shader push block: mat, tint, overlay_color, uv_params.
-                // Block entities are opaque with no hurt flash or UV scroll.
-                let no_overlay = [0.0f32, 0.0, 0.0, 1.0];
-                let uv_params = [0.0f32, 0.0, ENTITY_ALPHA_CUTOFF, info.light.lane()];
-                let mut bytes = [0u8; 112];
-                bytes[..64].copy_from_slice(bytemuck::cast_slice(&cols));
-                bytes[64..80].copy_from_slice(bytemuck::cast_slice(&WHITE_TINT));
-                bytes[80..96].copy_from_slice(bytemuck::cast_slice(&no_overlay));
-                bytes[96..112].copy_from_slice(bytemuck::cast_slice(&uv_params));
-                pass.set_push_constants(rhi::ShaderStages::VERTEX, 0, &bytes);
-                pass.draw(*count, 1, *start, 0);
             }
+        }
+        self.draw_banner_patterns(pass, frame, anchor, items);
+    }
+
+    /// `BannerRenderer.submitPatterns`: each layer redraws the flag in its
+    /// pattern's mask and dye, blended over the layers before it.
+    fn draw_banner_patterns(
+        &self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        anchor: glam::DVec3,
+        items: &[BlockEntityRenderInfo],
+    ) {
+        let Some(entry) = self.entries.get(&BlockEntityKind::Banner) else {
+            return;
+        };
+        let mut banners = items
+            .iter()
+            .filter_map(|info| Some((info, info.banner.as_ref()?)))
+            .peekable();
+        if banners.peek().is_none() {
+            return;
+        }
+        // A shader pack's block program draws them too.
+        let pipeline = self
+            .pack_binding
+            .map_or(self.pattern_pipeline, |pack| pack.pipeline);
+        pass.set_pipeline(&pipeline);
+        pass.set_vertex_buffer(0, entry.vertex_buffer.handle());
+        for (info, banner) in banners {
+            let model = placed_model(entry, info);
+            let Some(flag) = flag_part(model) else {
+                continue;
+            };
+            let (start, count) = model.part_ranges[flag];
+            let flag_mat = model_matrix(info, model, anchor)
+                * model.compute_part_transforms(&part_anim(info, model))[flag];
+            for (asset_id, tint) in &banner.layers {
+                let Some(slot) = self.banner_patterns.get(asset_id) else {
+                    continue;
+                };
+                self.bind_texture(pass, frame, slot.set);
+                push_part(pass, flag_mat, *tint, info.light);
+                pass.draw(count, 1, start, 0);
+            }
+        }
+    }
+
+    /// Binds the camera, `set`'s texture and the lightmap, or a shader
+    /// pack's own sets with `set` as its texture.
+    fn bind_texture(
+        &self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        set: rhi::backend::BindGroup,
+    ) {
+        match &self.pack_binding {
+            Some(pack) => {
+                pass.set_bind_groups(0, &pack.sets);
+                pass.set_bind_group(3, set);
+            }
+            None => pass.set_bind_groups(0, &[self.camera_sets[frame], set, self.lightmap_set]),
         }
     }
 
@@ -559,13 +702,9 @@ impl BlockEntityPipeline {
         targets: rhi::backend::PipelineTargets,
     ) {
         self.pipeline.destroy(device);
-        self.pipeline = create_pipeline(
-            device,
-            targets,
-            self.pipeline_layout,
-            BlendMode::Opaque,
-            ModelInput::PushConstant,
-        );
+        self.pattern_pipeline.destroy(device);
+        [self.pipeline, self.pattern_pipeline] =
+            create_pipelines(device, targets, self.pipeline_layout);
     }
 
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
@@ -574,16 +713,48 @@ impl BlockEntityPipeline {
         for entry in self.entries.values_mut() {
             std::mem::take(&mut entry.vertex_buffer).destroy(device);
             for slot in entry.textures.iter_mut() {
-                std::mem::take(&mut slot.texture).destroy(device);
-                slot.set.destroy(device);
+                slot.destroy(device);
             }
+        }
+        for slot in self.banner_patterns.values_mut() {
+            slot.destroy(device);
         }
 
         self.pipeline.destroy(device);
+        self.pattern_pipeline.destroy(device);
         self.pipeline_layout.destroy(device);
         util::destroy_bind_groups(device, self.camera_sets.drain(..));
         self.camera_layout.destroy(device);
         self.texture_layout.destroy(device);
+    }
+}
+
+/// The opaque pipeline and the banner patterns' blended one.
+fn create_pipelines(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+) -> [rhi::backend::RenderPipeline; 2] {
+    [BlendMode::Opaque, BlendMode::Translucent]
+        .map(|blend| create_pipeline(device, targets, layout, blend, ModelInput::PushConstant))
+}
+
+/// Every pattern texture under [`BANNER_PATTERN_DIR`], by the `asset_id`
+/// that names it (`Sheets.getBannerSprite`).
+fn banner_pattern_ids(resources: &dyn ResourceManager) -> Vec<(String, ResourceId)> {
+    let prefix = format!("{BANNER_PATTERN_DIR}/");
+    match resources.list_resources(BANNER_PATTERN_DIR, &|id| id.path().ends_with(".png")) {
+        Ok(entries) => entries
+            .into_keys()
+            .filter_map(|id| {
+                let name = id.path().strip_prefix(&prefix)?.strip_suffix(".png")?;
+                Some((format!("{}:{name}", id.namespace()), id))
+            })
+            .collect(),
+        Err(error) => {
+            tracing::warn!("Failed to list banner pattern textures: {error}");
+            Vec::new()
+        }
     }
 }
 

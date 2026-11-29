@@ -1,0 +1,50 @@
+# Banners draw as their model, not oak planks: plain and patterned standing
+# banners at three rotations, and wall banners on a stone wall.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set noon"
+
+[[step]]
+chat = "/tp @s 1551 -60 6.5 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1551, -61, 0] }
+
+[[step]]
+chat = "/fill 1546 -60 -2 1556 -57 -2 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1547 -60 1 minecraft:white_banner[rotation=0]"
+
+[[step]]
+chat = '/setblock 1549 -60 1 minecraft:red_banner[rotation=2]{patterns:[{pattern:"minecraft:creeper",color:"black"},{pattern:"minecraft:border",color:"yellow"}]}'
+
+[[step]]
+chat = '/setblock 1551 -60 1 minecraft:blue_banner[rotation=14]{patterns:[{pattern:"minecraft:stripe_center",color:"white"},{pattern:"minecraft:flower",color:"orange"}]}'
+
+[[step]]
+chat = '/setblock 1553 -58 -1 minecraft:lime_wall_banner[facing=south]{patterns:[{pattern:"minecraft:cross",color:"green"}]}'
+
+[[step]]
+chat = "/setblock 1555 -58 -1 minecraft:black_wall_banner[facing=south]"
+
+[[step]]
+expect = { block = "black_wall_banner", at = [1555, -58, -1] }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "banners"
+
+[[step]]
+chat = "/fill 1546 -60 -2 1556 -57 1 minecraft:air"
