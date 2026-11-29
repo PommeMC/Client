@@ -996,9 +996,9 @@ impl Renderer {
         let terrain = |pack: &mut PackRenderer, geometry, view| {
             if let Some((pass, _)) = pack.begin_geometry(device, encoder, frame, geometry) {
                 pass.set_bind_group(3, pack.atlas_group);
-                for (layer, cutout) in [(Layer::Solid, false), (Layer::Cutout, true)] {
+                for layer in [Layer::Solid, Layer::Cutout] {
                     chunks.draw_indirect(&pass, frame, layer, view);
-                    moving_blocks.draw(&pass, frame, cutout);
+                    moving_blocks.draw(&pass, frame, layer);
                 }
                 pack.end_geometry(encoder, pass, geometry);
             }
@@ -1006,7 +1006,8 @@ impl Renderer {
         let water = |pack: &mut PackRenderer, geometry, view| {
             if let Some((pass, _)) = pack.begin_geometry(device, encoder, frame, geometry) {
                 pass.set_bind_group(3, pack.atlas_group);
-                chunks.draw_indirect(&pass, frame, Layer::Water, view);
+                chunks.draw_indirect(&pass, frame, Layer::Translucent, view);
+                moving_blocks.draw(&pass, frame, Layer::Translucent);
                 pack.end_geometry(encoder, pass, geometry);
             }
         };
@@ -2745,11 +2746,11 @@ impl Renderer {
                         self.chunk_pipeline.bind(&mut pass, frame, false);
                         self.chunk_buffers
                             .draw_indirect(&pass, frame, Layer::Solid, View::Camera);
-                        self.moving_block_buffers.draw(&pass, frame, false);
+                        self.moving_block_buffers.draw(&pass, frame, Layer::Solid);
                         self.chunk_pipeline.bind(&mut pass, frame, true);
                         self.chunk_buffers
                             .draw_indirect(&pass, frame, Layer::Cutout, View::Camera);
-                        self.moving_block_buffers.draw(&pass, frame, true);
+                        self.moving_block_buffers.draw(&pass, frame, Layer::Cutout);
                     }
                     let cull_ms = t_cull.elapsed().as_secs_f32() * 1000.0;
                     self.gpu_stamp(&encoder, frame, "terrain");
@@ -2864,15 +2865,23 @@ impl Renderer {
 
                     self.entity_renderer.draw_water_masks(&mut pass, frame);
 
-                    // Translucent water draws after opaque terrain and entities so it
-                    // blends over them; depth-tested (occluded by geometry in front)
-                    // but doesn't write depth.
+                    // Translucent terrain draws after opaque terrain and entities
+                    // so it blends over them; depth-tested (occluded by geometry
+                    // in front) but doesn't write depth.
+                    // TODO: vanilla writes depth here and sorts its translucent
+                    // quads back to front.
                     if vanilla_terrain {
-                        self.chunk_pipeline.bind_water(&mut pass, frame);
-                        self.chunk_buffers
-                            .draw_indirect(&pass, frame, Layer::Water, View::Camera);
+                        self.chunk_pipeline.bind_translucent(&mut pass, frame);
+                        self.chunk_buffers.draw_indirect(
+                            &pass,
+                            frame,
+                            Layer::Translucent,
+                            View::Camera,
+                        );
+                        self.moving_block_buffers
+                            .draw(&pass, frame, Layer::Translucent);
                     }
-                    self.gpu_stamp(&encoder, frame, "water");
+                    self.gpu_stamp(&encoder, frame, "translucent");
 
                     // Clouds draw after opaque world geometry (so terrain occludes
                     // them) and before weather, depth-tested against the scene.

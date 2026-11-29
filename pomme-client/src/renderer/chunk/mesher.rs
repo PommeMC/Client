@@ -275,28 +275,28 @@ pub struct SectionMesh {
     /// Number of leading `indices` that belong to the solid (no-discard) pass;
     /// the rest are cutout (discard) geometry.
     pub solid_index_count: u32,
-    /// Translucent (water) indices into the same `vertices`, drawn in a
-    /// separate blended pass after opaque geometry.
-    pub water_indices: Vec<u32>,
+    /// Translucent indices into the same `vertices`, drawn in a separate
+    /// blended pass after opaque geometry.
+    pub translucent_indices: Vec<u32>,
 }
 
 impl SectionMesh {
-    /// Opaque then water indices, which share one slice.
+    /// Opaque then translucent indices, which share one slice.
     pub fn index_len(&self) -> u32 {
-        (self.indices.len() + self.water_indices.len()) as u32
+        (self.indices.len() + self.translucent_indices.len()) as u32
     }
 }
 
 /// Per-section meshing accumulator: one shared vertex pool plus separate
-/// solid, cutout, and water index lists. Finalized into a [`SectionMesh`]
-/// with solid and cutout concatenated solid-first; water stays separate for
-/// the blended pass.
+/// solid, cutout, and translucent index lists. Finalized into a
+/// [`SectionMesh`] with solid and cutout concatenated solid-first;
+/// translucent stays separate for the blended pass.
 #[derive(Default)]
 struct MeshSink {
     vertices: Vec<TerrainVertex>,
     solid: Vec<u32>,
     cutout: Vec<u32>,
-    water: Vec<u32>,
+    translucent: Vec<u32>,
 }
 
 impl MeshSink {
@@ -305,35 +305,42 @@ impl MeshSink {
     /// and the vertices quantized so upload is a plain memcpy; `None` if it
     /// drew nothing. Leaves the sink empty for the next section.
     fn finish(&mut self, section_index: i32, format: TerrainFormat) -> Option<SectionMesh> {
-        let section = (!self.solid.is_empty() || !self.cutout.is_empty() || !self.water.is_empty())
-            .then(|| {
-                let mut indices = Vec::with_capacity(self.solid.len() + self.cutout.len());
-                indices.extend_from_slice(&self.solid);
-                indices.extend_from_slice(&self.cutout);
-                SectionMesh {
-                    section_index,
-                    vertices: TerrainVertices::pack(format, &self.vertices),
-                    aabb: section_aabb(&self.vertices),
-                    indices,
-                    solid_index_count: self.solid.len() as u32,
-                    water_indices: self.water.clone(),
-                }
-            });
+        let section =
+            (!self.solid.is_empty() || !self.cutout.is_empty() || !self.translucent.is_empty())
+                .then(|| {
+                    let mut indices = Vec::with_capacity(self.solid.len() + self.cutout.len());
+                    indices.extend_from_slice(&self.solid);
+                    indices.extend_from_slice(&self.cutout);
+                    SectionMesh {
+                        section_index,
+                        vertices: TerrainVertices::pack(format, &self.vertices),
+                        aabb: section_aabb(&self.vertices),
+                        indices,
+                        solid_index_count: self.solid.len() as u32,
+                        translucent_indices: self.translucent.clone(),
+                    }
+                });
         self.vertices.clear();
         self.solid.clear();
         self.cutout.clear();
-        self.water.clear();
+        self.translucent.clear();
         section
     }
 
-    /// Index list a quad's triangles go in: solid sprites render in the
-    /// no-discard pass, everything else in the discard (cutout) pass.
-    fn indices_for(&mut self, opaque: bool) -> &mut Vec<u32> {
-        if opaque {
+    /// The vertex pool and the index list a face with `region`'s sprite goes
+    /// in (`ChunkSectionLayer.byTransparency`): a partly transparent texel
+    /// makes it translucent, else a clear one cutout, else solid.
+    // TODO: vanilla reads the transparency of the quad's UV area
+    // (`FaceBakery`), not the whole sprite's.
+    fn layer_for(&mut self, region: AtlasRegion) -> (&mut Vec<TerrainVertex>, &mut Vec<u32>) {
+        let indices = if region.translucent {
+            &mut self.translucent
+        } else if region.opaque {
             &mut self.solid
         } else {
             &mut self.cutout
-        }
+        };
+        (&mut self.vertices, indices)
     }
 }
 
@@ -342,6 +349,7 @@ pub struct MovingBlockMesh {
     pub vertices: TerrainVertices,
     pub solid: Vec<u32>,
     pub cutout: Vec<u32>,
+    pub translucent: Vec<u32>,
 }
 
 pub struct ChunkMeshData {
@@ -1159,6 +1167,7 @@ impl MeshDispatcher {
             vertices: TerrainVertices::pack(self.format(), &sink.vertices),
             solid: sink.solid,
             cutout: sink.cutout,
+            translucent: sink.translucent,
         }
     }
 
@@ -2603,11 +2612,11 @@ fn emit_fluid(
     let MeshSink {
         vertices,
         solid,
-        water,
+        translucent,
         ..
     } = sink;
     let indices = if matches!(kind, MeshKind::Water) {
-        water
+        translucent
     } else {
         solid
     };
@@ -2825,7 +2834,7 @@ fn emit_lod_cube(
                 tint,
             });
         }
-        sink.indices_for(region.opaque).extend_from_slice(&[
+        sink.layer_for(region).1.extend_from_slice(&[
             base,
             base + 1,
             base + 2,
@@ -2891,8 +2900,8 @@ pub(crate) const CUBE_FACE_DIRS: [Direction; 6] = [
     Direction::West,
 ];
 
-/// Emit a face into the index list picked by the quad's sprite opacity
-/// (solid vs cutout pass). Fluids route explicitly via [`emit_face_into`].
+/// Emit a face into the index list its sprite picks ([`MeshSink::layer_for`]).
+/// Fluids route explicitly via [`emit_face_into`].
 #[allow(clippy::too_many_arguments)]
 fn emit_face(
     sink: &mut MeshSink,
@@ -2904,14 +2913,7 @@ fn emit_face(
     region: AtlasRegion,
     tint: u32,
 ) {
-    let opaque = region.opaque;
-    let MeshSink {
-        vertices,
-        solid,
-        cutout,
-        ..
-    } = sink;
-    let indices = if opaque { solid } else { cutout };
+    let (vertices, indices) = sink.layer_for(region);
     emit_face_into(
         vertices, indices, block_pos, positions, direction, uvs, lights, region, tint,
     );
@@ -3086,6 +3088,38 @@ mod fluid_height_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod layer_tests {
+    use super::{AtlasRegion, LightLevels, MeshSink, VertexLight, emit_face};
+
+    #[test]
+    fn a_face_goes_to_the_layer_its_sprites_transparency_picks() {
+        let layer = |opaque, translucent| {
+            let mut sink = MeshSink::default();
+            let region = AtlasRegion {
+                opaque,
+                translucent,
+                ..AtlasRegion::UNIT
+            };
+            let light = [VertexLight::flat(1.0, LightLevels::new(15, 0)); 4];
+            emit_face(
+                &mut sink,
+                [0.0; 3],
+                &[[0.0; 3]; 4],
+                None,
+                &[[0.0; 2]; 4],
+                light,
+                region,
+                0,
+            );
+            [sink.solid.len(), sink.cutout.len(), sink.translucent.len()]
+        };
+        assert_eq!(layer(true, false), [6, 0, 0]);
+        assert_eq!(layer(false, false), [0, 6, 0]);
+        assert_eq!(layer(false, true), [0, 0, 6]);
     }
 }
 

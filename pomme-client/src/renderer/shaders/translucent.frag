@@ -12,11 +12,12 @@ layout(location = 6) flat in uint v_sprite;
 
 layout(location = 0) out vec4 out_color;
 
-const float WATER_ALPHA = 0.7;
-
+// Vanilla `TRANSLUCENT_TERRAIN`: the texture's own alpha, cut out below
+// its `ALPHA_CUTOUT` of 0.1.
 void main() {
     vec4 color = sample_atlas_sprite(v_sprite_uv, v_sprite);
+    if (color.a < 0.1) discard;
     vec3 shaded =
         shade_chunk_surface(color.rgb, v_color, v_visibility, v_fog_color, v_fog);
-    out_color = vec4(shaded, WATER_ALPHA);
+    out_color = vec4(shaded, color.a);
 }
