@@ -217,6 +217,8 @@ pub struct EntityRenderInfo {
     pub head_y_offset: f32,
     pub head_x_rot_deg_override: Option<f32>,
     pub has_red_overlay: bool,
+    /// `LivingEntityRenderer.getWhiteOverlayProgress`.
+    pub white_overlay_progress: f32,
     pub rowing_time_left: f32,
     pub rowing_time_right: f32,
     pub death_time: f32,
@@ -348,6 +350,7 @@ impl Default for EntityRenderInfo {
             head_y_offset: 0.0,
             head_x_rot_deg_override: None,
             has_red_overlay: false,
+            white_overlay_progress: 0.0,
             rowing_time_left: 0.0,
             rowing_time_right: 0.0,
             death_time: 0.0,
@@ -3435,7 +3438,8 @@ impl EntityRenderer {
                     .entry
                     .base_variant(v.info.is_baby, self.effective_variant_index(v.info));
                 let texture_set = self.player_texture_set(v.info, base.texture_set);
-                let member = (vi, v.info.base_tint, hurt_color(v.info), [0.0, 0.0]);
+                let overlay = overlay_color(v.info, v.info.white_overlay_progress);
+                let member = (vi, v.info.base_tint, overlay, [0.0, 0.0]);
                 match body_route(v.info) {
                     Route::Draw if base.overlay_kind == OverlayKind::OpaqueCulled => {
                         culled.add(base, texture_set, member);
@@ -3472,7 +3476,7 @@ impl EntityRenderer {
                         _ => continue,
                     };
                     if let Some(tint) = v.info.overlay_tints[slot] {
-                        let member = (vi, tint, hurt_color(v.info), [0.0, 0.0]);
+                        let member = (vi, tint, overlay_color(v.info, 0.0), [0.0, 0.0]);
                         add_layer(v.info, overlay, member, group, &mut outline_only);
                     }
                 }
@@ -4021,7 +4025,7 @@ fn collect_overlays<'a>(
         // The body layer flashes red with the entity (vanilla passes the hurt
         // overlay coords); the emissive eyes/swirl layers never do.
         let overlay_color = if kind == OverlayKind::BodyTranslucent {
-            hurt_color(v.info)
+            overlay_color(v.info, 0.0)
         } else {
             NO_OVERLAY
         };
@@ -4051,12 +4055,16 @@ fn swirl_offset(kind: EntityKind, t: f32) -> [f32; 2] {
     [x % 1.0, t * 0.01 % 1.0]
 }
 
-fn hurt_color(info: &EntityRenderInfo) -> [f32; 4] {
+/// `LivingEntityRenderer.getOverlayCoords` read from `OverlayTexture`: the
+/// hurt row's red, else the white row at `white_overlay_progress`, which only
+/// the base model passes; its layers pass 0.
+fn overlay_color(info: &EntityRenderInfo, white_overlay_progress: f32) -> [f32; 4] {
     if info.has_red_overlay {
-        HURT_OVERLAY
-    } else {
-        NO_OVERLAY
+        return HURT_OVERLAY;
     }
+    let u = (white_overlay_progress * 15.0) as i32;
+    let survives = ((1.0 - u as f32 / 15.0 * 0.75) * 255.0) as i32;
+    [1.0, 1.0, 1.0, survives as f32 / 255.0]
 }
 
 const ANIM_MARGIN: f32 = 0.5;
@@ -4639,6 +4647,26 @@ mod tests {
     use pomme_registry::builtin::EntityKind;
 
     use super::{EntityRenderInfo, EntityRenderer, FallFlyingPose, PLAYER_MODEL_SCALE};
+
+    #[test]
+    fn the_overlay_reads_the_hurt_row_then_the_white_row() {
+        let info = |hurt| EntityRenderInfo {
+            has_red_overlay: hurt,
+            ..EntityRenderInfo::default()
+        };
+        // No white overlay leaves the base colour whole.
+        assert_eq!(
+            super::overlay_color(&info(false), 0.0),
+            [1.0, 1.0, 1.0, 1.0]
+        );
+        // `OverlayTexture`'s u 15: a quarter of the base colour survives.
+        assert_eq!(
+            super::overlay_color(&info(false), 1.0),
+            [1.0, 1.0, 1.0, 63.0 / 255.0]
+        );
+        // The hurt row is red whatever the white overlay's progress.
+        assert_eq!(super::overlay_color(&info(true), 1.0), super::HURT_OVERLAY);
+    }
 
     #[test]
     fn player_matrix_applies_vanilla_avatar_scale() {
