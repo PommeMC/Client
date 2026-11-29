@@ -1960,7 +1960,15 @@ fn mesh_chunk_snapshot(
                         }
                     }
 
-                    if matches!(kind, MeshKind::Air) {
+                    let block_state_data = snapshot.block_state_table.block_state_data(state);
+                    // `SectionCompiler.compileSections`: a block's fluid, kelp's
+                    // and a waterlogged block's alike, then its model.
+                    let fluid_mesh = if lod == 0 {
+                        fluid_mesh_kind(block_state_data.fluid().kind)
+                    } else {
+                        None
+                    };
+                    if matches!(kind, MeshKind::Air) && fluid_mesh.is_none() {
                         by += step;
                         continue;
                     }
@@ -1988,47 +1996,55 @@ fn mesh_chunk_snapshot(
                         (by - section_y) as f32,
                         (bz - world_z) as f32,
                     ];
-                    let model_offset = snapshot
-                        .block_state_table
-                        .block_state_data(state)
-                        .block_position_offset(bx, bz);
+                    let model_offset = block_state_data.block_position_offset(bx, bz);
                     let model_pos =
                         (glam::Vec3::from(block_pos) + model_offset.as_vec3()).to_array();
 
+                    // The fluid's vertices, then the model's from `model_start`.
                     let first_vertex = sink.vertices.len();
-                    let fluid = matches!(kind, MeshKind::Water | MeshKind::Lava);
+                    let mut model_start = first_vertex;
                     if lod > 0 {
                         emit_lod_cube(
                             &mut sink, block_pos, state, snapshot, registry, uv_map, bx, by, bz,
                             step,
                         );
-                    } else if let MeshKind::Water | MeshKind::Lava = kind {
-                        emit_fluid(
-                            &mut sink, kind, block_pos, state, snapshot, registry, uv_map, bx, by,
-                            bz,
-                        );
-                    } else if !emit_block_model(
-                        &mut sink, model_pos, state, snapshot, registry, uv_map, bx, by, bz,
-                    ) {
-                        let id = snapshot.block_state_table.block_state_data(state).id();
-                        if logged_missing.insert(id) {
-                            tracing::warn!("Missing model: {id}");
+                        if matches!(kind, MeshKind::Water | MeshKind::Lava) {
+                            model_start = sink.vertices.len();
+                        }
+                    } else {
+                        if let Some(fluid_kind) = fluid_mesh {
+                            emit_fluid(
+                                &mut sink, fluid_kind, block_pos, state, snapshot, uv_map, bx, by,
+                                bz,
+                            );
+                            model_start = sink.vertices.len();
+                        }
+                        if matches!(kind, MeshKind::Solid)
+                            && !emit_block_model(
+                                &mut sink, model_pos, state, snapshot, registry, uv_map, bx, by, bz,
+                            )
+                        {
+                            let id = block_state_data.id();
+                            if logged_missing.insert(id) {
+                                tracing::warn!("Missing model: {id}");
+                            }
                         }
                     }
                     if let Some(pack) = &snapshot.pack {
-                        let table = snapshot.block_state_table;
-                        let entity = if fluid {
-                            pack.fluid(table.fluid_block(table.block_state_data(state).fluid()))
-                        } else {
-                            pack.block(state)
-                        };
-                        for vertex in &mut sink.vertices[first_vertex..] {
-                            vertex.entity = entity;
+                        let fluid = pack.fluid(
+                            snapshot
+                                .block_state_table
+                                .fluid_block(block_state_data.fluid()),
+                        );
+                        for vertex in &mut sink.vertices[first_vertex..model_start] {
+                            vertex.entity = fluid;
+                        }
+                        let block = pack.block(state);
+                        for vertex in &mut sink.vertices[model_start..] {
+                            vertex.entity = block;
                         }
                     }
-                    if !fluid {
-                        snapshot.flatten_shade(&mut sink.vertices[first_vertex..]);
-                    }
+                    snapshot.flatten_shade(&mut sink.vertices[model_start..]);
                     by += step;
                 }
                 local_x += step;
@@ -2367,6 +2383,15 @@ fn should_render_face(
     }
 }
 
+/// The mesh a fluid draws as, if any.
+fn fluid_mesh_kind(kind: FluidKind) -> Option<MeshKind> {
+    match kind {
+        FluidKind::Water => Some(MeshKind::Water),
+        FluidKind::Lava => Some(MeshKind::Lava),
+        FluidKind::Empty => None,
+    }
+}
+
 fn same_fluid(block_state_data: &BlockStateData, kind: FluidKind) -> bool {
     block_state_data.fluid().kind == kind
 }
@@ -2487,6 +2512,26 @@ fn fluid_corner_heights(
     })
 }
 
+/// The still texture and tint a `kind` fluid draws with, whatever block
+/// holds it.
+fn fluid_tex_tint(
+    kind: MeshKind,
+    uv_map: &AtlasUVMap,
+    snapshot: &ChunkStoreSnapshot,
+    bx: i32,
+    by: i32,
+    bz: i32,
+) -> Option<(AtlasRegion, u32)> {
+    match kind {
+        MeshKind::Water => Some((
+            uv_map.get_region("water_still"),
+            pack_tint_shifted(snapshot.water_tint(bx, by, bz)),
+        )),
+        MeshKind::Lava => Some((uv_map.get_region("lava_still"), PACKED_WHITE_SHIFTED)),
+        MeshKind::Air | MeshKind::Solid => None,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn block_face_tex_tint(
     state: pomme_block::BlockState,
@@ -2498,18 +2543,14 @@ fn block_face_tex_tint(
     by: i32,
     bz: i32,
 ) -> (AtlasRegion, u32) {
-    match snapshot
+    let kind = snapshot
         .block_state_table
         .block_state_data(state)
         .render()
-        .mesh_kind
-    {
-        MeshKind::Water => (
-            uv_map.get_region("water_still"),
-            pack_tint_shifted(snapshot.water_tint(bx, by, bz)),
-        ),
-        MeshKind::Lava => (uv_map.get_region("lava_still"), PACKED_WHITE_SHIFTED),
-        _ => {
+        .mesh_kind;
+    match fluid_tex_tint(kind, uv_map, snapshot, bx, by, bz) {
+        Some(fluid) => fluid,
+        None => {
             if let Some(textures) = registry.get_textures(state) {
                 let tint = tint_color(textures.tint, snapshot, state, bx, by, bz);
                 let tex_name = match dir {
@@ -2535,14 +2576,14 @@ fn emit_fluid(
     block_pos: [f32; 3],
     state: pomme_block::BlockState,
     snapshot: &ChunkStoreSnapshot,
-    registry: BlockRenderView<'_>,
     uv_map: &AtlasUVMap,
     bx: i32,
     by: i32,
     bz: i32,
 ) {
-    let (region, tint) =
-        block_face_tex_tint(state, Direction::Up, uv_map, snapshot, registry, bx, by, bz);
+    let Some((region, tint)) = fluid_tex_tint(kind, uv_map, snapshot, bx, by, bz) else {
+        return;
+    };
     // TODO: vanilla `FluidRenderer`'s per-face light positions.
     let fluid_light = block_lighter::light_coords(snapshot, [bx, by, bz])
         .max(block_lighter::light_coords(snapshot, [bx, by + 1, bz]));

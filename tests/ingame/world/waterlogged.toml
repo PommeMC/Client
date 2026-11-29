@@ -1,0 +1,69 @@
+# Blocks that hold water draw it as well as their model: kelp and seagrass
+# reaching the surface, and a waterlogged slab, fence and chest, all under an
+# unbroken water surface.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 1420.5 -58 5.5 180 40"
+
+[[step]]
+expect = { block = "grass_block", at = [1420, -61, 0] }
+
+[[step]]
+chat = "/fill 1417 -63 -2 1423 -61 2 water"
+
+[[step]]
+chat = "/fill 1418 -63 0 1418 -62 0 kelp_plant"
+
+[[step]]
+chat = "/setblock 1418 -61 0 kelp"
+
+[[step]]
+chat = "/setblock 1419 -62 1 tall_seagrass[half=lower]"
+
+[[step]]
+chat = "/setblock 1419 -61 1 tall_seagrass[half=upper]"
+
+[[step]]
+chat = "/setblock 1420 -61 0 seagrass"
+
+[[step]]
+chat = "/setblock 1421 -61 1 oak_slab[type=bottom,waterlogged=true]"
+
+[[step]]
+chat = "/setblock 1422 -61 0 oak_fence[waterlogged=true]"
+
+[[step]]
+chat = "/setblock 1421 -61 -1 chest[facing=south,waterlogged=true]"
+
+[[step]]
+expect = { block = "chest", at = [1421, -61, -1] }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "waterlogged"
+
+[[step]]
+chat = "/fill 1417 -63 -2 1423 -61 2 air"
+
+[[step]]
+chat = "/fill 1417 -63 -2 1423 -62 2 dirt"
+
+[[step]]
+chat = "/fill 1417 -61 -2 1423 -61 2 grass_block"
+
+[[step]]
+chat = "/gamerule advance_time true"
