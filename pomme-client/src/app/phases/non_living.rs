@@ -5,8 +5,6 @@
 //! TNT through the item one, falling blocks as moving blocks, paintings and
 //! orbs as custom geometry.
 
-use std::sync::Arc;
-
 use glam::{DVec3, Mat3, Mat4, Vec3};
 use pomme_registry::builtin::EntityKind;
 
@@ -408,16 +406,10 @@ fn item_frame(
         * Mat4::from_rotation_x(e.x_rot.to_radians())
         * Mat4::from_rotation_y((180.0 - e.y_rot).to_radians());
     if !e.is_invisible() {
-        let key = crate::world::block::model::item_frame_model_key(glow);
-        renderer.ensure_item_mesh(key);
-        out.items.push(ItemRenderInfo {
-            item_name: key.into(),
-            outline_color,
-            tints: Arc::from([]),
-            model_matrix: pose,
-            light,
-            overlay: NO_OVERLAY,
-        });
+        let frame = renderer.item_frame_model(glow);
+        let corner = Mat4::from_translation(Vec3::splat(-0.5));
+        out.items
+            .push(frame.submit(pose * corner, light, NO_OVERLAY, outline_color));
     }
     let Some((name, stack)) = &e.item else {
         return;

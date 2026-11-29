@@ -72,6 +72,7 @@ pub enum MetaValue {
     OptionalUnsignedInt(Option<u32>),
     /// A state id in the connection's version.
     BlockState(u32),
+    OptionalBlockState(Option<u32>),
 }
 
 /// `ArmorStand`'s synced client flags and poses, and its last hit.
@@ -836,6 +837,8 @@ pub struct LivingEntity {
     /// Enderman screaming flag — raises the head and jitters the render
     /// position.
     pub is_creepy: bool,
+    /// `EnderMan.DATA_CARRY_STATE`'s state id.
+    pub carried_block: Option<u32>,
     /// Zombie-family conversion (drowning / villager cure) — body-yaw shake.
     pub is_converting: bool,
     /// Tamable (wolf/cat) state from the flags byte; `is_tame` is also the
@@ -1193,6 +1196,7 @@ impl LivingEntity {
             prev_squish: 0.0,
             slime_size: 1,
             is_creepy: false,
+            carried_block: None,
             is_converting: false,
             is_sitting: false,
             is_tame: false,
@@ -2351,7 +2355,7 @@ impl EntityStore {
     /// first subclass field 18, in the 26.x numbering
     /// (`normalize_ageable_index`).
     pub fn apply_entity_data(&mut self, id: i32, index: u8, value: MetaValue) {
-        use MetaValue::{Bool, Byte, Float, Int, Long};
+        use MetaValue::{Bool, Byte, Float, Int, Long, OptionalBlockState};
         let Some(entity) = self.living.get_mut(&id) else {
             return;
         };
@@ -2425,6 +2429,7 @@ impl EntityStore {
             (EntityKind::Creeper, 16, Int(dir)) => entity.creeper.dir = dir,
             (EntityKind::Creeper, 17, Bool(b)) => entity.powered = b,
             (EntityKind::Creeper, 18, Bool(b)) => entity.creeper.ignited = b,
+            (EntityKind::Enderman, 16, OptionalBlockState(state)) => entity.carried_block = state,
             (EntityKind::Enderman, 17, Bool(b)) => entity.is_creepy = b,
             // Zombie-family underwater conversion / zombie villager curing.
             (EntityKind::Zombie | EntityKind::Husk | EntityKind::Drowned, 18, Bool(b))
@@ -3226,6 +3231,16 @@ mod tests {
     fn spawn(store: &mut EntityStore, id: i32, kind: EntityKind, position: Position) {
         let uuid = uuid::Uuid::from_u128(id as u128);
         store.spawn_living(id, kind, position, LookDirection::default(), uuid);
+    }
+
+    #[test]
+    fn an_enderman_takes_and_drops_its_carried_block() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Enderman, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::OptionalBlockState(Some(9)));
+        assert_eq!(store.living[&1].carried_block, Some(9));
+        store.apply_entity_data(1, 16, MetaValue::OptionalBlockState(None));
+        assert_eq!(store.living[&1].carried_block, None);
     }
 
     #[test]

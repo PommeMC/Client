@@ -1,0 +1,42 @@
+# Mobs' block layers: an enderman carrying a grass block (CarriedBlockLayer)
+# and a snow golem with its carved pumpkin (SnowGolemHeadLayer) beside one
+# sheared of it, side on.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/tp @s 1511 -60 6.5 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1511, -61, 0] }
+
+[[step]]
+chat = '/summon minecraft:enderman 1509.5 -60 0.5 {NoAI:1b,Silent:1b,carriedBlockState:"minecraft:grass_block",Rotation:[90f,0f],Tags:["block_layers"]}'
+
+[[step]]
+chat = '/summon minecraft:snow_golem 1511.5 -60 0.5 {NoAI:1b,Silent:1b,Rotation:[90f,0f],Tags:["block_layers"]}'
+
+[[step]]
+chat = '/summon minecraft:snow_golem 1513 -60 0.5 {NoAI:1b,Silent:1b,Pumpkin:0b,Rotation:[90f,0f],Tags:["block_layers"]}'
+
+[[step]]
+expect = { entity = "enderman" }
+
+[[step]]
+expect = { entity = "snow_golem" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "block_layers"
+
+[[step]]
+chat = "/kill @e[tag=block_layers]"
