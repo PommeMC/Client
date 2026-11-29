@@ -30,7 +30,7 @@ pub fn scene_hashes(assets: &Assets, scene: Scene) -> [u64; 2] {
             .vertices
             .vanilla()
             .expect("benches mesh vanilla vertices");
-        for indices in [solid, cutout, &section.water_indices[..]] {
+        for indices in [solid, cutout, &section.translucent_indices[..]] {
             let vertex = |i: u32| &vertices[i as usize];
             quads_hash(indices, |i| geometry(vertex(i))).hash(&mut hashers[0]);
             triangles_hash(indices, |i| {

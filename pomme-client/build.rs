@@ -120,7 +120,7 @@ fn main() {
         ("chunk.vert", shaderc::ShaderKind::Vertex),
         ("chunk.frag", shaderc::ShaderKind::Fragment),
         ("chunk_solid.frag", shaderc::ShaderKind::Fragment),
-        ("water.frag", shaderc::ShaderKind::Fragment),
+        ("translucent.frag", shaderc::ShaderKind::Fragment),
         ("distant.vert", shaderc::ShaderKind::Vertex),
         ("distant.frag", shaderc::ShaderKind::Fragment),
         ("distant_bound.vert", shaderc::ShaderKind::Vertex),
