@@ -211,6 +211,10 @@ pub fn build_smithing(
     }
     let (hovered, shown_cursor) = ctx.finish(cursor_item);
 
+    push_cursor_stack(elements, cursor, panel.scale, &shown_cursor);
+
+    // Deferred to the end of the frame, as `setTooltipForNextFrame` is: over
+    // a carried item.
     let tooltip = onboarding_tooltip(
         slots,
         hovered,
@@ -225,8 +229,6 @@ pub fn build_smithing(
             .collect();
         push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
     }
-
-    push_cursor_stack(elements, cursor, panel.scale, &shown_cursor);
 
     gesture_result(
         input,
