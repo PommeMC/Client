@@ -5124,6 +5124,7 @@ pub fn update_game(
                     golem_offer_flower_ticks: extras.golem_offer_flower_ticks,
                     body_transform: extras.body_transform,
                     white_overlay_progress: extras.white_overlay_progress,
+                    layer_block: layer_block(e, game.block_registry.block_state_table()),
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
                     attack_time: e.swing_progress(partial_tick),
                     // `EnderDragonRenderer.affectedByCulling`.
@@ -6863,6 +6864,30 @@ fn copper_golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExt
             drop_no_item: interaction(4),
         },
         ..Default::default()
+    }
+}
+
+/// The block a mob's block layer draws (`extractRenderState`): an
+/// enderman's carried block, a mooshroom's mushroom
+/// (`MushroomCow.Variant.getBlockState`), a snow golem's carved pumpkin.
+fn layer_block(
+    e: &crate::entity::LivingEntity,
+    table: crate::world::block::BlockStateTable,
+) -> Option<pomme_block::BlockState> {
+    match e.entity_type {
+        EntityKind::Enderman => e.carried_block.and_then(|id| table.try_state(id)),
+        EntityKind::Mooshroom => {
+            let mushroom = if e.variant == 1 {
+                "brown_mushroom"
+            } else {
+                "red_mushroom"
+            };
+            table.state_with(mushroom, &[])
+        }
+        EntityKind::SnowGolem if e.has_pumpkin => {
+            table.state_with("carved_pumpkin", &[("facing", "north")])
+        }
+        _ => None,
     }
 }
 

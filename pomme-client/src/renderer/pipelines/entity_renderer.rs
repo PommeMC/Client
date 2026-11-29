@@ -208,6 +208,8 @@ pub struct EntityRenderInfo {
     pub armor: [Option<ArmorRenderInfo>; 4],
     /// Vanilla `ArmedEntityRenderState`'s right then left hand items.
     pub held_items: [Option<(String, pomme_item::ItemStackData)>; 2],
+    /// The block its block layer draws.
+    pub layer_block: Option<pomme_block::BlockState>,
     pub variant_index: u32,
     pub overlay_tints: [Option<[f32; 4]>; MAX_OVERLAYS],
     /// Per-slot overlay texture variant (villager type/profession/level).
@@ -343,6 +345,7 @@ impl Default for EntityRenderInfo {
             player_uuid: None,
             armor: Default::default(),
             held_items: Default::default(),
+            layer_block: None,
             variant_index: 0,
             overlay_tints: [None; MAX_OVERLAYS],
             overlay_variants: [0; MAX_OVERLAYS],
@@ -2983,6 +2986,7 @@ impl EntityRenderer {
                 info.walk_anim_speed,
                 info.age_in_ticks,
                 info.is_creepy,
+                info.layer_block.is_some(),
             ),
             AnimationType::Zombie => entity_model::compute_zombie_anim(
                 model,
@@ -3341,6 +3345,24 @@ impl EntityRenderer {
         ) {
             return None;
         }
+        let [right, left] = self.part_frames(info, anchor, ["right_arm", "left_arm"])?;
+        // `ItemInHandLayer.useBabyOffset`: never for an armor stand.
+        let baby_offset = info.is_baby && info.entity_kind != EntityKind::ArmorStand;
+        Some([
+            right * held_item::arm_to_item(true, baby_offset),
+            left * held_item::arm_to_item(false, baby_offset),
+        ])
+    }
+
+    /// `ModelPart.translateAndRotate` for each of `names`, posed as `info`
+    /// draws: where a layer attached to that part starts, relative to
+    /// `anchor`, in vanilla's frame.
+    fn part_frames<const N: usize>(
+        &self,
+        info: &EntityRenderInfo,
+        anchor: glam::DVec3,
+        names: [&str; N],
+    ) -> Option<[glam::Mat4; N]> {
         let entry = self.mobs.get(&info.entity_kind)?;
         let variant = entry.base_variant(info.is_baby, self.effective_variant_index(info));
         let mut anim = self.compute_anim(entry.anim, &variant.model, info);
@@ -3349,17 +3371,91 @@ impl EntityRenderer {
             anim.scale.retain(|&(_, scale)| scale != glam::Vec3::ZERO);
         }
         let parts = variant.model.compute_part_transforms(&anim);
-        // `ItemInHandLayer.useBabyOffset`: never for an armor stand.
-        let baby_offset = info.is_baby && info.entity_kind != EntityKind::ArmorStand;
         let entity = Self::entity_matrix(info, anchor);
         // Part frames are vanilla's with Y negated (the bake negates it), so
         // the layer's steps go through the mirror back to vanilla's frame.
         let y_mirror = glam::Mat4::from_scale(glam::Vec3::new(1.0, -1.0, 1.0));
-        let hand = |name: &str, right_arm: bool| {
-            let arm = variant.model.parts.iter().position(|p| p.name == name)?;
-            Some(entity * parts[arm] * y_mirror * held_item::arm_to_item(right_arm, baby_offset))
+        let mut frames = [glam::Mat4::IDENTITY; N];
+        for (frame, name) in frames.iter_mut().zip(names) {
+            let part = variant.model.parts.iter().position(|p| p.name == name)?;
+            *frame = entity * parts[part] * y_mirror;
+        }
+        Some(frames)
+    }
+
+    /// Vanilla's block layers (`CarriedBlockLayer`, `MushroomCowMushroomLayer`,
+    /// `SnowGolemHeadLayer`): where each of `info`'s layer blocks sits, at the
+    /// block's corner relative to `anchor`, and the overlay it takes.
+    // TODO: an invisible glowing mooshroom's or snow golem's block as an
+    // outline only (`submitOnlyOutline`); the item pipeline outlines only
+    // what it draws.
+    pub fn block_layer_poses(
+        &self,
+        info: &EntityRenderInfo,
+        anchor: glam::DVec3,
+    ) -> (Vec<glam::Mat4>, [f32; 4]) {
+        use glam::{Mat4, Vec3};
+        let rot_y = |degrees: f32| Mat4::from_rotation_y(degrees.to_radians());
+        // `LivingEntityRenderer.submit`'s model frame, which layers start in.
+        let root = || {
+            Self::entity_matrix(info, anchor)
+                * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
+                * Mat4::from_translation(Vec3::new(0.0, -1.501, 0.0))
         };
-        Some([hand("right_arm", true)?, hand("left_arm", false)?])
+        // The mushroom and pumpkin layers' last steps onto the block's corner.
+        let to_corner =
+            |scale: Vec3| Mat4::from_scale(scale) * Mat4::from_translation(Vec3::splat(-0.5));
+        let mushroom = to_corner(Vec3::new(-1.0, -1.0, 1.0));
+        let shown = info.visibility == Visibility::Visible;
+        let poses = match info.entity_kind {
+            EntityKind::Enderman => vec![
+                root()
+                    * Mat4::from_translation(Vec3::new(0.0, 0.6875, -0.75))
+                    * Mat4::from_rotation_x(20.0f32.to_radians())
+                    * rot_y(45.0)
+                    * Mat4::from_translation(Vec3::new(0.25, 0.1875, 0.25))
+                    * Mat4::from_scale(Vec3::new(-0.5, -0.5, 0.5))
+                    * rot_y(90.0),
+            ],
+            EntityKind::Mooshroom if !info.is_baby && shown => {
+                let body = root() * Mat4::from_translation(Vec3::new(0.2, -0.35, 0.5));
+                let head = self.part_frames(info, anchor, ["head"]);
+                [
+                    Some(body * rot_y(-48.0) * mushroom),
+                    Some(
+                        body * rot_y(42.0)
+                            * Mat4::from_translation(Vec3::new(0.1, 0.0, -0.6))
+                            * rot_y(-48.0)
+                            * mushroom,
+                    ),
+                    head.map(|[head]| {
+                        head * Mat4::from_translation(Vec3::new(0.0, -0.7, -0.2))
+                            * rot_y(-78.0)
+                            * mushroom
+                    }),
+                ]
+                .into_iter()
+                .flatten()
+                .collect()
+            }
+            EntityKind::SnowGolem if shown => self
+                .part_frames(info, anchor, ["head"])
+                .map(|[head]| {
+                    head * Mat4::from_translation(Vec3::new(0.0, -0.34375, 0.0))
+                        * rot_y(180.0)
+                        * to_corner(Vec3::new(0.625, -0.625, -0.625))
+                })
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
+        // `getOverlayCoords(state, 0)`; the carried block takes none.
+        let overlay = if info.entity_kind == EntityKind::Enderman {
+            NO_OVERLAY
+        } else {
+            overlay_color(info, 0.0)
+        };
+        (poses, overlay)
     }
 
     /// Draws `entities` for the camera, or into a shader pack's shadow maps

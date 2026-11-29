@@ -106,6 +106,7 @@ pub struct BlockRenderAssets {
     item_gui_transforms: HashMap<String, model::DisplayTransform>,
     item_ground_transforms: HashMap<String, glam::Mat4>,
     item_tint_sources: HashMap<String, Vec<model::ItemTintSource>>,
+    default_grass_color: u32,
 }
 
 /// Lightweight view of CPU assets paired with the session's explicitly selected
@@ -244,6 +245,7 @@ impl BlockRenderAssets {
         let item_gui_transforms = baked_items.gui_transforms;
         let item_ground_transforms = baked_items.ground_transforms;
         let item_tint_sources = baked_items.tint_sources;
+        let default_grass_color = baked_items.default_grass_color;
 
         Self {
             textures,
@@ -255,6 +257,7 @@ impl BlockRenderAssets {
             item_gui_transforms,
             item_ground_transforms,
             item_tint_sources,
+            default_grass_color,
         }
     }
 
@@ -504,6 +507,21 @@ impl<'a> BlockRenderView<'a> {
         }
     }
 
+    /// `BlockStateModelWrapper.updateTints`: each of `quads`' tint layers as
+    /// `BlockTintSource.color` gives it away from the world, by tint index.
+    pub(crate) fn display_tints(self, state: BlockState, quads: &[&model::BakedQuad]) -> Vec<u32> {
+        let data = self.block_state_table.block_state_data(state);
+        let len = quads.iter().filter_map(|quad| quad.tint_index).max();
+        let mut tints = vec![WHITE_TINT; len.map_or(0, |last| last as usize + 1)];
+        for quad in quads {
+            if let Some(index) = quad.tint_index {
+                tints[index as usize] =
+                    display_tint(data, quad.tint, self.assets.default_grass_color);
+            }
+        }
+        tints
+    }
+
     /// Vanilla `MultiPartModel.collectParts`: every matching case reseeded
     /// from one draw, so each picks as if alone. The draw waits for the first
     /// weighted case, as a single model's pick takes none.
@@ -551,6 +569,33 @@ impl<'a> BlockRenderView<'a> {
         self.assets
             .state_render(self.block_state_table, state)
             .is_some_and(|r| r.hidden_when_enclosed)
+    }
+}
+
+const WHITE_TINT: u32 = 0xFFFF_FFFF;
+
+/// `BlockTintSource.color`: a tint layer's ARGB colour away from the world.
+fn display_tint(data: &super::BlockStateData, tint: Tint, default_grass: u32) -> u32 {
+    let opaque = |[r, g, b]: [f32; 3]| {
+        u32::from_be_bytes([
+            0xFF,
+            (r * 255.0) as u8,
+            (g * 255.0) as u8,
+            (b * 255.0) as u8,
+        ])
+    };
+    match (data.id(), tint) {
+        // `BlockTintSources.sugarCane` and the lily pad's in-hand colour
+        // differ from their world ones.
+        ("sugar_cane", _) => WHITE_TINT,
+        ("lily_pad", _) => 0xFF71_C35C,
+        (_, Tint::None | Tint::Water) => WHITE_TINT,
+        (_, Tint::Grass | Tint::DoubleGrass) => default_grass,
+        (_, Tint::Foliage) => 0xFF48_B518,
+        (_, Tint::DryFoliage) => 0xFF5C_3C32,
+        (_, Tint::Constant(rgb)) => opaque_rgb(rgb),
+        (_, Tint::Redstone) => opaque(data.redstone_wire_rgb()),
+        (_, Tint::Stem) => opaque(data.stem_rgb()),
     }
 }
 
@@ -784,6 +829,31 @@ mod tint_tests {
     use pomme_item::components::CustomModelData;
 
     use super::*;
+
+    #[test]
+    fn a_block_drawn_away_from_the_world_takes_its_in_hand_tints() {
+        let table = BlockStateTable::native();
+        let data = |name| table.block_state_data(table.find_state(name, &[]));
+        let grass = 0xFF91_BD59;
+        assert_eq!(display_tint(data("grass_block"), Tint::Grass, grass), grass);
+        assert_eq!(
+            display_tint(data("oak_leaves"), Tint::Foliage, grass),
+            0xFF48_B518
+        );
+        // Grass-tinted in the world, white in hand.
+        assert_eq!(
+            display_tint(data("sugar_cane"), Tint::Grass, grass),
+            WHITE_TINT
+        );
+        assert_eq!(
+            display_tint(data("lily_pad"), Tint::Constant(0x20_8030), grass),
+            0xFF71_C35C
+        );
+        assert_eq!(
+            display_tint(data("pink_petals"), Tint::None, grass),
+            WHITE_TINT
+        );
+    }
 
     #[test]
     fn custom_model_data_tint_uses_requested_color_index_and_default() {

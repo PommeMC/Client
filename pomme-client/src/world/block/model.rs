@@ -781,6 +781,8 @@ pub struct BakedItemModels {
     pub(crate) gui_transforms: HashMap<String, DisplayTransform>,
     pub ground_transforms: HashMap<String, Mat4>,
     pub tint_sources: HashMap<String, Vec<ItemTintSource>>,
+    /// Vanilla `GrassColor.getDefaultColor`, as ARGB.
+    pub default_grass_color: u32,
 }
 
 /// Vanilla 26.2 item-model tint sources. Colors keep the codec's full packed
@@ -1160,6 +1162,7 @@ pub fn bake_item_models(
         gui_transforms,
         ground_transforms,
         tint_sources,
+        default_grass_color: opaque(grass_colormap.rgb(0.5, 1.0)),
     }
 }
 

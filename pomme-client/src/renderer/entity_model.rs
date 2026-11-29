@@ -4819,6 +4819,7 @@ pub fn compute_villager_anim(
 /// stays put).
 // TODO: carried-block arm pose and the humanoid attack swing once carried
 // blocks / attack animation land.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_enderman_anim(
     model: &BakedEntityModel,
     head_x_rot_deg: f32,
@@ -4827,6 +4828,7 @@ pub fn compute_enderman_anim(
     walk_speed: f32,
     age_in_ticks: f32,
     is_creepy: bool,
+    carrying: bool,
 ) -> PartAnim {
     let mut anim = PartAnim::default();
     let half_clamp = |x: f32| (x * 0.5).clamp(-0.4, 0.4);
@@ -4852,6 +4854,9 @@ pub fn compute_enderman_anim(
                 }
                 continue;
             }
+            // Holding a block, both arms reach forward.
+            "right_arm" if carrying => Vec3::new(-0.5, 0.0, 0.05),
+            "left_arm" if carrying => Vec3::new(-0.5, 0.0, -0.05),
             "right_arm" => Vec3::new(arm_x, 0.0, bob_z),
             "left_arm" => Vec3::new(-arm_x, 0.0, -bob_z),
             "right_leg" => Vec3::new(leg_x, 0.005, 0.005),
@@ -6564,6 +6569,24 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_enderman_carrying_a_block_reaches_both_arms_forward() {
+        let model = bake_enderman_model();
+        let anim =
+            |carrying| compute_enderman_anim(&model, 0.0, 0.0, 3.0, 1.0, 10.0, false, carrying);
+        let carrying = anim(true);
+        assert_eq!(
+            carrying.rotation_of(&model, "right_arm"),
+            Vec3::new(-0.5, 0.0, 0.05)
+        );
+        assert_eq!(
+            carrying.rotation_of(&model, "left_arm"),
+            Vec3::new(-0.5, 0.0, -0.05)
+        );
+        // Empty-handed, the arms swing with the walk instead.
+        assert_ne!(anim(false).rotation_of(&model, "right_arm").x, -0.5);
+    }
 
     /// Every face's normal points from the cube's centre to the face's, in
     /// both y conventions and mirrored.
