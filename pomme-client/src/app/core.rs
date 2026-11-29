@@ -2867,6 +2867,7 @@ impl AppCore {
                         MenuKind::Generic3x3 => Some(ContainerScreen::Dispenser),
                         MenuKind::BrewingStand => Some(ContainerScreen::BrewingStand),
                         MenuKind::Crafter3x3 => Some(ContainerScreen::Crafter),
+                        MenuKind::Smithing => Some(ContainerScreen::Smithing),
                         _ => None,
                     };
                     tracing::info!("The server opened menu {container_id}");
@@ -2891,6 +2892,8 @@ impl AppCore {
                                 .then(crate::ui::anvil::AnvilState::new),
                             enchant: (screen == ContainerScreen::Enchantment)
                                 .then(crate::ui::enchantment::EnchantState::new),
+                            smithing: (screen == ContainerScreen::Smithing)
+                                .then(crate::ui::smithing::SmithingState::default),
                             state_id: 0,
                         });
                         game.sync_container_from_inventory();
