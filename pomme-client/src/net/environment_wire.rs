@@ -362,7 +362,9 @@ pub(super) fn environment(
 
 /// `gameplay/piglins_zombify` from its default (true) through the
 /// dimension's `BooleanModifier`, or a bare override.
-// TODO: its biome and timeline layers; no vanilla biome or timeline sets it.
+// TODO: read it through `layers` once `AttributeValue` and `ModifierOp` take
+// booleans (`BooleanModifier`'s and/or/xor ops); that also brings its biome and
+// timeline layers, which no vanilla biome or timeline sets.
 fn piglins_zombify(attributes: Option<&NbtCompound>) -> bool {
     let flag = |tag: &NbtTag| match tag {
         NbtTag::Byte(b) => Some(*b != 0),

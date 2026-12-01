@@ -4479,7 +4479,10 @@ fn zombie_arms(aggressive: bool, raise_arms: bool, swing: f32) -> [Vec3; 2] {
 }
 
 /// Zombie: humanoid head/body/legs with `AnimationUtils.animateZombieArms`
-/// (`ZombieModel.setupAttackAnimation`), then `HumanoidModel`'s arm bob.
+/// (the zombie half of `ZombieModel.setupAttackAnimation`), then
+/// `HumanoidModel`'s arm bob.
+// TODO: the `super.setupAttackAnimation` swing it runs first (body twist,
+// shoulder shift); `piglin.rs` has it as `humanoid_attack`.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_zombie_anim(
     model: &BakedEntityModel,
@@ -4722,7 +4725,8 @@ pub fn compute_copper_golem_anim(
 /// pose tracking the head; with anything else it holds both arms out and
 /// swings them with `attack_time`.
 // TODO: the aim pose is hardcoded right-handed; vanilla keys it off the main
-// arm.
+// arm. `HumanoidModel.setupAttackAnimation`'s swing (body twist, shoulder
+// shift) is missing.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_skeleton_anim(
     model: &BakedEntityModel,
@@ -4744,31 +4748,35 @@ pub fn compute_skeleton_anim(
     let melee_x = -FRAC_PI_2 - (swing2 * 1.2 - swing * 0.4);
     let melee_y = 0.1 - swing2 * 0.6;
 
+    // Every arm pose ends with `HumanoidModel`'s bob; the melee pose
+    // overwrites the arms and bobs them again (`AnimationUtils.bobArms`).
+    let bobbed = |rot: Vec3, side: f32| {
+        let (bx, bz) = bob_arm(age_in_ticks, side);
+        rot + Vec3::new(bx, 0.0, bz)
+    };
+
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
             // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point where the
             // head looks, the off hand swung slightly inward.
             "right_arm" if aggressive && holding_bow => {
-                Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0)
+                bobbed(Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0), 1.0)
             }
-            "left_arm" if aggressive && holding_bow => {
-                Vec3::new(-FRAC_PI_2 + head_x, 0.1 + head_y + 0.4, 0.0)
-            }
-            "right_arm" if aggressive => {
-                let (bx, bz) = bob_arm(age_in_ticks, 1.0);
-                Vec3::new(melee_x + bx, -melee_y, bz)
-            }
-            "left_arm" if aggressive => {
-                let (bx, bz) = bob_arm(age_in_ticks, -1.0);
-                Vec3::new(melee_x + bx, melee_y, bz)
-            }
-            "right_arm" => Vec3::new(
-                (walk_pos * 0.6662 + PI).cos() * 2.0 * walk_speed * 0.5,
-                0.0,
-                0.0,
+            "left_arm" if aggressive && holding_bow => bobbed(
+                Vec3::new(-FRAC_PI_2 + head_x, 0.1 + head_y + 0.4, 0.0),
+                -1.0,
             ),
-            "left_arm" => Vec3::new((walk_pos * 0.6662).cos() * 2.0 * walk_speed * 0.5, 0.0, 0.0),
+            "right_arm" if aggressive => bobbed(Vec3::new(melee_x, -melee_y, 0.0), 1.0),
+            "left_arm" if aggressive => bobbed(Vec3::new(melee_x, melee_y, 0.0), -1.0),
+            "right_arm" => bobbed(
+                Vec3::new((walk_pos * 0.6662 + PI).cos() * walk_speed, 0.0, 0.0),
+                1.0,
+            ),
+            "left_arm" => bobbed(
+                Vec3::new((walk_pos * 0.6662).cos() * walk_speed, 0.0, 0.0),
+                -1.0,
+            ),
             "right_leg" => Vec3::new((walk_pos * 0.6662).cos() * 1.4 * walk_speed, 0.0, 0.0),
             "left_leg" => Vec3::new((walk_pos * 0.6662 + PI).cos() * 1.4 * walk_speed, 0.0, 0.0),
             _ => continue,
@@ -6654,7 +6662,7 @@ mod tests {
         let bow = anim(true);
         assert_eq!(
             bow.rotation_of(&model, "right_arm"),
-            Vec3::new(-FRAC_PI_2, -0.1, 0.0)
+            Vec3::new(-FRAC_PI_2, -0.1, 0.1)
         );
         let sword = anim(false);
         assert_eq!(

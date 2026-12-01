@@ -1005,9 +1005,11 @@ impl ArmorMeshes {
         match kind {
             EntityKind::ArmorStand if is_baby => Some(&self.small_armor_stand[slot]),
             EntityKind::ArmorStand => Some(&self.armor_stand[slot]),
-            // TODO: baby armor (vanilla `HUMANOID_BABY` layer type +
-            // `HumanoidModel.createBabyArmorMeshSet`) needs anisotropic
-            // `CubeDeformation`, which pomme's model format lacks.
+            // TODO: baby armor: the `HUMANOID_BABY` equipment layer type and
+            // `HumanoidModel.createBabyArmorMeshSet`. The baby zombies' sets
+            // need anisotropic `CubeDeformation`, which pomme's model format
+            // lacks; the baby piglins' (`AbstractPiglinModel`, a uniform 0.7)
+            // don't.
             _ if is_baby => None,
             EntityKind::ZombieVillager => Some(&self.zombie_villager[slot]),
             EntityKind::Husk => Some(&self.husk[slot]),
@@ -3622,6 +3624,19 @@ impl EntityRenderer {
         // `ArmorStandModel.translateToHand` shows a hidden arm for the item.
         if info.entity_kind == EntityKind::ArmorStand {
             anim.scale.retain(|&(_, scale)| scale != glam::Vec3::ZERO);
+        }
+        // `SkeletonModel.translateToHand` moves each thin arm a pixel in.
+        if matches!(entry.anim, AnimationType::Skeleton) {
+            for (name, x) in [("right_arm", 1.0), ("left_arm", -1.0)] {
+                let Some(part) = variant.model.parts.iter().position(|p| p.name == name) else {
+                    continue;
+                };
+                let shift = glam::Vec3::new(x, 0.0, 0.0);
+                match anim.translation.iter_mut().find(|(i, _)| *i == part) {
+                    Some((_, moved)) => *moved += shift,
+                    None => anim.translation.push((part, shift)),
+                }
+            }
         }
         let parts = variant.model.compute_part_transforms(&anim);
         let entity = Self::entity_matrix(info, anchor);

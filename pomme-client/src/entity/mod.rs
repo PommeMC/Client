@@ -1091,13 +1091,9 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
     if entity.entity_type == EntityKind::Sniffer && entity.sniffer_state == SnifferState::Digging {
         dims.height -= 0.4;
     }
-    // `AbstractCubeMob.getDefaultDimensions`.
-    if matches!(
-        entity.entity_type,
-        EntityKind::Slime | EntityKind::MagmaCube | EntityKind::SulfurCube
-    ) {
-        let size = f32::from(entity.slime_size);
-        dims = EntityDimensions::scalable(dims.width * size, dims.height * size);
+    // `AbstractCubeMob.getDefaultDimensions` replaces the age scale.
+    if let Some(size) = entity.cube_size() {
+        return EntityDimensions::scalable(dims.width * size, dims.height * size);
     }
     if entity.is_baby {
         dims = dims.baby(entity.entity_type);
@@ -1523,6 +1519,11 @@ impl LivingEntity {
         } else if self.is_marker_stand() {
             // `ArmorStand.MARKER_DIMENSIONS`.
             0.0
+        } else if let Some(size) = self.cube_size() {
+            crate::renderer::pipelines::entity_renderer::standing_eye_height(
+                self.entity_type,
+                false,
+            ) * size
         } else {
             crate::renderer::pipelines::entity_renderer::standing_eye_height(
                 self.entity_type,
@@ -1563,8 +1564,9 @@ impl LivingEntity {
             1.5
         } else if self.entity_type == EntityKind::Sniffer {
             2.05 * bounds(self.is_baby) / bounds(false)
-        } else if self.entity_type == EntityKind::ArmorStand {
-            // A marker's `MARKER_DIMENSIONS` are 0 by 0; a small stand's half.
+        } else if self.entity_type == EntityKind::ArmorStand || self.cube_size().is_some() {
+            // A marker's `MARKER_DIMENSIONS` are 0 by 0, a small stand's half,
+            // and a cube mob's scale with its size.
             living_entity_dimensions(self).height
         } else {
             bounds(self.is_baby) * self.stand_height_scale()
@@ -1574,6 +1576,16 @@ impl LivingEntity {
             .value(crate::attribute::AttributeKind::Scale)
             .unwrap_or(1.0);
         height * scale as f32
+    }
+
+    /// `AbstractCubeMob.getSize` for the cube mobs, whose dimensions scale by
+    /// it in place of the age scale.
+    fn cube_size(&self) -> Option<f32> {
+        matches!(
+            self.entity_type,
+            EntityKind::Slime | EntityKind::MagmaCube | EntityKind::SulfurCube
+        )
+        .then(|| f32::from(self.slime_size))
     }
 
     /// `PolarBear.getDefaultDimensions`' height stretch while standing. Its
@@ -3796,9 +3808,26 @@ mod tests {
         spawn(&mut store, 2, EntityKind::MagmaCube, Position::default());
         store.apply_entity_data(1, 18, MetaValue::Int(4));
         store.apply_entity_data(2, 16, MetaValue::Int(2));
-        let dims = living_entity_dimensions(&store.living[&1]);
+        let cube = &store.living[&1];
+        let dims = living_entity_dimensions(cube);
         assert_eq!((dims.width, dims.height), (0.52 * 4.0, 0.52 * 4.0));
+        // The eye and the name tag scale with it too.
+        assert_eq!(cube.eye_position(1.0).y, f64::from(0.325f32 * 4.0));
+        assert_eq!(cube.name_tag_height(), 0.52 * 4.0);
         assert_eq!(store.living[&2].slime_size, 2);
+    }
+
+    /// `AbstractCubeMob.getDefaultDimensions` replaces the age scale, so a
+    /// baby sulfur cube keeps its size's box.
+    #[test]
+    fn a_baby_cube_mob_is_sized_by_size_alone() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::SulfurCube, Position::default());
+        let cube = store.living.get_mut(&1).unwrap();
+        cube.is_baby = true;
+        cube.slime_size = 1;
+        let dims = living_entity_dimensions(cube);
+        assert_eq!((dims.width, dims.height), (0.49, 0.49));
     }
 
     /// `MagmaCube.decreaseSquish`: the jump stretch decays by 0.9 a tick, not

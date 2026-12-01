@@ -116,7 +116,7 @@ impl Target<'_> {
     fn can_use_slot(&self, slot: EquipmentSlot) -> bool {
         let grown = self.alive() && self.adult();
         match (self.kind(), slot) {
-            (EntityKind::Pig, EquipmentSlot::Saddle) => grown,
+            (EntityKind::Pig | EntityKind::Strider, EquipmentSlot::Saddle) => grown,
             (EntityKind::SulfurCube, EquipmentSlot::Body) => grown,
             (EntityKind::Donkey | EntityKind::Mule, EquipmentSlot::Saddle) => {
                 grown && self.entity.is_tame
@@ -292,6 +292,13 @@ fn kind_interact(target: Target, clicker: Clicker) -> Option<Taken> {
     let animal = |tag| animal_interact(t, c, c.in_tag(tag));
     let milked = |food| swing_if(c.holds(I::Bucket) && t.adult()).or_else(|| animal(food));
     let carrying = t.wears(EquipmentSlot::Mainhand).is_some();
+    // `Pig.mobInteract` and `Strider.mobInteract`: a saddled mount nobody
+    // rides takes a click without its food, then the `Animal` feeding.
+    let saddled = |food_tag| {
+        let food = c.in_tag(food_tag);
+        let ride = !food && t.wears_fitting(EquipmentSlot::Saddle);
+        swing_if(ride && t.passengers == 0 && !c.sneaking).or_else(|| animal_interact(t, c, food))
+    };
     match t.kind() {
         E::Chicken => animal("chicken_food"),
         E::Rabbit => animal("rabbit_food"),
@@ -312,11 +319,16 @@ fn kind_interact(target: Target, clicker: Clicker) -> Option<Taken> {
         }
         // Shears are taken whether or not there is wool to cut.
         E::Sheep => quiet_if(c.holds(I::Shears)).or_else(|| animal("sheep_food")),
-        E::Pig => {
-            let food = c.in_tag("pig_food");
-            let ride = !food && t.wears_fitting(EquipmentSlot::Saddle);
-            swing_if(ride && t.passengers == 0 && !c.sneaking)
-                .or_else(|| animal_interact(t, c, food))
+        E::Pig => saddled("pig_food"),
+        E::Strider => saddled("strider_food"),
+        E::Hoglin => animal("hoglin_food"),
+        // `Piglin.mobInteract` on the client: `PiglinAi.canAdmire` without the
+        // brain's memories, unless it already admires an item.
+        E::Piglin => {
+            let admiring = !entity.is_dancing
+                && t.wears(EquipmentSlot::Offhand)
+                    .is_some_and(|stack| c.item_tags.is_tagged("piglin_loved", stack.kind));
+            swing_if(t.adult() && c.holds(I::GoldIngot) && !admiring)
         }
         E::Bee => {
             // `getBeeInteractionEffect`: the flowers that hurt a bee.
@@ -739,6 +751,45 @@ mod tests {
         assert_eq!(click(&skeleton, None), None);
         skeleton.is_tame = true;
         assert_eq!(click(&skeleton, None), SWING);
+    }
+
+    /// `Strider.mobInteract`: mounted like a pig when saddled, else fed;
+    /// `Hoglin` takes only its food.
+    #[test]
+    fn a_saddled_strider_is_ridden_and_a_hoglin_fed() {
+        let mut strider = entity(E::Strider);
+        assert_eq!(click(&strider, None), None);
+        assert_eq!(click(&strider, Some(I::WarpedFungus)), QUIET);
+        strider.set_equipment(
+            EquipmentSlot::Saddle,
+            pomme_item::ItemStack::new(I::Saddle, 1),
+        );
+        assert_eq!(click(&strider, None), SWING);
+        let tags = ItemTags::default();
+        assert_eq!(click_as(&strider, None, &tags, true), None);
+        strider.is_baby = true;
+        assert_eq!(click(&strider, None), None);
+        let hoglin = entity(E::Hoglin);
+        assert_eq!(click(&hoglin, None), None);
+        assert_eq!(click(&hoglin, Some(I::CrimsonFungus)), QUIET);
+    }
+
+    /// `Piglin.mobInteract` on the client: an adult takes gold unless it's
+    /// already admiring an item.
+    #[test]
+    fn a_piglin_takes_gold_unless_admiring() {
+        let mut piglin = entity(E::Piglin);
+        assert_eq!(click(&piglin, Some(I::GoldIngot)), SWING);
+        assert_eq!(click(&piglin, Some(I::Diamond)), None);
+        piglin.set_equipment(
+            EquipmentSlot::Offhand,
+            pomme_item::ItemStack::new(I::GoldIngot, 1),
+        );
+        assert_eq!(click(&piglin, Some(I::GoldIngot)), None);
+        piglin.is_dancing = true;
+        assert_eq!(click(&piglin, Some(I::GoldIngot)), SWING);
+        piglin.is_baby = true;
+        assert_eq!(click(&piglin, Some(I::GoldIngot)), None);
     }
 
     #[test]
