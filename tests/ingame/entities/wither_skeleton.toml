@@ -1,0 +1,58 @@
+# Wither skeletons next to a skeleton for scale: one with a stone sword, one
+# in gold armour.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+# A helmet so it doesn't burn in the sun.
+chat = '/summon minecraft:skeleton -1.5 -60 5.5 {NoAI:1b,Rotation:[160f,0f],equipment:{head:{id:"minecraft:leather_helmet",count:1},mainhand:{id:"minecraft:bow",count:1}}}'
+
+[[step]]
+expect = { entity = "skeleton" }
+
+[[step]]
+chat = "/summon minecraft:wither_skeleton 0.5 -60 5.5 {NoAI:1b,Rotation:[180f,0f],equipment:{mainhand:{id:\"minecraft:stone_sword\",count:1}}}"
+
+[[step]]
+chat = '/summon minecraft:wither_skeleton 2.5 -60 5.5 {NoAI:1b,Rotation:[200f,0f],equipment:{head:{id:"minecraft:golden_helmet",count:1},chest:{id:"minecraft:golden_chestplate",count:1},legs:{id:"minecraft:golden_leggings",count:1},feet:{id:"minecraft:golden_boots",count:1},mainhand:{id:"minecraft:golden_sword",count:1}}}'
+
+[[step]]
+expect = { entity = "wither_skeleton" }
+
+[[step]]
+look_at = [0.5, -58.8, 5.5]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "wither_skeletons"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/gamerule advance_time true"

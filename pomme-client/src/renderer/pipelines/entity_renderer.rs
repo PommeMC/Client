@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use pomme_item::ItemStack;
 use pomme_item::components::{DyedColor, EquipmentSlot, Equippable};
-use pomme_registry::builtin::EntityKind;
+use pomme_registry::builtin::{EntityKind, ItemKind};
 use serde::Deserialize;
 
 use crate::entity::components::Position;
@@ -231,10 +231,11 @@ pub struct EntityRenderInfo {
     pub flap_speed: f32,
     /// Enderman screaming state — raises the head.
     pub is_creepy: bool,
-    /// Zombie-family conversion — shakes the whole body.
+    /// Vanilla `isShaking` (zombie-family conversion, a cold strider):
+    /// shakes the whole body.
     pub is_converting: bool,
-    /// Witch main-hand occupancy; swings the nose down toward the held item.
-    pub is_holding_item: bool,
+    /// Vanilla `getMainHandItem()`'s kind.
+    pub main_hand: Option<ItemKind>,
     /// Witch per-entity nose-wobble rate, resolved from the entity id.
     pub nose_wobble_speed: f32,
     /// Tamable sitting pose (wolf/cat).
@@ -266,6 +267,8 @@ pub struct EntityRenderInfo {
     pub is_in_water: bool,
     /// Squid tentacle stroke angle, interpolated.
     pub tentacle_angle: f32,
+    /// Vanilla `SlimeRenderState.squish`, interpolated.
+    pub squish: f32,
     /// Bat pose flag + its fly/rest animation clock.
     pub bat_resting: bool,
     pub bat_elapsed_secs: Option<f32>,
@@ -279,6 +282,11 @@ pub struct EntityRenderInfo {
     /// item's `happy_ghast_body` layers on the harness model.
     pub happy_ghast_harness: Option<ArmorRenderInfo>,
     pub happy_ghast: entity_model::HappyGhastAnims,
+    /// Vanilla `StriderRenderer`'s `SimpleEquipmentLayer`: the saddle
+    /// item's `strider_saddle` layers, adults only.
+    pub saddle: Option<ArmorRenderInfo>,
+    /// Vanilla `isVehicle`, `StriderRenderState.isRidden`.
+    pub is_ridden: bool,
     pub bee: entity_model::BeeAnims,
     pub fox: entity_model::FoxAnims,
     /// Axolotl animator factors and baby animation clocks.
@@ -292,10 +300,13 @@ pub struct EntityRenderInfo {
     /// `DolphinRenderState.isMoving`.
     pub dolphin_moving: bool,
     pub turtle: entity_model::TurtleAnims,
+    pub piglin: entity_model::PiglinAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
     pub armor_stand: entity_model::ArmorStandPose,
-    /// Iron golem countdowns; the punch one is partial-tick adjusted.
+    /// Iron golem countdowns; the punch one is partial-tick adjusted. The
+    /// hoglin's and zoglin's headbutt (`attackAnimationRemainingTicks`) is
+    /// the whole-tick punch countdown.
     pub golem_attack_ticks: f32,
     pub golem_offer_flower_ticks: u32,
     /// Base-model tint (wolf wet-shade grayscale); white for everyone else.
@@ -365,7 +376,7 @@ impl Default for EntityRenderInfo {
             flap_speed: 0.0,
             is_creepy: false,
             is_converting: false,
-            is_holding_item: false,
+            main_hand: None,
             nose_wobble_speed: 0.0,
             is_sitting: false,
             is_passenger: false,
@@ -384,6 +395,7 @@ impl Default for EntityRenderInfo {
             animate_tail: false,
             is_in_water: false,
             tentacle_angle: 0.0,
+            squish: 0.0,
             bat_resting: false,
             bat_elapsed_secs: None,
             sniffer: entity_model::SnifferAnims::default(),
@@ -392,6 +404,8 @@ impl Default for EntityRenderInfo {
             llama_decor: None,
             happy_ghast_harness: None,
             happy_ghast: entity_model::HappyGhastAnims::default(),
+            saddle: None,
+            is_ridden: false,
             bee: entity_model::BeeAnims::default(),
             fox: entity_model::FoxAnims::default(),
             axolotl: entity_model::AxolotlAnims::default(),
@@ -403,6 +417,7 @@ impl Default for EntityRenderInfo {
             parrot: entity_model::ParrotAnims::default(),
             dolphin_moving: false,
             turtle: entity_model::TurtleAnims::default(),
+            piglin: entity_model::PiglinAnims::default(),
             arrow_shake: 0.0,
             armor_stand: Default::default(),
             golem_attack_ticks: 0.0,
@@ -554,6 +569,7 @@ struct ArmorAssetDef {
     wings: Vec<ArmorLayerDef>,
     llama_body: Vec<ArmorLayerDef>,
     happy_ghast_body: Vec<ArmorLayerDef>,
+    strider_saddle: Vec<ArmorLayerDef>,
 }
 
 struct ArmorTextureLayer {
@@ -598,6 +614,7 @@ struct ArmorAsset {
     wings: Vec<ArmorTextureLayer>,
     llama_body: Vec<ArmorTextureLayer>,
     happy_ghast_body: Vec<ArmorTextureLayer>,
+    strider_saddle: Vec<ArmorTextureLayer>,
 }
 
 struct ArmorMesh {
@@ -608,7 +625,9 @@ struct ArmorMesh {
 struct ArmorMeshes {
     humanoid: [ArmorMesh; 4],
     husk: [ArmorMesh; 4],
+    wither_skeleton: [ArmorMesh; 4],
     zombie_villager: [ArmorMesh; 4],
+    piglin: [ArmorMesh; 4],
     armor_stand: [ArmorMesh; 4],
     small_armor_stand: [ArmorMesh; 4],
     /// `LLAMA_DECOR` chestless and chested; the baby never shows a chest.
@@ -616,6 +635,8 @@ struct ArmorMeshes {
     baby_llama_decor: ArmorMesh,
     /// `HAPPY_GHAST_HARNESS` adult and baby.
     happy_ghast_harness: [ArmorMesh; 2],
+    /// `STRIDER_SADDLE`.
+    strider_saddle: ArmorMesh,
     /// `ELYTRA` and `ELYTRA_BABY`.
     elytra: [ArmorMesh; 2],
 }
@@ -841,11 +862,13 @@ fn load_armor_asset_defs(resources: &dyn ResourceManager) -> HashMap<String, Arm
             let wings = layers("wings");
             let llama_body = layers("llama_body");
             let happy_ghast_body = layers("happy_ghast_body");
+            let strider_saddle = layers("strider_saddle");
             (!humanoid.is_empty()
                 || !leggings.is_empty()
                 || !wings.is_empty()
                 || !llama_body.is_empty()
-                || !happy_ghast_body.is_empty())
+                || !happy_ghast_body.is_empty()
+                || !strider_saddle.is_empty())
             .then_some((
                 id,
                 ArmorAssetDef {
@@ -854,6 +877,7 @@ fn load_armor_asset_defs(resources: &dyn ResourceManager) -> HashMap<String, Arm
                     wings,
                     llama_body,
                     happy_ghast_body,
+                    strider_saddle,
                 },
             ))
         })
@@ -911,6 +935,7 @@ fn load_armor_assets(
                     wings: def.wings.into_iter().map(build).collect(),
                     llama_body: def.llama_body.into_iter().map(build).collect(),
                     happy_ghast_body: def.happy_ghast_body.into_iter().map(build).collect(),
+                    strider_saddle: def.strider_saddle.into_iter().map(build).collect(),
                 },
             )
         })
@@ -937,7 +962,9 @@ fn build_armor_meshes(device: &rhi::backend::Device) -> ArmorMeshes {
     ArmorMeshes {
         humanoid: bake(entity_model::bake_humanoid_armor_model),
         husk: bake(entity_model::bake_husk_armor_model),
+        wither_skeleton: bake(entity_model::bake_wither_skeleton_armor_model),
         zombie_villager: bake(entity_model::bake_zombie_villager_armor_model),
+        piglin: bake(entity_model::bake_piglin_armor_model),
         armor_stand: bake(entity_model::bake_armor_stand_armor_model),
         small_armor_stand: bake(entity_model::bake_small_armor_stand_armor_model),
         llama_decor: [false, true]
@@ -946,6 +973,7 @@ fn build_armor_meshes(device: &rhi::backend::Device) -> ArmorMeshes {
         happy_ghast_harness: [false, true].map(|baby| {
             build_armor_mesh(device, entity_model::bake_happy_ghast_harness_model(baby))
         }),
+        strider_saddle: build_armor_mesh(device, entity_model::bake_strider_model()),
         elytra: [false, true]
             .map(|baby| build_armor_mesh(device, entity_model::bake_elytra_model(baby))),
     }
@@ -960,6 +988,7 @@ fn destroy_armor_assets(device: &rhi::backend::Device, assets: &mut HashMap<Stri
             .chain(asset.wings)
             .chain(asset.llama_body)
             .chain(asset.happy_ghast_body)
+            .chain(asset.strider_saddle)
     }) {
         layer.texture.destroy(device);
         layer.set.destroy(device);
@@ -968,8 +997,7 @@ fn destroy_armor_assets(device: &rhi::backend::Device, assets: &mut HashMap<Stri
 
 impl ArmorMeshes {
     // TODO: the other vanilla `HumanoidArmorLayer` wearers once pomme renders
-    // them: wither skeleton (1.2 scale), parched, piglin / piglin brute /
-    // zombified piglin (`PiglinModel.createArmorMeshSet`), giant.
+    // them: parched, giant.
     fn for_entity(&self, kind: EntityKind, is_baby: bool, slot: usize) -> Option<&ArmorMesh> {
         if slot >= 4 {
             return None;
@@ -977,12 +1005,18 @@ impl ArmorMeshes {
         match kind {
             EntityKind::ArmorStand if is_baby => Some(&self.small_armor_stand[slot]),
             EntityKind::ArmorStand => Some(&self.armor_stand[slot]),
-            // TODO: baby armor (vanilla `HUMANOID_BABY` layer type +
-            // `HumanoidModel.createBabyArmorMeshSet`) needs anisotropic
-            // `CubeDeformation`, which pomme's model format lacks.
+            // TODO: baby armor: the `HUMANOID_BABY` equipment layer type and
+            // `HumanoidModel.createBabyArmorMeshSet`. The baby zombies' sets
+            // need anisotropic `CubeDeformation`, which pomme's model format
+            // lacks; the baby piglins' (`AbstractPiglinModel`, a uniform 0.7)
+            // don't.
             _ if is_baby => None,
             EntityKind::ZombieVillager => Some(&self.zombie_villager[slot]),
             EntityKind::Husk => Some(&self.husk[slot]),
+            EntityKind::WitherSkeleton => Some(&self.wither_skeleton[slot]),
+            EntityKind::Piglin | EntityKind::PiglinBrute | EntityKind::ZombifiedPiglin => {
+                Some(&self.piglin[slot])
+            }
             EntityKind::Player
             | EntityKind::Zombie
             | EntityKind::Drowned
@@ -1094,10 +1128,18 @@ enum AnimationType {
     Panda,
     Armadillo,
     Goat,
+    /// Hoglin and zoglin.
+    Hoglin,
     EnderDragon,
     Wither,
     /// Ghast and happy ghast tentacles, plus the happy ghast's harness poses.
     Ghast,
+    /// Blaze rod rings and head look.
+    Blaze,
+    Strider,
+    /// Piglin and brute (`PiglinModel`), or the zombified piglin
+    /// (`ZombifiedPiglinModel`).
+    Piglin,
     Bee,
     Parrot,
     Dolphin,
@@ -1111,6 +1153,8 @@ enum AnimationType {
     Arrow,
     /// The synced poses (`ArmorStandModel.setupAnim`).
     ArmorStand,
+    /// Slices spread by the squish (`MagmaCubeModel.setupAnim`).
+    MagmaCube,
     /// No part animation (slime — size/squish live in the body transform).
     Static,
 }
@@ -1393,11 +1437,26 @@ fn mob_definitions() -> Vec<MobDef> {
     const ARMADILLO_BABY_TEX: &[&[ResourceId]] = tex_table!("armadillo" => "armadillo_baby");
     const GOAT_TEX: &[&[ResourceId]] = tex_table!("goat" => "goat");
     const GOAT_BABY_TEX: &[&[ResourceId]] = tex_table!("goat" => "goat_baby");
+    const HOGLIN_TEX: &[&[ResourceId]] = tex_table!("hoglin" => "hoglin");
+    const HOGLIN_BABY_TEX: &[&[ResourceId]] = tex_table!("hoglin" => "hoglin_baby");
+    const ZOGLIN_TEX: &[&[ResourceId]] = tex_table!("hoglin" => "zoglin");
+    const ZOGLIN_BABY_TEX: &[&[ResourceId]] = tex_table!("hoglin" => "zoglin_baby");
+    const PIGLIN_TEX: &[&[ResourceId]] = tex_table!("piglin" => "piglin");
+    const PIGLIN_BABY_TEX: &[&[ResourceId]] = tex_table!("piglin" => "piglin_baby");
+    const PIGLIN_BRUTE_TEX: &[&[ResourceId]] = tex_table!("piglin" => "piglin_brute");
+    const ZOMBIFIED_PIGLIN_TEX: &[&[ResourceId]] = tex_table!("piglin" => "zombified_piglin");
+    const ZOMBIFIED_PIGLIN_BABY_TEX: &[&[ResourceId]] =
+        tex_table!("piglin" => "zombified_piglin_baby");
     // Indexed by `GhastRenderState.isCharging`.
     const GHAST_TEX: &[&[ResourceId]] = tex_table!("ghast" => "ghast", "ghast_shooting");
+    const BLAZE_TEX: &[&[ResourceId]] = tex_table!("blaze" => "blaze");
     const HAPPY_GHAST_TEX: &[&[ResourceId]] = tex_table!("ghast" => "happy_ghast");
     const HAPPY_GHAST_BABY_TEX: &[&[ResourceId]] = tex_table!("ghast" => "happy_ghast_baby");
     const HAPPY_GHAST_ROPES_TEX: &[&[ResourceId]] = tex_table!("ghast" => "happy_ghast_ropes");
+    // Indexed by `StriderRenderState.isSuffocating`.
+    const STRIDER_TEX: &[&[ResourceId]] = tex_table!("strider" => "strider", "strider_cold");
+    const STRIDER_BABY_TEX: &[&[ResourceId]] =
+        tex_table!("strider" => "strider_baby", "strider_cold_baby");
     // Indexed by `Llama.Variant` id.
     const LLAMA_TEX: &[&[ResourceId]] =
         tex_table!("llama" => "llama_creamy", "llama_white", "llama_brown", "llama_gray");
@@ -1425,6 +1484,7 @@ fn mob_definitions() -> Vec<MobDef> {
         "tropical_b_pattern_4", "tropical_b_pattern_5", "tropical_b_pattern_6");
     const SKELETON_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "skeleton");
     const STRAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "stray");
+    const WITHER_SKELETON_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "wither_skeleton");
     const STRAY_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "stray_overlay");
     const BOGGED_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged");
     const BOGGED_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged_overlay");
@@ -1440,6 +1500,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const ENDERMAN_TEX: &[&[ResourceId]] = tex_table!("enderman" => "enderman");
     const ENDERMAN_EYES_TEX: &[&[ResourceId]] = tex_table!("enderman" => "enderman_eyes");
     const SLIME_TEX: &[&[ResourceId]] = tex_table!("slime" => "slime");
+    const MAGMA_CUBE_TEX: &[&[ResourceId]] = tex_table!("slime" => "magmacube");
     const WITCH_TEX: &[&[ResourceId]] = &[&[
         resource_id!("minecraft:textures/entity/witch/witch.png"),
         resource_id!("minecraft:textures/entity/witch.png"),
@@ -1560,6 +1621,27 @@ fn mob_definitions() -> Vec<MobDef> {
         baby_overlays: vec![],
     };
 
+    // Vanilla `PiglinRenderer` and `ZombifiedPiglinRenderer`
+    // (`entityTranslucent` models).
+    // TODO: `CustomHeadLayer` with `PIGLIN_CUSTOM_HEAD_TRANSFORMS`.
+    let piglin = |kind, tex, baby_tex: Option<&'static [&'static [ResourceId]]>| MobDef {
+        kind,
+        anim: AnimationType::Piglin,
+        adult: vec![translucent(entity_model::bake_piglin_model(), tex, 64)],
+        baby: baby_tex.map(|tex| translucent(entity_model::bake_baby_piglin_model(), tex, 64)),
+        adult_overlays: vec![],
+        baby_overlays: vec![],
+    };
+    // Vanilla `HoglinRenderer` and `ZoglinRenderer` (`AbstractHoglinRenderer`).
+    let hoglin = |kind, tex, baby_tex| MobDef {
+        kind,
+        anim: AnimationType::Hoglin,
+        adult: vec![opaque(entity_model::bake_hoglin_model(), tex, 128)],
+        baby: Some(opaque(entity_model::bake_baby_hoglin_model(), baby_tex, 64)),
+        adult_overlays: vec![],
+        baby_overlays: vec![],
+    };
+
     let happy_ghast_ropes = |baby| {
         opaque(
             entity_model::bake_happy_ghast_ropes_model(baby),
@@ -1615,6 +1697,17 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![],
             baby_overlays: vec![],
         },
+        hoglin(EntityKind::Hoglin, HOGLIN_TEX, HOGLIN_BABY_TEX),
+        hoglin(EntityKind::Zoglin, ZOGLIN_TEX, ZOGLIN_BABY_TEX),
+        // Vanilla `BlazeRenderer`.
+        MobDef {
+            kind: EntityKind::Blaze,
+            anim: AnimationType::Blaze,
+            adult: vec![opaque(entity_model::bake_blaze_model(), BLAZE_TEX, 64)],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
         MobDef {
             kind: EntityKind::Ghast,
             anim: AnimationType::Ghast,
@@ -1640,6 +1733,20 @@ fn mob_definitions() -> Vec<MobDef> {
             )),
             adult_overlays: vec![happy_ghast_ropes(false)],
             baby_overlays: vec![happy_ghast_ropes(true)],
+        },
+        // Vanilla `StriderRenderer`; the saddle draws in the equipment pass
+        // (`EntityRenderInfo::saddle`).
+        MobDef {
+            kind: EntityKind::Strider,
+            anim: AnimationType::Strider,
+            adult: vec![opaque(entity_model::bake_strider_model(), STRIDER_TEX, 64)],
+            baby: Some(opaque(
+                entity_model::bake_baby_strider_model(),
+                STRIDER_BABY_TEX,
+                32,
+            )),
+            adult_overlays: vec![],
+            baby_overlays: vec![],
         },
         // Vanilla `EnderDragonRenderer`: the body, then its eyes.
         MobDef {
@@ -1938,12 +2045,33 @@ fn mob_definitions() -> Vec<MobDef> {
                 ZOMBIE_VILLAGER_BABY_TYPE_TEX,
             ),
         },
+        piglin(EntityKind::Piglin, PIGLIN_TEX, Some(PIGLIN_BABY_TEX)),
+        // `PiglinRenderer.getTextureLocation` picks the brute texture first;
+        // brutes are never babies.
+        piglin(EntityKind::PiglinBrute, PIGLIN_BRUTE_TEX, None),
+        piglin(
+            EntityKind::ZombifiedPiglin,
+            ZOMBIFIED_PIGLIN_TEX,
+            Some(ZOMBIFIED_PIGLIN_BABY_TEX),
+        ),
         MobDef {
             kind: EntityKind::Skeleton,
             anim: AnimationType::Skeleton,
             adult: vec![opaque(
                 entity_model::bake_skeleton_model(),
                 SKELETON_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        MobDef {
+            kind: EntityKind::WitherSkeleton,
+            anim: AnimationType::Skeleton,
+            adult: vec![opaque(
+                entity_model::bake_wither_skeleton_model(),
+                WITHER_SKELETON_TEX,
                 64,
             )],
             baby: None,
@@ -2070,6 +2198,18 @@ fn mob_definitions() -> Vec<MobDef> {
                 overlay_kind: OverlayKind::BodyTranslucent,
                 invisible_outline: true,
             }],
+            baby_overlays: vec![],
+        },
+        MobDef {
+            kind: EntityKind::MagmaCube,
+            anim: AnimationType::MagmaCube,
+            adult: vec![opaque(
+                entity_model::bake_magma_cube_model(),
+                MAGMA_CUBE_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![],
             baby_overlays: vec![],
         },
         MobDef {
@@ -2915,6 +3055,11 @@ impl EntityRenderer {
                 let layers = self.equipment_layers(harness, |asset| &asset.happy_ghast_body);
                 self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
             }
+            if let Some(saddle) = v.info.saddle.as_ref().filter(|_| !v.info.is_baby) {
+                let mesh = &self.armor_meshes.strider_saddle;
+                let layers = self.equipment_layers(saddle, |asset| &asset.strider_saddle);
+                self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
+            }
             for slot in ARMOR_SUBMIT_ORDER {
                 let Some(armor) = &v.info.armor[slot] else {
                     continue;
@@ -3046,6 +3191,8 @@ impl EntityRenderer {
                 info.walk_anim_pos,
                 info.walk_anim_speed,
                 info.aggressive,
+                // `getMainHandItemStack() == ItemStack.EMPTY`.
+                !info.is_baby || info.main_hand.is_none_or(|kind| kind == ItemKind::Air),
                 info.age_in_ticks,
                 info.attack_time,
             ),
@@ -3056,7 +3203,9 @@ impl EntityRenderer {
                 info.walk_anim_pos,
                 info.walk_anim_speed,
                 info.aggressive,
+                info.main_hand == Some(ItemKind::Bow),
                 info.age_in_ticks,
+                info.attack_time,
             ),
             AnimationType::Spider => entity_model::compute_spider_anim(
                 model,
@@ -3082,7 +3231,7 @@ impl EntityRenderer {
                 info.walk_anim_speed,
                 info.age_in_ticks,
                 info.nose_wobble_speed,
-                info.is_holding_item,
+                info.main_hand.is_some(),
             ),
             AnimationType::Wolf => entity_model::compute_wolf_anim(
                 model,
@@ -3159,6 +3308,14 @@ impl EntityRenderer {
                 info.is_baby,
                 &info.armadillo,
             ),
+            AnimationType::Hoglin => entity_model::compute_hoglin_anim(
+                model,
+                local_head_y,
+                info.walk_anim_pos,
+                info.walk_anim_speed,
+                info.is_baby,
+                info.golem_attack_ticks as i32,
+            ),
             AnimationType::Goat => entity_model::compute_goat_anim(
                 model,
                 info.head_x_rot_deg,
@@ -3176,9 +3333,50 @@ impl EntityRenderer {
                 info.age_in_ticks,
                 &info.wither,
             ),
+            AnimationType::Blaze => entity_model::compute_blaze_anim(
+                model,
+                info.head_x_rot_deg,
+                local_head_y,
+                info.age_in_ticks,
+            ),
             AnimationType::Ghast => {
                 entity_model::compute_ghast_anim(model, info.age_in_ticks, &info.happy_ghast)
             }
+            AnimationType::Piglin => entity_model::compute_piglin_anim(
+                model,
+                &entity_model::PiglinState {
+                    head_x_rot_deg: info.head_x_rot_deg,
+                    local_head_y_rot_deg: local_head_y,
+                    walk_pos: info.walk_anim_pos,
+                    walk_speed: info.walk_anim_speed,
+                    speed_value: info.fall_flying.map_or(1.0, |glide| glide.speed_value),
+                    is_fall_flying: info.fall_flying.is_some(),
+                    age_in_ticks: info.age_in_ticks,
+                    // `attack_time` rests at 1 between swings.
+                    swing_animation: if info.attack_time < 1.0 {
+                        info.attack_time
+                    } else {
+                        0.0
+                    },
+                    is_baby: info.is_baby,
+                    is_crouching: info.is_crouching,
+                    is_passenger: info.is_passenger,
+                    has_main_hand_item: info.held_items[info.piglin.left_handed as usize].is_some(),
+                    zombified_aggressive: (info.entity_kind == EntityKind::ZombifiedPiglin)
+                        .then_some(info.aggressive),
+                    piglin: info.piglin,
+                },
+            ),
+            AnimationType::Strider => entity_model::compute_strider_anim(
+                model,
+                info.is_baby,
+                info.head_x_rot_deg,
+                local_head_y,
+                info.walk_anim_pos,
+                info.walk_anim_speed,
+                info.age_in_ticks,
+                info.is_ridden,
+            ),
             AnimationType::EnderDragon => {
                 entity_model::compute_ender_dragon_anim(model, &info.ender_dragon)
             }
@@ -3300,6 +3498,7 @@ impl EntityRenderer {
             AnimationType::ArmorStand => {
                 entity_model::compute_armor_stand_anim(model, &info.armor_stand)
             }
+            AnimationType::MagmaCube => entity_model::compute_magma_cube_anim(model, info.squish),
             AnimationType::Static => entity_model::PartAnim::default(),
         }
     }
@@ -3393,6 +3592,10 @@ impl EntityRenderer {
                 | EntityKind::Skeleton
                 | EntityKind::Stray
                 | EntityKind::Bogged
+                | EntityKind::WitherSkeleton
+                | EntityKind::Piglin
+                | EntityKind::PiglinBrute
+                | EntityKind::ZombifiedPiglin
                 | EntityKind::ArmorStand
         ) {
             return None;
@@ -3421,6 +3624,19 @@ impl EntityRenderer {
         // `ArmorStandModel.translateToHand` shows a hidden arm for the item.
         if info.entity_kind == EntityKind::ArmorStand {
             anim.scale.retain(|&(_, scale)| scale != glam::Vec3::ZERO);
+        }
+        // `SkeletonModel.translateToHand` moves each thin arm a pixel in.
+        if matches!(entry.anim, AnimationType::Skeleton) {
+            for (name, x) in [("right_arm", 1.0), ("left_arm", -1.0)] {
+                let Some(part) = variant.model.parts.iter().position(|p| p.name == name) else {
+                    continue;
+                };
+                let shift = glam::Vec3::new(x, 0.0, 0.0);
+                match anim.translation.iter_mut().find(|(i, _)| *i == part) {
+                    Some((_, moved)) => *moved += shift,
+                    None => anim.translation.push((part, shift)),
+                }
+            }
         }
         let parts = variant.model.compute_part_transforms(&anim);
         let entity = Self::entity_matrix(info, anchor);
@@ -3898,12 +4114,15 @@ impl EntityRenderer {
             .humanoid
             .iter_mut()
             .chain(self.armor_meshes.husk.iter_mut())
+            .chain(self.armor_meshes.wither_skeleton.iter_mut())
             .chain(self.armor_meshes.zombie_villager.iter_mut())
+            .chain(self.armor_meshes.piglin.iter_mut())
             .chain(self.armor_meshes.armor_stand.iter_mut())
             .chain(self.armor_meshes.small_armor_stand.iter_mut())
             .chain(self.armor_meshes.llama_decor.iter_mut())
             .chain([&mut self.armor_meshes.baby_llama_decor])
             .chain(self.armor_meshes.happy_ghast_harness.iter_mut())
+            .chain([&mut self.armor_meshes.strider_saddle])
             .chain(self.armor_meshes.elytra.iter_mut())
         {
             std::mem::take(&mut mesh.vertex_buffer).destroy(device);
@@ -4272,6 +4491,7 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
         | EntityKind::Villager
         | EntityKind::Witch => (0.6, 1.95),
         EntityKind::Skeleton | EntityKind::Stray | EntityKind::Bogged => (0.6, 1.99),
+        EntityKind::WitherSkeleton => (0.7, 2.4),
         EntityKind::Creeper => (0.6, 1.7),
         EntityKind::Spider => (1.4, 0.9),
         EntityKind::Enderman => (0.6, 2.9),

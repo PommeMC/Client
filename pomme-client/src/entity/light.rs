@@ -28,9 +28,10 @@ pub fn entity_light(
 }
 
 /// The client's `Entity.isOnFire`: the shared fire flag, on a kind that
-/// isn't fire immune.
+/// isn't fire immune. A blaze's flag is its charge, which `Blaze.isOnFire`
+/// reads regardless.
 pub fn is_on_fire(kind: EntityKind, on_fire_flag: bool) -> bool {
-    on_fire_flag && !fire_immune(kind)
+    on_fire_flag && (kind == EntityKind::Blaze || !fire_immune(kind))
 }
 
 /// `EntityType.Builder.fireImmune` in `EntityTypes`: these never show as on
