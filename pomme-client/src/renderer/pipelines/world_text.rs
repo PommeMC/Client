@@ -7,7 +7,7 @@ use glam::Vec3;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
-use crate::ui::font::{GLYPH_ATLAS_SIZE, GlyphMap};
+use crate::ui::font::GlyphMap;
 use crate::ui::text::TextSpan;
 
 pub const MAX_WORLD_TEXT_VERTS: usize = 65536;
@@ -299,25 +299,19 @@ pub(crate) fn push_spans(
     color: &dyn Fn(&TextSpan) -> [f32; 4],
     light: f32,
 ) {
-    let inv_atlas = 1.0 / GLYPH_ATLAS_SIZE as f32;
     let mut cur_x = start_x;
     for span in spans {
         let color = color(span);
-        let font = span.font.as_deref();
+        let font_set = glyph_map.font_set(span.font.as_deref());
         for ch in span.text.chars() {
-            let gi = glyph_map.glyph(ch, font);
+            let gi = glyph_map.glyph_in(font_set, ch);
             if gi.pixel_w > 0 && gi.pixel_h > 0 {
                 let offsets: &[f32] = if span.bold {
                     &[0.0, gi.bold_offset]
                 } else {
                     &[0.0]
                 };
-                let uv = [
-                    gi.atlas_x as f32 * inv_atlas,
-                    gi.atlas_y as f32 * inv_atlas,
-                    (gi.atlas_x + gi.pixel_w) as f32 * inv_atlas,
-                    (gi.atlas_y + gi.pixel_h) as f32 * inv_atlas,
-                ];
+                let uv = gi.uv_bounds();
                 let tex = if gi.colored { 1.0 } else { 0.0 };
                 for &offset in offsets {
                     let x = cur_x + gi.left + offset;
@@ -348,9 +342,9 @@ pub(crate) fn spans_width(spans: &[TextSpan], glyph_map: &GlyphMap) -> f32 {
 pub(crate) fn spans_advance(spans: &[TextSpan], glyph_map: &GlyphMap) -> f32 {
     let mut w = 0.0f32;
     for span in spans {
-        let font = span.font.as_deref();
+        let font_set = glyph_map.font_set(span.font.as_deref());
         for ch in span.text.chars() {
-            let gi = glyph_map.glyph(ch, font);
+            let gi = glyph_map.glyph_in(font_set, ch);
             w += gi.advance;
             if span.bold {
                 w += gi.bold_offset;

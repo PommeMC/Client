@@ -46,7 +46,9 @@ use pipelines::entity_renderer::{ArmorRenderInfo, EntityRenderInfo, EntityRender
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
-use pipelines::menu_overlay::{MenuElement, MenuOverlayPipeline, PreparedFontAtlas, SpriteId};
+use pipelines::menu_overlay::{
+    MenuElement, MenuMesh, MenuOverlayPipeline, PreparedFontAtlas, SpriteId,
+};
 use pipelines::nameplate::NameplateRenderInfo;
 use pipelines::panorama::PanoramaPipeline;
 pub use pipelines::particle::{ParticlePipeline, ParticleQuad};
@@ -110,6 +112,43 @@ pub enum RendererError {
 
     #[error("failed to build the texture atlas: {0}")]
     Atlas(String),
+}
+
+/// A frame's overlay meshes, built before its render pass: building stitches
+/// glyphs, whose pixels upload first.
+struct PreparedMenu {
+    /// The elements before the first blur marker, and whether it blurs in
+    /// place.
+    pre_blur: Option<(MenuMesh, bool)>,
+    /// The rest, below and above the picture-in-picture.
+    below: MenuMesh,
+    above: MenuMesh,
+}
+
+impl PreparedMenu {
+    fn new(
+        menu: &mut MenuOverlayPipeline,
+        elements: &[MenuElement],
+        item_atlas_uvs: &HashMap<String, [f32; 4]>,
+    ) -> Self {
+        let blur = elements
+            .iter()
+            .position(|e| matches!(e, MenuElement::BlurBackground | MenuElement::BlurBackdrop));
+        let (pre_blur, rest) = match blur {
+            Some(split) => {
+                let in_place = matches!(elements[split], MenuElement::BlurBackground);
+                let mesh = menu.prepare_mesh(&elements[..split], item_atlas_uvs);
+                (Some((mesh, in_place)), &elements[split + 1..])
+            }
+            None => (None, elements),
+        };
+        let mut halves = rest.splitn(2, |e| matches!(e, MenuElement::PictureInPicture));
+        Self {
+            pre_blur,
+            below: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
+            above: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
+        }
+    }
 }
 
 /// The loading splash: logo, progress bar and status line.
@@ -539,14 +578,6 @@ impl Renderer {
             ParticlePipeline::new(&ctx.device, swapchain_state.targets(), &atlas, &lightmap);
 
         let cloud_pipeline = CloudPipeline::new(&ctx.device, swapchain_state.targets(), resources);
-        let world_text_pipeline = WorldTextPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            menu_pipeline.mc_font_texture(),
-            menu_pipeline.mc_font_color_texture(),
-            menu_pipeline.mc_font_sampler(),
-            &lightmap,
-        );
 
         let panorama_pipeline = PanoramaPipeline::new(
             &ctx.device,
@@ -612,6 +643,15 @@ impl Renderer {
         );
 
         splash(&mut menu_pipeline, 0.95, "Caching item meshes...");
+        // After the last splash, which may grow the glyph atlases it binds.
+        let world_text_pipeline = WorldTextPipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            menu_pipeline.mc_font_texture(),
+            menu_pipeline.mc_font_color_texture(),
+            menu_pipeline.mc_font_sampler(),
+            &lightmap,
+        );
 
         let initial_slot_px =
             pipelines::gui_item_atlas::slot_px_for_screen(sw, sh, font_options.uniform);
@@ -702,6 +742,7 @@ impl Renderer {
         status: &str,
     ) -> Result<(), RendererError> {
         let elements = splash_elements(sw, sh, progress, status);
+        let mesh = menu.prepare_mesh(&elements, &HashMap::new());
 
         frames.wait(&ctx.device)?;
         let Ok(rhi::Acquired::Image {
@@ -711,14 +752,14 @@ impl Renderer {
             return Ok(());
         };
         let encoder = frames.begin(&ctx.device)?;
+        let frame = frames.index();
+        menu.flush_glyph_uploads(&ctx.device, &encoder, frame);
 
         let mut pass = encoder.begin_render_pass(
             &ctx.device,
             &swapchain.pass(image_index, rhi::LoadOp::Clear([0.0, 0.0, 0.0, 1.0])),
         );
-        let empty_uvs: HashMap<String, [f32; 4]> = HashMap::new();
-        let frame = frames.index();
-        menu.draw(&ctx.device, &mut pass, frame, sw, sh, &elements, &empty_uvs);
+        menu.draw_prepared(&ctx.device, &mut pass, frame, sw, sh, mesh, 0);
         pass.end();
         swapchain.ready_to_present(&encoder, image_index);
         frames.submit_and_present(encoder, ctx, swapchain, image_index)?;
@@ -799,38 +840,32 @@ impl Renderer {
         self.chunk_buffers.set_fade_ms(fade_ms);
     }
 
-    /// Vanilla `GuiRenderer.draw`: draws `elements` up to the first blur
+    /// Vanilla `GuiRenderer.draw`: draws the elements before the first blur
     /// marker, then blurs the frame there (`processBlurEffect`). The blur is
     /// written back over the frame for `BlurBackground`, and only kept as the
-    /// frosted panels' texture for `BlurBackdrop`. Returns the reopened pass,
-    /// the next vertex base and the elements still to draw.
-    fn draw_until_blur<'e>(
+    /// frosted panels' texture for `BlurBackdrop`. Returns the reopened pass
+    /// and the next vertex base.
+    fn draw_until_blur(
         &mut self,
         encoder: &rhi::backend::CommandEncoder,
         image_index: u32,
         frame: usize,
         mut pass: rhi::backend::RenderPassEncoder,
-        elements: &'e [MenuElement],
-        item_atlas_uvs: &HashMap<String, [f32; 4]>,
-    ) -> (rhi::backend::RenderPassEncoder, u32, &'e [MenuElement]) {
-        let Some(split) = elements
-            .iter()
-            .position(|e| matches!(e, MenuElement::BlurBackground | MenuElement::BlurBackdrop))
-        else {
-            return (pass, 0, elements);
+        pre_blur: Option<(MenuMesh, bool)>,
+    ) -> (rhi::backend::RenderPassEncoder, u32) {
+        let Some((mesh, in_place)) = pre_blur else {
+            return (pass, 0);
         };
         let extent = self.swapchain.extent;
-        let vbase = self.menu_pipeline.draw_from(
+        let vbase = self.menu_pipeline.draw_prepared(
             &self.ctx.device,
             &mut pass,
             frame,
             extent.width as f32,
             extent.height as f32,
-            &elements[..split],
-            item_atlas_uvs,
+            mesh,
             0,
         );
-        let in_place = matches!(elements[split], MenuElement::BlurBackground);
         // Vanilla `extractBlurredBackground` skips a radius under 1.
         if !in_place || self.menu_blur_radius > 0 {
             pass.end();
@@ -845,7 +880,7 @@ impl Renderer {
                 self.post_effects.finish(&mut pass);
             }
         }
-        (pass, vbase, &elements[split + 1..])
+        (pass, vbase)
     }
 
     fn resume_frame_pass(
@@ -2630,6 +2665,23 @@ impl Renderer {
             }
             self.world_text_pipeline.prepare(frame, text);
         }
+        let menu_elements: &[MenuElement] = match &mode {
+            RenderMode::World { overlay, .. } => overlay,
+            RenderMode::MainMenu { elements, .. } => elements,
+        };
+        let prepared_menu =
+            PreparedMenu::new(&mut self.menu_pipeline, menu_elements, &item_atlas_uvs);
+        if self
+            .menu_pipeline
+            .flush_glyph_uploads(&self.ctx.device, &encoder, frame)
+        {
+            self.world_text_pipeline.rebind_font(
+                &self.ctx.device,
+                self.menu_pipeline.mc_font_texture(),
+                self.menu_pipeline.mc_font_color_texture(),
+                self.menu_pipeline.mc_font_sampler(),
+            );
+        }
         let pack_drawn = self.render_pack_world(&encoder, frame, &mode);
 
         // Depth kept past the pass: distant terrain draws against it in
@@ -2649,7 +2701,7 @@ impl Renderer {
         match &mode {
             RenderMode::World {
                 block_render,
-                overlay,
+                overlay: _,
                 swing_progress,
                 use_anim,
                 held_items,
@@ -2973,26 +3025,21 @@ impl Renderer {
 
                 self.gpu_stamp(&encoder, frame, "post");
 
-                let (blurred_pass, vbase, overlay) = self.draw_until_blur(
-                    &encoder,
-                    image_index,
-                    frame,
-                    pass,
-                    overlay,
-                    &item_atlas_uvs,
-                );
+                let PreparedMenu {
+                    pre_blur,
+                    below,
+                    above,
+                } = prepared_menu;
+                let (blurred_pass, vbase) =
+                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur);
                 pass = blurred_pass;
-                let mut halves = overlay.splitn(2, |e| matches!(e, MenuElement::PictureInPicture));
-                let below = halves.next().unwrap_or_default();
-                let above = halves.next().unwrap_or_default();
-                let vbase = self.menu_pipeline.draw_from(
+                let vbase = self.menu_pipeline.draw_prepared(
                     &self.ctx.device,
                     &mut pass,
                     frame,
                     sw,
                     sh,
                     below,
-                    &item_atlas_uvs,
                     vbase,
                 );
 
@@ -3055,14 +3102,13 @@ impl Renderer {
                     pass.set_scissor_rect(scissor);
                 }
 
-                self.menu_pipeline.draw_from(
+                self.menu_pipeline.draw_prepared(
                     &self.ctx.device,
                     &mut pass,
                     frame,
                     sw,
                     sh,
                     above,
-                    &item_atlas_uvs,
                     vbase,
                 );
 
@@ -3071,7 +3117,7 @@ impl Renderer {
             }
             RenderMode::MainMenu {
                 scroll,
-                elements,
+                elements: _,
                 cursor,
                 skin,
             } => {
@@ -3079,14 +3125,13 @@ impl Renderer {
                 self.panorama_pipeline
                     .draw(&mut pass, frame, *scroll, aspect, 0.0);
 
-                let (blurred_pass, vbase, fg) = self.draw_until_blur(
-                    &encoder,
-                    image_index,
-                    frame,
-                    pass,
-                    elements,
-                    &item_atlas_uvs,
-                );
+                let PreparedMenu {
+                    pre_blur,
+                    below,
+                    above,
+                } = prepared_menu;
+                let (blurred_pass, vbase) =
+                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur);
                 pass = blurred_pass;
 
                 if let Some(skin) = *skin {
@@ -3096,14 +3141,22 @@ impl Renderer {
                     );
                 }
 
-                self.menu_pipeline.draw_from(
+                let vbase = self.menu_pipeline.draw_prepared(
                     &self.ctx.device,
                     &mut pass,
                     frame,
                     sw,
                     sh,
-                    fg,
-                    &item_atlas_uvs,
+                    below,
+                    vbase,
+                );
+                self.menu_pipeline.draw_prepared(
+                    &self.ctx.device,
+                    &mut pass,
+                    frame,
+                    sw,
+                    sh,
+                    above,
                     vbase,
                 );
             }
