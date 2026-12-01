@@ -1,0 +1,61 @@
+# A 3x3 end portal set into the ground and an end gateway half sunk into
+# stone, so it shows only its open faces. Ticks are frozen so the layers hold
+# still.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 35"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+chat = "/fill -2 -61 3 0 -61 5 minecraft:end_portal"
+
+[[step]]
+chat = "/fill 2 -60 4 3 -60 5 minecraft:stone"
+
+[[step]]
+chat = "/setblock 2 -59 4 minecraft:end_gateway"
+
+[[step]]
+look_at = [0.5, -60.5, 4.5]
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+expect = { block = "end_gateway", at = [2, -59, 4], block_entity = "end_gateway" }
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 10000
+
+[[step]]
+screenshot = "portals"
+
+[[step]]
+chat = "/fill -2 -61 3 0 -61 5 minecraft:grass_block"
+
+[[step]]
+chat = "/fill 2 -60 4 3 -59 5 minecraft:air"
+
+[[step]]
+chat = "/tick unfreeze"
+
+[[step]]
+chat = "/gamerule advance_time true"

@@ -5362,8 +5362,6 @@ pub fn update_game(
             flames.push(&mut custom_quads, relative, size, info.light);
         }
     }
-    gfx.renderer.set_custom_geometry(custom_quads);
-
     let mut shadow_casters = if core.menu.entity_shadows && !benchmark_running {
         shadow_casters(
             &entity_renders,
@@ -5410,40 +5408,36 @@ pub fn update_game(
             .collect()
     };
 
+    // Vanilla `BlockEntityRenderer.shouldRender` keeps those within their
+    // view distance of the camera, and `LevelExtractor` takes them from
+    // compiled sections; of those, the camera's pass draws the ones in
+    // sections it sees, faded in to 0.3, and the shadow pass all of them.
+    // `None` for one left out, else whether the camera sees it.
+    let eye = gfx.renderer.camera_render_position();
+    let min_section_y = game.chunk_store.min_y() >> 4;
+    let block_entity_shown = |pos: &BlockPos, view_distance: f64| {
+        if pos.center().distance_squared(eye) >= view_distance * view_distance {
+            return None;
+        }
+        let column = ChunkPos::new(pos.x >> 4, pos.z >> 4);
+        let section = (pos.y >> 4) - min_section_y;
+        game.compiled
+            .get(&column)
+            .is_some_and(|mask| mask & section_bit(section) != 0)
+            .then(|| {
+                gfx.renderer
+                    .chunk_section_shows_block_entities(column, section)
+            })
+    };
     let (block_entity_renders, camera_block_entities) = if benchmark_running {
         (Vec::new(), 0)
     } else {
-        // Vanilla `BlockEntityRenderer.shouldRender` keeps those within 64
-        // blocks of the camera, and `LevelExtractor` takes them from compiled
-        // sections; of those, the camera's pass draws the ones in sections it
-        // sees, faded in to 0.3, and the shadow pass all of them.
-        let eye = gfx.renderer.camera_render_position();
-        let min_section_y = game.chunk_store.min_y() >> 4;
         let mut renders: Vec<(bool, crate::renderer::BlockEntityRenderInfo)> = game
             .chunk_store
             .block_entities
             .near(eye, 64.0)
             .filter_map(|(pos, be)| {
-                let center = glam::DVec3::new(
-                    f64::from(pos.x) + 0.5,
-                    f64::from(pos.y) + 0.5,
-                    f64::from(pos.z) + 0.5,
-                );
-                if center.distance_squared(eye) >= 64.0 * 64.0 {
-                    return None;
-                }
-                let column = ChunkPos::new(pos.x >> 4, pos.z >> 4);
-                let section = (pos.y >> 4) - min_section_y;
-                if !game
-                    .compiled
-                    .get(&column)
-                    .is_some_and(|mask| mask & section_bit(section) != 0)
-                {
-                    return None;
-                }
-                let camera = gfx
-                    .renderer
-                    .chunk_section_shows_block_entities(column, section);
+                let camera = block_entity_shown(pos, 64.0)?;
                 let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
                 let block_state_data = game.block_registry.block_state_data(state);
                 let id = block_state_data.id();
@@ -5533,6 +5527,34 @@ pub fn update_game(
             camera_len,
         )
     };
+    if !benchmark_running {
+        for (pos, be) in game.chunk_store.block_entities.near(eye, 256.0) {
+            let Some(view_distance) = super::end_portal::view_distance(be.kind) else {
+                continue;
+            };
+            if block_entity_shown(pos, view_distance) != Some(true) {
+                continue;
+            }
+            let state_at = |pos: BlockPos| {
+                let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+                game.block_registry.block_state_data(state)
+            };
+            let block = state_at(*pos);
+            if !crate::world::block_entity::is_block_entity_block(block.id()) {
+                continue;
+            }
+            let origin = (pos.corner() - anchor).as_vec3();
+            super::end_portal::push_quads(&mut custom_quads, be.kind, origin, |direction| {
+                let [dx, dy, dz] = direction.offset();
+                let neighbour = state_at(BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz));
+                crate::renderer::chunk::mesher::should_render_face(block, neighbour, direction)
+            });
+        }
+    }
+    gfx.renderer.set_custom_geometry(
+        custom_quads,
+        ((game.sky_state.game_time % 24000) as f32 + partial_tick) / 24000.0,
+    );
 
     let weather_columns = if benchmark_running {
         Vec::new()

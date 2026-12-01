@@ -332,8 +332,9 @@ pub struct Renderer {
     weather_pipeline: WeatherPipeline,
     world_border_pipeline: pipelines::world_border::WorldBorderPipeline,
     custom_geometry_pipeline: pipelines::custom_geometry::CustomGeometryPipeline,
-    /// The next frame's paintings and orbs (`set_custom_geometry`).
-    custom_quads: Vec<pipelines::custom_geometry::CustomQuad>,
+    /// The next frame's custom geometry and `GameTime`
+    /// (`set_custom_geometry`).
+    custom_quads: (Vec<pipelines::custom_geometry::CustomQuad>, f32),
     particle_pipeline: ParticlePipeline,
     cloud_pipeline: CloudPipeline,
     world_text_pipeline: WorldTextPipeline,
@@ -693,7 +694,7 @@ impl Renderer {
             weather_pipeline,
             world_border_pipeline,
             custom_geometry_pipeline,
-            custom_quads: Vec::new(),
+            custom_quads: (Vec::new(), 0.0),
             particle_pipeline,
             cloud_pipeline,
             world_text_pipeline,
@@ -2282,9 +2283,14 @@ impl Renderer {
         self.menu_pipeline.geometry.spans_width(spans, scale)
     }
 
-    /// The paintings and orbs the next world frame draws.
-    pub fn set_custom_geometry(&mut self, quads: Vec<pipelines::custom_geometry::CustomQuad>) {
-        self.custom_quads = quads;
+    /// The custom geometry the next world frame draws, and its
+    /// `Globals.GameTime`.
+    pub fn set_custom_geometry(
+        &mut self,
+        quads: Vec<pipelines::custom_geometry::CustomQuad>,
+        game_time: f32,
+    ) {
+        self.custom_quads = (quads, game_time);
     }
 
     pub fn has_custom_texture(&self, texture: &pipelines::custom_geometry::CustomTexture) -> bool {
@@ -2698,9 +2704,14 @@ impl Renderer {
             self.particle_pipeline
                 .prepare(frame, &self.camera, particles);
             let camera = (self.camera_render_position() - self.camera.anchor()).as_vec3();
-            let custom = std::mem::take(&mut self.custom_quads);
-            self.custom_geometry_pipeline
-                .prepare(&self.ctx.device, frame, camera, &custom);
+            let (custom, game_time) = std::mem::take(&mut self.custom_quads);
+            self.custom_geometry_pipeline.prepare(
+                &self.ctx.device,
+                frame,
+                camera,
+                &custom,
+                game_time,
+            );
             let mut text = WorldTextVertices::default();
             if let Some(glyph_map) = self.menu_pipeline.mc_glyph_map() {
                 let anchor = self.camera.anchor();

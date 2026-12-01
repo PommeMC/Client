@@ -40,6 +40,8 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         s if s.ends_with("copper_chest") => Some(BlockEntityKind::Chest),
         s if s == "shulker_box" || s.ends_with("_shulker_box") => Some(BlockEntityKind::ShulkerBox),
         s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
+        "end_portal" => Some(BlockEntityKind::EndPortal),
+        "end_gateway" => Some(BlockEntityKind::EndGateway),
         _ => None,
     }
 }
@@ -47,9 +49,13 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
 /// Whether the block-entity pipeline draws a block of `kind`. A sign is its
 /// to draw only without a block model (assets from before 26.2): the old
 /// sign textures alone don't say so, as a resource pack can carry them onto
-/// newer assets.
+/// newer assets. The portals are custom geometry (`app::phases::end_portal`).
 pub fn drawn_by_pipeline(kind: BlockEntityKind, has_block_model: bool) -> bool {
     !(has_block_model && matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign))
+        && !matches!(
+            kind,
+            BlockEntityKind::EndPortal | BlockEntityKind::EndGateway
+        )
 }
 
 /// The block entity a block gets the moment it's placed, before (or without)

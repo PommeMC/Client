@@ -109,6 +109,7 @@ fn main() {
         "light.glsl",
         "distant_models.glsl",
         "distant_section.glsl",
+        "end_portal.glsl",
     ] {
         println!(
             "cargo:rerun-if-changed={}",
@@ -160,6 +161,9 @@ fn main() {
         ("entity.vert", shaderc::ShaderKind::Vertex),
         ("custom_geometry.vert", shaderc::ShaderKind::Vertex),
         ("custom_geometry.frag", shaderc::ShaderKind::Fragment),
+        ("end_portal.vert", shaderc::ShaderKind::Vertex),
+        ("end_portal.frag", shaderc::ShaderKind::Fragment),
+        ("end_gateway.frag", shaderc::ShaderKind::Fragment),
         ("entity.frag", shaderc::ShaderKind::Fragment),
         ("entity_outline.frag", shaderc::ShaderKind::Fragment),
         ("entity_sobel.frag", shaderc::ShaderKind::Fragment),
