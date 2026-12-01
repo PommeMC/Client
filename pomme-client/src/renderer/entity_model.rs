@@ -22,6 +22,7 @@ mod panda;
 mod parrot;
 mod polar_bear;
 mod projectile;
+mod silverfish;
 mod sniffer_anim;
 mod turtle;
 mod wither;
@@ -40,6 +41,7 @@ pub use panda::*;
 pub use parrot::*;
 pub use polar_bear::*;
 pub use projectile::*;
+pub use silverfish::*;
 pub use turtle::*;
 pub use wither::*;
 

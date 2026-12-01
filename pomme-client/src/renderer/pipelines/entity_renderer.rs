@@ -1074,6 +1074,7 @@ enum AnimationType {
     Zombie,
     Skeleton,
     Spider,
+    Silverfish,
     Villager,
     Witch,
     Wolf,
@@ -1435,6 +1436,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const WITHER_ARMOR_TEX: &[&[ResourceId]] = tex_table!("wither" => "wither_armor");
     const SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider");
     const SPIDER_EYES_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider_eyes");
+    const SILVERFISH_TEX: &[&[ResourceId]] = tex_table!("silverfish" => "silverfish");
     const DRAGON_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon");
     const DRAGON_EYES_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon_eyes");
     const ENDERMAN_TEX: &[&[ResourceId]] = tex_table!("enderman" => "enderman");
@@ -2036,6 +2038,19 @@ fn mob_definitions() -> Vec<MobDef> {
             baby: None,
             // Slot 0: glowing eyes (translucent, full-bright), always visible.
             adult_overlays: vec![eyes(entity_model::bake_spider_model(), SPIDER_EYES_TEX, 64)],
+            baby_overlays: vec![],
+        },
+        // Vanilla `SilverfishRenderer`.
+        MobDef {
+            kind: EntityKind::Silverfish,
+            anim: AnimationType::Silverfish,
+            adult: vec![opaque(
+                entity_model::bake_silverfish_model(),
+                SILVERFISH_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![],
             baby_overlays: vec![],
         },
         MobDef {
@@ -3065,6 +3080,9 @@ impl EntityRenderer {
                 info.walk_anim_pos,
                 info.walk_anim_speed,
             ),
+            AnimationType::Silverfish => {
+                entity_model::compute_silverfish_anim(model, info.age_in_ticks)
+            }
             AnimationType::Villager => entity_model::compute_villager_anim(
                 model,
                 info.head_x_rot_deg,
@@ -4274,6 +4292,7 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
         EntityKind::Skeleton | EntityKind::Stray | EntityKind::Bogged => (0.6, 1.99),
         EntityKind::Creeper => (0.6, 1.7),
         EntityKind::Spider => (1.4, 0.9),
+        EntityKind::Silverfish => (0.4, 0.3),
         EntityKind::Enderman => (0.6, 2.9),
         EntityKind::Slime => (0.52, 0.52),
         EntityKind::Wolf => (0.6, 0.85),
