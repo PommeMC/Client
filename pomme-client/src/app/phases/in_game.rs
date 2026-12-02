@@ -5168,13 +5168,14 @@ pub fn update_game(
                     piglin: extras.piglin,
                     arrow_shake: 0.0,
                     crystal_shows_bottom: true,
-                    crystal_beam: e
-                        .ender_dragon
-                        .nearest_crystal
-                        .and_then(|id| game.non_living_store.get(id))
-                        .map(|crystal| {
-                            super::end_crystal::dragon_beam(*interp_pos, crystal, partial_tick)
-                        }),
+                    crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
+                        super::end_crystal::dragon_beam(
+                            *interp_pos,
+                            &crystal,
+                            &game.non_living_store,
+                            partial_tick,
+                        )
+                    }),
                     armor_stand: extras.armor_stand,
                     golem_attack_ticks: extras.golem_attack_ticks,
                     golem_offer_flower_ticks: extras.golem_offer_flower_ticks,

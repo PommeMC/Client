@@ -5,6 +5,7 @@ use pomme_registry::builtin::EntityKind;
 
 use crate::app::phases::in_game::GameState;
 use crate::audio::{AudioEngine, CATEGORY_HOSTILE, SoundRef};
+use crate::entity::ender_dragon::DragonCrystal;
 use crate::world::chunk::HeightmapKind;
 
 /// Runs after the living entities tick.
@@ -19,7 +20,12 @@ pub(super) fn tick(audio: &AudioEngine, game: &mut GameState) {
         .non_living_store
         .entities()
         .filter(|(_, e)| e.kind == EntityKind::EndCrystal)
-        .map(|(id, e)| (id, *e.position, e.dimensions_box(*e.position)))
+        .map(|(id, e)| DragonCrystal {
+            id,
+            position: *e.position,
+            bounding_box: e.dimensions_box(*e.position),
+            time: e.crystal_time,
+        })
         .collect();
     for (id, e) in &mut game.entity_store.living {
         if e.entity_type != EntityKind::EnderDragon {
@@ -34,8 +40,15 @@ pub(super) fn tick(audio: &AudioEngine, game: &mut GameState) {
             game.silent_entities.contains(id),
         );
         e.ender_dragon.distance_to_egg = egg.distance_squared(*e.position);
+        e.ender_dragon.follow_crystal(&crystals);
         if e.health > 0.0 {
-            e.ender_dragon.check_crystals(*e.position, &crystals);
+            e.ender_dragon.check_crystals(
+                *e.position,
+                e.age_in_ticks,
+                &mut e.health,
+                e.max_health,
+                &crystals,
+            );
         }
         let play = |event, volume| {
             let sound = SoundRef::event(event);

@@ -4,8 +4,10 @@
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use glam::{DVec3, Mat4, Vec3};
+use pomme_registry::builtin::EntityKind;
 
-use crate::entity::non_living::NonLivingEntity;
+use crate::entity::ender_dragon::DragonCrystal;
+use crate::entity::non_living::{NonLivingEntity, NonLivingStore};
 use crate::physics::movement::{mth_cos, mth_sin};
 use crate::position::BlockPos;
 use crate::renderer::chunk::block_lighter::LightLevels;
@@ -19,7 +21,8 @@ use crate::renderer::pipelines::entity_renderer::EntityRenderInfo;
 /// and lowered half its height, and the beam from its target's centre back
 /// up to the glass, which draws even off screen.
 pub fn render_info(e: &NonLivingEntity, position: DVec3, partial: f32) -> EntityRenderInfo {
-    let age_in_ticks = age_in_ticks(e, partial);
+    // `EndCrystalRenderState.ageInTicks`.
+    let age_in_ticks = e.crystal_time as f32 + partial;
     EntityRenderInfo {
         position: position.into(),
         entity_kind: e.kind,
@@ -38,11 +41,6 @@ pub fn render_info(e: &NonLivingEntity, position: DVec3, partial: f32) -> Entity
     }
 }
 
-/// `EndCrystalRenderState.ageInTicks`.
-fn age_in_ticks(crystal: &NonLivingEntity, partial: f32) -> f32 {
-    crystal.crystal_time as f32 + partial
-}
-
 /// The crystal's beam: from `target`'s centre, back to the glass of the
 /// crystal at `position`.
 fn target_beam(target: BlockPos, position: DVec3, age_in_ticks: f32) -> (Vec3, Vec3) {
@@ -56,11 +54,26 @@ fn target_beam(target: BlockPos, position: DVec3, age_in_ticks: f32) -> (Vec3, V
 }
 
 /// `EnderDragonRenderer.extractRenderState`'s beam: from the dragon at
-/// `dragon` to `crystal`'s glass.
-pub fn dragon_beam(dragon: DVec3, crystal: &NonLivingEntity, partial: f32) -> (Vec3, Vec3) {
-    let bob = end_crystal_y(age_in_ticks(crystal, partial));
-    let glass = *crystal.lerped_position(partial) + DVec3::Y * f64::from(bob);
-    (Vec3::ZERO, (glass - dragon).as_vec3())
+/// `dragon` to `crystal`'s glass, or to where it was, its time stopped,
+/// once it's removed.
+pub fn dragon_beam(
+    dragon: DVec3,
+    crystal: &DragonCrystal,
+    store: &NonLivingStore,
+    partial: f32,
+) -> (Vec3, Vec3) {
+    let (position, time) = match store
+        .get(crystal.id)
+        .filter(|e| e.kind == EntityKind::EndCrystal)
+    {
+        Some(live) => (*live.lerped_position(partial), live.crystal_time),
+        None => (crystal.position, crystal.time),
+    };
+    let bob = end_crystal_y(time as f32 + partial);
+    (
+        Vec3::ZERO,
+        (position + DVec3::Y * f64::from(bob) - dragon).as_vec3(),
+    )
 }
 
 /// `EnderDragonRenderer.submitCrystalBeams` from `origin` (anchor-relative):
