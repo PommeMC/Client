@@ -5167,6 +5167,14 @@ pub fn update_game(
                     turtle: extras.turtle,
                     piglin: extras.piglin,
                     arrow_shake: 0.0,
+                    crystal_shows_bottom: true,
+                    crystal_beam: e
+                        .ender_dragon
+                        .nearest_crystal
+                        .and_then(|id| game.non_living_store.get(id))
+                        .map(|crystal| {
+                            super::end_crystal::dragon_beam(*interp_pos, crystal, partial_tick)
+                        }),
                     armor_stand: extras.armor_stand,
                     golem_attack_ticks: extras.golem_attack_ticks,
                     golem_offer_flower_ticks: extras.golem_offer_flower_ticks,
@@ -5368,9 +5376,18 @@ pub fn update_game(
     let mut custom_quads = non_living.quads;
     let anchor = gfx.renderer.camera_anchor();
     for info in &entity_renders {
+        let relative = (*info.position - anchor).as_vec3();
         if let Some(size) = info.flame {
-            let relative = (*info.position - anchor).as_vec3();
             flames.push(&mut custom_quads, relative, size, info.light);
+        }
+        if let Some((start, delta)) = info.crystal_beam {
+            super::end_crystal::push_beam(
+                &mut custom_quads,
+                relative + start,
+                delta,
+                info.age_in_ticks,
+                info.light,
+            );
         }
     }
     let mut shadow_casters = if core.menu.entity_shadows && !benchmark_running {

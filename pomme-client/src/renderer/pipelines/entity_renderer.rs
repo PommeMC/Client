@@ -303,6 +303,12 @@ pub struct EntityRenderInfo {
     pub piglin: entity_model::PiglinAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
+    /// `EndCrystalRenderState.showsBottom`.
+    pub crystal_shows_bottom: bool,
+    /// The end crystal beam it draws
+    /// (`EnderDragonRenderer.submitCrystalBeams`): where it starts,
+    /// relative to the entity, and the way to its far end.
+    pub crystal_beam: Option<(glam::Vec3, glam::Vec3)>,
     pub armor_stand: entity_model::ArmorStandPose,
     /// Iron golem countdowns; the punch one is partial-tick adjusted. The
     /// hoglin's and zoglin's headbutt (`attackAnimationRemainingTicks`) is
@@ -419,6 +425,8 @@ impl Default for EntityRenderInfo {
             turtle: entity_model::TurtleAnims::default(),
             piglin: entity_model::PiglinAnims::default(),
             arrow_shake: 0.0,
+            crystal_shows_bottom: true,
+            crystal_beam: None,
             armor_stand: Default::default(),
             golem_attack_ticks: 0.0,
             golem_offer_flower_ticks: 0,
@@ -1109,6 +1117,7 @@ enum AnimationType {
     Skeleton,
     Spider,
     Silverfish,
+    EndCrystal,
     Villager,
     Witch,
     Wolf,
@@ -2634,6 +2643,7 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/arrow_spectral.png"),
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
+    const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
     const TRIDENT_TEX: &[&[ResourceId]] = &[&[
         resource_id!("minecraft:textures/entity/trident/trident.png"),
         resource_id!("minecraft:textures/entity/trident.png"),
@@ -2667,6 +2677,12 @@ fn mob_definitions() -> Vec<MobDef> {
             EntityKind::Trident,
             AnimationType::Static,
             opaque(entity_model::bake_trident_model(), TRIDENT_TEX, 32),
+        ),
+        // `EndCrystalRenderer`.
+        single(
+            EntityKind::EndCrystal,
+            AnimationType::EndCrystal,
+            opaque(entity_model::bake_end_crystal_model(), END_CRYSTAL_TEX, 64),
         ),
         // A small stand draws the `ARMOR_STAND_SMALL` mesh (`isBaby` is
         // `isSmall`).
@@ -3228,6 +3244,11 @@ impl EntityRenderer {
                 local_head_y,
                 info.walk_anim_pos,
                 info.walk_anim_speed,
+            ),
+            AnimationType::EndCrystal => entity_model::compute_end_crystal_anim(
+                model,
+                info.age_in_ticks,
+                info.crystal_shows_bottom,
             ),
             AnimationType::Silverfish => {
                 entity_model::compute_silverfish_anim(model, info.age_in_ticks)

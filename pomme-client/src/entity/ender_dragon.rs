@@ -3,6 +3,7 @@
 //! `EnderDragonPart`s the player hits it through.
 
 use glam::DVec3;
+use pomme_registry::builtin::EntityKind;
 
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::wrap_degrees;
@@ -100,6 +101,8 @@ pub struct EnderDragonSim {
     /// the origin.
     pub parts: [DVec3; 8],
     growl_time: i32,
+    /// `nearestCrystal`'s id: the end crystal healing it.
+    pub nearest_crystal: Option<i32>,
 }
 
 impl Default for EnderDragonSim {
@@ -112,6 +115,7 @@ impl Default for EnderDragonSim {
             distance_to_egg: 0.0,
             parts: [DVec3::ZERO; 8],
             growl_time: 100,
+            nearest_crystal: None,
         }
     }
 }
@@ -144,8 +148,8 @@ impl EnderDragonSim {
     /// The client side of `EnderDragon.aiStep`, for a dragon at `position`
     /// facing `y_rot` and moving `velocity`. A `silent` one neither sounds
     /// nor counts down its growl.
-    // TODO: `checkCrystals` (no end crystals yet), the phases'
-    // `doClientTick` particles, and `tickDeath`, which also lifts the parts.
+    // TODO: the phases' `doClientTick` particles, and `tickDeath`, which
+    // also lifts the parts.
     pub fn tick(
         &mut self,
         position: DVec3,
@@ -185,6 +189,30 @@ impl EnderDragonSim {
         self.history.record(position.y, y_rot);
         self.tick_parts(position, y_rot);
         sounds
+    }
+
+    /// `checkCrystals` for a living dragon at `position`, given every end
+    /// crystal's id, position and box: it lets go of one that's gone, and one
+    /// tick in ten takes the nearest within 32 of its box.
+    pub fn check_crystals(&mut self, position: DVec3, crystals: &[(i32, DVec3, Aabb)]) {
+        if let Some(id) = self.nearest_crystal
+            && !crystals.iter().any(|&(crystal, ..)| crystal == id)
+        {
+            self.nearest_crystal = None;
+        }
+        if fastrand::u32(..10) == 0 {
+            let area = EntityDimensions::of(EntityKind::EnderDragon)
+                .make_bounding_box(position)
+                .inflate(DVec3::splat(32.0));
+            self.nearest_crystal = crystals
+                .iter()
+                .filter(|(_, _, aabb)| aabb.intersects(&area))
+                .min_by(|a, b| {
+                    a.1.distance_squared(position)
+                        .total_cmp(&b.1.distance_squared(position))
+                })
+                .map(|&(id, ..)| id);
+        }
     }
 
     /// `aiStep`'s `tickPart`s. `yRotA` only turns on the server, so the head
@@ -244,6 +272,28 @@ mod tests {
     use super::*;
 
     const AT: DVec3 = DVec3::new(0.0, 64.0, 0.0);
+
+    /// The dragon soon settles on the nearest crystal within 32 of its box,
+    /// passing over a farther one, and lets go once it's gone.
+    #[test]
+    fn check_crystals_takes_the_nearest_and_drops_a_gone_one() {
+        let crystal = |id, x| {
+            let at = AT + DVec3::X * x;
+            (
+                id,
+                at,
+                EntityDimensions::of(EntityKind::EndCrystal).make_bounding_box(at),
+            )
+        };
+        let crystals = [crystal(1, 20.0), crystal(2, 5.0), crystal(3, 60.0)];
+        let mut dragon = EnderDragonSim::default();
+        for _ in 0..500 {
+            dragon.check_crystals(AT, &crystals);
+        }
+        assert_eq!(dragon.nearest_crystal, Some(2));
+        dragon.check_crystals(AT, &crystals[..1]);
+        assert_ne!(dragon.nearest_crystal, Some(2));
+    }
 
     fn flying() -> EnderDragonSim {
         EnderDragonSim {

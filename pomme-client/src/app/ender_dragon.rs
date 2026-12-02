@@ -15,6 +15,12 @@ pub(super) fn tick(audio: &AudioEngine, game: &mut GameState) {
         .chunk_store
         .heightmap_y(HeightmapKind::MotionBlockingNoLeaves, 0, 0);
     let egg = glam::DVec3::new(0.5, f64::from(egg_y) + 0.5, 0.5);
+    let crystals: Vec<_> = game
+        .non_living_store
+        .entities()
+        .filter(|(_, e)| e.kind == EntityKind::EndCrystal)
+        .map(|(id, e)| (id, *e.position, e.dimensions_box(*e.position)))
+        .collect();
     for (id, e) in &mut game.entity_store.living {
         if e.entity_type != EntityKind::EnderDragon {
             continue;
@@ -28,6 +34,9 @@ pub(super) fn tick(audio: &AudioEngine, game: &mut GameState) {
             game.silent_entities.contains(id),
         );
         e.ender_dragon.distance_to_egg = egg.distance_squared(*e.position);
+        if e.health > 0.0 {
+            e.ender_dragon.check_crystals(*e.position, &crystals);
+        }
         let play = |event, volume| {
             let sound = SoundRef::event(event);
             let pitch = 0.8 + fastrand::f32() * 0.3;
