@@ -16,13 +16,83 @@ pub struct StoredBlockEntity {
     pub nbt: NbtCompound,
     /// A sign's text, decoded from `nbt` as it arrives.
     pub sign: Option<Box<SignTexts>>,
+    /// An end gateway's beam timers.
+    pub gateway: Option<GatewayBeam>,
 }
 
 impl StoredBlockEntity {
     pub fn new(kind: BlockEntityKind, nbt: NbtCompound) -> Self {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
-        Self { kind, nbt, sign }
+        let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        Self {
+            kind,
+            nbt,
+            sign,
+            gateway,
+        }
+    }
+
+    /// `BlockEntity.loadWithComponents` on the entity already at its
+    /// position: a gateway keeps its cooldown, which its data doesn't carry.
+    pub fn load_over(mut self, old: Option<&Self>) -> Self {
+        if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
+            gateway.teleport_cooldown = old.teleport_cooldown;
+        }
+        self
+    }
+}
+
+/// Vanilla `TheEndGatewayBlockEntity`'s beam timers: `age`, read from its
+/// data and ticked on by `beamAnimationTick`, and the `teleportCooldown` its
+/// block event starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GatewayBeam {
+    age: i64,
+    teleport_cooldown: i32,
+}
+
+impl GatewayBeam {
+    const SPAWN_TIME: i64 = 200;
+    const COOLDOWN_TIME: i32 = 40;
+
+    fn from_nbt(nbt: &NbtCompound) -> Self {
+        Self {
+            age: nbt.long("Age").unwrap_or(0),
+            teleport_cooldown: 0,
+        }
+    }
+
+    /// `beamAnimationTick`.
+    pub fn tick(&mut self) {
+        self.age += 1;
+        if self.is_cooling_down() {
+            self.teleport_cooldown -= 1;
+        }
+    }
+
+    /// `triggerEvent`: event 1 starts the cooldown.
+    pub fn trigger_event(&mut self, id: u8) {
+        if id == 1 {
+            self.teleport_cooldown = Self::COOLDOWN_TIME;
+        }
+    }
+
+    pub fn is_spawning(&self) -> bool {
+        self.age < Self::SPAWN_TIME
+    }
+
+    pub fn is_cooling_down(&self) -> bool {
+        self.teleport_cooldown > 0
+    }
+
+    pub fn spawn_percent(&self, partial_tick: f32) -> f32 {
+        ((self.age as f32 + partial_tick) / Self::SPAWN_TIME as f32).clamp(0.0, 1.0)
+    }
+
+    pub fn cooldown_percent(&self, partial_tick: f32) -> f32 {
+        1.0 - ((self.teleport_cooldown as f32 - partial_tick) / Self::COOLDOWN_TIME as f32)
+            .clamp(0.0, 1.0)
     }
 }
 
@@ -40,6 +110,8 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         s if s.ends_with("copper_chest") => Some(BlockEntityKind::Chest),
         s if s == "shulker_box" || s.ends_with("_shulker_box") => Some(BlockEntityKind::ShulkerBox),
         s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
+        "end_portal" => Some(BlockEntityKind::EndPortal),
+        "end_gateway" => Some(BlockEntityKind::EndGateway),
         _ => None,
     }
 }
@@ -47,9 +119,13 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
 /// Whether the block-entity pipeline draws a block of `kind`. A sign is its
 /// to draw only without a block model (assets from before 26.2): the old
 /// sign textures alone don't say so, as a resource pack can carry them onto
-/// newer assets.
+/// newer assets. The portals are custom geometry (`app::phases::end_portal`).
 pub fn drawn_by_pipeline(kind: BlockEntityKind, has_block_model: bool) -> bool {
     !(has_block_model && matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign))
+        && !matches!(
+            kind,
+            BlockEntityKind::EndPortal | BlockEntityKind::EndGateway
+        )
 }
 
 /// The block entity a block gets the moment it's placed, before (or without)
@@ -136,6 +212,16 @@ impl BlockEntities {
 
     pub fn remove_column(&mut self, column: ChunkPos) {
         self.columns.remove(&column);
+    }
+
+    /// `Level.tickBlockEntities` for the end gateways, the only ones the
+    /// client ticks here.
+    pub fn tick_gateways(&mut self) {
+        for entity in self.columns.values_mut().flat_map(HashMap::values_mut) {
+            if let Some(gateway) = &mut entity.gateway {
+                gateway.tick();
+            }
+        }
     }
 
     /// The block entities of every column within `blocks` of `center` on X
@@ -556,6 +642,35 @@ mod tests {
 
     use super::*;
     use crate::chat_component::ComponentText;
+
+    /// A gateway's data sets its age; new data keeps the cooldown its block
+    /// event started, which ticks down as the age ticks up.
+    #[test]
+    fn gateway_beam_loads_its_age_and_keeps_its_cooldown() {
+        let mut nbt = NbtCompound::default();
+        nbt.insert("Age", NbtTag::Long(150));
+        let gateway = |nbt| StoredBlockEntity::new(BlockEntityKind::EndGateway, nbt);
+        let mut old = gateway(NbtCompound::default());
+        let beam = old.gateway.as_mut().unwrap();
+        beam.trigger_event(1);
+        beam.tick();
+        assert_eq!(
+            *beam,
+            GatewayBeam {
+                age: 1,
+                teleport_cooldown: 39,
+            }
+        );
+        let loaded = gateway(nbt).load_over(Some(&old)).gateway.unwrap();
+        assert_eq!(
+            loaded,
+            GatewayBeam {
+                age: 150,
+                teleport_cooldown: 39,
+            }
+        );
+        assert!(loaded.is_spawning() && loaded.is_cooling_down());
+    }
 
     #[test]
     fn native_beds_are_modeled_blocks_not_block_entities() {

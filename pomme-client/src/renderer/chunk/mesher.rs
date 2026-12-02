@@ -2381,7 +2381,7 @@ fn face_occlusion_shape(block_state_data: &BlockStateData, direction: Direction)
 /// skips rendering against its own kind (`skipRendering`).
 // TODO: `IronBarsBlock.skipRendering` (panes and bars hide the edge strip
 // against a connected neighbour of their kind).
-fn should_render_face(
+pub(crate) fn should_render_face(
     block_state_data: &BlockStateData,
     neighbour: &BlockStateData,
     direction: Direction,

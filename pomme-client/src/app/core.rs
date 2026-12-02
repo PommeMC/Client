@@ -3215,10 +3215,9 @@ impl AppCore {
                 NetworkEvent::BlockEntityUpdate { pos, kind, nbt } => {
                     let chunk_pos = crate::position::ChunkPos::containing(pos);
                     if game.chunk_store.get_chunk(&chunk_pos).is_some() {
-                        game.chunk_store.block_entities.insert(
-                            pos,
-                            crate::world::block_entity::StoredBlockEntity::new(kind, nbt),
-                        );
+                        let entity = crate::world::block_entity::StoredBlockEntity::new(kind, nbt)
+                            .load_over(game.chunk_store.block_entities.get(&pos));
+                        game.chunk_store.block_entities.insert(pos, entity);
                     }
                 }
                 NetworkEvent::BlockEvent {
@@ -3243,6 +3242,13 @@ impl AppCore {
                         for (pos, state) in std::mem::take(&mut level.destroyed) {
                             block_break_effect(&self.audio, game, pos, state);
                         }
+                    } else if let Some(gateway) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .and_then(|entity| entity.gateway.as_mut())
+                    {
+                        gateway.trigger_event(action_id);
                     } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);
