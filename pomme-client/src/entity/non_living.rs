@@ -702,9 +702,11 @@ impl NonLivingStore {
         }
     }
 
-    /// `positionRider` seating a passenger at `feet`.
+    /// `rideTick`: a passenger, its motion dropped, seated at `feet`
+    /// (`positionRider`).
     pub fn seat(&mut self, id: i32, feet: DVec3) {
         if let Some(e) = self.entities.get_mut(&id) {
+            e.velocity = DVec3::ZERO;
             e.position = Position::from(feet);
         }
     }

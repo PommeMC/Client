@@ -787,14 +787,16 @@ impl GameState {
         let passengers = self.vehicle_passengers.get(&vehicle_id)?;
         let index = passengers.iter().position(|&p| p == id)?;
         let vehicle = self.entity_store.living.get(&vehicle_id);
-        let (position, vehicle_kind, yaw) = match vehicle {
-            Some(v) => (*v.position, v.entity_type, v.look_dir.y_rot_deg()),
-            None if vehicle_id == self.player.entity_id => (
+        let non_living = self.non_living_store.get(vehicle_id);
+        let (position, vehicle_kind, yaw) = match (vehicle, non_living) {
+            (Some(v), _) => (*v.position, v.entity_type, v.look_dir.y_rot_deg()),
+            (None, Some(v)) => (*v.position, v.kind, 0.0),
+            _ if vehicle_id == self.player.entity_id => (
                 *self.player.position,
                 EntityKind::Player,
                 self.player.look_dir.y_rot_deg(),
             ),
-            None => (
+            _ => (
                 glam::DVec3::from(*self.entity_positions.get(&vehicle_id)?),
                 *self.entity_kinds.get(&vehicle_id)?,
                 0.0,
@@ -806,7 +808,11 @@ impl GameState {
             Some(v) => {
                 crate::entity::boat::passenger_attachment(v, index, passengers.len(), animal)
             }
-            None => EntityDimensions::passenger_attachment(vehicle_kind, index, yaw),
+            // `getPassengerRidingPosition` on an interaction's synced size.
+            None => match non_living.filter(|v| v.kind == EntityKind::Interaction) {
+                Some(v) => glam::DVec3::new(0.0, f64::from(v.interaction_size.1), 0.0),
+                None => EntityDimensions::passenger_attachment(vehicle_kind, index, yaw),
+            },
         };
         let full = passengers.len() == crate::entity::boat::max_passengers(vehicle_kind);
         Some(Seat {
@@ -847,8 +853,38 @@ impl GameState {
         }
     }
 
-    /// Vanilla `rideTick` for every other passenger, after the vehicles
-    /// tick: seated, and in a boat held to it (`AbstractBoat.clampRotation`).
+    /// Each passenger's vehicle.
+    fn rider_vehicles(&self) -> HashMap<i32, i32> {
+        self.vehicle_passengers
+            .iter()
+            .flat_map(|(&vehicle, riders)| riders.iter().map(move |&rider| (rider, vehicle)))
+            .collect()
+    }
+
+    /// Vanilla `rideTick` for the non-living passengers, after their own
+    /// tick (`ClientLevel.tickPassenger`), each vehicle seated before its
+    /// riders.
+    pub fn position_non_living_riders(&mut self) {
+        let vehicle_of = self.rider_vehicles();
+        let mut riders: Vec<(i32, i32)> = vehicle_of
+            .iter()
+            .filter(|&(&rider, _)| self.non_living_store.get(rider).is_some())
+            .map(|(&rider, &vehicle)| (rider, vehicle))
+            .collect();
+        riders.sort_by_key(|&(rider, _)| vehicle_chain(&vehicle_of, rider).count());
+        for (id, vehicle_id) in riders {
+            let Some(e) = self.non_living_store.get(id) else {
+                continue;
+            };
+            if let Some(seat) = self.seat(vehicle_id, id, e.kind, e.y_rot) {
+                self.non_living_store.seat(id, seat.feet);
+            }
+        }
+    }
+
+    /// Vanilla `rideTick` for every other living passenger, after the
+    /// vehicles tick: seated, and in a boat held to it
+    /// (`AbstractBoat.clampRotation`).
     pub fn position_remote_riders(&mut self) {
         let riders: Vec<(i32, i32)> = self
             .vehicle_passengers
@@ -857,12 +893,6 @@ impl GameState {
             .filter(|&(_, id)| id != self.player.entity_id)
             .collect();
         for (vehicle_id, id) in riders {
-            if let Some(e) = self.non_living_store.get(id) {
-                if let Some(seat) = self.seat(vehicle_id, id, e.kind, e.y_rot) {
-                    self.non_living_store.seat(id, seat.feet);
-                }
-                continue;
-            }
             let Some(e) = self.entity_store.living.get(&id) else {
                 continue;
             };
@@ -3186,6 +3216,7 @@ fn run_ticks(
         game.item_entity_store
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         let discarded = tick_non_living(game, core.user.uuid);
+        game.position_non_living_riders();
         core.remove_entities(&mut gfx.renderer, game, &discarded);
         if !game.deterministic {
             game.level_runtime.animate_tick(
@@ -7898,28 +7929,25 @@ pub(crate) fn pickup_target(
     Some(feet.lerp(eye, 0.5))
 }
 
+/// The vehicles `id` rides, nearest first, bounded against a malformed loop.
+fn vehicle_chain(vehicle_of: &HashMap<i32, i32>, mut id: i32) -> impl Iterator<Item = i32> + '_ {
+    std::iter::from_fn(move || {
+        id = *vehicle_of.get(&id)?;
+        Some(id)
+    })
+    .take(vehicle_of.len())
+}
+
 /// What a projectile can hit this tick (`canBeHitByProjectile`): every
 /// alive, pickable entity, with the vehicle it rides at the root.
 fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
     use crate::entity::non_living::HitTarget;
-    let mut vehicle_of: HashMap<i32, i32> = game
-        .vehicle_passengers
-        .iter()
-        .flat_map(|(&vehicle, riders)| riders.iter().map(move |&rider| (rider, vehicle)))
-        .collect();
+    let mut vehicle_of = game.rider_vehicles();
     if let Some(vehicle) = game.riding_vehicle_id {
         vehicle_of.insert(game.player.entity_id, vehicle);
     }
-    // `getRootVehicle`, bounded against a malformed loop.
-    let root = |mut id: i32| {
-        for _ in 0..vehicle_of.len() {
-            match vehicle_of.get(&id) {
-                Some(&vehicle) => id = vehicle,
-                None => break,
-            }
-        }
-        id
-    };
+    // `getRootVehicle`.
+    let root = |id: i32| vehicle_chain(&vehicle_of, id).last().unwrap_or(id);
     let mut targets = Vec::new();
     if !crate::player::is_spectator(game.player.game_mode) && !game.dead {
         targets.push(HitTarget {
