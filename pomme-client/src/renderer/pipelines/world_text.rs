@@ -228,12 +228,19 @@ fn create_pipeline(
     layout: rhi::backend::PipelineLayout,
     depth_tested: bool,
 ) -> rhi::backend::RenderPipeline {
-    let depth = if depth_tested {
-        Some(rhi::DepthState::READ_ONLY)
+    let (label, depth, vertex) = if depth_tested {
+        (
+            "world_text_depth",
+            Some(rhi::DepthState::READ_ONLY),
+            shader::include_shader!("world_text.vert").as_slice(),
+        )
     } else {
-        None
+        (
+            "world_text_see_through",
+            None,
+            shader::include_shader!("world_text_see_through.vert").as_slice(),
+        )
     };
-
     rhi::backend::create_render_pipeline(
         device,
         targets,
@@ -243,12 +250,8 @@ fn create_pipeline(
             depth,
             blend: Some(rhi::BlendState::TRANSLUCENT),
             ..rhi::RenderPipelineDesc::new(
-                if depth_tested {
-                    "world_text_depth"
-                } else {
-                    "world_text_see_through"
-                },
-                shader::include_shader!("world_text.vert"),
+                label,
+                vertex,
                 shader::include_shader!("world_text.frag"),
                 &[WorldTextVertex::BUFFER],
             )

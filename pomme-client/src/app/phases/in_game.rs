@@ -5405,6 +5405,7 @@ pub fn update_game(
             frustum: gfx.renderer.frustum_planes(),
             anchor: gfx.renderer.camera_anchor(),
             orientation: gfx.renderer.camera_orientation(),
+            camera_rot: gfx.renderer.camera_rotation_deg(),
             partial: partial_tick,
             flames,
             block_render: game.block_registry.render_view(),
@@ -7791,7 +7792,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
         }
     }
     for (id, e) in game.non_living_store.entities() {
-        if e.is_pickable() {
+        if e.can_be_hit_by_projectile() {
             targets.push(HitTarget {
                 id,
                 position: *e.position,

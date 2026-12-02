@@ -17,6 +17,9 @@ const LINE_HEIGHT: f32 = 10.0;
 /// `Font.SHADOW_DEPTH`: the text sits this far over its shadow.
 const SHADOW_DEPTH: f32 = 0.03;
 
+/// `Font.prepareBackground`'s depth, behind the text.
+const BACKGROUND_DEPTH: f32 = -0.01;
+
 /// A text display to draw.
 #[derive(Clone, Debug)]
 pub struct TextDisplayRenderInfo {
@@ -32,15 +35,6 @@ pub struct TextDisplayRenderInfo {
     /// ARGB, 0 for none.
     pub background: u32,
     pub light: LightLevels,
-}
-
-/// `Font.adjustColor`: an alpha under 4 draws opaque.
-fn text_alpha(opacity: u8) -> f32 {
-    if opacity < 4 {
-        1.0
-    } else {
-        f32::from(opacity) / 255.0
-    }
 }
 
 /// The displays' text and backgrounds; `camera` is anchor-relative.
@@ -66,9 +60,11 @@ pub fn push_text_displays(
             * Mat4::from_rotation_y(std::f32::consts::PI)
             * Mat4::from_scale(Vec3::splat(-0.025))
             * Mat4::from_translation(Vec3::new(1.0 - width / 2.0, -height, 0.0));
-        // The text render types cull back faces, and all of a display's
-        // quads face its +Z.
-        let facing = pose.transform_vector3(Vec3::Z);
+        // The text render types cull back faces, by the winding of the
+        // plane its x and y axes span.
+        let facing = pose
+            .transform_vector3(Vec3::Y)
+            .cross(pose.transform_vector3(Vec3::X));
         if facing.dot(camera - pose.transform_point3(Vec3::ZERO)) <= 0.0 {
             continue;
         }
@@ -82,7 +78,7 @@ pub fn push_text_displays(
         if display.background != 0 {
             let argb = display.background;
             let channel = |shift: u32| ((argb >> shift) & 0xFF) as f32 / 255.0;
-            let corner = at(0.0);
+            let corner = at(BACKGROUND_DEPTH);
             push_quad(
                 list,
                 [
@@ -98,7 +94,7 @@ pub fn push_text_displays(
                 light,
             );
         }
-        let alpha = text_alpha(display.opacity);
+        let alpha = f32::from(display.opacity) / 255.0;
         let color = |span: &TextSpan| [span.color[0], span.color[1], span.color[2], alpha];
         // `ARGB.scaleRGB(color, 0.25)`.
         let shadow = |span: &TextSpan| {
@@ -142,18 +138,5 @@ pub fn push_text_displays(
                 false,
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Opacity under 4 draws opaque; otherwise it's the alpha.
-    #[test]
-    fn faint_opacity_draws_opaque() {
-        assert_eq!(text_alpha(3), 1.0);
-        assert_eq!(text_alpha(255), 1.0);
-        assert!((text_alpha(64) - 64.0 / 255.0).abs() < 1e-6);
     }
 }

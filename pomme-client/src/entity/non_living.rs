@@ -201,6 +201,8 @@ pub struct NonLivingEntity {
     pub display: Option<Box<super::display::DisplayState>>,
     /// `Interaction.DATA_WIDTH_ID` and `DATA_HEIGHT_ID`.
     pub interaction_size: (f32, f32),
+    /// `Interaction.DATA_RESPONSE_ID`.
+    pub interaction_response: bool,
 }
 
 impl NonLivingEntity {
@@ -272,6 +274,7 @@ impl NonLivingEntity {
             display: super::display::is_display(kind)
                 .then(|| Box::new(super::display::DisplayState::new(kind))),
             interaction_size: (1.0, 1.0),
+            interaction_response: false,
         }
     }
 
@@ -420,6 +423,12 @@ impl NonLivingEntity {
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
     }
 
+    /// `Entity.canBeHitByProjectile`: alive and pickable, but never an
+    /// interaction.
+    pub fn can_be_hit_by_projectile(&self) -> bool {
+        self.kind != EntityKind::Interaction && self.is_pickable()
+    }
+
     /// The pickable kinds whose box is just their dimensions.
     fn picks_by_its_box(&self) -> bool {
         matches!(self.kind, EntityKind::EndCrystal | EntityKind::Interaction)
@@ -437,7 +446,6 @@ impl NonLivingEntity {
         }
     }
 
-    /// The kind's `EntityDimensions` box standing at `position`.
     /// Its box at `position`; an interaction's is sized by its data
     /// (`Interaction.getDimensions`).
     pub fn dimensions_box(&self, position: DVec3) -> Aabb {
@@ -463,21 +471,29 @@ impl NonLivingEntity {
             self.interpolation = None;
             self.prev_position = position;
             self.position = position;
-        } else if self.kind == EntityKind::ExperienceOrb {
-            // `LinearInterpolationHandler.interpolateTo`.
-            self.interpolation = Some((*position, INTERPOLATION_STEPS));
-        } else if let Some(steps) = self
-            .display
-            .as_ref()
-            .map(|d| d.pos_rot_duration)
-            .filter(|&steps| steps > 0)
-        {
-            // A display's handler eases over `posRotInterpolationDuration`.
-            // TODO: its yaw and pitch ease the same way; these snap.
-            self.interpolation = Some((*position, steps as u32));
+        } else if let Some(steps) = self.interpolation_steps() {
+            // `AbstractInterpolationHandler.interpolateTo`, which keeps an
+            // interpolation already heading there.
+            // TODO: a display's yaw and pitch ease the same way; these snap.
+            if self
+                .interpolation
+                .is_none_or(|(target, _)| target != *position)
+            {
+                self.interpolation = Some((*position, steps));
+            }
         } else {
             self.position = position;
         }
+    }
+
+    /// The steps a move eases over: an orb's `LinearInterpolationHandler`,
+    /// a display's `posRotInterpolationDuration`, none for the rest.
+    fn interpolation_steps(&self) -> Option<u32> {
+        if self.kind == EntityKind::ExperienceOrb {
+            return Some(INTERPOLATION_STEPS);
+        }
+        let steps = self.display.as_ref()?.pos_rot_duration;
+        (steps > 0).then_some(steps as u32)
     }
 }
 
@@ -741,6 +757,9 @@ impl NonLivingStore {
             }
             (9, MetaValue::Float(height)) if e.kind == EntityKind::Interaction => {
                 e.interaction_size.1 = height;
+            }
+            (10, MetaValue::Bool(response)) if e.kind == EntityKind::Interaction => {
+                e.interaction_response = response;
             }
             (23, MetaValue::BlockState(state)) if e.kind == EntityKind::BlockDisplay => {
                 e.block_state = Some(state);
@@ -1598,6 +1617,21 @@ mod tests {
         store
     }
 
+    /// An interaction is picked by the box its data sizes, standing on its
+    /// position, and no projectile hits it.
+    #[test]
+    fn an_interaction_is_picked_by_its_data_size() {
+        let mut store = spawn(EntityKind::Interaction, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.apply_entity_data(1, 8, MetaValue::Float(3.0));
+        store.apply_entity_data(1, 9, MetaValue::Float(2.0));
+        let interaction = store.get(1).unwrap();
+        let pick = interaction.pick_box().unwrap();
+        assert_eq!(pick.min, DVec3::new(-1.0, 64.0, -1.0));
+        assert_eq!(pick.max, DVec3::new(2.0, 66.0, 2.0));
+        assert!(interaction.is_pickable());
+        assert!(!interaction.can_be_hit_by_projectile());
+    }
+
     fn spawn(kind: EntityKind, at: DVec3, data: i32) -> NonLivingStore {
         let mut store = NonLivingStore::new();
         store.spawn(
@@ -1761,6 +1795,22 @@ mod tests {
         let orb = store.get(1).unwrap();
         assert_eq!(*orb.position, DVec3::ZERO);
         assert_eq!(orb.interpolation, Some((DVec3::X, INTERPOLATION_STEPS)));
+    }
+
+    /// A display eases a move over its `teleport_duration`, keeping an
+    /// interpolation already heading there, and snaps without one.
+    #[test]
+    fn a_display_eases_over_its_teleport_duration() {
+        let mut store = spawn(EntityKind::BlockDisplay, DVec3::ZERO, 0);
+        store.move_delta(1, DVec3::X, false);
+        assert_eq!(*store.get(1).unwrap().position, DVec3::X);
+        store.apply_entity_data(1, 10, MetaValue::Int(5));
+        store.teleport(1, Position::from(DVec3::Y), None);
+        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        store.teleport(1, Position::from(DVec3::Y), None);
+        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Y, 2)));
+        store.teleport(1, Position::from(DVec3::Z), None);
+        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Z, 5)));
     }
 
     #[test]

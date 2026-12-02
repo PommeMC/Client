@@ -3,7 +3,9 @@
 # facing the player, a gold block display turned and stretched by its
 # transformation beside oak stairs, a sword in its fixed pose, and a grass
 # block in its gui pose lit full bright and turning to face the camera.
-# Then an interaction entity, used through the use input.
+# Then a diamond block display halfway through easing up and turning, and
+# an interaction entity, used through the use input, which takes the click
+# from a held ender pearl.
 
 [[step]]
 wait_ms = 2000
@@ -18,10 +20,10 @@ chat = "/gamerule advance_time false"
 chat = "/time set 6000"
 
 [[step]]
-chat = "/tp @s 0.5 -59 0.5 0 0"
+chat = "/tp @s 0.5 -60 0.5 0 0"
 
 [[step]]
-expect = { player = { position = [0.5, -59.0, 0.5] } }
+expect = { player = { position = [0.5, -60.0, 0.5] } }
 
 [[step]]
 chat = '/summon minecraft:text_display -2.5 -57 6.5 {text:{text:"Pomme",color:"gold",bold:true},billboard:"center",shadow:1b}'
@@ -63,6 +65,28 @@ screenshot = "displays"
 [[step]]
 chat = "/kill @e[type=!player]"
 
+# A 200-tick interpolation, screenshotted near its middle.
+[[step]]
+chat = '/summon minecraft:block_display -0.5 -60 5 {block_state:"minecraft:diamond_block",interpolation_duration:200}'
+
+[[step]]
+expect = { entity = "block_display" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+chat = '/data merge entity @e[type=minecraft:block_display,limit=1] {start_interpolation:0,transformation:{translation:[0f,2f,0f],left_rotation:[0f,0.7071068f,0f,0.7071068f],scale:[1f,1f,1f],right_rotation:[0f,0f,0f,1f]}}'
+
+[[step]]
+wait_ms = 5000
+
+[[step]]
+screenshot = "display_easing"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
 # An interaction entity is picked by its own size: using it records the
 # click on the server.
 [[step]]
@@ -88,6 +112,38 @@ chat = "/execute if data entity @e[type=minecraft:interaction,limit=1] interacti
 
 [[step]]
 expect = { chat = "used" }
+
+# The interaction takes the click, so the held pearl isn't thrown.
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/give @s minecraft:ender_pearl 2"
+
+[[step]]
+expect = { slot = 36, item = "ender_pearl", count = 2 }
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+expect = { slot = 36, item = "ender_pearl", count = 2 }
+timeout_ms = 100
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/gamemode creative"
 
 [[step]]
 chat = "/kill @e[type=!player]"

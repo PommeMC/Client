@@ -49,6 +49,8 @@ pub struct Frame<'a> {
     pub frustum: [[f32; 4]; 6],
     pub anchor: DVec3,
     pub orientation: Mat3,
+    /// `Camera.yRot` and `xRot`.
+    pub camera_rot: (f32, f32),
     pub partial: f32,
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
@@ -251,15 +253,16 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
             return false;
         }
     }
-    in_frustum(frame, aabb.min - 0.5, aabb.max + 0.5)
+    in_frustum(frame, aabb.min, aabb.max)
 }
 
-/// Whether the box from `min` to `max` is in the frame's view.
+/// `shouldRender`'s frustum test: the culling box from `min` to `max`,
+/// grown by half a block, in the frame's view.
 pub(super) fn in_frustum(frame: &Frame<'_>, min: DVec3, max: DVec3) -> bool {
     let corner = |at: DVec3| (at - frame.camera).as_vec3().to_array();
     crate::renderer::chunk::occlusion_graph::aabb_in_frustum(
-        &corner(min),
-        &corner(max),
+        &corner(min - 0.5),
+        &corner(max + 0.5),
         &frame.frustum,
     )
 }

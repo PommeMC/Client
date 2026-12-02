@@ -1477,6 +1477,10 @@ impl Renderer {
         self.camera.orientation()
     }
 
+    pub fn camera_rotation_deg(&self) -> (f32, f32) {
+        self.camera.rotation_deg()
+    }
+
     /// The render anchor (camera block position); world-space data uploaded
     /// to the GPU is rebased against this in f64 first (see `Camera::anchor`).
     pub fn camera_anchor(&self) -> glam::DVec3 {
@@ -2754,7 +2758,7 @@ impl Renderer {
                 pipelines::sign_text::push_signs(&mut text, anchor, glyph_map, signs);
                 pipelines::text_display::push_text_displays(
                     &mut text,
-                    (self.camera_render_position() - anchor).as_vec3(),
+                    camera,
                     glyph_map,
                     &std::mem::take(&mut self.text_displays),
                 );

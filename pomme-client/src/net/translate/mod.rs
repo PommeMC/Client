@@ -341,6 +341,10 @@
 //!   packet, 1.20.2 only adding a configuration copy beside it. Pomme reads
 //!   neither. `update_advancements` still nests its criteria map, but the 765
 //!   gate already drops the packet for its old-form icons
+//! - `Display` gained `teleport_duration` at index 10 in 1.20.2, so a display's
+//!   transformation, look and size sit one index lower here, and its block,
+//!   item or text at 22. The metadata rewrite lifts them, for the entities
+//!   `add_entity` named (`SessionState::index_lifts`)
 //! - `set_display_objective` wrote a byte where 1.20.2 writes a varint; every
 //!   slot id is under 128, so the bytes match. Every other packet 1.20.2
 //!   touched (`player_info_update`, `merchant_offers`, `set_equipment`,

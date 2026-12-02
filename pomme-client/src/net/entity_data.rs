@@ -204,9 +204,6 @@ fn send_data_value(
     send_ordered(event_tx, event);
 }
 
-/// Scalar values are forwarded raw; the store resolves their meaning per
-/// (kind, index) like vanilla `onSyncedDataUpdated`
-/// (`EntityStore::apply_entity_data`).
 /// A text component's NBT as plain text and white-based styled spans, its
 /// legacy `§` codes applied as `Font` applies them.
 fn styled_text(nbt: &[u8]) -> Result<(String, Vec<crate::ui::text::TextSpan>), String> {
@@ -218,6 +215,9 @@ fn styled_text(nbt: &[u8]) -> Result<(String, Vec<crate::ui::text::TextSpan>), S
     ))
 }
 
+/// Scalar values are forwarded raw; the store resolves their meaning per
+/// (kind, index) like vanilla `onSyncedDataUpdated`
+/// (`EntityStore::apply_entity_data`).
 fn send_scalar(id: i32, index: u8, value: &Value, event_tx: &Sender<NetworkEvent>) {
     let value = match value {
         Value::Bool(v) => MetaValue::Bool(*v),

@@ -7,7 +7,8 @@ use pomme_registry::builtin::EntityKind;
 use super::non_living::{Frame, NonLivingRenders};
 use crate::entity::components::Position;
 use crate::entity::display::{
-    Billboard, DisplayRender, FLAG_SEE_THROUGH, FLAG_SHADOW, FLAG_USE_DEFAULT_BACKGROUND,
+    Billboard, DisplayRender, DisplayState, FLAG_SEE_THROUGH, FLAG_SHADOW,
+    FLAG_USE_DEFAULT_BACKGROUND,
 };
 use crate::entity::non_living::NonLivingEntity;
 use crate::renderer::Renderer;
@@ -36,7 +37,7 @@ pub(super) fn push(
     let Some(display) = e.display.as_deref() else {
         return;
     };
-    if !should_render(frame, e, position) {
+    if !should_render(frame, display, e, position) {
         return;
     }
     let progress = display.interpolation_progress(e.tick_count, partial);
@@ -48,7 +49,16 @@ pub(super) fn push(
         LightLevels::new(((packed >> 20) & 0xF) as u8, ((packed >> 4) & 0xF) as u8)
     });
     // `getTeamColor`: the override colours the glow.
-    let outline = outline.map(|team| render.glow_color.map_or(team, |glow| glow as u32));
+    let outline = outline.map(|team| display.glow_color().unwrap_or(team));
+    // `extractShadow`, whether or not there's anything to draw.
+    if render.shadow_radius > 0.0 && !e.is_invisible() {
+        out.shadows.push(ShadowCaster {
+            position: *position,
+            radius: render.shadow_radius.min(32.0),
+            strength: render.shadow_strength,
+            ..Default::default()
+        });
+    }
     let pose = Mat4::from_translation((*position - frame.anchor).as_vec3())
         * orientation(&render, e, frame, partial)
         * render.transformation.matrix();
@@ -95,25 +105,19 @@ pub(super) fn push(
             },
             light,
         }),
-        _ => return,
-    }
-    if render.shadow_radius > 0.0 && !e.is_invisible() {
-        out.shadows.push(ShadowCaster {
-            position: *position,
-            radius: render.shadow_radius.min(32.0),
-            strength: render.shadow_strength,
-            ..Default::default()
-        });
+        _ => {}
     }
 }
 
 /// `EntityRenderer.shouldRender`: within `shouldRenderAtSqrDistance`, then,
 /// unless its width or height is 0 (`affectedByCulling`), its culling box
-/// in view (`getInterpolatedBoundingBox`).
-fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: Position) -> bool {
-    let Some(display) = e.display.as_deref() else {
-        return false;
-    };
+/// (`getInterpolatedBoundingBox`) in view.
+fn should_render(
+    frame: &Frame<'_>,
+    display: &DisplayState,
+    e: &NonLivingEntity,
+    position: Position,
+) -> bool {
     if !display.in_view_range(e.position.distance_squared(frame.camera)) {
         return false;
     }
@@ -136,10 +140,7 @@ fn orientation(
     frame: &Frame<'_>,
     partial: f32,
 ) -> Mat4 {
-    // `Camera.yRot` and `xRot`, from the way it looks.
-    let forward = -frame.orientation.z_axis;
-    let camera_y_rot = (-forward.x).atan2(forward.z).to_degrees();
-    let camera_x_rot = (-forward.y).asin().to_degrees();
+    let (camera_y_rot, camera_x_rot) = frame.camera_rot;
     let (entity_y_rot, entity_x_rot) = (e.lerped_y_rot(partial), e.lerped_x_rot(partial));
     let (y_rot, x_rot) = match render.billboard {
         Billboard::Fixed => (entity_y_rot, entity_x_rot),

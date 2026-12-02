@@ -84,9 +84,8 @@ fn joml_slerp(from: Quat, to: Quat, alpha: f32) -> Quat {
 }
 
 /// `Display.BillboardConstraints`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Billboard {
-    #[default]
     Fixed,
     Vertical,
     Horizontal,
@@ -157,7 +156,6 @@ struct RenderState {
     brightness: i32,
     shadow_radius: Lerped<f32>,
     shadow_strength: Lerped<f32>,
-    glow_color: i32,
     text_opacity: Lerped<i32>,
     background: Lerped<i32>,
 }
@@ -259,8 +257,8 @@ impl DisplayState {
         }
     }
 
-    /// `onSyncedDataUpdated` for data `index`; true if it's the display's.
-    pub fn apply(&mut self, index: u8, value: MetaValue) -> bool {
+    /// `onSyncedDataUpdated` for data `index`.
+    pub fn apply(&mut self, index: u8, value: MetaValue) {
         use MetaValue::{Byte, Float, Int, Quaternion, Vector3};
         let text = self.kind == EntityKind::TextDisplay;
         match (index, value) {
@@ -292,15 +290,14 @@ impl DisplayState {
             (24, Byte(v)) if self.kind == EntityKind::ItemDisplay => {
                 self.item_context = v;
                 self.update_render_state = true;
-                return true;
+                return;
             }
-            _ => return false,
+            _ => return,
         }
         // `RENDER_STATE_IDS` and `TEXT_RENDER_STATE_IDS`.
         if (11..=16).contains(&index) || (18..=19).contains(&index) || (text && index >= 24) {
             self.update_render_state = true;
         }
-        true
     }
 
     /// `TextDisplay.DATA_TEXT_ID`.
@@ -372,7 +369,6 @@ impl DisplayState {
             brightness: self.brightness,
             shadow_radius: Lerped::constant(self.shadow_radius),
             shadow_strength: Lerped::constant(self.shadow_strength),
-            glow_color: self.glow_color,
             text_opacity: Lerped::constant(i32::from(self.text_opacity as i8)),
             background: Lerped::constant(self.background),
         }
@@ -401,7 +397,6 @@ impl DisplayState {
             brightness: (state.brightness != -1).then_some(state.brightness),
             shadow_radius: state.shadow_radius(progress),
             shadow_strength: state.shadow_strength(progress),
-            glow_color: (state.glow_color != -1).then_some(state.glow_color),
             text_opacity: state.text_opacity(progress) as u8,
             background: state.background(progress),
         })
@@ -416,6 +411,12 @@ impl DisplayState {
         } else {
             Align::Center
         }
+    }
+
+    /// `getTeamColor`'s override, read live: the glow colour isn't one of
+    /// `RENDER_STATE_IDS`.
+    pub fn glow_color(&self) -> Option<u32> {
+        (self.glow_color != -1).then_some(self.glow_color as u32)
     }
 
     pub fn has_flag(&self, flag: u8) -> bool {
@@ -467,8 +468,6 @@ pub struct DisplayRender {
     pub brightness: Option<i32>,
     pub shadow_radius: f32,
     pub shadow_strength: f32,
-    /// `glowColorOverride`.
-    pub glow_color: Option<i32>,
     /// `textOpacity`, a byte.
     pub text_opacity: u8,
     /// `backgroundColor`, ARGB.
@@ -482,7 +481,7 @@ mod tests {
     fn ticked(kind: EntityKind, data: &[(u8, MetaValue)], tick_count: u32) -> DisplayState {
         let mut d = DisplayState::new(kind);
         for &(index, value) in data {
-            assert!(d.apply(index, value));
+            d.apply(index, value);
         }
         d.tick(tick_count);
         d
@@ -504,7 +503,15 @@ mod tests {
         assert_eq!(r.transformation.translation, Vec3::new(1.0, 2.0, 3.0));
         assert_eq!(r.billboard, Billboard::Center);
         assert_eq!(r.brightness, Some(0xF00F0));
-        assert_eq!(r.glow_color, None);
+        assert_eq!(d.glow_color(), None);
+    }
+
+    /// The glow colour changes at once, without a render-state rebuild.
+    #[test]
+    fn the_glow_colour_is_read_live() {
+        let mut d = ticked(EntityKind::BlockDisplay, &[], 1);
+        d.apply(22, MetaValue::Int(0xFF0000));
+        assert_eq!(d.glow_color(), Some(0xFF0000));
     }
 
     /// A change while a 10-tick interpolation runs eases from where the last
