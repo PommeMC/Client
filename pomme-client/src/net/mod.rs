@@ -163,6 +163,9 @@ pub enum NetworkEvent {
     },
     /// `LEVEL_CHUNKS_LOAD_START`: the server has started sending the level.
     LevelChunksLoadStart,
+    /// `WIN_GAME`: the player left the End through its exit portal, and the
+    /// server waits for `PERFORM_RESPAWN` to bring it back.
+    WinGame,
     DimensionInfo(DimensionInfo),
     ChunkLoaded {
         pos: ChunkPos,

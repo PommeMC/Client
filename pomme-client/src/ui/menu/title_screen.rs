@@ -16,13 +16,8 @@ use std::f32::consts::TAU;
 
 use super::*;
 
-/// `LogoRenderer`
-const LOGO_W: f32 = 256.0;
-const LOGO_H: f32 = 44.0;
-const EDITION_W: f32 = 128.0;
-const EDITION_H: f32 = 14.0;
+/// `LogoRenderer`'s default height offset.
 const LOGO_HEIGHT_OFFSET: f32 = 30.0;
-const EDITION_LOGO_OVERLAP: f32 = 7.0;
 
 /// `SplashRenderer`
 const SPLASH_WIDTH_OFFSET: f32 = 123.0;
@@ -74,22 +69,13 @@ impl MainMenu {
         let col_x = cx - COL_W / 2.0 * gs;
         let col_w = COL_W * gs;
 
-        elements.push(MenuElement::Image {
-            x: cx - LOGO_W / 2.0 * gs,
-            y: LOGO_HEIGHT_OFFSET * gs,
-            w: LOGO_W * gs,
-            h: LOGO_H * gs,
-            sprite: SpriteId::MinecraftLogo,
-            tint: WHITE,
-        });
-        elements.push(MenuElement::Image {
-            x: cx - EDITION_W / 2.0 * gs,
-            y: (LOGO_HEIGHT_OFFSET + LOGO_H - EDITION_LOGO_OVERLAP) * gs,
-            w: EDITION_W * gs,
-            h: EDITION_H * gs,
-            sprite: SpriteId::MinecraftEdition,
-            tint: WHITE,
-        });
+        common::push_minecraft_logo(
+            &mut elements,
+            cx,
+            LOGO_HEIGHT_OFFSET * gs,
+            gs,
+            SpriteId::MinecraftEdition,
+        );
 
         self.push_splash(
             &mut elements,

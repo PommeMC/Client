@@ -1276,6 +1276,33 @@ pub struct SliderResult {
     pub new_value: Option<f32>,
 }
 
+/// Vanilla `LogoRenderer.extractRenderState` at height `y`: the 256x44 logo
+/// centred on `cx`, and the 128x14 `edition` overlapping its last 7 rows.
+pub fn push_minecraft_logo(
+    elements: &mut Vec<MenuElement>,
+    cx: f32,
+    y: f32,
+    gs: f32,
+    edition: SpriteId,
+) {
+    elements.push(MenuElement::Image {
+        x: cx - 128.0 * gs,
+        y,
+        w: 256.0 * gs,
+        h: 44.0 * gs,
+        sprite: SpriteId::MinecraftLogo,
+        tint: [1.0; 4],
+    });
+    elements.push(MenuElement::Image {
+        x: cx - 64.0 * gs,
+        y: y + 37.0 * gs,
+        w: 128.0 * gs,
+        h: 14.0 * gs,
+        sprite: edition,
+        tint: [1.0; 4],
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use pomme_item::components::{BundleContents, Damage, MaxDamage, Unbreakable};

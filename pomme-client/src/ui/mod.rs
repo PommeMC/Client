@@ -10,6 +10,7 @@ pub mod crafter;
 pub mod crafting_table;
 pub mod creative_inventory;
 pub mod creative_tab_data;
+pub mod credits_roll;
 pub mod death;
 pub mod debug_entries;
 pub mod effects_in_inventory;
@@ -36,6 +37,7 @@ pub mod text_edit;
 pub mod title;
 pub mod toast;
 pub mod touch_controls;
+pub mod win_screen;
 pub mod world_list;
 
 pub mod bundle;

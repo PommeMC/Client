@@ -2408,6 +2408,9 @@ pub enum MenuElement {
     /// Vanilla `PictureInPictureRenderer.blitTexture`: the frame's 3D preview
     /// (player model, enchanting book) draws here, under later elements.
     PictureInPicture,
+    /// Vanilla `WinScreen.extractBackground` under the poem: the end portal
+    /// over the whole screen. Only as the first element.
+    EndPortalBackground,
     /// Full-screen vignette, multiplying the framebuffer down by `brightness`.
     Vignette {
         w: f32,
@@ -2693,7 +2696,10 @@ pub enum SpriteId {
     DefaultHead(u8),
     PommeLogo,
     MinecraftLogo,
+    /// Pomme's edition strip under the title screen's logo.
     MinecraftEdition,
+    /// Vanilla `LogoRenderer.MINECRAFT_EDITION`, for vanilla's own screens.
+    JavaEdition,
     BedrockTitle,
     BedrockButton,
     BedrockButtonHover,
@@ -4479,6 +4485,15 @@ fn build_sprite_atlas(
         (
             SpriteId::MinecraftEdition,
             load_resource_image(resources, &resource_id!("pomme:gui/title/edition.png")),
+            16,
+            14,
+        ),
+        (
+            SpriteId::JavaEdition,
+            load_resource_image(
+                resources,
+                &resource_id!("minecraft:textures/gui/title/edition.png"),
+            ),
             16,
             14,
         ),

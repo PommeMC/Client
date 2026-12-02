@@ -1,0 +1,56 @@
+# Leaving the End through its portal: the server sends WIN_GAME, the credits
+# roll opens with the end poem over the end portal, and Escape closes it,
+# which respawns the player in the overworld.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/execute in minecraft:the_end run forceload add 0 0"
+
+[[step]]
+chat = "/execute in minecraft:the_end run setblock 0 100 0 minecraft:end_portal"
+
+[[step]]
+chat = "/execute in minecraft:the_end run tp @s 0.5 100.5 0.5"
+
+[[step]]
+expect = { menu = "win" }
+
+# The logo rises from below the screen at the poem's 0.5 a tick.
+[[step]]
+wait_ms = 9000
+
+[[step]]
+screenshot = "logo"
+
+# Space speeds the roll up into the poem.
+[[step]]
+key_down = { key = "key.keyboard.space" }
+
+[[step]]
+wait_ms = 10000
+
+[[step]]
+key_up = { key = "key.keyboard.space" }
+
+[[step]]
+screenshot = "poem"
+
+[[step]]
+press = { key = "key.keyboard.escape" }
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+expect = { player = { dimension = "overworld" } }
+
+[[step]]
+chat = "/execute in minecraft:the_end run setblock 0 100 0 minecraft:air"
+
+[[step]]
+chat = "/execute in minecraft:the_end run forceload remove 0 0"

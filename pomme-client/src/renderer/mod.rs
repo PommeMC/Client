@@ -3079,6 +3079,13 @@ impl Renderer {
 
                 self.gpu_stamp(&encoder, frame, "post");
 
+                let overlay = match overlay.split_first() {
+                    Some((MenuElement::EndPortalBackground, rest)) => {
+                        self.custom_geometry_pipeline.draw_screen_portal(&mut pass);
+                        rest
+                    }
+                    _ => overlay,
+                };
                 let (blurred_pass, vbase, overlay) = self.draw_until_blur(
                     &encoder,
                     image_index,

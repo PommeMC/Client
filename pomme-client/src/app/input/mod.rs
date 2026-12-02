@@ -66,6 +66,11 @@ pub struct InputState {
     /// The key a harness `key_up` let go, for the same handling.
     #[cfg(feature = "test-harness")]
     harness_key_up: Option<KeyCode>,
+    /// The key a harness `key_down` pressed, which stays just pressed into
+    /// the next frame as a real press would, since the harness runs after
+    /// the frame's update.
+    #[cfg(feature = "test-harness")]
+    harness_key_down: Option<KeyCode>,
     /// Harness `text` waiting for the next frame.
     #[cfg(feature = "test-harness")]
     harness_text: Option<String>,
@@ -208,6 +213,8 @@ impl InputState {
             #[cfg(feature = "test-harness")]
             harness_key_up: None,
             #[cfg(feature = "test-harness")]
+            harness_key_down: None,
+            #[cfg(feature = "test-harness")]
             harness_text: None,
             mouse_delta: (0.0, 0.0),
             cursor_captured: true,
@@ -291,7 +298,7 @@ impl InputState {
                         should_apply_cursor_grab = true;
                     } else if !game.paused
                         && !game.dead
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && game.player.game_mode != 3
                         && !game.chat.is_open()
                         && game.game_mode_switcher.is_none()
@@ -320,7 +327,10 @@ impl InputState {
                         // update_game restores the render distance next frame.
                         game.chunk_load_abort = true;
                         should_apply_cursor_grab = true;
-                    } else if !game.dead && !game.death_screen_open && !game.options_from_game {
+                    } else if let Some(win) = &mut game.win_screen {
+                        // `WinScreen.onClose`: respawns.
+                        win.close();
+                    } else if !game.dead && !game.full_screen_open() && !game.options_from_game {
                         use crate::ui::pause::PauseScreen;
                         if game.inventory_open || game.open_container.is_some() {
                             if !game
@@ -351,7 +361,7 @@ impl InputState {
                 }
                 if self.action_just_pressed(Action::Close) && !game.dialog_open() {
                     if !game.dead
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && (game.inventory_open || game.open_container.is_some())
                     {
                         game.close_menu();
@@ -366,7 +376,7 @@ impl InputState {
                     self.recent_actions.remove(&Action::Close);
                 }
                 if self.action_just_pressed(Action::ChangePerspective) {
-                    if !game.death_screen_open {
+                    if !game.full_screen_open() {
                         let was_first_person = gfx.renderer.is_first_person();
                         gfx.renderer.cycle_camera_mode();
                         let first_person = gfx.renderer.is_first_person();
@@ -386,7 +396,7 @@ impl InputState {
                         // Vanilla `keyChat` focuses an open recipe book's search.
                         self.text_capture = true;
                     } else if !game.paused
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && !game.gui_open()
                         && !game.chat.is_open()
                     {
@@ -404,7 +414,7 @@ impl InputState {
                 }
                 if self.action_just_pressed(Action::OpenCommands) {
                     if !game.paused
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && !game.gui_open()
                         && !game.chat.is_open()
                     {
@@ -794,6 +804,9 @@ impl InputState {
         {
             self.harness_ctrl = false;
             self.harness_released = None;
+            if let Some(code) = self.harness_key_down.take() {
+                self.just_pressed.insert(code);
+            }
             if let Some((code, ctrl, _)) = self.harness_press {
                 self.harness_ctrl = ctrl;
                 self.on_key(code, ElementState::Pressed, false);
@@ -855,7 +868,9 @@ impl InputState {
             ElementState::Released
         };
         self.on_key(code, state, repeat);
-        if !down {
+        if down {
+            self.harness_key_down = Some(code);
+        } else {
             self.harness_key_up = Some(code);
         }
     }

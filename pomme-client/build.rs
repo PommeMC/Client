@@ -162,6 +162,7 @@ fn main() {
         ("custom_geometry.vert", shaderc::ShaderKind::Vertex),
         ("custom_geometry.frag", shaderc::ShaderKind::Fragment),
         ("end_portal.vert", shaderc::ShaderKind::Vertex),
+        ("end_portal_screen.vert", shaderc::ShaderKind::Vertex),
         ("end_portal.frag", shaderc::ShaderKind::Fragment),
         ("end_gateway.frag", shaderc::ShaderKind::Fragment),
         ("entity.frag", shaderc::ShaderKind::Fragment),

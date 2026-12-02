@@ -9,6 +9,7 @@ mod options;
 pub(crate) use options::{apply_resource_pack_options, sync_resource_packs};
 mod servers;
 mod splash;
+pub(crate) use splash::java_lines;
 mod title_screen;
 mod worlds;
 
@@ -913,10 +914,7 @@ pub struct MainMenu {
     last_click_time: Instant,
     /// Steady clock for label scroll animation.
     created: Instant,
-    /// Credits roll position in unscaled GUI units, and the `CREDITS_KEY_*`
-    /// mask latched from presses and releases the way `WinScreen` latches its.
-    credits_scroll: f32,
-    credits_keys: u8,
+    credits_roll: crate::ui::credits_roll::CreditsRoll,
     last_click_index: Option<usize>,
     pub gui_scale_setting: u32,
     pub render_distance: u32,
@@ -1102,8 +1100,7 @@ impl MainMenu {
             screen_gen: 0,
             last_click_time: Instant::now(),
             created: Instant::now(),
-            credits_scroll: 0.0,
-            credits_keys: 0,
+            credits_roll: crate::ui::credits_roll::CreditsRoll::new(false, 0.0),
             last_click_index: None,
             gui_scale_setting: settings.gui_scale,
             render_distance: settings.render_distance,
