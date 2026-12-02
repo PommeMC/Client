@@ -204,9 +204,9 @@ pub struct NonLivingEntity {
     pub interaction_size: (f32, f32),
     /// `Interaction.DATA_RESPONSE_ID`.
     pub interaction_response: bool,
-    /// Whether a width or height has arrived, which `refreshDimensions`
-    /// takes into the interaction's `dimensions`; until then they stay its
-    /// type's 0 by 0.
+    /// Whether a width, height or pose has arrived, whose
+    /// `refreshDimensions` takes its size into the interaction's
+    /// `dimensions`; until then they stay its type's 0 by 0.
     interaction_resized: bool,
     /// `Cushion.DATA_COLOR`: a `DyeColor` id.
     pub color: u8,
@@ -485,7 +485,7 @@ impl NonLivingEntity {
         } else {
             EntityDimensions::of(self.kind).height
         };
-        EntityDimensions::sized_passenger_attachment(self.kind, height, seat, self.y_rot)
+        EntityDimensions::passenger_attachment(self.kind, height, seat, self.y_rot)
     }
 
     /// `Entity.setPos` after a server move; a hanging entity's `setPos`
@@ -720,6 +720,14 @@ impl NonLivingStore {
                 e.prev_y_rot = y_rot;
                 e.prev_x_rot = x_rot;
             }
+        }
+    }
+
+    /// `DATA_POSE`, whose `refreshDimensions` takes an interaction's size
+    /// into its `dimensions`.
+    pub fn set_pose(&mut self, id: i32) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.interaction_resized |= e.kind == EntityKind::Interaction;
         }
     }
 

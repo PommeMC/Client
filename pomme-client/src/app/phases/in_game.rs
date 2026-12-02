@@ -788,19 +788,32 @@ impl GameState {
         let index = passengers.iter().position(|&p| p == id)?;
         let vehicle = self.entity_store.living.get(&vehicle_id);
         let non_living = self.non_living_store.get(vehicle_id);
-        let (position, vehicle_kind, yaw) = match (vehicle, non_living) {
-            (Some(v), _) => (*v.position, v.entity_type, v.look_dir.y_rot_deg()),
-            (None, Some(v)) => (*v.position, v.kind, 0.0),
+        // `getDimensions(getPose())`'s height, which a player's crouch,
+        // swim or glide lowers.
+        let (position, vehicle_kind, yaw, height) = match (vehicle, non_living) {
+            (Some(v), _) => (
+                *v.position,
+                v.entity_type,
+                v.look_dir.y_rot_deg(),
+                v.crouched_height()
+                    .unwrap_or(EntityDimensions::of(v.entity_type).height),
+            ),
+            (None, Some(v)) => (*v.position, v.kind, 0.0, 0.0),
             _ if vehicle_id == self.player.entity_id => (
                 *self.player.position,
                 EntityKind::Player,
                 self.player.look_dir.y_rot_deg(),
+                self.player.height() as f32,
             ),
-            _ => (
-                glam::DVec3::from(*self.entity_positions.get(&vehicle_id)?),
-                *self.entity_kinds.get(&vehicle_id)?,
-                0.0,
-            ),
+            _ => {
+                let kind = *self.entity_kinds.get(&vehicle_id)?;
+                (
+                    glam::DVec3::from(*self.entity_positions.get(&vehicle_id)?),
+                    kind,
+                    0.0,
+                    EntityDimensions::of(kind).height,
+                )
+            }
         };
         let animal = crate::entity::is_animal(kind);
         let boat = vehicle.filter(|v| crate::entity::is_boat(v.entity_type));
@@ -809,7 +822,9 @@ impl GameState {
                 crate::entity::boat::passenger_attachment(v, index, passengers.len(), animal)
             }
             (None, Some(v)) => v.passenger_attachment(index),
-            (None, None) => EntityDimensions::passenger_attachment(vehicle_kind, index, yaw),
+            (None, None) => {
+                EntityDimensions::passenger_attachment(vehicle_kind, height, index, yaw)
+            }
         };
         let full = passengers.len() == crate::entity::boat::max_passengers(vehicle_kind);
         Some(Seat {
@@ -860,14 +875,15 @@ impl GameState {
 
     /// The passengers other than the local player, each with its vehicle,
     /// that are or ride on something non-living (`with_non_living`), and so
-    /// are seated once the non-living entities have ticked, or not.
+    /// are seated once the non-living entities have ticked, or not; vehicles
+    /// before their riders, as `tickPassenger` recurses.
     fn remote_riders(
         &self,
         vehicle_of: &HashMap<i32, i32>,
         with_non_living: bool,
     ) -> Vec<(i32, i32)> {
         let non_living = |id: i32| self.non_living_store.get(id).is_some();
-        vehicle_of
+        let mut riders: Vec<(i32, i32)> = vehicle_of
             .iter()
             .filter(|&(&rider, _)| {
                 rider != self.player.entity_id
@@ -875,13 +891,15 @@ impl GameState {
                         == with_non_living
             })
             .map(|(&rider, &vehicle)| (rider, vehicle))
-            .collect()
+            .collect();
+        riders.sort_by_key(|&(rider, _)| vehicle_chain(vehicle_of, rider).count());
+        riders
     }
 
     /// The start of `rideTick` for the non-living passengers, before they
     /// tick.
     pub fn drop_non_living_rider_motion(&mut self) {
-        for rider in self.rider_vehicles().into_keys() {
+        for &rider in self.vehicle_passengers.values().flatten() {
             self.non_living_store.drop_motion(rider);
         }
     }
@@ -892,10 +910,7 @@ impl GameState {
     // TODO: the local player riding a non-living vehicle is seated with the
     // living riders, before that vehicle ticks.
     pub fn position_non_living_riders(&mut self) {
-        let vehicle_of = self.rider_vehicles();
-        let mut riders = self.remote_riders(&vehicle_of, true);
-        riders.sort_by_key(|&(rider, _)| vehicle_chain(&vehicle_of, rider).count());
-        for (id, vehicle_id) in riders {
+        for (id, vehicle_id) in self.remote_riders(&self.rider_vehicles(), true) {
             match self.non_living_store.get(id) {
                 Some(e) => {
                     if let Some(seat) = self.seat(vehicle_id, id, e.kind, e.y_rot) {
