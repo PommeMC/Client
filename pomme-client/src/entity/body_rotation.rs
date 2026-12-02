@@ -11,8 +11,8 @@ const DELAY_UNTIL_STARTING_TO_FACE_FORWARD: i32 = 10;
 const HOW_LONG_IT_TAKES_TO_FACE_FORWARD: f32 = 10.0;
 
 // TODO: `BodyRotationControl.notCarryingMobPassengers` (no client-side
-// vehicle tracking for other entities yet), and the Camel, Creaking,
-// Phantom and Shulker controls once those mobs are modeled.
+// vehicle tracking for other entities yet), and the Camel and Shulker
+// controls.
 #[derive(Default)]
 pub struct BodyRotationControl {
     head_stable_time: i32,

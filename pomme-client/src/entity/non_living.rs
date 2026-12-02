@@ -100,6 +100,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::Tnt
                 | EntityKind::FallingBlock
                 | EntityKind::EndCrystal
+                | EntityKind::Cushion
         )
 }
 
@@ -195,6 +196,8 @@ pub struct NonLivingEntity {
     pub beam_target: Option<BlockPos>,
     /// `EndCrystal.DATA_SHOW_BOTTOM`.
     pub shows_bottom: bool,
+    /// `Cushion.DATA_COLOR`: a `DyeColor` id.
+    pub color: u8,
 }
 
 impl NonLivingEntity {
@@ -263,6 +266,7 @@ impl NonLivingEntity {
             },
             beam_target: None,
             shows_bottom: true,
+            color: 0,
         }
     }
 
@@ -407,8 +411,14 @@ impl NonLivingEntity {
     /// `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
         self.is_hanging()
-            || self.kind == EntityKind::EndCrystal
+            || self.picks_by_its_box()
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
+    }
+
+    /// The pickable kinds whose box is just their dimensions: the end crystal
+    /// and the cushion (a `BlockAttachedEntity` that keeps `makeBoundingBox`).
+    fn picks_by_its_box(&self) -> bool {
+        matches!(self.kind, EntityKind::EndCrystal | EntityKind::Cushion)
     }
 
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
@@ -416,7 +426,7 @@ impl NonLivingEntity {
     pub fn pick_box(&self) -> Option<Aabb> {
         if self.is_hanging() {
             self.bounding_box()
-        } else if self.kind == EntityKind::EndCrystal {
+        } else if self.picks_by_its_box() {
             Some(self.dimensions_box(*self.position))
         } else {
             Some(self.dimensions_box(*self.position).inflate(DVec3::ONE))
@@ -709,6 +719,9 @@ impl NonLivingStore {
             }
             (9, MetaValue::Bool(shows)) if e.kind == EntityKind::EndCrystal => {
                 e.shows_bottom = shows;
+            }
+            (8, MetaValue::Int(color)) if e.kind == EntityKind::Cushion => {
+                e.color = color.clamp(0, 15) as u8;
             }
             _ => {}
         }
