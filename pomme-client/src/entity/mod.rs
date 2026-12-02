@@ -3186,6 +3186,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Skeleton
                 | EntityKind::Creeper
                 | EntityKind::Spider
+                | EntityKind::Silverfish
                 | EntityKind::Villager
                 | EntityKind::Enderman
                 | EntityKind::Slime
