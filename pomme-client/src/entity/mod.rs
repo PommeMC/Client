@@ -5,6 +5,7 @@ pub mod dimensions;
 pub mod elytra;
 pub mod ender_dragon;
 pub mod glowing;
+pub mod illusioner;
 pub mod light;
 pub mod non_living;
 pub mod shadow;
@@ -17,7 +18,7 @@ use dimensions::EntityDimensions;
 use glam::DVec3;
 use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
-use pomme_registry::builtin::EntityKind;
+use pomme_registry::builtin::{EntityKind, ItemKind};
 
 use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
@@ -706,6 +707,14 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
         || is_llama(kind)
 }
 
+/// `AbstractIllager`'s kinds.
+pub fn is_illager(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Pillager | EntityKind::Vindicator | EntityKind::Evoker | EntityKind::Illusioner
+    )
+}
+
 /// Kinds whose entity-data index 16 is the baby flag: `AgeableMob`
 /// descendants plus the zombie family (which defines its own baby flag at
 /// the same index). NOT baby at 16: Bogged (sheared), Skeleton (stray
@@ -905,8 +914,14 @@ pub struct LivingEntity {
     pub is_charging: bool,
     /// `HappyGhast.IS_LEASH_HOLDER`: shows the ropes over a harness.
     pub is_leash_holder: bool,
-    /// `Piglin.DATA_IS_CHARGING_CROSSBOW`.
+    /// `Piglin.DATA_IS_CHARGING_CROSSBOW` and
+    /// `Pillager.IS_CHARGING_CROSSBOW`.
     pub is_charging_crossbow: bool,
+    /// `Raider.IS_CELEBRATING`.
+    pub is_celebrating: bool,
+    /// `SpellcasterIllager.DATA_SPELL_CASTING_ID`: the spell being cast, 0
+    /// for none.
+    pub spell_id: u8,
     /// `Piglin.DATA_IS_DANCING`.
     pub is_dancing: bool,
     /// `getTicksUsingItem`: whole ticks since `DATA_LIVING_ENTITY_FLAGS`
@@ -974,6 +989,7 @@ pub struct LivingEntity {
     pub armadillo: ArmadilloSim,
     pub goat: GoatSim,
     pub ender_dragon: ender_dragon::EnderDragonSim,
+    pub illusioner: illusioner::IllusionerSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
@@ -1262,6 +1278,8 @@ impl LivingEntity {
             is_open_mouth: false,
             is_charging: false,
             is_charging_crossbow: false,
+            is_celebrating: false,
+            spell_id: 0,
             is_dancing: false,
             use_item_ticks: None,
             is_leash_holder: false,
@@ -1304,6 +1322,7 @@ impl LivingEntity {
             armadillo: ArmadilloSim::default(),
             goat: GoatSim::default(),
             ender_dragon: ender_dragon::EnderDragonSim::default(),
+            illusioner: illusioner::IllusionerSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
@@ -1379,6 +1398,14 @@ impl LivingEntity {
     }
 
     /// Vanilla `getItemHeldByArm`: the main hand's item in the main arm.
+    /// Vanilla `LivingEntity.isHolding`: either hand holds a `kind`.
+    pub fn is_holding(&self, kind: ItemKind) -> bool {
+        [EquipmentSlot::Mainhand, EquipmentSlot::Offhand]
+            .into_iter()
+            .filter_map(|slot| self.equipment(slot)?.as_present())
+            .any(|held| held.kind == kind)
+    }
+
     pub fn item_held_by_arm(&self, right_arm: bool) -> Option<&ItemStack> {
         let main_arm_right = !self.left_handed;
         self.equipment(if right_arm == main_arm_right {
@@ -2614,6 +2641,11 @@ impl EntityStore {
             (EntityKind::Piglin, 17, Bool(b)) => entity.is_baby = b,
             (EntityKind::Piglin, 18, Bool(b)) => entity.is_charging_crossbow = b,
             (EntityKind::Piglin, 19, Bool(b)) => entity.is_dancing = b,
+            (kind, 16, Bool(b)) if is_illager(kind) => entity.is_celebrating = b,
+            (EntityKind::Pillager, 17, Bool(b)) => entity.is_charging_crossbow = b,
+            (EntityKind::Evoker | EntityKind::Illusioner, 17, Byte(id)) => {
+                entity.spell_id = id;
+            }
             (EntityKind::HappyGhast, 18, Bool(b)) => entity.is_leash_holder = b,
             (EntityKind::Hoglin, 18, Bool(b))
             | (EntityKind::Piglin | EntityKind::PiglinBrute, 16, Bool(b)) => {
@@ -3173,6 +3205,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
     is_boat(*kind)
         || is_equine(kind)
         || is_llama(*kind)
+        || is_illager(*kind)
         || matches!(
             kind,
             EntityKind::Player
@@ -3845,6 +3878,24 @@ mod tests {
         assert_eq!(e.target_squish, 0.9);
         e.tick_kind_anims();
         assert_eq!(e.squish, 0.45);
+    }
+
+    /// `Raider`'s celebrating flag at 16, then the pillager's
+    /// charging-crossbow flag and a spellcaster's spell at 17.
+    #[test]
+    fn illager_data() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Pillager, Position::default());
+        spawn(&mut store, 2, EntityKind::Evoker, Position::default());
+        for id in [1, 2] {
+            store.apply_entity_data(id, 16, MetaValue::Bool(true));
+        }
+        store.apply_entity_data(1, 17, MetaValue::Bool(true));
+        store.apply_entity_data(2, 17, MetaValue::Byte(2));
+        let (pillager, evoker) = (&store.living[&1], &store.living[&2]);
+        assert!(pillager.is_celebrating && pillager.is_charging_crossbow && !pillager.is_baby);
+        assert!(evoker.is_celebrating && !evoker.is_baby);
+        assert_eq!(evoker.spell_id, 2);
     }
 
     /// `Piglin`'s baby, charging-crossbow and dancing flags (17-19, past

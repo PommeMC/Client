@@ -5049,13 +5049,15 @@ pub fn update_game(
         // Vanilla `LevelExtractor` skips the camera entity unless the camera
         // is detached.
         let first_person = gfx.renderer.is_first_person();
+        let mut images = Vec::new();
         let passengers: HashSet<i32> = game
             .vehicle_passengers
             .values()
             .flatten()
             .copied()
             .collect();
-        game.entity_store
+        let mut renders = game
+            .entity_store
             .living
             .iter()
             .filter(|&(&id, _)| !(first_person && game.camera_entity == Some(id)))
@@ -5078,14 +5080,19 @@ pub fn update_game(
                     .prev_look_dir
                     .x_rot_deg()
                     .lerp(e.look_dir.x_rot_deg(), partial_tick);
-                EntityRenderInfo {
+                let info = EntityRenderInfo {
                     position: interp_pos + extras.render_offset,
                     outline_color: outline(
                         e.is_glowing,
                         e.entity_type == EntityKind::Player,
                         &name,
                     ),
-                    visibility: visibility(e.is_invisible, &name),
+                    // `IllusionerRenderer.isBodyVisible`.
+                    visibility: if e.entity_type == EntityKind::Illusioner {
+                        Visibility::Visible
+                    } else {
+                        visibility(e.is_invisible, &name)
+                    },
                     pack_shadow: if game.riding_vehicle_id == Some(entity_id) {
                         PackShadow::Player
                     } else if game.tab_list.is_spectator(e) {
@@ -5195,6 +5202,7 @@ pub fn update_game(
                     dolphin_moving: extras.dolphin_moving,
                     turtle: extras.turtle,
                     piglin: extras.piglin,
+                    illager: extras.illager,
                     arrow_shake: 0.0,
                     crystal_shows_bottom: true,
                     crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
@@ -5222,9 +5230,18 @@ pub fn update_game(
                         radius,
                         strength,
                     },
+                };
+                if e.entity_type == EntityKind::Illusioner && e.is_invisible {
+                    let [first, rest @ ..] =
+                        crate::app::illusioner::images(&info, e.illusioner.offsets(partial_tick));
+                    images.extend(rest);
+                    return first;
                 }
+                info
             })
-            .collect()
+            .collect::<Vec<_>>();
+        renders.extend(images);
+        renders
     };
 
     // Vanilla only extracts the local player while it's the camera entity;
@@ -6439,6 +6456,7 @@ struct EntityExtras {
     dolphin_moving: bool,
     turtle: crate::renderer::entity_model::TurtleAnims,
     piglin: crate::renderer::entity_model::PiglinAnims,
+    illager: crate::renderer::entity_model::IllagerAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -6671,6 +6689,10 @@ fn entity_extras(
                 ..Default::default()
             }
         }
+        kind if crate::entity::is_illager(kind) => EntityExtras {
+            illager: illager_anims(e, alpha),
+            ..Default::default()
+        },
         // `StriderRenderer.extractRenderState` and `getTextureLocation`.
         EntityKind::Strider => EntityExtras {
             variant_index: e.is_suffocating as u32,
@@ -6764,9 +6786,7 @@ fn piglin_anims(
         EntityKind::Piglin if e.is_charging_crossbow => PiglinArmPose::CrossbowCharge,
         // `isHolding(Items.CROSSBOW) && CrossbowItem.isCharged(getWeaponItem())`.
         EntityKind::Piglin
-            if [main, off]
-                .iter()
-                .any(|d| d.is_some_and(|d| d.kind == ItemKind::Crossbow))
+            if e.is_holding(ItemKind::Crossbow)
                 && main
                     .and_then(|d| d.component::<pomme_item::components::ChargedProjectiles>())
                     .is_some_and(|charged| !charged.items.is_empty()) =>
@@ -6775,7 +6795,44 @@ fn piglin_anims(
         }
         _ => PiglinArmPose::Default,
     };
-    crate::renderer::entity_model::PiglinAnims {
+    armed_anims(e, alpha, arm_pose)
+}
+
+/// Vanilla `IllagerRenderer.extractRenderState` with each illager's
+/// `getArmPose`.
+// TODO: a casting spellcaster's `ENTITY_EFFECT` hand particles
+// (`SpellcasterIllager.tick`; no entity effect particle yet).
+fn illager_anims(
+    e: &crate::entity::LivingEntity,
+    alpha: f32,
+) -> crate::renderer::entity_model::IllagerAnims {
+    use pomme_registry::builtin::ItemKind;
+
+    use crate::renderer::entity_model::IllagerArmPose as Pose;
+    // `SpellcasterIllager.isCastingSpell`.
+    let casting = e.spell_id > 0;
+    let arm_pose = match e.entity_type {
+        EntityKind::Pillager if e.is_charging_crossbow => Pose::CrossbowCharge,
+        EntityKind::Pillager if e.is_holding(ItemKind::Crossbow) => Pose::CrossbowHold,
+        EntityKind::Pillager if e.aggressive => Pose::Attacking,
+        EntityKind::Pillager => Pose::Neutral,
+        EntityKind::Vindicator if e.aggressive => Pose::Attacking,
+        EntityKind::Evoker | EntityKind::Illusioner if casting => Pose::Spellcasting,
+        EntityKind::Vindicator | EntityKind::Evoker if e.is_celebrating => Pose::Celebrating,
+        EntityKind::Illusioner if e.aggressive => Pose::BowAndArrow,
+        _ => Pose::Crossed,
+    };
+    armed_anims(e, alpha, arm_pose)
+}
+
+/// `ArmedEntityRenderState`'s main arm and use clock, with the renderer's
+/// `arm_pose`.
+fn armed_anims<P>(
+    e: &crate::entity::LivingEntity,
+    alpha: f32,
+    arm_pose: P,
+) -> crate::renderer::entity_model::ArmedAnims<P> {
+    crate::renderer::entity_model::ArmedAnims {
         arm_pose,
         left_handed: e.left_handed,
         ticks_using_item: e.use_item_ticks.map_or(0.0, |ticks| ticks as f32 + alpha),
