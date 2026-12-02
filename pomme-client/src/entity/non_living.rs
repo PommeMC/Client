@@ -100,7 +100,9 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::Tnt
                 | EntityKind::FallingBlock
                 | EntityKind::EndCrystal
+                | EntityKind::Interaction
         )
+        || super::display::is_display(kind)
 }
 
 /// `AbstractArrow.SHAKE_TIME`.
@@ -195,6 +197,10 @@ pub struct NonLivingEntity {
     pub beam_target: Option<BlockPos>,
     /// `EndCrystal.DATA_SHOW_BOTTOM`.
     pub shows_bottom: bool,
+    /// A display entity's data and render state.
+    pub display: Option<Box<super::display::DisplayState>>,
+    /// `Interaction.DATA_WIDTH_ID` and `DATA_HEIGHT_ID`.
+    pub interaction_size: (f32, f32),
 }
 
 impl NonLivingEntity {
@@ -263,6 +269,9 @@ impl NonLivingEntity {
             },
             beam_target: None,
             shows_bottom: true,
+            display: super::display::is_display(kind)
+                .then(|| Box::new(super::display::DisplayState::new(kind))),
+            interaction_size: (1.0, 1.0),
         }
     }
 
@@ -403,12 +412,17 @@ impl NonLivingEntity {
         }
     }
 
-    /// `Entity.isPickable`: `BlockAttachedEntity`, `EndCrystal`, and
-    /// `Projectile` for a `#redirectable_projectile`.
+    /// `Entity.isPickable`: `BlockAttachedEntity`, `EndCrystal`,
+    /// `Interaction`, and `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
         self.is_hanging()
-            || self.kind == EntityKind::EndCrystal
+            || self.picks_by_its_box()
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
+    }
+
+    /// The pickable kinds whose box is just their dimensions.
+    fn picks_by_its_box(&self) -> bool {
+        matches!(self.kind, EntityKind::EndCrystal | EntityKind::Interaction)
     }
 
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
@@ -416,7 +430,7 @@ impl NonLivingEntity {
     pub fn pick_box(&self) -> Option<Aabb> {
         if self.is_hanging() {
             self.bounding_box()
-        } else if self.kind == EntityKind::EndCrystal {
+        } else if self.picks_by_its_box() {
             Some(self.dimensions_box(*self.position))
         } else {
             Some(self.dimensions_box(*self.position).inflate(DVec3::ONE))
@@ -424,13 +438,16 @@ impl NonLivingEntity {
     }
 
     /// The kind's `EntityDimensions` box standing at `position`.
+    /// Its box at `position`; an interaction's is sized by its data
+    /// (`Interaction.getDimensions`).
     pub fn dimensions_box(&self, position: DVec3) -> Aabb {
-        let size = EntityDimensions::of(self.kind);
-        Aabb::from_center(
-            position,
-            f64::from(size.width) / 2.0,
-            f64::from(size.height) / 2.0,
-        )
+        let (width, height) = if self.kind == EntityKind::Interaction {
+            self.interaction_size
+        } else {
+            let size = EntityDimensions::of(self.kind);
+            (size.width, size.height)
+        };
+        Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0)
     }
 
     /// `Entity.setPos` after a server move; a hanging entity's `setPos`
@@ -449,6 +466,15 @@ impl NonLivingEntity {
         } else if self.kind == EntityKind::ExperienceOrb {
             // `LinearInterpolationHandler.interpolateTo`.
             self.interpolation = Some((*position, INTERPOLATION_STEPS));
+        } else if let Some(steps) = self
+            .display
+            .as_ref()
+            .map(|d| d.pos_rot_duration)
+            .filter(|&steps| steps > 0)
+        {
+            // A display's handler eases over `posRotInterpolationDuration`.
+            // TODO: its yaw and pitch ease the same way; these snap.
+            self.interpolation = Some((*position, steps as u32));
         } else {
             self.position = position;
         }
@@ -710,25 +736,61 @@ impl NonLivingStore {
             (9, MetaValue::Bool(shows)) if e.kind == EntityKind::EndCrystal => {
                 e.shows_bottom = shows;
             }
-            _ => {}
+            (8, MetaValue::Float(width)) if e.kind == EntityKind::Interaction => {
+                e.interaction_size.0 = width;
+            }
+            (9, MetaValue::Float(height)) if e.kind == EntityKind::Interaction => {
+                e.interaction_size.1 = height;
+            }
+            (23, MetaValue::BlockState(state)) if e.kind == EntityKind::BlockDisplay => {
+                e.block_state = Some(state);
+                if let Some(display) = &mut e.display {
+                    display.content_changed();
+                }
+            }
+            (index, value) => {
+                if let Some(display) = &mut e.display {
+                    display.apply(index, value);
+                }
+            }
         }
     }
 
     /// The item stack value at `index`: `DATA_ITEM_STACK` (8) on the thrown
-    /// items and fireworks, `ItemFrame.DATA_ITEM` (9).
+    /// items and fireworks, `ItemFrame.DATA_ITEM` (9), and
+    /// `ItemDisplay.DATA_ITEM_STACK_ID` (23).
     pub fn set_item(&mut self, id: i32, index: u8, item: Option<(String, ItemStackData)>) {
         let Some(e) = self.entities.get_mut(&id) else {
             return;
         };
-        let slot = if is_item_frame(e.kind) { 9 } else { 8 };
-        let holds_item = is_item_frame(e.kind) || default_item(e.kind).is_some();
+        let slot = match e.kind {
+            kind if is_item_frame(kind) => 9,
+            EntityKind::ItemDisplay => 23,
+            _ => 8,
+        };
+        let holds_item = is_item_frame(e.kind)
+            || e.kind == EntityKind::ItemDisplay
+            || default_item(e.kind).is_some();
         if index != slot || !holds_item {
             return;
         }
         e.item = item;
+        if let Some(display) = &mut e.display {
+            display.content_changed();
+        }
         if is_item_frame(e.kind) {
             // `ItemFrame.onItemChanged`: a map widens the box.
             e.recalculate_bounding_box();
+        }
+    }
+
+    /// `TextDisplay.DATA_TEXT_ID`, styled.
+    pub fn set_display_text(&mut self, id: i32, text: Vec<crate::ui::text::TextSpan>) {
+        if let Some(e) = self.entities.get_mut(&id)
+            && e.kind == EntityKind::TextDisplay
+            && let Some(display) = &mut e.display
+        {
+            display.set_text(text);
         }
     }
 
@@ -799,6 +861,10 @@ impl NonLivingStore {
                 }
                 EntityKind::EndCrystal => {
                     e.crystal_time += 1;
+                    true
+                }
+                _ if let Some(display) = &mut e.display => {
+                    display.tick(e.tick_count);
                     true
                 }
                 _ => true,

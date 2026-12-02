@@ -149,16 +149,8 @@ fn send_data_value(
         // Entity.DATA_CUSTOM_NAME; needed for jeb_ sheep detection.
         (2, Value::OptionalComponent(name)) => {
             let (name, spans) = match name {
-                Some(nbt) => match super::chat::read_component(nbt, &mut 0) {
-                    Ok(component) => {
-                        let plain = component.plain_text();
-                        let spans = crate::ui::text::format_component_spans(
-                            &component,
-                            [1.0, 1.0, 1.0, 1.0],
-                        );
-                        let spans = crate::ui::text::legacy_format_spans(&spans, true);
-                        (Some(plain), Some(spans))
-                    }
+                Some(nbt) => match styled_text(nbt) {
+                    Ok((plain, spans)) => (Some(plain), Some(spans)),
                     Err(e) => {
                         tracing::debug!("Skipping unreadable custom name: {e}");
                         return;
@@ -168,6 +160,14 @@ fn send_data_value(
             };
             NetworkEvent::EntityCustomName { id, name, spans }
         }
+        // `TextDisplay.DATA_TEXT_ID`.
+        (23, Value::Component(nbt)) => match styled_text(nbt) {
+            Ok((_, spans)) => NetworkEvent::DisplayText { id, spans },
+            Err(e) => {
+                tracing::debug!("Skipping unreadable display text: {e}");
+                return;
+            }
+        },
         (18, Value::Variant(Variant::Cow, v)) => variant(EntityKind::Cow, *v),
         (18, Value::Variant(Variant::Chicken, v)) => variant(EntityKind::Chicken, *v),
         // Cat / wolf variants: 20 / 23 on 26.x, one lower on 1.21.9-1.21.11
@@ -207,6 +207,17 @@ fn send_data_value(
 /// Scalar values are forwarded raw; the store resolves their meaning per
 /// (kind, index) like vanilla `onSyncedDataUpdated`
 /// (`EntityStore::apply_entity_data`).
+/// A text component's NBT as plain text and white-based styled spans, its
+/// legacy `§` codes applied as `Font` applies them.
+fn styled_text(nbt: &[u8]) -> Result<(String, Vec<crate::ui::text::TextSpan>), String> {
+    let component = super::chat::read_component(nbt, &mut 0)?;
+    let spans = crate::ui::text::format_component_spans(&component, [1.0, 1.0, 1.0, 1.0]);
+    Ok((
+        component.plain_text(),
+        crate::ui::text::legacy_format_spans(&spans, true),
+    ))
+}
+
 fn send_scalar(id: i32, index: u8, value: &Value, event_tx: &Sender<NetworkEvent>) {
     let value = match value {
         Value::Bool(v) => MetaValue::Bool(*v),
@@ -219,6 +230,8 @@ fn send_scalar(id: i32, index: u8, value: &Value, event_tx: &Sender<NetworkEvent
         Value::OptionalUnsignedInt(v) => MetaValue::OptionalUnsignedInt(*v),
         Value::BlockState(v) => MetaValue::BlockState(*v),
         Value::OptionalBlockState(v) => MetaValue::OptionalBlockState(*v),
+        Value::Vector3(v) => MetaValue::Vector3(*v),
+        Value::Quaternion(v) => MetaValue::Quaternion(*v),
         Value::OptionalBlockPos(v) => {
             MetaValue::OptionalBlockPos(v.map(|(x, y, z)| crate::position::BlockPos::new(x, y, z)))
         }

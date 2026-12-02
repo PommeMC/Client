@@ -44,6 +44,12 @@ pub enum Serializer {
     OptionalUnsignedInt,
     /// `PaintingVariant.STREAM_CODEC`, a direct-capable holder.
     PaintingVariant,
+    /// `COMPONENT`: a text component's NBT.
+    Component,
+    /// `VECTOR3`: `ByteBufCodecs.VECTOR3F`.
+    Vector3,
+    /// `QUATERNION`: `ByteBufCodecs.QUATERNIONF`.
+    Quaternion,
     Skip(Shape),
 }
 
@@ -72,6 +78,11 @@ impl Serializer {
             Self::PaintingVariant => &PAINTING_VARIANT,
             Self::Float => &Shape::Float,
             Self::OptionalComponent => &Shape::Optional(&TEXT),
+            Self::Component => &TEXT,
+            Self::Vector3 => &Shape::Struct(&[Shape::Float, Shape::Float, Shape::Float]),
+            Self::Quaternion => {
+                &Shape::Struct(&[Shape::Float, Shape::Float, Shape::Float, Shape::Float])
+            }
             Self::OptionalBlockPos => &Shape::Optional(&Shape::Long),
             Self::VillagerData => &Shape::Struct(&[Shape::VarInt, Shape::VarInt, Shape::VarInt]),
             Self::ItemStack => return Ok(false),
@@ -97,6 +108,10 @@ pub enum Value {
     Bool(bool),
     /// A text component's NBT bytes.
     OptionalComponent(Option<Box<[u8]>>),
+    Component(Box<[u8]>),
+    Vector3([f32; 3]),
+    /// x, y, z, w.
+    Quaternion([f32; 4]),
     Item(Option<ItemStack>),
     OptionalBlockPos(Option<(i32, i32, i32)>),
     VillagerData {
@@ -171,7 +186,7 @@ macro_rules! serializers_26_2 {
     S::Float,
     // STRING_UTF8
     S::Skip(Utf(MAX_STRING_LENGTH)),
-    S::Skip(TEXT),
+    S::Component,
     S::OptionalComponent,
     S::ItemStack,
     S::Bool,
@@ -219,10 +234,8 @@ macro_rules! serializers_26_2 {
     // COPPER_GOLEM_STATE and WEATHERING_COPPER_STATE: idMapper VarInts.
     S::Int,
     S::Int,
-    // VECTOR3: ByteBufCodecs.VECTOR3F
-    S::Skip(Struct(&[Float, Float, Float])),
-    // QUATERNION: ByteBufCodecs.QUATERNIONF
-    S::Skip(Struct(&[Float, Float, Float, Float])),
+    S::Vector3,
+    S::Quaternion,
     S::Skip(Ref(&RESOLVABLE_PROFILE)),
     // HUMANOID_ARM
     S::Skip(ENUM),
@@ -270,6 +283,13 @@ impl ItemCodec {
                 self.skip(r, &TEXT)?;
                 Ok(r.since(start).into())
             })?),
+            S::Component => Value::Component({
+                let start = r.pos();
+                self.skip(r, &TEXT)?;
+                r.since(start).into()
+            }),
+            S::Vector3 => Value::Vector3([r.f32()?, r.f32()?, r.f32()?]),
+            S::Quaternion => Value::Quaternion([r.f32()?, r.f32()?, r.f32()?, r.f32()?]),
             S::ItemStack => Value::Item(self.read_stack(r)?),
             S::OptionalBlockPos => Value::OptionalBlockPos(r.optional(Reader::block_pos)?),
             S::VillagerData => Value::VillagerData {
@@ -369,6 +389,7 @@ mod tests {
             (1, Value::Int(300)),
             (2, Value::Long(127)),
             (3, Value::Float(1.5)),
+            (5, Value::Component(Box::from([8, 0, 2, b'h', b'i']))),
             (
                 6,
                 Value::OptionalComponent(Some(Box::from([8, 0, 2, b'h', b'i']))),
@@ -416,6 +437,8 @@ mod tests {
             (36, Value::Int(3)),
             (37, Value::Int(3)),
             (38, Value::Int(2)),
+            (39, Value::Vector3([1.0, 2.0, 3.0])),
+            (40, Value::Quaternion([0.0, 0.0, 0.0, 1.0])),
         ];
         let expected: Vec<DataValue> = (0..SERIALIZERS_26_3.len() as u8)
             .map(|index| DataValue {

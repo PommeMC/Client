@@ -668,6 +668,11 @@ pub enum NetworkEvent {
     SquidTentacleReset {
         id: i32,
     },
+    /// `TextDisplay.DATA_TEXT_ID`, styled.
+    DisplayText {
+        id: i32,
+        spans: Vec<crate::ui::text::TextSpan>,
+    },
     /// Entity event 4: iron golem punch.
     GolemPunch {
         id: i32,

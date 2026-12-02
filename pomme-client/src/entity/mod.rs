@@ -2,6 +2,7 @@ pub mod boat;
 pub mod body_rotation;
 pub mod components;
 pub mod dimensions;
+pub mod display;
 pub mod elytra;
 pub mod ender_dragon;
 pub mod glowing;
@@ -75,6 +76,9 @@ pub enum MetaValue {
     BlockState(u32),
     OptionalBlockState(Option<u32>),
     OptionalBlockPos(Option<BlockPos>),
+    Vector3([f32; 3]),
+    /// x, y, z, w.
+    Quaternion([f32; 4]),
 }
 
 /// `ArmorStand`'s synced client flags and poses, and its last hit.

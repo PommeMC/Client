@@ -2783,6 +2783,27 @@ pub fn bake_boat(
     (only(false), (!raft).then(|| only(true)))
 }
 
+/// JOML `Matrix4f.rotate(Quaternionfc)`: the quaternion's homogeneous form,
+/// which, unlike glam's, takes an unnormalized one as it is.
+pub(crate) fn quat_matrix(q: glam::Quat) -> Mat4 {
+    let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+    let (w2, x2, y2, z2) = (w * w, x * x, y * y, z * z);
+    let (dzw, dxy, dxz, dyw, dyz, dxw) = (
+        2.0 * z * w,
+        2.0 * x * y,
+        2.0 * x * z,
+        2.0 * y * w,
+        2.0 * y * z,
+        2.0 * x * w,
+    );
+    Mat4::from_cols(
+        glam::Vec4::new(w2 + x2 - z2 - y2, dxy + dzw, dxz - dyw, 0.0),
+        glam::Vec4::new(dxy - dzw, y2 - z2 + w2 - x2, dyz + dxw, 0.0),
+        glam::Vec4::new(dyw + dxz, dyz - dxw, z2 - y2 - x2 + w2, 0.0),
+        glam::Vec4::W,
+    )
+}
+
 /// Vanilla `AbstractBoatRenderer.submit` between its yaw and the model: up
 /// 0.375, the hurt wobble and bubble tilt, then `scale(-1, -1, 1)`'s
 /// `rotY(90)`, written as `rotY(-90)` ahead of the convention's flip, which
@@ -2802,18 +2823,10 @@ pub fn boat_body_transform(
     }
     if !under_water && bubble_angle.abs() >= 1.0e-5 {
         // `Quaternionf.setAngleAxis(angle, 1, 0, 1)` leaves the axis
-        // unnormalized, and `Matrix4f.rotate` takes the quaternion's
-        // homogeneous form, so the tilt scales a touch as vanilla's does.
+        // unnormalized, so the tilt scales a touch as vanilla's does.
         let half = bubble_angle.to_radians() / 2.0;
         let (s, w) = (half.sin(), half.cos());
-        let (x2, z2, w2) = (s * s, s * s, w * w);
-        let (dxz, dzw, dxw) = (2.0 * s * s, 2.0 * s * w, 2.0 * s * w);
-        m *= Mat4::from_cols(
-            glam::Vec4::new(w2 + x2 - z2, dzw, dxz, 0.0),
-            glam::Vec4::new(-dzw, w2 - z2 - x2, dxw, 0.0),
-            glam::Vec4::new(dxz, -dxw, z2 - x2 + w2, 0.0),
-            glam::Vec4::W,
-        );
+        m *= quat_matrix(glam::Quat::from_xyzw(s, 0.0, s, w));
     }
     m * Mat4::from_rotation_y(-FRAC_PI_2)
         * Mat4::from_translation(Vec3::new(0.0, -MODEL_REBASE_Y / 16.0, 0.0))

@@ -289,7 +289,9 @@ pub(crate) fn push_quad(
 
 /// The glyphs of `spans` from text x `start_x` on a line whose top is text
 /// y 0; `at` maps text space (x right, y down) to world space and `color`
-/// gives each span's colour.
+/// gives each span's colour. A `shadow` pass draws each glyph down and right
+/// by its shadow offset, as `BakedSheetGlyph.renderChar` draws a drop shadow.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_spans(
     verts: &mut Vec<WorldTextVertex>,
     glyph_map: &GlyphMap,
@@ -298,6 +300,7 @@ pub(crate) fn push_spans(
     at: &dyn Fn(f32, f32) -> Vec3,
     color: &dyn Fn(&TextSpan) -> [f32; 4],
     light: f32,
+    shadow: bool,
 ) {
     let inv_atlas = 1.0 / GLYPH_ATLAS_SIZE as f32;
     let mut cur_x = start_x;
@@ -319,9 +322,10 @@ pub(crate) fn push_spans(
                     (gi.atlas_y + gi.pixel_h) as f32 * inv_atlas,
                 ];
                 let tex = if gi.colored { 1.0 } else { 0.0 };
+                let shift = if shadow { gi.shadow_offset } else { 0.0 };
                 for &offset in offsets {
-                    let x = cur_x + gi.left + offset;
-                    let y = gi.top;
+                    let x = cur_x + gi.left + offset + shift;
+                    let y = gi.top + shift;
                     let corners = [
                         at(x, y),
                         at(x + gi.draw_w, y),

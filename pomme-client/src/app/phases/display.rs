@@ -1,0 +1,162 @@
+//! Vanilla `DisplayRenderer`: a display entity turned by its billboard and
+//! transformation, then its block, item or text.
+
+use glam::{DVec3, Mat4};
+use pomme_registry::builtin::EntityKind;
+
+use super::non_living::{Frame, NonLivingRenders};
+use crate::entity::components::Position;
+use crate::entity::display::{
+    Billboard, DisplayRender, FLAG_SEE_THROUGH, FLAG_SHADOW, FLAG_USE_DEFAULT_BACKGROUND,
+};
+use crate::entity::non_living::NonLivingEntity;
+use crate::renderer::Renderer;
+use crate::renderer::chunk::block_lighter::LightLevels;
+use crate::renderer::pipelines::entity_renderer::NO_OVERLAY;
+use crate::renderer::pipelines::entity_shadow::ShadowCaster;
+use crate::renderer::pipelines::item_entity::ItemRenderInfo;
+use crate::renderer::pipelines::text_display::TextDisplayRenderInfo;
+
+/// `submitInner`'s default text background: `getBackgroundOpacity(0.25f)`
+/// with the chat-only text background option on, as it is by default.
+const DEFAULT_BACKGROUND: u32 = ((0.25 * 255.0) as u32) << 24;
+
+/// `DisplayRenderer.submit`, after `shouldRender` and `extractRenderState`.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push(
+    out: &mut NonLivingRenders,
+    renderer: &mut Renderer,
+    frame: &Frame<'_>,
+    e: &NonLivingEntity,
+    position: Position,
+    partial: f32,
+    light: LightLevels,
+    outline: Option<u32>,
+) {
+    let Some(display) = e.display.as_deref() else {
+        return;
+    };
+    if !should_render(frame, e, position) {
+        return;
+    }
+    let progress = display.interpolation_progress(e.tick_count, partial);
+    let Some(render) = display.render(progress) else {
+        return;
+    };
+    // `getSkyLightLevel` and `getBlockLightLevel`: the override's halves.
+    let light = render.brightness.map_or(light, |packed| {
+        LightLevels::new(((packed >> 20) & 0xF) as u8, ((packed >> 4) & 0xF) as u8)
+    });
+    // `getTeamColor`: the override colours the glow.
+    let outline = outline.map(|team| render.glow_color.map_or(team, |glow| glow as u32));
+    let pose = Mat4::from_translation((*position - frame.anchor).as_vec3())
+        * orientation(&render, e, frame, partial)
+        * render.transformation.matrix();
+    match e.kind {
+        EntityKind::BlockDisplay => {
+            let table = frame.block_render.block_state_table();
+            let Some(block) = e
+                .block_state
+                .and_then(|id| table.try_state(id))
+                .and_then(|state| renderer.block_model(frame.block_render, state))
+            else {
+                return;
+            };
+            out.items
+                .push(block.submit(pose, light, NO_OVERLAY, outline));
+        }
+        EntityKind::ItemDisplay => {
+            let Some((name, stack)) = &e.item else {
+                return;
+            };
+            let (item_name, tints, transform) =
+                renderer.item_context_draw(name, stack, display.item_context);
+            out.items.push(ItemRenderInfo {
+                item_name,
+                outline_color: outline,
+                tints,
+                model_matrix: pose * Mat4::from_rotation_y(std::f32::consts::PI) * transform,
+                light,
+                overlay: NO_OVERLAY,
+            });
+        }
+        EntityKind::TextDisplay => out.text_displays.push(TextDisplayRenderInfo {
+            pose,
+            spans: display.text.clone(),
+            line_width: display.line_width as f32,
+            align: display.align(),
+            shadow: display.has_flag(FLAG_SHADOW),
+            see_through: display.has_flag(FLAG_SEE_THROUGH),
+            opacity: render.text_opacity,
+            background: if display.has_flag(FLAG_USE_DEFAULT_BACKGROUND) {
+                DEFAULT_BACKGROUND
+            } else {
+                render.background as u32
+            },
+            light,
+        }),
+        _ => return,
+    }
+    if render.shadow_radius > 0.0 && !e.is_invisible() {
+        out.shadows.push(ShadowCaster {
+            position: *position,
+            radius: render.shadow_radius.min(32.0),
+            strength: render.shadow_strength,
+            ..Default::default()
+        });
+    }
+}
+
+/// `EntityRenderer.shouldRender`: within `shouldRenderAtSqrDistance`, then,
+/// unless its width or height is 0 (`affectedByCulling`), its culling box
+/// in view (`getInterpolatedBoundingBox`).
+fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: Position) -> bool {
+    let Some(display) = e.display.as_deref() else {
+        return false;
+    };
+    if !display.in_view_range(e.position.distance_squared(frame.camera)) {
+        return false;
+    }
+    if display.width == 0.0 || display.height == 0.0 {
+        return true;
+    }
+    let half = f64::from(display.width) / 2.0;
+    super::non_living::in_frustum(
+        frame,
+        *position - DVec3::new(half, 0.0, half),
+        *position + DVec3::new(half, f64::from(display.height), half),
+    )
+}
+
+/// `calculateOrientation`: `rotationYXZ` of the entity's or the camera's yaw
+/// and pitch, by which the billboard follows.
+fn orientation(
+    render: &DisplayRender,
+    e: &NonLivingEntity,
+    frame: &Frame<'_>,
+    partial: f32,
+) -> Mat4 {
+    // `Camera.yRot` and `xRot`, from the way it looks.
+    let forward = -frame.orientation.z_axis;
+    let camera_y_rot = (-forward.x).atan2(forward.z).to_degrees();
+    let camera_x_rot = (-forward.y).asin().to_degrees();
+    let (entity_y_rot, entity_x_rot) = (e.lerped_y_rot(partial), e.lerped_x_rot(partial));
+    let (y_rot, x_rot) = match render.billboard {
+        Billboard::Fixed => (entity_y_rot, entity_x_rot),
+        Billboard::Horizontal => (entity_y_rot, -camera_x_rot),
+        Billboard::Vertical => (camera_y_rot - 180.0, entity_x_rot),
+        Billboard::Center => (camera_y_rot - 180.0, -camera_x_rot),
+    };
+    Mat4::from_rotation_y(-y_rot.to_radians()) * Mat4::from_rotation_x(x_rot.to_radians())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default text background is a quarter-opaque black.
+    #[test]
+    fn the_default_background_is_quarter_black() {
+        assert_eq!(DEFAULT_BACKGROUND, 63 << 24);
+    }
+}

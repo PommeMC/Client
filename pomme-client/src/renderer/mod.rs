@@ -335,6 +335,8 @@ pub struct Renderer {
     /// The next frame's custom geometry and `GameTime`
     /// (`set_custom_geometry`).
     custom_quads: (Vec<pipelines::custom_geometry::CustomQuad>, f32),
+    /// The text displays the next world frame draws.
+    text_displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
     particle_pipeline: ParticlePipeline,
     cloud_pipeline: CloudPipeline,
     world_text_pipeline: WorldTextPipeline,
@@ -695,6 +697,7 @@ impl Renderer {
             world_border_pipeline,
             custom_geometry_pipeline,
             custom_quads: (Vec::new(), 0.0),
+            text_displays: Vec::new(),
             particle_pipeline,
             cloud_pipeline,
             world_text_pipeline,
@@ -2293,6 +2296,14 @@ impl Renderer {
         self.custom_quads = (quads, game_time);
     }
 
+    /// Hands the next world frame its text displays.
+    pub fn set_text_displays(
+        &mut self,
+        displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
+    ) {
+        self.text_displays = displays;
+    }
+
     pub fn has_custom_texture(&self, texture: &pipelines::custom_geometry::CustomTexture) -> bool {
         self.custom_geometry_pipeline.has_texture(texture)
     }
@@ -2311,6 +2322,23 @@ impl Renderer {
     ) -> (std::sync::Arc<str>, std::sync::Arc<[u32]>) {
         let item = self.held_item(name.to_string(), stack, None);
         (item.model.into(), item.item_tints.into())
+    }
+
+    /// `stack`'s mesh key, tints and display transform under
+    /// `ItemDisplayContext` id `context`, as an item display draws it.
+    pub fn item_context_draw(
+        &mut self,
+        name: &str,
+        stack: &pomme_item::ItemStackData,
+        context: u8,
+    ) -> (std::sync::Arc<str>, std::sync::Arc<[u32]>, glam::Mat4) {
+        let item = self.held_item(name.to_string(), stack, None);
+        let display = self.held_item_pipeline.context_display(&item, context);
+        (
+            item.model.into(),
+            item.item_tints.into(),
+            display.to_matrix(),
+        )
     }
 
     /// Local item-mesh classification and bounds used by dropped-item layout.
@@ -2724,6 +2752,12 @@ impl Renderer {
                     nameplates,
                 );
                 pipelines::sign_text::push_signs(&mut text, anchor, glyph_map, signs);
+                pipelines::text_display::push_text_displays(
+                    &mut text,
+                    (self.camera_render_position() - anchor).as_vec3(),
+                    glyph_map,
+                    &std::mem::take(&mut self.text_displays),
+                );
             }
             self.world_text_pipeline.prepare(frame, text);
         }

@@ -33,6 +33,7 @@ pub struct NonLivingRenders {
     pub quads: Vec<CustomQuad>,
     pub moving_blocks: Vec<MovingBlockRender>,
     pub shadows: Vec<ShadowCaster>,
+    pub text_displays: Vec<crate::renderer::pipelines::text_display::TextDisplayRenderInfo>,
 }
 
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
@@ -95,8 +96,14 @@ fn push_entity(
     live: bool,
 ) {
     // Arrows and tridents cull with the entity models; a crystal with a beam
-    // always draws (`EndCrystalRenderer.shouldRender`).
-    if live && !is_arrow(e.kind) && e.beam_target.is_none() && !should_render(frame, e, *position) {
+    // always draws (`EndCrystalRenderer.shouldRender`); a display culls by
+    // its own box.
+    if live
+        && !is_arrow(e.kind)
+        && e.beam_target.is_none()
+        && e.display.is_none()
+        && !should_render(frame, e, *position)
+    {
         return;
     }
     let outline = if live {
@@ -157,6 +164,9 @@ fn push_entity(
             push_ground_item(out, renderer, e, pose, light(), outline);
         }
         kind if is_item_frame(kind) => item_frame(out, renderer, e, relative, light(), outline),
+        _ if e.display.is_some() => {
+            super::display::push(out, renderer, frame, e, position, partial, light(), outline);
+        }
         EntityKind::Tnt => {
             tnt(out, renderer, frame, e, relative, partial, light(), outline);
             push_shadow(out, e, position, BLOCK_SHADOW);
@@ -241,10 +251,15 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
             return false;
         }
     }
+    in_frustum(frame, aabb.min - 0.5, aabb.max + 0.5)
+}
+
+/// Whether the box from `min` to `max` is in the frame's view.
+pub(super) fn in_frustum(frame: &Frame<'_>, min: DVec3, max: DVec3) -> bool {
     let corner = |at: DVec3| (at - frame.camera).as_vec3().to_array();
     crate::renderer::chunk::occlusion_graph::aabb_in_frustum(
-        &corner(aabb.min - 0.5),
-        &corner(aabb.max + 0.5),
+        &corner(min),
+        &corner(max),
         &frame.frustum,
     )
 }

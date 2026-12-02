@@ -3832,6 +3832,9 @@ impl AppCore {
                         );
                     }
                 }
+                NetworkEvent::DisplayText { id, spans } => {
+                    game.non_living_store.set_display_text(id, spans);
+                }
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
                 }

@@ -5421,6 +5421,7 @@ pub fn update_game(
     item_renders.extend(non_living.items);
     moving_block_renders.extend(non_living.moving_blocks);
     let mut custom_quads = non_living.quads;
+    gfx.renderer.set_text_displays(non_living.text_displays);
     let anchor = gfx.renderer.camera_anchor();
     for info in &entity_renders {
         let relative = (*info.position - anchor).as_vec3();
