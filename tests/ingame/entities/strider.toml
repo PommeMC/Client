@@ -1,0 +1,87 @@
+# Striders from a pillar: an adult, a baby, a saddled adult, a saddled baby
+# (vanilla draws no saddle on a baby), and a cold adult and baby. A strider
+# turns cold (`DATA_SUFFOCATING`, shaking) on its first AI tick off warm
+# blocks, so the cold pair spawn with AI and lose it a moment later.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+# A pillar to look out from.
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 30"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+chat = "/summon minecraft:strider -4.5 -60 7.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "strider", baby = false }
+
+[[step]]
+chat = "/summon minecraft:strider -1.5 -60 6.5 {NoAI:1b,Age:-24000,Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "strider", baby = true }
+
+[[step]]
+chat = '/summon minecraft:strider 1.5 -60 7.5 {NoAI:1b,Rotation:[180f,0f],equipment:{saddle:{id:"minecraft:saddle",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:strider 4.5 -60 6.5 {NoAI:1b,Age:-24000,Rotation:[180f,0f],equipment:{saddle:{id:"minecraft:saddle",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:strider -3 -60 11.5 {Tags:["cold"]}'
+
+[[step]]
+chat = '/summon minecraft:strider 3 -60 11.5 {Age:-24000,Tags:["cold"]}'
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+chat = "/execute as @e[type=strider,tag=cold] run data merge entity @s {NoAI:1b}"
+
+[[step]]
+chat = "/tp @e[type=strider,tag=cold,nbt={Age:0}] -3 -60 11.5 180 0"
+
+[[step]]
+chat = "/tp @e[type=strider,tag=cold,nbt=!{Age:0}] 3 -60 11.5 180 0"
+
+[[step]]
+look_at = [0.0, -59.5, 9.0]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "striders"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
+
+[[step]]
+chat = "/gamerule advance_time true"

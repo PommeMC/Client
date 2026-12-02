@@ -482,6 +482,9 @@ pub struct Environment {
     pub sky_fog_end_distance: AttributeLayers<f32>,
     /// Vanilla `Level.canHaveWeather`, which gates the weather layer.
     pub has_weather: bool,
+    /// `EnvironmentAttributes.PIGLINS_ZOMBIFY`: hoglins and piglins convert
+    /// here.
+    pub piglins_zombify: bool,
     pub skybox: Skybox,
     /// The `minecraft:plains` biome's id, which a cell in an unloaded chunk
     /// reads as (`ClientLevel.getUncachedNoiseBiome`).

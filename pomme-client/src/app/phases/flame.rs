@@ -135,7 +135,7 @@ mod tests {
         assert!(displays_fire(EntityKind::Zombie, true));
         assert!(!displays_fire(EntityKind::Zombie, false));
         assert!(!displays_fire(EntityKind::FallingBlock, true));
-        assert!(!displays_fire(EntityKind::Blaze, true));
+        assert!(!displays_fire(EntityKind::Ghast, true));
     }
 
     #[test]

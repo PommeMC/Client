@@ -339,6 +339,7 @@ pub(super) fn environment(
         fog_end_distance: float(EnvAttribute::FogEndDistance),
         sky_fog_end_distance: float(EnvAttribute::SkyFogEndDistance),
         has_weather,
+        piglins_zombify: piglins_zombify(attributes),
         skybox: match extra
             .get("skybox")
             .and_then(NbtTag::string)
@@ -356,6 +357,48 @@ pub(super) fn environment(
                     .get_index_of(&Identifier::new("minecraft:plains"))
             })
             .unwrap_or_default() as u32,
+    }
+}
+
+/// `gameplay/piglins_zombify` from its default (true) through the
+/// dimension's `BooleanModifier`, or a bare override.
+// TODO: read it through `layers` once `AttributeValue` and `ModifierOp` take
+// booleans (`BooleanModifier`'s and/or/xor ops); that also brings its biome and
+// timeline layers, which no vanilla biome or timeline sets.
+fn piglins_zombify(attributes: Option<&NbtCompound>) -> bool {
+    let flag = |tag: &NbtTag| match tag {
+        NbtTag::Byte(b) => Some(*b != 0),
+        _ => None,
+    };
+    let Some(tag) = attributes.and_then(|map| map.get("minecraft:gameplay/piglins_zombify")) else {
+        return true;
+    };
+    let (op, argument) = match tag.compound().filter(|entry| entry.contains("modifier")) {
+        Some(entry) => (
+            entry.string("modifier").map(|name| name.to_string()),
+            entry.get("argument").and_then(flag),
+        ),
+        None => (None, flag(tag)),
+    };
+    let Some(argument) = argument else {
+        return true;
+    };
+    let subject = true;
+    match op
+        .as_deref()
+        .map(|name| name.strip_prefix("minecraft:").unwrap_or(name))
+    {
+        None | Some("override") => argument,
+        Some("and") => argument && subject,
+        Some("nand") => !(argument && subject),
+        Some("or") => argument || subject,
+        Some("nor") => !(argument || subject),
+        Some("xor") => argument ^ subject,
+        Some("xnor") => argument == subject,
+        Some(name) => {
+            tracing::warn!("gameplay/piglins_zombify: unsupported modifier {name}, ignoring it");
+            subject
+        }
     }
 }
 
@@ -417,6 +460,30 @@ mod tests {
                 .map(|(key, tag)| (key.into(), tag))
                 .collect(),
         )
+    }
+
+    /// Unset, piglins zombify; the nether's bare `false` overrides it, and
+    /// a `BooleanModifier` applies to the default.
+    #[test]
+    fn piglins_zombify_reads_the_dimension_layer() {
+        const KEY: &str = "minecraft:gameplay/piglins_zombify";
+        let modified = |modifier: &str, argument: bool| {
+            compound(vec![(
+                KEY,
+                NbtTag::Compound(compound(vec![
+                    ("modifier", NbtTag::String(modifier.into())),
+                    ("argument", NbtTag::Byte(argument as i8)),
+                ])),
+            )])
+        };
+        assert!(piglins_zombify(None));
+        assert!(piglins_zombify(Some(&compound(vec![]))));
+        assert!(!piglins_zombify(Some(&compound(vec![(
+            KEY,
+            NbtTag::Byte(0)
+        )]))));
+        assert!(!piglins_zombify(Some(&modified("xor", true))));
+        assert!(piglins_zombify(Some(&modified("or", false))));
     }
 
     #[test]
