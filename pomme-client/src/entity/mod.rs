@@ -1,16 +1,19 @@
 pub mod boat;
 pub mod body_rotation;
 pub mod components;
+pub mod creaking;
 pub mod dimensions;
 pub mod display;
 pub mod elytra;
 pub mod ender_dragon;
 pub mod glowing;
+pub mod guardian;
 pub mod illusioner;
 pub mod light;
 pub mod non_living;
 pub mod shadow;
 pub mod villager;
+pub mod warden;
 pub mod wither;
 
 use std::collections::HashMap;
@@ -711,6 +714,19 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
         || is_llama(kind)
 }
 
+/// `Pose.CROUCHING`'s id.
+pub const POSE_CROUCHING: u32 = 5;
+
+/// `LivingEntity.getVoicePitch`: a baby's voice an octave-ish higher.
+pub fn voice_pitch(is_baby: bool) -> f32 {
+    (fastrand::f32() - fastrand::f32()) * 0.2 + if is_baby { 1.5 } else { 1.0 }
+}
+
+/// `Guardian` and its `ElderGuardian` subclass.
+pub fn is_guardian(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Guardian | EntityKind::ElderGuardian)
+}
+
 /// `AbstractIllager`'s kinds.
 pub fn is_illager(kind: EntityKind) -> bool {
     matches!(
@@ -853,6 +869,8 @@ pub struct LivingEntity {
     pub squish: f32,
     pub prev_squish: f32,
     pub slime_size: u8,
+    /// `Phantom.ID_SIZE`.
+    pub phantom_size: u8,
     /// Enderman screaming flag — raises the head and jitters the render
     /// position.
     pub is_creepy: bool,
@@ -994,6 +1012,9 @@ pub struct LivingEntity {
     pub goat: GoatSim,
     pub ender_dragon: ender_dragon::EnderDragonSim,
     pub illusioner: illusioner::IllusionerSim,
+    pub guardian: guardian::GuardianSim,
+    pub creaking: creaking::CreakingSim,
+    pub warden: warden::WardenSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
@@ -1112,8 +1133,7 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
     if entity.entity_type == EntityKind::Sniffer && entity.sniffer_state == SnifferState::Digging {
         dims.height -= 0.4;
     }
-    // `AbstractCubeMob.getDefaultDimensions` replaces the age scale.
-    if let Some(size) = entity.cube_size() {
+    if let Some(size) = entity.size_scale() {
         return EntityDimensions::scalable(dims.width * size, dims.height * size);
     }
     if entity.is_baby {
@@ -1240,6 +1260,7 @@ impl LivingEntity {
             squish: 0.0,
             prev_squish: 0.0,
             slime_size: 1,
+            phantom_size: 0,
             is_creepy: false,
             carried_block: None,
             is_converting: false,
@@ -1327,6 +1348,9 @@ impl LivingEntity {
             goat: GoatSim::default(),
             ender_dragon: ender_dragon::EnderDragonSim::default(),
             illusioner: illusioner::IllusionerSim::default(),
+            guardian: guardian::GuardianSim::default(),
+            creaking: creaking::CreakingSim::default(),
+            warden: warden::WardenSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
@@ -1551,7 +1575,7 @@ impl LivingEntity {
         } else if self.is_marker_stand() {
             // `ArmorStand.MARKER_DIMENSIONS`.
             0.0
-        } else if let Some(size) = self.cube_size() {
+        } else if let Some(size) = self.size_scale() {
             crate::renderer::pipelines::entity_renderer::standing_eye_height(
                 self.entity_type,
                 false,
@@ -1596,9 +1620,9 @@ impl LivingEntity {
             1.5
         } else if self.entity_type == EntityKind::Sniffer {
             2.05 * bounds(self.is_baby) / bounds(false)
-        } else if self.entity_type == EntityKind::ArmorStand || self.cube_size().is_some() {
+        } else if self.entity_type == EntityKind::ArmorStand || self.size_scale().is_some() {
             // A marker's `MARKER_DIMENSIONS` are 0 by 0, a small stand's half,
-            // and a cube mob's scale with its size.
+            // and a cube mob's or phantom's scale with its size.
             living_entity_dimensions(self).height
         } else {
             bounds(self.is_baby) * self.stand_height_scale()
@@ -1610,14 +1634,17 @@ impl LivingEntity {
         height * scale as f32
     }
 
-    /// `AbstractCubeMob.getSize` for the cube mobs, whose dimensions scale by
-    /// it in place of the age scale.
-    fn cube_size(&self) -> Option<f32> {
-        matches!(
-            self.entity_type,
-            EntityKind::Slime | EntityKind::MagmaCube | EntityKind::SulfurCube
-        )
-        .then(|| f32::from(self.slime_size))
+    /// What the dimensions scale by in place of the age scale:
+    /// `AbstractCubeMob.getSize` for the cube mobs, and 0.15 more per size
+    /// for the phantom (`Phantom.getDefaultDimensions`).
+    fn size_scale(&self) -> Option<f32> {
+        match self.entity_type {
+            EntityKind::Slime | EntityKind::MagmaCube | EntityKind::SulfurCube => {
+                Some(f32::from(self.slime_size))
+            }
+            EntityKind::Phantom => Some(1.0 + 0.15 * f32::from(self.phantom_size)),
+            _ => None,
+        }
     }
 
     /// `PolarBear.getDefaultDimensions`' height stretch while standing. Its
@@ -1807,6 +1834,10 @@ impl LivingEntity {
                 (0.7 * scale, 0.4 * scale)
             }
             EntityKind::TropicalFish => (0.5, 0.4),
+            kind if is_guardian(kind) => {
+                let dims = EntityDimensions::of(self.entity_type);
+                (f64::from(dims.width), f64::from(dims.height))
+            }
             // `Pufferfish.getScale`: states 0/1/2 = 0.5/0.7/1.0.
             EntityKind::Pufferfish => {
                 let scale = match self.puff_state {
@@ -2002,6 +2033,17 @@ impl LivingEntity {
         }
         // A scared armadillo's control skips its client tick.
         if self.entity_type == EntityKind::Armadillo && self.armadillo.is_scared() {
+            return;
+        }
+        // `CreakingBodyRotationControl.clientTick` runs only while it can move.
+        if self.entity_type == EntityKind::Creaking && !self.creaking.can_move() {
+            return;
+        }
+        // `PhantomBodyRotationControl.clientTick`: the body snaps to the yaw,
+        // the head a tick behind it.
+        if self.entity_type == EntityKind::Phantom {
+            self.head_y_rot_deg = self.body_y_rot_deg;
+            self.body_y_rot_deg = y_rot;
             return;
         }
         // `HappyGhastBodyRotationControl.clientTick`: a ridden happy ghast
@@ -2647,6 +2689,20 @@ impl EntityStore {
             (EntityKind::Piglin, 19, Bool(b)) => entity.is_dancing = b,
             (kind, 16, Bool(b)) if is_illager(kind) => entity.is_celebrating = b,
             (EntityKind::Pillager, 17, Bool(b)) => entity.is_charging_crossbow = b,
+            (EntityKind::Phantom, 16, Int(size)) => entity.phantom_size = size.clamp(0, 64) as u8,
+            (kind, 16, Bool(b)) if is_guardian(kind) => {
+                entity.guardian.moving = b;
+            }
+            (kind, 17, Int(id)) if is_guardian(kind) => {
+                entity.guardian.set_attack_target(id);
+            }
+            (EntityKind::Creaking, 16, Bool(b)) => entity.creaking.set_can_move(b),
+            (EntityKind::Creaking, 17, Bool(b)) => entity.creaking.set_active(b),
+            (EntityKind::Creaking, 18, Bool(b)) => entity.creaking.set_tearing_down(b),
+            (EntityKind::Creaking, 19, MetaValue::OptionalBlockPos(pos)) => entity
+                .creaking
+                .set_home_pos(pos.map(|pos| glam::IVec3::new(pos.x, pos.y, pos.z))),
+            (EntityKind::Warden, 16, Int(anger)) => entity.warden.anger = anger,
             (EntityKind::Evoker | EntityKind::Illusioner, 17, Byte(id)) => {
                 entity.spell_id = id;
             }
@@ -2679,9 +2735,14 @@ impl EntityStore {
         }
     }
 
-    pub fn set_crouching(&mut self, id: i32, is_crouching: bool) {
+    /// `DATA_POSE`: crouching, and the warden's posed animations, which
+    /// restart even on a repeat of the same pose.
+    pub fn set_pose(&mut self, id: i32, pose: u32) {
         if let Some(entity) = self.living.get_mut(&id) {
-            entity.is_crouching = is_crouching;
+            entity.is_crouching = pose == POSE_CROUCHING;
+            if entity.entity_type == EntityKind::Warden {
+                entity.warden.set_pose(pose as i32, entity.age_in_ticks);
+            }
         }
     }
 
@@ -2886,6 +2947,34 @@ impl EntityStore {
         }
     }
 
+    /// The creaking's and warden's `handleEntityEvent` for `event`: the sound
+    /// the creaking then makes, and where, unless it's silent.
+    pub fn mob_event(
+        &mut self,
+        id: i32,
+        event: i8,
+        silent: bool,
+    ) -> Option<(&'static str, Position)> {
+        let entity = self.living.get_mut(&id)?;
+        match entity.entity_type {
+            EntityKind::Creaking if entity.creaking.handle_entity_event(event) => {
+                let sound = if event == creaking::EVENT_ATTACK {
+                    "entity.creaking.attack"
+                } else {
+                    entity.creaking.hurt_sound()
+                };
+                (!silent).then_some((sound, entity.position))
+            }
+            EntityKind::Warden => {
+                entity
+                    .warden
+                    .handle_entity_event(event as u8, entity.age_in_ticks);
+                None
+            }
+            _ => None,
+        }
+    }
+
     /// Iron golem flower offer start / stop (entity events 11 / 34): a
     /// 400-tick hold.
     pub fn set_golem_offering_flower(&mut self, id: i32, offering: bool) {
@@ -3015,6 +3104,7 @@ impl EntityStore {
                 );
             } else {
                 update_walk_animation(
+                    entity.entity_type,
                     dx,
                     dy,
                     dz,
@@ -3033,6 +3123,9 @@ impl EntityStore {
                 entity.tick_party(chunks, block_state_table);
             }
             entity.tick_kind_anims();
+            if entity.entity_type == EntityKind::Creaking {
+                entity.creaking.tick(entity.age_in_ticks, entity.death_time);
+            }
             if entity.entity_type == EntityKind::Panda {
                 let holding = entity.equipment(EquipmentSlot::Mainhand).is_some();
                 if entity.panda.tick(thundering, entity.is_in_water, holding) {
@@ -3099,8 +3192,10 @@ pub fn stop_walk_animation(walk_pos: &mut f32, walk_speed: &mut f32, prev_walk_s
 }
 
 /// Vanilla `calculateEntityAnimation`: `dy` counts only for an
-/// `omnidirectionalAirMover`.
+/// `omnidirectionalAirMover`. `updateWalkAnimation`'s target speed is
+/// `Creaking`'s own for it: a far quicker stride, up to 3.
 pub fn update_walk_animation(
+    kind: EntityKind,
     dx: f64,
     dy: f64,
     dz: f64,
@@ -3109,7 +3204,11 @@ pub fn update_walk_animation(
     prev_walk_speed: &mut f32,
 ) {
     let distance = ((dx * dx + dy * dy + dz * dz) as f32).sqrt();
-    let target_speed = (distance * 4.0).min(1.0);
+    let target_speed = if kind == EntityKind::Creaking {
+        (distance * 25.0).min(3.0)
+    } else {
+        (distance * 4.0).min(1.0)
+    };
     *prev_walk_speed = *walk_speed;
     *walk_speed += (target_speed - *walk_speed) * 0.4;
     *walk_pos += *walk_speed;
@@ -3210,6 +3309,11 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
         || is_equine(kind)
         || is_llama(*kind)
         || is_illager(*kind)
+        || is_guardian(*kind)
+        || matches!(
+            kind,
+            EntityKind::Giant | EntityKind::Phantom | EntityKind::Creaking | EntityKind::Warden
+        )
         || matches!(
             kind,
             EntityKind::Player
@@ -3300,7 +3404,7 @@ fn probes_water(kind: &EntityKind) -> bool {
             | EntityKind::Panda
             | EntityKind::Turtle
             | EntityKind::Axolotl
-    )
+    ) || is_guardian(*kind)
 }
 
 #[cfg(test)]
@@ -3968,6 +4072,19 @@ mod tests {
         e.is_vehicle = true;
         e.tick_body_rotation(0.0, 0.0);
         assert_eq!((e.body_y_rot_deg, e.head_y_rot_deg), (90.0, 90.0));
+    }
+
+    /// `PhantomBodyRotationControl`: the body snaps to the yaw and the head
+    /// takes the body's old yaw.
+    #[test]
+    fn a_phantoms_body_snaps_to_its_yaw() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Phantom, Position::default());
+        let e = store.living.get_mut(&1).unwrap();
+        e.body_y_rot_deg = 30.0;
+        e.look_dir = LookDirection::new(120.0, 0.0);
+        e.tick_body_rotation(0.0, 0.0);
+        assert_eq!((e.body_y_rot_deg, e.head_y_rot_deg), (120.0, 30.0));
     }
 
     /// `Strider.DATA_SUFFOCATING` (19), past `AgeableMob`'s baby and

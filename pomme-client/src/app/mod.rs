@@ -1,13 +1,16 @@
 mod copper_golem;
 pub mod core;
 mod ender_dragon;
+mod guardian;
 mod illusioner;
 pub mod input;
 mod install;
 pub mod level_load;
+pub(crate) mod phantom;
 pub mod phases;
 mod sniffer;
 pub mod state_slot;
+mod warden;
 
 use std::mem::ManuallyDrop;
 use std::rc::Rc;

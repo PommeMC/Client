@@ -18,9 +18,6 @@ use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::net::registry_holder::RegistryHolder;
 use crate::position::BlockPos;
 
-/// `Pose.CROUCHING`'s id.
-const CROUCHING: u32 = 5;
-
 /// Decodes a `set_entity_data`; `None` for any other packet.
 pub(super) fn handle_raw_entity_data(
     packet_id: u32,
@@ -121,10 +118,7 @@ fn send_data_value(
     };
     let event = match (index, value) {
         // Entity.DATA_POSE
-        (6, Value::Pose(pose)) => NetworkEvent::EntityPose {
-            id,
-            is_crouching: *pose == CROUCHING,
-        },
+        (6, Value::Pose(pose)) => NetworkEvent::EntityPose { id, pose: *pose },
         // LivingEntity.SLEEPING_POS_ID
         (14, Value::OptionalBlockPos(pos)) => NetworkEvent::EntitySleepingPos {
             id,
@@ -257,7 +251,7 @@ mod tests {
         write_varint(&mut payload, stone);
         payload.extend([0, 0]);
         // Pose, then a byte the store resolves itself.
-        payload.extend([6, 20, CROUCHING as u8, 0, 0, 0x02, 0xFF]);
+        payload.extend([6, 20, crate::entity::POSE_CROUCHING as u8, 0, 0, 0x02, 0xFF]);
         let (tx, rx) = crossbeam_channel::unbounded();
         handle_raw_entity_data(
             item_codec::item_packet_ids().set_entity_data,
@@ -272,7 +266,7 @@ mod tests {
             &events[..],
             [
                 NetworkEvent::EntityItemData { id: 7, index: 8, count: 2, item_name, .. },
-                NetworkEvent::EntityPose { id: 7, is_crouching: true },
+                NetworkEvent::EntityPose { id: 7, pose: crate::entity::POSE_CROUCHING },
                 NetworkEvent::EntityData { id: 7, index: 0, value: MetaValue::Byte(2) },
             ] if item_name == "stone"
         ));

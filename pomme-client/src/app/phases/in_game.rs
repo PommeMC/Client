@@ -5032,16 +5032,27 @@ pub fn update_game(
         chunks: &game.chunk_store,
         table: game.block_registry.block_state_table(),
     };
+    let player_eye = game
+        .player
+        .prev_position
+        .lerp(game.player.position, partial_tick as f64)
+        + glam::dvec3(0.0, f64::from(game.player.target_eye_height()), 0.0);
     let player_light = entity_light(
         &world_light,
         EntityKind::Player,
-        game.player
-            .prev_position
-            .lerp(game.player.position, partial_tick as f64)
-            + glam::dvec3(0.0, f64::from(game.player.target_eye_height()), 0.0),
+        player_eye,
         game.player.on_fire,
         0,
     );
+    // `Minecraft.getCameraEntity().getEyePosition`.
+    let camera_eye = match game.camera_entity {
+        Some(id) => game
+            .entity_store
+            .living
+            .get(&id)
+            .map(|e| *e.eye_position(partial_tick)),
+        None => Some(*player_eye),
+    };
 
     let mut entity_renders: Vec<EntityRenderInfo> = if benchmark_running {
         Vec::new()
@@ -5142,10 +5153,16 @@ pub fn update_game(
                     is_unhappy: e.unhappy_counter > 0,
                     head_y_offset: extras.head_y_offset,
                     head_x_rot_deg_override: extras.head_x_rot_deg_override,
-                    has_red_overlay: has_red_overlay(e.hurt_time, e.death_time),
+                    // `CreakingRenderer.extractRenderState`'s tearing-down
+                    // overrides, which leave any other mob's alone.
+                    has_red_overlay: e
+                        .creaking
+                        .render_red_overlay(has_red_overlay(e.hurt_time, e.death_time)),
                     rowing_time_left: e.boat_sim.rowing_time(0, partial_tick),
                     rowing_time_right: e.boat_sim.rowing_time(1, partial_tick),
-                    death_time: render_death_time(e.death_time, partial_tick),
+                    death_time: e
+                        .creaking
+                        .render_death_time(render_death_time(e.death_time, partial_tick)),
                     aggressive: e.aggressive,
                     flap: extras.flap,
                     flap_speed: extras.flap_speed,
@@ -5203,6 +5220,9 @@ pub fn update_game(
                     turtle: extras.turtle,
                     piglin: extras.piglin,
                     illager: extras.illager,
+                    guardian: guardian_anims(e, partial_tick, game, camera_eye),
+                    creaking: extras.creaking,
+                    warden: extras.warden,
                     arrow_shake: 0.0,
                     crystal_shows_bottom: true,
                     crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
@@ -5222,8 +5242,10 @@ pub fn update_game(
                     layer_block: layer_block(e, game.block_registry.block_state_table()),
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
                     attack_time: e.swing_progress(partial_tick),
-                    // `EnderDragonRenderer.affectedByCulling`.
-                    skip_cull: e.entity_type == EntityKind::EnderDragon,
+                    // `EnderDragonRenderer.affectedByCulling`, and a guardian's
+                    // beam drawing off screen (`GuardianRenderer.shouldRender`).
+                    skip_cull: e.entity_type == EntityKind::EnderDragon
+                        || e.guardian.attack_target != 0,
                     shadow: ShadowCaster {
                         position: *interp_pos,
                         offset: extras.render_offset,
@@ -5428,6 +5450,9 @@ pub fn update_game(
         let relative = (*info.position - anchor).as_vec3();
         if let Some(size) = info.flame {
             flames.push(&mut custom_quads, relative, size, info.light);
+        }
+        if let Some(beam) = info.guardian.beam {
+            super::guardian_beam::push_beam(&mut custom_quads, relative, beam);
         }
         if let Some((start, delta)) = info.crystal_beam {
             super::end_crystal::push_beam(
@@ -6459,6 +6484,8 @@ struct EntityExtras {
     turtle: crate::renderer::entity_model::TurtleAnims,
     piglin: crate::renderer::entity_model::PiglinAnims,
     illager: crate::renderer::entity_model::IllagerAnims,
+    creaking: crate::renderer::entity_model::CreakingAnims,
+    warden: crate::renderer::entity_model::WardenAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -6498,7 +6525,7 @@ fn slot0_tints(shown: bool) -> [Option<[f32; 4]>; MAX_OVERLAYS] {
 /// Slot-0 overlay picked by a 1-based id (0 draws nothing), as
 /// (`overlay_tints`, `overlay_variants`).
 fn slot0_overlay(id: u32) -> ([Option<[f32; 4]>; MAX_OVERLAYS], [u32; MAX_OVERLAYS]) {
-    (slot0_tints(id != 0), [id.saturating_sub(1), 0, 0, 0])
+    (slot0_tints(id != 0), [id.saturating_sub(1), 0, 0, 0, 0])
 }
 
 fn entity_extras(
@@ -6678,6 +6705,34 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::EnderDragon => ender_dragon_extras(e, alpha),
+        // `PhantomRenderer.extractRenderState`, `setupRotations` and `scale`,
+        // and its `PhantomEyesLayer`.
+        EntityKind::Warden => warden_extras(e, alpha),
+        // `CreakingRenderer.extractRenderState` and its eyes layer.
+        EntityKind::Creaking => {
+            let c = &e.creaking;
+            let clock = |start: Option<u32>| start.map(|start| anim_clock_secs(e, start, alpha));
+            EntityExtras {
+                creaking: crate::renderer::entity_model::CreakingAnims {
+                    attack: clock(c.attack_start()),
+                    invulnerability: clock(c.invulnerability_start()),
+                    death: clock(c.death_start()),
+                    can_move: c.can_move(),
+                    eyes_glowing: c.eyes_glowing(),
+                },
+                overlay_tints: slot0_tints(c.eyes_glowing()),
+                ..Default::default()
+            }
+        }
+        EntityKind::Phantom => EntityExtras {
+            overlay_tints: SLOT0_TINTS,
+            flap: crate::app::phantom::flap_time(entity_id, e.age_in_ticks as f32 + alpha),
+            body_transform: Some(crate::renderer::entity_model::phantom_body_transform(
+                e.view_look(alpha).x_rot_deg(),
+                e.phantom_size,
+            )),
+            ..Default::default()
+        },
         EntityKind::Wither => wither_extras(e, alpha),
         // `GhastRenderer.getTextureLocation`.
         EntityKind::Ghast => EntityExtras {
@@ -6825,6 +6880,93 @@ fn illager_anims(
         _ => Pose::Crossed,
     };
     armed_anims(e, alpha, arm_pose)
+}
+
+/// Vanilla `WardenRenderer.extractRenderState`, and its emissive layers'
+/// alphas as the overlay tints; a layer at most `1.0E-5` is skipped, and all
+/// of them while it's invisible.
+fn warden_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
+    let w = &e.warden;
+    let clock = |start: Option<u32>| start.map(|start| anim_clock_secs(e, start, alpha));
+    let warden = crate::renderer::entity_model::WardenAnims {
+        tendril: w.tendril_animation(alpha),
+        heart: w.heart_animation(alpha),
+        roar: clock(w.roar_start()),
+        sniff: clock(w.sniff_start()),
+        emerge: clock(w.emerge_start()),
+        digging: clock(w.digging_start()),
+        attack: clock(w.attack_start()),
+        sonic_boom: clock(w.sonic_boom_start()),
+    };
+    let alphas =
+        crate::renderer::entity_model::warden_layer_alphas(e.age_in_ticks as f32 + alpha, &warden);
+    let mut overlay_tints = [None; MAX_OVERLAYS];
+    for (tint, layer_alpha) in overlay_tints.iter_mut().zip(alphas) {
+        *tint = (!e.is_invisible && layer_alpha > 1.0e-5).then_some([1.0, 1.0, 1.0, layer_alpha]);
+    }
+    EntityExtras {
+        warden,
+        overlay_tints,
+        ..Default::default()
+    }
+}
+
+/// Vanilla `GuardianRenderer.extractRenderState`: what its eye watches (its
+/// attack target, else the camera entity) and the beam to its target.
+fn guardian_anims(
+    e: &crate::entity::LivingEntity,
+    partial: f32,
+    game: &GameState,
+    camera_eye: Option<glam::DVec3>,
+) -> crate::renderer::entity_model::GuardianAnims {
+    use crate::renderer::entity_model::{GuardianAnims, GuardianBeam};
+    if !crate::entity::is_guardian(e.entity_type) {
+        return GuardianAnims::default();
+    }
+    // The attack target's middle and eye, as `GuardianRenderer.getPosition`
+    // and `getEyePosition` find them.
+    let target = (e.guardian.attack_target != 0)
+        .then(|| {
+            let id = e.guardian.attack_target;
+            if id == game.player.entity_id {
+                let pos = game
+                    .player
+                    .prev_position
+                    .lerp(game.player.position, f64::from(partial));
+                Some((
+                    *pos + glam::DVec3::Y * game.player.height() * 0.5,
+                    *pos + glam::DVec3::Y * f64::from(game.player.target_eye_height()),
+                ))
+            } else {
+                let target = game.entity_store.living.get(&id)?;
+                let pos = target
+                    .prev_position
+                    .lerp(target.position, f64::from(partial));
+                let height = crate::entity::living_entity_dimensions(target).height;
+                Some((
+                    *pos + glam::DVec3::Y * f64::from(height) * 0.5,
+                    *target.eye_position(partial),
+                ))
+            }
+        })
+        .flatten();
+    let eye = *e.eye_position(partial);
+    let look_at = if e.guardian.attack_target != 0 {
+        target.map(|(_, target_eye)| target_eye)
+    } else {
+        camera_eye
+    };
+    GuardianAnims {
+        spikes: e.guardian.spikes(partial),
+        tail: e.guardian.tail(partial),
+        look: look_at.map(|look_at| (eye, look_at, e.view_look(partial).as_vec().as_dvec3())),
+        beam: target.map(|(middle, _)| GuardianBeam {
+            vector: (middle - eye).as_vec3(),
+            eye_height: (eye.y - e.prev_position.lerp(e.position, f64::from(partial)).y) as f32,
+            time: e.guardian.attack_time(partial),
+            scale: e.guardian.attack_scale(e.entity_type, partial),
+        }),
+    }
 }
 
 /// `ArmedEntityRenderState`'s main arm and use clock, with the renderer's
@@ -7347,7 +7489,7 @@ fn fish_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
             extras.variant_index = shape as u32;
             extras.base_tint = Some(dye_color_tint(((v >> 16) & 0xFF) as u8));
             extras.overlay_tints[shape] = Some(dye_color_tint(((v >> 24) & 0xFF) as u8));
-            extras.overlay_variants = [pattern, pattern, 0, 0];
+            extras.overlay_variants = [pattern, pattern, 0, 0, 0];
         }
         _ => {}
     }
@@ -7523,6 +7665,7 @@ fn villager_like_extras(e: &crate::entity::LivingEntity, type_hat_table: &[u8; 7
             kind as u32,
             (profession as u32).saturating_sub(1),
             e.villager_level.clamp(1, 5) - 1,
+            0,
         ],
         ..Default::default()
     }

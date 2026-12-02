@@ -101,6 +101,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::FallingBlock
                 | EntityKind::EndCrystal
                 | EntityKind::Interaction
+                | EntityKind::Cushion
         )
         || super::display::is_display(kind)
 }
@@ -203,6 +204,8 @@ pub struct NonLivingEntity {
     pub interaction_size: (f32, f32),
     /// `Interaction.DATA_RESPONSE_ID`.
     pub interaction_response: bool,
+    /// `Cushion.DATA_COLOR`: a `DyeColor` id.
+    pub color: u8,
 }
 
 impl NonLivingEntity {
@@ -275,6 +278,7 @@ impl NonLivingEntity {
                 .then(|| Box::new(super::display::DisplayState::new(kind))),
             interaction_size: (1.0, 1.0),
             interaction_response: false,
+            color: 0,
         }
     }
 
@@ -429,9 +433,14 @@ impl NonLivingEntity {
         self.kind != EntityKind::Interaction && self.is_pickable()
     }
 
-    /// The pickable kinds whose box is just their dimensions.
+    /// The pickable kinds whose box is just their dimensions: the end
+    /// crystal, the interaction and the cushion (a `BlockAttachedEntity`
+    /// that keeps `makeBoundingBox`).
     fn picks_by_its_box(&self) -> bool {
-        matches!(self.kind, EntityKind::EndCrystal | EntityKind::Interaction)
+        matches!(
+            self.kind,
+            EntityKind::EndCrystal | EntityKind::Interaction | EntityKind::Cushion
+        )
     }
 
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
@@ -751,6 +760,9 @@ impl NonLivingStore {
             }
             (9, MetaValue::Bool(shows)) if e.kind == EntityKind::EndCrystal => {
                 e.shows_bottom = shows;
+            }
+            (8, MetaValue::Int(color)) if e.kind == EntityKind::Cushion => {
+                e.color = color.clamp(0, 15) as u8;
             }
             (8, MetaValue::Float(width)) if e.kind == EntityKind::Interaction => {
                 e.interaction_size.0 = width;

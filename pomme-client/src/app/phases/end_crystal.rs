@@ -110,7 +110,7 @@ pub fn push_beam(
         let u = i as f32 / 8.0;
         quads.push(CustomQuad {
             texture: CustomTexture::EndCrystalBeam,
-            render: CustomRender::CrystalBeam,
+            render: CustomRender::CutoutNoCull,
             corners: [
                 vertex(last_sin * 0.2, last_cos * 0.2, 0.0, last_u, v0, 0),
                 vertex(last_sin, last_cos, length, last_u, v1, 255),

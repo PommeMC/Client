@@ -245,8 +245,9 @@ macro_rules! serializers_26_2 {
 
 pub static SERIALIZERS_26_2: &[Serializer] = serializers_26_2!();
 
-/// 26.3 appended `DYE_COLOR` (`DyeColor.STREAM_CODEC`, an `idMapper` enum).
-pub static SERIALIZERS_26_3: &[Serializer] = serializers_26_2!(S::Skip(ENUM));
+/// 26.3 appended `DYE_COLOR` (`DyeColor.STREAM_CODEC`, an `idMapper` VarInt,
+/// read like INT).
+pub static SERIALIZERS_26_3: &[Serializer] = serializers_26_2!(S::Int);
 
 impl ItemCodec {
     /// `ClientboundSetEntityDataPacket.unpack`: entries up to the end marker.
@@ -439,6 +440,8 @@ mod tests {
             (38, Value::Int(2)),
             (39, Value::Vector3([1.0, 2.0, 3.0])),
             (40, Value::Quaternion([0.0, 0.0, 0.0, 1.0])),
+            // DyeColor.RED
+            (43, Value::Int(14)),
         ];
         let expected: Vec<DataValue> = (0..SERIALIZERS_26_3.len() as u8)
             .map(|index| DataValue {

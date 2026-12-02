@@ -1,0 +1,134 @@
+# The mobs from the remaining-mobs batch, held still: a giant far off, two
+# phantoms (the second at size 3) at night so they don't burn, two
+# cushions, a warden and a creaking, and a guardian and an elder guardian
+# in a glass tank of water, their spikes out.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 18000"
+
+[[step]]
+chat = "/tp @s 0.5 -59 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -59.0, 0.5] } }
+
+[[step]]
+chat = "/summon minecraft:giant 0.5 -60 30.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:phantom -3.5 -56 8.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:phantom 4.5 -56 8.5 {NoAI:1b,Rotation:[180f,0f],size:3}"
+
+[[step]]
+expect = { entity = "giant" }
+
+[[step]]
+expect = { entity = "phantom" }
+
+[[step]]
+look_at = [0.5, -54.0, 30.5]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "giant_and_phantoms"
+
+[[step]]
+chat = '/summon minecraft:cushion -0.5 -60 3.5 {color:"red",Rotation:[0f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:cushion 1.5 -60 3.5 {color:"light_blue",Rotation:[90f,0f]}'
+
+[[step]]
+expect = { entity = "cushion" }
+
+[[step]]
+look_at = [0.5, -60.0, 3.5]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "cushions"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/summon minecraft:warden -2.5 -60 8.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:creaking 3.5 -60 8.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "warden" }
+
+[[step]]
+expect = { entity = "creaking" }
+
+[[step]]
+look_at = [0.5, -58.5, 8.5]
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+screenshot = "warden_and_creaking"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/fill -6 -61 6 6 -55 12 minecraft:glass hollow"
+
+[[step]]
+chat = "/fill -5 -60 7 5 -56 11 minecraft:water"
+
+[[step]]
+chat = "/summon minecraft:guardian -2.5 -59 9.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:elder_guardian 2.5 -59 9.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "guardian" }
+
+[[step]]
+expect = { entity = "elder_guardian" }
+
+[[step]]
+look_at = [0.5, -58.0, 9.5]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "guardians"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/fill -6 -61 6 6 -55 12 minecraft:air"
+
+[[step]]
+chat = "/fill -6 -61 6 6 -61 12 minecraft:grass_block"
+
+[[step]]
+chat = "/gamerule advance_time true"

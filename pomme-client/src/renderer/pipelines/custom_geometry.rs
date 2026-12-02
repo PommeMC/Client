@@ -37,6 +37,8 @@ pub enum CustomTexture {
     EndGatewayBeam,
     /// `EnderDragonRenderer.CRYSTAL_BEAM_LOCATION`.
     EndCrystalBeam,
+    /// `GuardianRenderer.GUARDIAN_BEAM_LOCATION`.
+    GuardianBeam,
 }
 
 /// Which render type a quad draws with.
@@ -46,8 +48,8 @@ pub enum CustomRender {
     Solid,
     /// `entityCutoutCull`.
     Cutout,
-    /// `RenderTypes.endCrystalBeam`: cut out, both sides.
-    CrystalBeam,
+    /// `entityCutout` and `RenderTypes.endCrystalBeam`: cut out, both sides.
+    CutoutNoCull,
     /// `RenderTypes.endPortal()`.
     EndPortal,
     /// `RenderTypes.endGateway()`.
@@ -65,7 +67,7 @@ impl CustomRender {
     const ALL: [Self; 8] = [
         Self::Solid,
         Self::Cutout,
-        Self::CrystalBeam,
+        Self::CutoutNoCull,
         Self::EndPortal,
         Self::EndGateway,
         Self::BeamOpaque,
@@ -263,10 +265,15 @@ impl CustomGeometryPipeline {
         let crystal_beam = repeating(resource_id!(
             "minecraft:textures/entity/end_crystal/end_crystal_beam.png"
         ));
+        let guardian_beam = repeating(resource_id!(
+            "minecraft:textures/entity/guardian/guardian_beam.png"
+        ));
         self.textures.insert(CustomTexture::EndSky, end_sky);
         self.textures.insert(CustomTexture::EndGatewayBeam, beam);
         self.textures
             .insert(CustomTexture::EndCrystalBeam, crystal_beam);
+        self.textures
+            .insert(CustomTexture::GuardianBeam, guardian_beam);
         self.end_portal = Some(end_portal);
     }
 
@@ -595,8 +602,8 @@ fn create_pipeline(
             }),
             blend: translucent.then_some(rhi::BlendState::TRANSLUCENT),
             // Paintings and flames cull their back faces; an orb's quad faces
-            // the camera, and a crystal beam shows both sides.
-            cull_mode: if translucent || render == CustomRender::CrystalBeam {
+            // the camera, and the no-cull cutouts show both sides.
+            cull_mode: if translucent || render == CustomRender::CutoutNoCull {
                 rhi::CullMode::None
             } else {
                 rhi::CullMode::Back

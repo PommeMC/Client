@@ -602,9 +602,10 @@ pub enum NetworkEvent {
         index: u8,
         value: MetaValue,
     },
+    /// `Entity.DATA_POSE`: a `Pose` id.
     EntityPose {
         id: i32,
-        is_crouching: bool,
+        pose: u32,
     },
     /// Vanilla `handleSetCamera`: view the world from entity `id`, which is
     /// the local player's own id when spectating ends.
@@ -676,6 +677,12 @@ pub enum NetworkEvent {
     /// Entity event 4: iron golem punch.
     GolemPunch {
         id: i32,
+    },
+    /// Entity events 61 and 62 (the warden's tendrils and sonic boom) and 66
+    /// (the creaking's shudder).
+    MobEvent {
+        id: i32,
+        event: i8,
     },
     /// Entity events 11 / 34: iron golem flower offer start / stop.
     GolemOfferFlower {

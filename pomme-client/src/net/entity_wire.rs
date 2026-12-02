@@ -194,6 +194,7 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
         },
         63 => NetworkEvent::SnifferDigging { id },
         64 => NetworkEvent::ArmadilloPeek { id },
+        61 | 62 | 66 => NetworkEvent::MobEvent { id, event },
         _ => return None,
     })
 }
