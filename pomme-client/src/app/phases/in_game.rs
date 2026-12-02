@@ -788,8 +788,11 @@ impl GameState {
         let index = passengers.iter().position(|&p| p == id)?;
         let vehicle = self.entity_store.living.get(&vehicle_id);
         let non_living = self.non_living_store.get(vehicle_id);
-        // `getDimensions(getPose())`'s height, which a player's crouch,
-        // swim or glide lowers.
+        // `getDimensions(getPose())`'s height, which the local player's
+        // crouch, swim or glide and a remote player's crouch lower.
+        // TODO: a sleeping or dying vehicle's 0.2 (`SLEEPING_DIMENSIONS`,
+        // `Avatar.POSES`), and a living vehicle's size, age and `scale`
+        // (`living_entity_dimensions`, `getScale() * getAgeScale()`).
         let (position, vehicle_kind, yaw, height) = match (vehicle, non_living) {
             (Some(v), _) => (
                 *v.position,

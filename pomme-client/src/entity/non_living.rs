@@ -1701,12 +1701,14 @@ mod tests {
         assert!(!interaction.can_be_hit_by_projectile());
     }
 
-    /// An interaction seats its passengers at its feet until a size
+    /// An interaction seats its passengers at its feet until a pose or size
     /// arrives, then on its height.
     #[test]
     fn an_interaction_seats_on_its_height_once_sized() {
         let mut store = spawn(EntityKind::Interaction, DVec3::ZERO, 0);
         assert_eq!(store.get(1).unwrap().passenger_attachment(0), DVec3::ZERO);
+        store.set_pose(1);
+        assert_eq!(store.get(1).unwrap().passenger_attachment(0), DVec3::Y);
         store.apply_entity_data(1, 9, MetaValue::Float(2.0));
         assert_eq!(
             store.get(1).unwrap().passenger_attachment(0),
