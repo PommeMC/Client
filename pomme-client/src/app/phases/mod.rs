@@ -14,6 +14,7 @@ use crate::renderer::pipelines::menu_overlay::MenuElement;
 use crate::singleplayer::World;
 use crate::ui::common;
 
+pub mod beacon_beam;
 pub mod connecting;
 pub mod end_portal;
 pub mod flame;

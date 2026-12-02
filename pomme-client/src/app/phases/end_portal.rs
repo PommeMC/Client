@@ -1,16 +1,23 @@
 //! Vanilla `TheEndPortalRenderer` and `TheEndGatewayRenderer`: the faces of
 //! a portal's cube, which `AbstractEndPortalRenderer.submitCube` draws as
-//! custom geometry in the portal shader.
-// TODO: the gateway's beam while spawning or cooling down
-// (`TheEndGatewayRenderer.submit`, `BeaconRenderer.submitBeaconBeam`).
+//! custom geometry in the portal shader, and the gateway's beam.
+
+use std::f32::consts::PI;
 
 use glam::{Vec3, vec3};
 use pomme_registry::builtin::BlockEntityKind;
 
+use super::beacon_beam::BeaconBeam;
+use crate::physics::movement::mth_sin;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
 use crate::world::block::model::Direction;
+use crate::world::block_entity::GatewayBeam;
+
+/// `DyeColor.MAGENTA` and `PURPLE`'s `getTextureDiffuseColor`.
+const MAGENTA: [u8; 3] = [0xC7, 0x4E, 0xBD];
+const PURPLE: [u8; 3] = [0x89, 0x32, 0xB8];
 
 /// `BlockEntityRenderer.getViewDistance` for the portals: the gateway's 256,
 /// the default 64 for the end portal. `None` for any other kind.
@@ -108,9 +115,73 @@ pub fn push_quads(
     }
 }
 
+/// `TheEndGatewayRenderer`'s beam: magenta up to the top of the level while
+/// the gateway spawns, purple 50 up while it cools down, swelling and
+/// fading over either, from as far below the block as it rises above.
+pub fn push_gateway_beam(
+    quads: &mut Vec<CustomQuad>,
+    gateway: &GatewayBeam,
+    origin: Vec3,
+    partial_tick: f32,
+    game_time: u64,
+    max_y: i32,
+) {
+    let (percent, distance, color) = if gateway.is_spawning() {
+        (
+            gateway.spawn_percent(partial_tick),
+            f64::from(max_y),
+            MAGENTA,
+        )
+    } else if gateway.is_cooling_down() {
+        (gateway.cooldown_percent(partial_tick), 50.0, PURPLE)
+    } else {
+        return;
+    };
+    let scale = mth_sin(percent * PI);
+    let height = (f64::from(scale) * distance).floor() as i32;
+    if height <= 0 {
+        return;
+    }
+    BeaconBeam {
+        texture: CustomTexture::EndGatewayBeam,
+        scale,
+        animation_time: (game_time % 40) as f32 + partial_tick,
+        start: -height,
+        height: height * 2,
+        color,
+        solid_radius: 0.15,
+        glow_radius: 0.175,
+    }
+    .push(quads, origin);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A new gateway's beam rises magenta to the top of the level; a grown
+    /// one has none until its block event cools it down, purple 50 up.
+    #[test]
+    fn gateway_beam_follows_its_timers() {
+        let beam = |gateway: &GatewayBeam| {
+            let mut quads = Vec::new();
+            push_gateway_beam(&mut quads, gateway, Vec3::ZERO, 0.0, 0, 319);
+            quads.first().map(|quad| {
+                let [r, g, b, _] = quad.corners[0].color;
+                ([r, g, b], quad.corners[0].position[1])
+            })
+        };
+        let mut gateway = GatewayBeam::default();
+        let tick = |gateway: &mut GatewayBeam, ticks| (0..ticks).for_each(|_| gateway.tick());
+        tick(&mut gateway, 100);
+        assert_eq!(beam(&gateway), Some((MAGENTA, 319.0)));
+        tick(&mut gateway, 100);
+        assert_eq!(beam(&gateway), None);
+        gateway.trigger_event(1);
+        assert_eq!(beam(&gateway), None);
+        tick(&mut gateway, 20);
+        assert_eq!(beam(&gateway), Some((PURPLE, 50.0)));
+    }
 
     /// The end portal's top and bottom sit at 0.375 and 0.75 of the block;
     /// the gateway asks about every face.
