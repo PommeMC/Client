@@ -790,7 +790,7 @@ impl GameState {
         let non_living = self.non_living_store.get(vehicle_id);
         let (position, vehicle_kind, yaw) = match (vehicle, non_living) {
             (Some(v), _) => (*v.position, v.entity_type, v.look_dir.y_rot_deg()),
-            (None, Some(v)) => (*v.position, v.kind, v.y_rot),
+            (None, Some(v)) => (*v.position, v.kind, 0.0),
             _ if vehicle_id == self.player.entity_id => (
                 *self.player.position,
                 EntityKind::Player,
@@ -858,10 +858,24 @@ impl GameState {
             .collect()
     }
 
-    /// Whether `rider` or the vehicle it rides is non-living, and so is
-    /// seated once the non-living entities have ticked.
-    fn rides_with_non_living(&self, rider: i32, vehicle: i32) -> bool {
-        self.non_living_store.get(rider).is_some() || self.non_living_store.get(vehicle).is_some()
+    /// The passengers other than the local player, each with its vehicle,
+    /// that are or ride on something non-living (`with_non_living`), and so
+    /// are seated once the non-living entities have ticked, or not.
+    fn remote_riders(
+        &self,
+        vehicle_of: &HashMap<i32, i32>,
+        with_non_living: bool,
+    ) -> Vec<(i32, i32)> {
+        let non_living = |id: i32| self.non_living_store.get(id).is_some();
+        vehicle_of
+            .iter()
+            .filter(|&(&rider, _)| {
+                rider != self.player.entity_id
+                    && (non_living(rider) || vehicle_chain(vehicle_of, rider).any(non_living))
+                        == with_non_living
+            })
+            .map(|(&rider, &vehicle)| (rider, vehicle))
+            .collect()
     }
 
     /// The start of `rideTick` for the non-living passengers, before they
@@ -879,13 +893,7 @@ impl GameState {
     // living riders, before that vehicle ticks.
     pub fn position_non_living_riders(&mut self) {
         let vehicle_of = self.rider_vehicles();
-        let mut riders: Vec<(i32, i32)> = vehicle_of
-            .iter()
-            .map(|(&rider, &vehicle)| (rider, vehicle))
-            .filter(|&(rider, vehicle)| {
-                rider != self.player.entity_id && self.rides_with_non_living(rider, vehicle)
-            })
-            .collect();
+        let mut riders = self.remote_riders(&vehicle_of, true);
         riders.sort_by_key(|&(rider, _)| vehicle_chain(&vehicle_of, rider).count());
         for (id, vehicle_id) in riders {
             match self.non_living_store.get(id) {
@@ -903,15 +911,7 @@ impl GameState {
     /// vehicle, after the vehicles tick: seated, and in a boat held to it
     /// (`AbstractBoat.clampRotation`).
     pub fn position_remote_riders(&mut self) {
-        let riders: Vec<(i32, i32)> = self
-            .rider_vehicles()
-            .into_iter()
-            .filter(|&(id, vehicle)| {
-                id != self.player.entity_id && !self.rides_with_non_living(id, vehicle)
-            })
-            .map(|(id, vehicle)| (vehicle, id))
-            .collect();
-        for (vehicle_id, id) in riders {
+        for (id, vehicle_id) in self.remote_riders(&self.rider_vehicles(), false) {
             self.seat_living_rider(vehicle_id, id);
         }
     }

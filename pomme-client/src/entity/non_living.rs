@@ -204,6 +204,10 @@ pub struct NonLivingEntity {
     pub interaction_size: (f32, f32),
     /// `Interaction.DATA_RESPONSE_ID`.
     pub interaction_response: bool,
+    /// Whether a width or height has arrived, which `refreshDimensions`
+    /// takes into the interaction's `dimensions`; until then they stay its
+    /// type's 0 by 0.
+    interaction_resized: bool,
     /// `Cushion.DATA_COLOR`: a `DyeColor` id.
     pub color: u8,
 }
@@ -278,6 +282,7 @@ impl NonLivingEntity {
                 .then(|| Box::new(super::display::DisplayState::new(kind))),
             interaction_size: (1.0, 1.0),
             interaction_response: false,
+            interaction_resized: false,
             color: 0,
         }
     }
@@ -472,9 +477,15 @@ impl NonLivingEntity {
         Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0)
     }
 
-    /// Where its `seat`th passenger rides (`getPassengerRidingPosition`).
+    /// Where its `seat`th passenger rides (`getPassengerRidingPosition`),
+    /// from its `dimensions`.
     pub fn passenger_attachment(&self, seat: usize) -> DVec3 {
-        EntityDimensions::sized_passenger_attachment(self.kind, self.size().1, seat, self.y_rot)
+        let height = if self.interaction_resized {
+            self.interaction_size.1
+        } else {
+            EntityDimensions::of(self.kind).height
+        };
+        EntityDimensions::sized_passenger_attachment(self.kind, height, seat, self.y_rot)
     }
 
     /// `Entity.setPos` after a server move; a hanging entity's `setPos`
@@ -802,9 +813,11 @@ impl NonLivingStore {
             }
             (8, MetaValue::Float(width)) if e.kind == EntityKind::Interaction => {
                 e.interaction_size.0 = width;
+                e.interaction_resized = true;
             }
             (9, MetaValue::Float(height)) if e.kind == EntityKind::Interaction => {
                 e.interaction_size.1 = height;
+                e.interaction_resized = true;
             }
             (10, MetaValue::Bool(response)) if e.kind == EntityKind::Interaction => {
                 e.interaction_response = response;
@@ -1678,6 +1691,19 @@ mod tests {
         assert_eq!(pick.max, DVec3::new(2.0, 66.0, 2.0));
         assert!(interaction.is_pickable());
         assert!(!interaction.can_be_hit_by_projectile());
+    }
+
+    /// An interaction seats its passengers at its feet until a size
+    /// arrives, then on its height.
+    #[test]
+    fn an_interaction_seats_on_its_height_once_sized() {
+        let mut store = spawn(EntityKind::Interaction, DVec3::ZERO, 0);
+        assert_eq!(store.get(1).unwrap().passenger_attachment(0), DVec3::ZERO);
+        store.apply_entity_data(1, 9, MetaValue::Float(2.0));
+        assert_eq!(
+            store.get(1).unwrap().passenger_attachment(0),
+            DVec3::Y * 2.0
+        );
     }
 
     fn spawn(kind: EntityKind, at: DVec3, data: i32) -> NonLivingStore {

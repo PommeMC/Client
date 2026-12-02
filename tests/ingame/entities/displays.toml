@@ -4,9 +4,9 @@
 # transformation beside oak stairs, a sword in its fixed pose, and a grass
 # block in its gui pose lit full bright and turning to face the camera.
 # Then a diamond block display halfway through easing up and turning, a
-# text display riding a teleported pig and one riding an interaction
-# entity, and an interaction entity, used through the use input, which
-# takes the click from a held ender pearl.
+# text display riding a teleported pig, a text display and a pig riding
+# interaction entities, and an interaction entity, used through the use
+# input, which takes the click from a held ender pearl.
 
 [[step]]
 wait_ms = 2000
@@ -88,13 +88,18 @@ screenshot = "display_easing"
 [[step]]
 chat = "/kill @e[type=!player]"
 
-# A text display riding a pig follows it when the pig is teleported, and
-# one riding an interaction sits on its synced height.
+# A text display riding a pig follows it when the pig is teleported, a
+# text display riding a sized interaction sits on its height, and a pig
+# riding a default-sized one at its feet: no size is synced, so its
+# dimensions stay the type's.
 [[step]]
 chat = '/summon minecraft:pig 2.5 -60 5 {NoAI:1b,Passengers:[{id:"minecraft:text_display",text:"Rider",billboard:"center"}]}'
 
 [[step]]
 chat = '/summon minecraft:interaction 1.5 -60 6 {height:2f,Passengers:[{id:"minecraft:text_display",text:"On top",billboard:"center"}]}'
+
+[[step]]
+chat = '/summon minecraft:interaction -3.5 -60 6 {Passengers:[{id:"minecraft:pig",NoAI:1b}]}'
 
 [[step]]
 expect = { entity = "text_display" }
