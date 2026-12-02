@@ -37,8 +37,8 @@ pub struct NonLivingRenders {
 
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
 const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
-/// `TntRenderer`'s and `FallingBlockRenderer`'s `shadowRadius`, and the
-/// default `shadowStrength`.
+/// `TntRenderer`'s, `FallingBlockRenderer`'s and `EndCrystalRenderer`'s
+/// `shadowRadius`, and the default `shadowStrength`.
 const BLOCK_SHADOW: (f32, f32) = (0.5, 1.0);
 
 pub struct Frame<'a> {
@@ -94,8 +94,9 @@ fn push_entity(
     partial: f32,
     live: bool,
 ) {
-    // Arrows and tridents cull with the entity models.
-    if live && !is_arrow(e.kind) && !should_render(frame, e, *position) {
+    // Arrows and tridents cull with the entity models; a crystal with a beam
+    // always draws (`EndCrystalRenderer.shouldRender`).
+    if live && !is_arrow(e.kind) && e.beam_target.is_none() && !should_render(frame, e, *position) {
         return;
     }
     let outline = if live {
@@ -162,6 +163,14 @@ fn push_entity(
         }
         EntityKind::FallingBlock => {
             falling_block(out, frame, e, position);
+            push_shadow(out, e, position, BLOCK_SHADOW);
+        }
+        EntityKind::EndCrystal => {
+            out.entities.push(EntityRenderInfo {
+                outline_color: outline,
+                light: light(),
+                ..super::end_crystal::render_info(e, *position, partial)
+            });
             push_shadow(out, e, position, BLOCK_SHADOW);
         }
         EntityKind::ExperienceOrb => {

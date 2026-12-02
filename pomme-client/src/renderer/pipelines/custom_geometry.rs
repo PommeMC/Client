@@ -35,6 +35,8 @@ pub enum CustomTexture {
     EndSky,
     /// `TheEndGatewayRenderer.BEAM_LOCATION`.
     EndGatewayBeam,
+    /// `EnderDragonRenderer.CRYSTAL_BEAM_LOCATION`.
+    EndCrystalBeam,
 }
 
 /// Which render type a quad draws with.
@@ -44,6 +46,8 @@ pub enum CustomRender {
     Solid,
     /// `entityCutoutCull`.
     Cutout,
+    /// `RenderTypes.endCrystalBeam`: cut out, both sides.
+    CrystalBeam,
     /// `RenderTypes.endPortal()`.
     EndPortal,
     /// `RenderTypes.endGateway()`.
@@ -58,9 +62,10 @@ pub enum CustomRender {
 }
 
 impl CustomRender {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Solid,
         Self::Cutout,
+        Self::CrystalBeam,
         Self::EndPortal,
         Self::EndGateway,
         Self::BeamOpaque,
@@ -120,7 +125,7 @@ struct Run {
 
 pub struct CustomGeometryPipeline {
     /// By `CustomRender`.
-    pipelines: [rhi::backend::RenderPipeline; 7],
+    pipelines: [rhi::backend::RenderPipeline; 8],
     pipeline_layout: rhi::backend::PipelineLayout,
     /// The portals': both their textures, and `GameTime` pushed.
     portal_layout: rhi::backend::PipelineLayout,
@@ -255,8 +260,13 @@ impl CustomGeometryPipeline {
         let beam = repeating(resource_id!(
             "minecraft:textures/entity/end_portal/end_gateway_beam.png"
         ));
+        let crystal_beam = repeating(resource_id!(
+            "minecraft:textures/entity/end_crystal/end_crystal_beam.png"
+        ));
         self.textures.insert(CustomTexture::EndSky, end_sky);
         self.textures.insert(CustomTexture::EndGatewayBeam, beam);
+        self.textures
+            .insert(CustomTexture::EndCrystalBeam, crystal_beam);
         self.end_portal = Some(end_portal);
     }
 
@@ -471,7 +481,7 @@ fn create_pipelines(
     targets: rhi::backend::PipelineTargets,
     layout: rhi::backend::PipelineLayout,
     portal_layout: rhi::backend::PipelineLayout,
-) -> [rhi::backend::RenderPipeline; 7] {
+) -> [rhi::backend::RenderPipeline; 8] {
     CustomRender::ALL.map(|render| {
         if render.is_portal() {
             create_portal_pipeline(device, targets, portal_layout, render)
@@ -585,8 +595,8 @@ fn create_pipeline(
             }),
             blend: translucent.then_some(rhi::BlendState::TRANSLUCENT),
             // Paintings and flames cull their back faces; an orb's quad faces
-            // the camera.
-            cull_mode: if translucent {
+            // the camera, and a crystal beam shows both sides.
+            cull_mode: if translucent || render == CustomRender::CrystalBeam {
                 rhi::CullMode::None
             } else {
                 rhi::CullMode::Back

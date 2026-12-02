@@ -73,6 +73,7 @@ pub enum MetaValue {
     /// A state id in the connection's version.
     BlockState(u32),
     OptionalBlockState(Option<u32>),
+    OptionalBlockPos(Option<BlockPos>),
 }
 
 /// `ArmorStand`'s synced client flags and poses, and its last hit.

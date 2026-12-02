@@ -3,6 +3,7 @@
 //! `EnderDragonPart`s the player hits it through.
 
 use glam::DVec3;
+use pomme_registry::builtin::EntityKind;
 
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::wrap_degrees;
@@ -15,6 +16,16 @@ const TAKEOFF: i32 = 4;
 const SITTING_FLAMING: i32 = 5;
 const SITTING_ATTACKING: i32 = 7;
 const HOVERING: i32 = 10;
+
+/// An end crystal as `checkCrystals` and the healing beam see it.
+#[derive(Clone, Copy)]
+pub struct DragonCrystal {
+    pub id: i32,
+    pub position: DVec3,
+    pub bounding_box: Aabb,
+    /// `EndCrystal.time`.
+    pub time: i32,
+}
 
 /// A `DragonFlightHistory.Sample`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -100,6 +111,8 @@ pub struct EnderDragonSim {
     /// the origin.
     pub parts: [DVec3; 8],
     growl_time: i32,
+    /// `nearestCrystal`: the end crystal healing it, as last seen.
+    pub nearest_crystal: Option<DragonCrystal>,
 }
 
 impl Default for EnderDragonSim {
@@ -112,6 +125,7 @@ impl Default for EnderDragonSim {
             distance_to_egg: 0.0,
             parts: [DVec3::ZERO; 8],
             growl_time: 100,
+            nearest_crystal: None,
         }
     }
 }
@@ -144,8 +158,8 @@ impl EnderDragonSim {
     /// The client side of `EnderDragon.aiStep`, for a dragon at `position`
     /// facing `y_rot` and moving `velocity`. A `silent` one neither sounds
     /// nor counts down its growl.
-    // TODO: `checkCrystals` (no end crystals yet), the phases'
-    // `doClientTick` particles, and `tickDeath`, which also lifts the parts.
+    // TODO: the phases' `doClientTick` particles, and `tickDeath`, which
+    // also lifts the parts.
     pub fn tick(
         &mut self,
         position: DVec3,
@@ -185,6 +199,52 @@ impl EnderDragonSim {
         self.history.record(position.y, y_rot);
         self.tick_parts(position, y_rot);
         sounds
+    }
+
+    /// Keeps the healing crystal's place and time current. The beam reads
+    /// them off the crystal even once it's removed, so a dying dragon, which
+    /// no longer checks, still beams to where it was.
+    pub fn follow_crystal(&mut self, crystals: &[DragonCrystal]) {
+        if let Some(nearest) = &mut self.nearest_crystal
+            && let Some(crystal) = crystals.iter().find(|c| c.id == nearest.id)
+        {
+            *nearest = *crystal;
+        }
+    }
+
+    /// `checkCrystals` for a living dragon at `position`, `tick_count` ticks
+    /// old: it lets go of a crystal that's gone, heals by one every ten
+    /// ticks while one is left, and one tick in ten takes the nearest within
+    /// 32 of its box.
+    pub fn check_crystals(
+        &mut self,
+        position: DVec3,
+        tick_count: u32,
+        health: &mut f32,
+        max_health: f32,
+        crystals: &[DragonCrystal],
+    ) {
+        if let Some(nearest) = self.nearest_crystal {
+            if !crystals.iter().any(|c| c.id == nearest.id) {
+                self.nearest_crystal = None;
+            } else if tick_count.is_multiple_of(10) && *health < max_health {
+                *health = (*health + 1.0).min(max_health);
+            }
+        }
+        if fastrand::u32(..10) == 0 {
+            let area = EntityDimensions::of(EntityKind::EnderDragon)
+                .make_bounding_box(position)
+                .inflate(DVec3::splat(32.0));
+            self.nearest_crystal = crystals
+                .iter()
+                .filter(|c| c.bounding_box.intersects(&area))
+                .min_by(|a, b| {
+                    a.position
+                        .distance_squared(position)
+                        .total_cmp(&b.position.distance_squared(position))
+                })
+                .copied();
+        }
     }
 
     /// `aiStep`'s `tickPart`s. `yRotA` only turns on the server, so the head
@@ -244,6 +304,57 @@ mod tests {
     use super::*;
 
     const AT: DVec3 = DVec3::new(0.0, 64.0, 0.0);
+
+    fn crystal(id: i32, x: f64) -> DragonCrystal {
+        let position = AT + DVec3::X * x;
+        DragonCrystal {
+            id,
+            position,
+            bounding_box: EntityDimensions::of(EntityKind::EndCrystal).make_bounding_box(position),
+            time: 0,
+        }
+    }
+
+    /// The dragon soon settles on the nearest crystal within 32 of its box,
+    /// passing over a farther one, heals by it every ten ticks up to its
+    /// most, and lets go once it's gone.
+    #[test]
+    fn check_crystals_takes_the_nearest_heals_and_drops_a_gone_one() {
+        let crystals = [crystal(1, 20.0), crystal(2, 5.0), crystal(3, 60.0)];
+        let mut dragon = EnderDragonSim::default();
+        let mut health = 100.0;
+        for _ in 0..500 {
+            dragon.check_crystals(AT, 1, &mut health, 200.0, &crystals);
+        }
+        assert_eq!(dragon.nearest_crystal.map(|c| c.id), Some(2));
+        assert_eq!(health, 100.0);
+        dragon.check_crystals(AT, 10, &mut health, 200.0, &crystals);
+        assert_eq!(health, 101.0);
+        dragon.check_crystals(AT, 20, &mut health, 101.5, &crystals);
+        assert_eq!(health, 101.5);
+        dragon.check_crystals(AT, 30, &mut health, 200.0, &crystals[..1]);
+        assert_eq!(health, 101.5);
+        assert_ne!(dragon.nearest_crystal.map(|c| c.id), Some(2));
+    }
+
+    /// The healing crystal's place and time follow it, and stay put once
+    /// it's gone.
+    #[test]
+    fn follow_crystal_keeps_the_last_sighting() {
+        let mut dragon = EnderDragonSim {
+            nearest_crystal: Some(crystal(2, 5.0)),
+            ..EnderDragonSim::default()
+        };
+        let moved = DragonCrystal {
+            time: 7,
+            ..crystal(2, 6.0)
+        };
+        let seen = |dragon: &EnderDragonSim| dragon.nearest_crystal.map(|c| (c.position, c.time));
+        dragon.follow_crystal(&[crystal(1, 20.0), moved]);
+        assert_eq!(seen(&dragon), Some((moved.position, 7)));
+        dragon.follow_crystal(&[]);
+        assert_eq!(seen(&dragon), Some((moved.position, 7)));
+    }
 
     fn flying() -> EnderDragonSim {
         EnderDragonSim {

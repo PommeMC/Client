@@ -99,6 +99,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::Painting
                 | EntityKind::Tnt
                 | EntityKind::FallingBlock
+                | EntityKind::EndCrystal
         )
 }
 
@@ -187,6 +188,13 @@ pub struct NonLivingEntity {
     pub block_state: Option<u32>,
     /// `FallingBlockEntity.getStartPos`: where it spawned.
     pub start_pos: BlockPos,
+    // End crystals.
+    /// `EndCrystal.time`, from a random start.
+    pub crystal_time: i32,
+    /// `EndCrystal.DATA_BEAM_TARGET`.
+    pub beam_target: Option<BlockPos>,
+    /// `EndCrystal.DATA_SHOW_BOTTOM`.
+    pub shows_bottom: bool,
 }
 
 impl NonLivingEntity {
@@ -248,6 +256,13 @@ impl NonLivingEntity {
             fuse: 80,
             block_state: None,
             start_pos: BlockPos::new(0, 0, 0),
+            crystal_time: if kind == EntityKind::EndCrystal {
+                fastrand::i32(0..100_000)
+            } else {
+                0
+            },
+            beam_target: None,
+            shows_bottom: true,
         }
     }
 
@@ -388,10 +403,12 @@ impl NonLivingEntity {
         }
     }
 
-    /// `Entity.isPickable`: `BlockAttachedEntity`, and `Projectile` for a
-    /// `#redirectable_projectile`.
+    /// `Entity.isPickable`: `BlockAttachedEntity`, `EndCrystal`, and
+    /// `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
-        self.is_hanging() || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
+        self.is_hanging()
+            || self.kind == EntityKind::EndCrystal
+            || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
     }
 
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
@@ -399,6 +416,8 @@ impl NonLivingEntity {
     pub fn pick_box(&self) -> Option<Aabb> {
         if self.is_hanging() {
             self.bounding_box()
+        } else if self.kind == EntityKind::EndCrystal {
+            Some(self.dimensions_box(*self.position))
         } else {
             Some(self.dimensions_box(*self.position).inflate(DVec3::ONE))
         }
@@ -685,6 +704,12 @@ impl NonLivingStore {
             (9, MetaValue::BlockState(state)) if e.kind == EntityKind::Tnt => {
                 e.block_state = Some(state);
             }
+            (8, MetaValue::OptionalBlockPos(target)) if e.kind == EntityKind::EndCrystal => {
+                e.beam_target = target;
+            }
+            (9, MetaValue::Bool(shows)) if e.kind == EntityKind::EndCrystal => {
+                e.shows_bottom = shows;
+            }
             _ => {}
         }
     }
@@ -770,6 +795,10 @@ impl NonLivingStore {
                 }
                 EntityKind::ExperienceOrb => {
                     tick_orb(e, world);
+                    true
+                }
+                EntityKind::EndCrystal => {
+                    e.crystal_time += 1;
                     true
                 }
                 _ => true,
@@ -1516,6 +1545,28 @@ mod tests {
             data,
         );
         store
+    }
+
+    /// A crystal is picked by its own 2x2 box, takes its beam target and
+    /// base from its data, and starts its time in [0, 100000).
+    #[test]
+    fn end_crystal_picks_and_syncs() {
+        let mut store = spawn(EntityKind::EndCrystal, DVec3::new(0.5, 4.0, 0.5), 0);
+        let crystal = store.get(1).unwrap();
+        assert!(crystal.is_pickable());
+        let pick = crystal.pick_box().unwrap();
+        assert_eq!(
+            (pick.min, pick.max),
+            (DVec3::new(-0.5, 4.0, -0.5), DVec3::new(1.5, 6.0, 1.5))
+        );
+        let start = crystal.crystal_time;
+        assert!((0..100_000).contains(&start));
+        let target = BlockPos::new(1, 2, 3);
+        store.apply_entity_data(1, 8, MetaValue::OptionalBlockPos(Some(target)));
+        store.apply_entity_data(1, 9, MetaValue::Bool(false));
+        let crystal = store.get(1).unwrap();
+        assert_eq!(crystal.beam_target, Some(target));
+        assert!(!crystal.shows_bottom);
     }
 
     #[test]
