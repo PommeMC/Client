@@ -4,7 +4,8 @@
 //! (`ExperienceOrbRenderer`, `entityTranslucent`), a burning entity's
 //! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas),
 //! the end portal's and gateway's faces (`AbstractEndPortalRenderer`) and the
-//! gateway's beam (`BeaconRenderer.submitBeaconBeam`).
+//! gateway's beam (`BeaconRenderer.submitBeaconBeam`). The end portal shader
+//! also fills the win screen (`WinScreen.extractBackground`).
 //! Each vertex carries its own light, since a painting samples one per block
 //! it covers.
 
