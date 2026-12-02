@@ -170,9 +170,8 @@ impl MainMenu {
             w: sw,
             h: sh,
         });
-        // TODO: vanilla also draws textures/misc/credits_vignette.png over this
-        // with the VIGNETTE multiply blend; pomme has no matching pipeline yet.
         push_menu_backdrop(&mut elements, 0.0, -bg_offset, sw, sh + tile, gs);
+        elements.push(MenuElement::CreditsVignette { w: sw, h: sh });
 
         let cx = sw / 2.0;
         let left_x = cx - TEXT_INSET * gs;

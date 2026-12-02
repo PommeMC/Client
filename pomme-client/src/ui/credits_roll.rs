@@ -143,14 +143,14 @@ impl PoemRandom {
 /// `WinScreen.addPoemFile` for one file's lines: `PLAYERNAME` becomes
 /// `player`, each obfuscation token a garbled run of three to six, and every
 /// line, wrapped to 256 by `wrap`, is followed by an empty one; eight more
-/// close the file. `rng` carries on across the poem and the post-credits.
+/// close the file. Each file garbles from a fresh seed.
 fn poem_lines(
     text: &str,
     player: &str,
-    rng: &mut PoemRandom,
     wrap: &dyn Fn(&[TextSpan]) -> Vec<Vec<TextSpan>>,
     lines: &mut Vec<RollLine>,
 ) {
+    let mut rng = PoemRandom::new(POEM_SEED);
     for line in crate::ui::menu::java_lines(text) {
         let mut line = line.replace("PLAYERNAME", player);
         while let Some(pos) = line.find(OBFUSCATE_TOKEN) {
@@ -183,11 +183,10 @@ pub(crate) fn poem_roll(
     player: &str,
     wrap: &dyn Fn(&[TextSpan]) -> Vec<Vec<TextSpan>>,
 ) -> Vec<RollLine> {
-    let mut rng = PoemRandom::new(POEM_SEED);
     let mut lines = Vec::new();
-    poem_lines(end_poem, player, &mut rng, wrap, &mut lines);
+    poem_lines(end_poem, player, wrap, &mut lines);
     lines.extend(credits_lines(credits_json));
-    poem_lines(post_credits, player, &mut rng, wrap, &mut lines);
+    poem_lines(post_credits, player, wrap, &mut lines);
     lines
 }
 
@@ -323,13 +322,7 @@ mod tests {
         let mut lines = Vec::new();
         let wrap = |spans: &[TextSpan]| vec![spans.to_vec()];
         let text = format!("Hello PLAYERNAME\n\n{OBFUSCATE_TOKEN}friend");
-        poem_lines(
-            &text,
-            "Steve",
-            &mut PoemRandom::new(POEM_SEED),
-            &wrap,
-            &mut lines,
-        );
+        poem_lines(&text, "Steve", &wrap, &mut lines);
         // The empty line between adds only its blank.
         assert_eq!(lines.len(), 5 + 8);
         assert_eq!(crate::ui::text::span_text(&lines[0].spans), "Hello Steve");
@@ -339,6 +332,17 @@ mod tests {
         let xs = garbled.trim_end_matches("friend");
         assert!((3..=6).contains(&xs.len()) && xs.chars().all(|c| c == 'X'));
         assert!(lines[3].spans[0].obfuscated);
+    }
+
+    /// Each file starts its garbling over, as `addPoemFile` seeds its own
+    /// random.
+    #[test]
+    fn each_poem_file_garbles_from_the_same_seed() {
+        let wrap = |spans: &[TextSpan]| vec![spans.to_vec()];
+        let file = OBFUSCATE_TOKEN;
+        let lines = poem_roll(file, "[]", file, "Steve", &wrap);
+        let text = |i: usize| crate::ui::text::span_text(&lines[i].spans);
+        assert_eq!(text(0), text(lines.len() - 10));
     }
 
     /// Java's `Random(8124371)` draws these from `nextInt(4)`.

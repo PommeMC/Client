@@ -1,8 +1,7 @@
 //! Vanilla `WinScreen` with `poem = true`, which `ClientPacketListener` opens
 //! on `WIN_GAME`: the end poem, the credits and the post-credits text rolling
 //! over the end portal, then `PERFORM_RESPAWN`.
-// TODO: `Musics.CREDITS` (pomme plays no music in game) and the credits
-// vignette, which the main menu's roll lacks too.
+// TODO: `Musics.CREDITS` (pomme plays no music in game).
 
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
 use crate::resources::{ResourceId, ResourceManager, resource_id};
@@ -104,6 +103,7 @@ impl WinScreen {
             return true;
         }
         elements.push(MenuElement::EndPortalBackground);
+        elements.push(MenuElement::CreditsVignette { w: sw, h: sh });
         // `extractRenderState`: the logo 50 below the screen, the lines 100
         // under it, all scrolled up.
         let cx = common::gui_half_width(sw, gs);

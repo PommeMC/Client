@@ -135,7 +135,7 @@ impl OverlayBlend {
     fn of(elem: &MenuElement) -> Self {
         match elem {
             MenuElement::ImageInvert { .. } => Self::Invert,
-            MenuElement::Vignette { .. } => Self::Vignette,
+            MenuElement::Vignette { .. } | MenuElement::CreditsVignette { .. } => Self::Vignette,
             _ => Self::Over,
         }
     }
@@ -432,8 +432,7 @@ pub struct MenuGeometry {
     /// Inline objects drawn since the app last drained them, so the next
     /// frame's atlas holds what the text actually asked for.
     drawn_inline_objects: std::collections::HashMap<String, InlineObject>,
-    overlay_vignette_uv: [f32; 4],
-    overlay_pumpkin_uv: [f32; 4],
+    overlay_uvs: OverlayUvs,
 }
 
 impl MenuGeometry {
@@ -452,8 +451,7 @@ impl MenuGeometry {
                 (None, None)
             }
         };
-        let (camera_overlay, overlay_vignette_uv, overlay_pumpkin_uv) =
-            build_camera_overlay_texture(resources);
+        let (camera_overlay, overlay_uvs) = build_camera_overlay_texture(resources);
 
         let obfuscation_seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -467,8 +465,7 @@ impl MenuGeometry {
             obfuscation_rng: ObfuscationRng::new(obfuscation_seed),
             favicon_regions: std::collections::HashMap::new(),
             drawn_inline_objects: std::collections::HashMap::new(),
-            overlay_vignette_uv,
-            overlay_pumpkin_uv,
+            overlay_uvs,
         };
         let atlases = MenuAtlases {
             font,
@@ -921,8 +918,18 @@ impl MenuGeometry {
                         &mut vertices,
                         *w,
                         *h,
-                        self.overlay_vignette_uv,
+                        self.overlay_uvs.vignette,
                         color,
+                        8.0,
+                    );
+                }
+                MenuElement::CreditsVignette { w, h } => {
+                    push_fullscreen_quad(
+                        &mut vertices,
+                        *w,
+                        *h,
+                        self.overlay_uvs.credits_vignette,
+                        [1.0; 4],
                         8.0,
                     );
                 }
@@ -931,7 +938,7 @@ impl MenuGeometry {
                         &mut vertices,
                         *w,
                         *h,
-                        self.overlay_pumpkin_uv,
+                        self.overlay_uvs.pumpkin,
                         [1.0; 4],
                         7.0,
                     );
@@ -2005,7 +2012,7 @@ impl MenuOverlayPipeline {
         self.tex_slots[0] = (font_texture.handle(), self.font.sampler);
         self.geometry.atlas = atlas;
 
-        let (overlay, vignette_uv, pumpkin_uv) = build_camera_overlay_texture(resources);
+        let (overlay, overlay_uvs) = build_camera_overlay_texture(resources);
         let overlay_texture = util::create_sampled_texture(
             device,
             "camera_overlay",
@@ -2013,8 +2020,7 @@ impl MenuOverlayPipeline {
             overlay.width,
             overlay.height,
         );
-        self.geometry.overlay_vignette_uv = vignette_uv;
-        self.geometry.overlay_pumpkin_uv = pumpkin_uv;
+        self.geometry.overlay_uvs = overlay_uvs;
         self.tex_slots[6] = (overlay_texture.handle(), self.overlay.sampler);
         let (pixels, width, height) = load_overlay_rgba(resources, &UNDERWATER_TEXTURE);
         let underwater_texture =
@@ -2417,6 +2423,12 @@ pub enum MenuElement {
         h: f32,
         brightness: f32,
         warning: f32,
+    },
+    /// Vanilla `WinScreen.extractVignette`: the credits vignette over the
+    /// whole screen, through the vignette blend.
+    CreditsVignette {
+        w: f32,
+        h: f32,
     },
     /// Full-screen pumpkin-blur camera overlay.
     PumpkinOverlay {
@@ -4640,48 +4652,54 @@ fn load_overlay_rgba(
     }
 }
 
-/// Compose the full-screen camera overlay textures (vignette + pumpkin blur)
-/// side by side into one linear-sampled image. Returns the image and each
-/// half's UV rect, inset half a texel so filtering never crosses the seam.
-fn build_camera_overlay_texture(
-    resources: &dyn ResourceManager,
-) -> (AtlasImage, [f32; 4], [f32; 4]) {
-    let (vig, vw, vh) = load_overlay_rgba(
-        resources,
-        &resource_id!("minecraft:textures/misc/vignette.png"),
-    );
-    let (pump, pw, ph) = load_overlay_rgba(
-        resources,
-        &resource_id!("minecraft:textures/misc/pumpkinblur.png"),
-    );
+/// The full-screen overlays `build_camera_overlay_texture` composes, in
+/// [`OverlayUvs`]' order.
+const CAMERA_OVERLAYS: [ResourceId; 3] = [
+    resource_id!("minecraft:textures/misc/vignette.png"),
+    resource_id!("minecraft:textures/misc/pumpkinblur.png"),
+    resource_id!("minecraft:textures/misc/credits_vignette.png"),
+];
 
-    let w = vw + pw;
-    let h = vh.max(ph);
+/// Each full-screen overlay's UV rect in the image
+/// `build_camera_overlay_texture` composes.
+struct OverlayUvs {
+    vignette: [f32; 4],
+    pumpkin: [f32; 4],
+    credits_vignette: [f32; 4],
+}
+
+/// Compose the full-screen overlay textures side by side into one
+/// linear-sampled image. Returns the image and each one's UV rect, inset
+/// half a texel so filtering never crosses a seam.
+fn build_camera_overlay_texture(resources: &dyn ResourceManager) -> (AtlasImage, OverlayUvs) {
+    let images = CAMERA_OVERLAYS.map(|id| load_overlay_rgba(resources, &id));
+    let w: u32 = images.iter().map(|(_, w, _)| w).sum();
+    let h = images.iter().map(|(_, _, h)| *h).max().unwrap_or(1);
     let mut pixels = vec![0u8; (w * h * 4) as usize];
-    blit_image(&mut pixels, w, &vig, vw, 0, 0, vw, vh);
-    blit_image(&mut pixels, w, &pump, pw, vw, 0, pw, ph);
-
     let (iw, ih) = (w as f32, h as f32);
-    let vignette_uv = [
-        0.5 / iw,
-        0.5 / ih,
-        (vw as f32 - 0.5) / iw,
-        (vh as f32 - 0.5) / ih,
-    ];
-    let pumpkin_uv = [
-        (vw as f32 + 0.5) / iw,
-        0.5 / ih,
-        (iw - 0.5) / iw,
-        (ph as f32 - 0.5) / ih,
-    ];
+    let mut x = 0;
+    let [vignette, pumpkin, credits_vignette] = images.map(|(image, width, height)| {
+        blit_image(&mut pixels, w, &image, width, x, 0, width, height);
+        let uv = [
+            (x as f32 + 0.5) / iw,
+            0.5 / ih,
+            ((x + width) as f32 - 0.5) / iw,
+            (height as f32 - 0.5) / ih,
+        ];
+        x += width;
+        uv
+    });
     (
         AtlasImage {
             pixels,
             width: w,
             height: h,
         },
-        vignette_uv,
-        pumpkin_uv,
+        OverlayUvs {
+            vignette,
+            pumpkin,
+            credits_vignette,
+        },
     )
 }
 
