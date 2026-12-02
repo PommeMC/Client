@@ -455,16 +455,26 @@ impl NonLivingEntity {
         }
     }
 
-    /// Its box at `position`; an interaction's is sized by its data
+    /// Its width and height; an interaction's are its data
     /// (`Interaction.getDimensions`).
-    pub fn dimensions_box(&self, position: DVec3) -> Aabb {
-        let (width, height) = if self.kind == EntityKind::Interaction {
+    fn size(&self) -> (f32, f32) {
+        if self.kind == EntityKind::Interaction {
             self.interaction_size
         } else {
             let size = EntityDimensions::of(self.kind);
             (size.width, size.height)
-        };
+        }
+    }
+
+    /// Its box at `position`.
+    pub fn dimensions_box(&self, position: DVec3) -> Aabb {
+        let (width, height) = self.size();
         Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0)
+    }
+
+    /// Where its `seat`th passenger rides (`getPassengerRidingPosition`).
+    pub fn passenger_attachment(&self, seat: usize) -> DVec3 {
+        EntityDimensions::sized_passenger_attachment(self.kind, self.size().1, seat, self.y_rot)
     }
 
     /// `Entity.setPos` after a server move; a hanging entity's `setPos`
@@ -702,11 +712,17 @@ impl NonLivingStore {
         }
     }
 
-    /// `rideTick`: a passenger, its motion dropped, seated at `feet`
-    /// (`positionRider`).
-    pub fn seat(&mut self, id: i32, feet: DVec3) {
+    /// The start of `rideTick`: a passenger's motion dropped before it
+    /// ticks.
+    pub fn drop_motion(&mut self, id: i32) {
         if let Some(e) = self.entities.get_mut(&id) {
             e.velocity = DVec3::ZERO;
+        }
+    }
+
+    /// `positionRider`: a passenger seated at `feet` after it ticks.
+    pub fn seat(&mut self, id: i32, feet: DVec3) {
+        if let Some(e) = self.entities.get_mut(&id) {
             e.position = Position::from(feet);
         }
     }

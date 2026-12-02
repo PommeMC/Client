@@ -45,9 +45,20 @@ impl EntityDimensions {
     /// seats), turned by the vehicle's `y_rot`.
     // TODO: the attachments of babies and scaled entities scale with them.
     pub fn passenger_attachment(kind: EntityKind, seat: usize, y_rot: f32) -> DVec3 {
+        Self::sized_passenger_attachment(kind, Self::of(kind).height, seat, y_rot)
+    }
+
+    /// [`Self::passenger_attachment`] for a kind `height` tall, the default
+    /// point where it declares none.
+    pub fn sized_passenger_attachment(
+        kind: EntityKind,
+        height: f32,
+        seat: usize,
+        y_rot: f32,
+    ) -> DVec3 {
         let point = PASSENGER_ATTACHMENTS
             .binary_search_by(|(id, _)| id.cmp(&kind.to_str()))
-            .map_or([0.0, Self::of(kind).height, 0.0], |i| {
+            .map_or([0.0, height, 0.0], |i| {
                 let points = PASSENGER_ATTACHMENTS[i].1;
                 points[seat.min(points.len() - 1)]
             });
