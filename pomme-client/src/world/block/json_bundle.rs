@@ -68,14 +68,7 @@ impl JsonBundle {
         let items = inputs
             .items
             .keys()
-            .filter_map(|id| {
-                Some(
-                    id.path()
-                        .strip_prefix("items/")?
-                        .strip_suffix(".json")?
-                        .to_owned(),
-                )
-            })
+            .filter_map(super::model::item_definition_key)
             .collect();
         let keyed: Vec<(String, &ResourceContent)> = inputs
             .models

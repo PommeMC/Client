@@ -74,7 +74,9 @@ fn resolve_item_model_path(
     in_use: bool,
     items: &BTreeMap<ResourceId, ResourceContent>,
 ) -> Option<String> {
-    let id = ResourceId::from_parts("minecraft", &format!("items/{name}.json")).ok()?;
+    let id = crate::assets::AssetId::parse(name)
+        .resource_id("items", ".json")
+        .ok()?;
     let item_json = read_json(items.get(&id)?)?;
     in_use
         .then(|| using_item_model_ref(&item_json))
@@ -97,7 +99,9 @@ fn resolve_display(
         }
         depth += 1;
 
-        let id = ResourceId::from_parts("minecraft", &format!("models/{path}.json")).ok()?;
+        let id = crate::assets::AssetId::parse(&path)
+            .resource_id("models", ".json")
+            .ok()?;
         let json = read_json(models.get(&id)?)?;
 
         if let Some(display) = json.get("display")

@@ -7,7 +7,7 @@ use pomme_block::BlockState;
 use pomme_item::ItemStackData;
 use pomme_item::components::{
     BlockItemStateProperties, ChargedProjectiles, CustomModelData, DyedColor, FireworkExplosion,
-    PotionContents,
+    ItemModel, PotionContents,
 };
 use pomme_registry::Registry;
 use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
@@ -192,6 +192,17 @@ impl LoadProgress {
     }
 }
 
+/// The item definition `stack` draws with (vanilla
+/// `ItemModelResolver.appendItemLayers`): its `item_model` component's id.
+// TODO: a stack whose `item_model` is removed draws nothing; it keeps its
+// item's own here.
+pub fn item_definition(stack: &ItemStackData) -> String {
+    stack.component::<ItemModel>().map_or_else(
+        || crate::player::inventory::item_resource_name(stack.kind),
+        |model| model.id.to_short_string(),
+    )
+}
+
 impl BlockRenderAssets {
     pub fn load(
         inputs: &model::ModelInputs,
@@ -272,10 +283,11 @@ impl BlockRenderAssets {
         self.item_models.get(name)
     }
 
-    /// The model `name` draws with for this stack: the variant its loaded
-    /// projectile or its `block_state` component selects (vanilla `Charge`
-    /// and `ItemBlockState`) if it bakes one, else `name`.
-    pub fn stack_model_key(&self, name: &str, stack: &ItemStackData) -> String {
+    /// The model `stack` draws with: its item definition's, or the variant
+    /// its loaded projectile or its `block_state` component selects (vanilla
+    /// `Charge` and `ItemBlockState`) if it bakes one.
+    pub fn stack_model_key(&self, stack: &ItemStackData) -> String {
+        let name = &item_definition(stack);
         let charge = stack
             .component::<ChargedProjectiles>()
             .filter(|c| !c.items.is_empty())
@@ -298,6 +310,12 @@ impl BlockRenderAssets {
                 self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
             })
             .unwrap_or_else(|| name.to_string())
+    }
+
+    /// The model `stack` draws with, its mesh's key as
+    /// [`Self::stack_model_key`] gives it, or `name` for no stack.
+    pub fn model_key(&self, name: &str, stack: Option<&ItemStackData>) -> String {
+        stack.map_or_else(|| name.to_owned(), |stack| self.stack_model_key(stack))
     }
 
     /// Every item with a baked 3D model or a generated flat sprite.
@@ -853,6 +871,23 @@ mod tint_tests {
             display_tint(data("pink_petals"), Tint::None, grass),
             WHITE_TINT
         );
+    }
+
+    /// A stack draws with the definition its `item_model` names, its item's
+    /// own by default.
+    #[test]
+    fn a_stack_draws_with_its_item_model() {
+        use pomme_item::components::ItemModel;
+        let stick = ItemStackData::new(ItemKind::Stick, 1);
+        assert_eq!(item_definition(&stick), "stick");
+        let ruby = stick.with(&ItemModel {
+            id: pomme_registry::Identifier::new("pack:gems/ruby"),
+        });
+        assert_eq!(item_definition(&ruby), "pack:gems/ruby");
+        let diamond = ruby.with(&ItemModel {
+            id: pomme_registry::Identifier::new("minecraft:diamond"),
+        });
+        assert_eq!(item_definition(&diamond), "diamond");
     }
 
     #[test]

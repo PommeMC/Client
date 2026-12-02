@@ -1779,7 +1779,7 @@ impl Renderer {
         overlay: Vec<MenuElement>,
         swing_progress: [f32; 2],
         use_anim: [Option<UseAnim>; 2],
-        held_items: [Option<(String, pomme_item::ItemStackData)>; 2],
+        held_items: [Option<pomme_item::ItemStackData>; 2],
         main_hand_right: bool,
         hand_light: LightLevels,
         shown_hands: HandRenderSelection,
@@ -1809,8 +1809,8 @@ impl Renderer {
     ) -> Result<(), RendererError> {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
-        let held_items = held_items
-            .map(|held| held.map(|(name, stack)| self.held_item(name, &stack, player_team_color)));
+        let held_items =
+            held_items.map(|held| held.map(|stack| self.held_item(&stack, player_team_color)));
         let item_entities = &*self.with_mob_layers(block_render, item_entities, entities);
         let entity_preview = entity_preview.map(|preview| self.with_preview_hands(preview));
         sky.fog_color = fog::fog_color(&sky, self.camera.forward(), render_distance);
@@ -1872,8 +1872,7 @@ impl Renderer {
             .flat_map(|poses| poses.into_iter().zip(preview.info.held_items.iter()))
             .enumerate()
             .filter_map(|(arm, (hand, held))| {
-                let (name, stack) = held.as_ref()?;
-                Some((self.held_item(name.clone(), stack, None), arm == 0, hand))
+                Some((self.held_item(held.as_ref()?, None), arm == 0, hand))
             })
             .collect();
         EntityPreviewDraw { preview, hands }
@@ -2203,21 +2202,21 @@ impl Renderer {
     /// holder's, for `team` tints.
     fn held_item(
         &mut self,
-        name: String,
         stack: &pomme_item::ItemStackData,
         team_color: Option<u32>,
     ) -> pipelines::held_item::HeldItemInfo {
-        let model = self.render_assets.stack_model_key(&name, stack);
+        let model = self.render_assets.stack_model_key(stack);
         let item_tints = self
             .render_assets
             .item_tint_palette(&model, Some(stack), team_color);
         let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
         pipelines::held_item::HeldItemInfo {
-            name,
+            definition: crate::world::block::render_assets::item_definition(stack),
             model,
             item_tints,
             has_3d_model,
             charged_crossbow: crate::player::interaction::is_charged_crossbow(stack),
+            shield: stack.kind == pomme_registry::builtin::ItemKind::Shield,
         }
     }
 
@@ -2254,10 +2253,10 @@ impl Renderer {
                 continue;
             };
             for (arm, held) in info.held_items.iter().enumerate() {
-                let Some((name, stack)) = held else {
+                let Some(stack) = held else {
                     continue;
                 };
-                let item = self.held_item(name.clone(), stack, None);
+                let item = self.held_item(stack, None);
                 let display = self
                     .held_item_pipeline
                     .third_person_display(&item, false, arm == 0);
@@ -2297,19 +2296,21 @@ impl Renderer {
         self.custom_geometry_pipeline.has_texture(texture)
     }
 
-    /// `item_name`'s `display.fixed` transform (`ItemDisplayContext.FIXED`),
+    /// `stack`'s `display.fixed` transform (`ItemDisplayContext.FIXED`),
     /// none when its model sets none.
-    pub fn item_fixed_transform(&self, item_name: &str) -> glam::Mat4 {
-        self.held_item_pipeline.fixed_display(item_name).to_matrix()
+    pub fn item_fixed_transform(&self, stack: &pomme_item::ItemStackData) -> glam::Mat4 {
+        let definition = crate::world::block::render_assets::item_definition(stack);
+        self.held_item_pipeline
+            .fixed_display(&definition)
+            .to_matrix()
     }
 
     /// The mesh key and tint palette `stack` draws with.
     pub fn item_draw(
         &mut self,
-        name: &str,
         stack: &pomme_item::ItemStackData,
     ) -> (std::sync::Arc<str>, std::sync::Arc<[u32]>) {
-        let item = self.held_item(name.to_string(), stack, None);
+        let item = self.held_item(stack, None);
         (item.model.into(), item.item_tints.into())
     }
 
@@ -2542,9 +2543,7 @@ impl Renderer {
                     } else {
                         None
                     };
-                    if let Some(stack) = item_stack {
-                        *item_name = self.render_assets.stack_model_key(item_name, stack);
-                    }
+                    *item_name = self.render_assets.model_key(item_name, item_stack.as_ref());
                     *item_tints = self.render_assets.item_tint_palette(
                         item_name,
                         item_stack.as_ref(),
@@ -2566,22 +2565,22 @@ impl Renderer {
                 // Vanilla `ClientBundleTooltip` draws its contents with the
                 // player as owner.
                 MenuElement::BundleTooltip {
-                    items, item_tints, ..
+                    items, item_icons, ..
                 } => {
-                    *item_tints = items
+                    *item_icons = items
                         .iter()
                         .map(|item| {
                             let pomme_item::ItemStack::Present(data) = item else {
-                                return Vec::new();
+                                return (String::new(), Vec::new());
                             };
-                            let name = crate::player::inventory::item_resource_name(data.kind);
+                            let model = self.render_assets.stack_model_key(data);
                             let tints = self.render_assets.item_tint_palette(
-                                &name,
+                                &model,
                                 Some(data),
                                 player_team_color,
                             );
-                            add_item(&name, &tints);
-                            tints
+                            add_item(&model, &tints);
+                            (model, tints)
                         })
                         .collect();
                 }

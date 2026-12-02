@@ -3508,10 +3508,11 @@ impl AppCore {
                             game.non_living_store.set_painting(id, shape);
                         }
                         sync_hanging_position(game, id);
-                        if let Some((name, _)) =
+                        if let Some((_, stack)) =
                             game.non_living_store.get(id).and_then(|e| e.item.as_ref())
                         {
-                            renderer.ensure_item_mesh(name);
+                            let model = renderer.render_assets().stack_model_key(stack);
+                            renderer.ensure_item_mesh(&model);
                         }
                     }
                 }
@@ -3678,7 +3679,8 @@ impl AppCore {
                     count,
                     stack,
                 } => {
-                    renderer.ensure_item_mesh(&item_name);
+                    let model = renderer.render_assets().stack_model_key(&stack);
+                    renderer.ensure_item_mesh(&model);
                     if game.non_living_store.contains(id) {
                         game.non_living_store
                             .set_item(id, index, Some((item_name, stack)));

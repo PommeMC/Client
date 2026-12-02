@@ -26,8 +26,8 @@ pub(crate) struct ModelInputs {
 
 impl ModelInputs {
     pub(crate) fn prepare(resources: &dyn ResourceManager) -> io::Result<Self> {
-        // COMPAT: retain the existing shallow Minecraft blockstate/item scope;
-        // model parents and equipment definitions may use other namespaces.
+        // COMPAT: retain the existing shallow Minecraft blockstate scope;
+        // item definitions and models may use any namespace and folder.
         let shallow_minecraft_json = |id: &ResourceId| {
             id.namespace() == "minecraft"
                 && id.path().ends_with(".json")
@@ -47,7 +47,7 @@ impl ModelInputs {
             .map(|(id, resource)| (id, resource.content().clone()))
             .collect();
         let items = resources
-            .list_resources("items", &shallow_minecraft_json)?
+            .list_resources("items", &|id| id.path().ends_with(".json"))?
             .into_iter()
             .map(|(id, resource)| (id, resource.content().clone()))
             .collect();
@@ -1045,13 +1045,10 @@ pub fn bake_item_models(
 
     for (id, content) in &inputs.items {
         LoadProgress::step(progress);
-        let Some(item_name) = id
-            .path()
-            .strip_prefix("items/")
-            .and_then(|path| path.strip_suffix(".json"))
-        else {
+        let Some(item_name) = item_definition_key(id) else {
             continue;
         };
+        let item_name = item_name.as_str();
         let Some(contents) = read_json(bundle, id, || Some(content)) else {
             continue;
         };
@@ -1641,6 +1638,19 @@ fn node_property(node: &serde_json::Value) -> Option<&str> {
     node.get("property")
         .and_then(serde_json::Value::as_str)
         .map(strip_mc_prefix)
+}
+
+/// An item definition's key: its id (`assets/<namespace>/items/<path>.json`)
+/// as `Identifier.toShortString` writes it, the path alone in `minecraft`.
+pub fn item_definition_key(id: &ResourceId) -> Option<String> {
+    let path = id.path().strip_prefix("items/")?.strip_suffix(".json")?;
+    Some(
+        crate::assets::AssetId {
+            namespace: id.namespace(),
+            path,
+        }
+        .canonical(),
+    )
 }
 
 /// The item-model key the bundle's selected layers bake under: behind the
@@ -3363,6 +3373,39 @@ mod tests {
     }
 
     use crate::test_util::test_temp_dir;
+
+    /// A pack's item definitions load from its own namespace and folders,
+    /// keyed by their id without the default namespace.
+    #[test]
+    fn item_definitions_bake_under_their_namespaced_ids() {
+        let root = test_temp_dir("namespaced_item_definitions");
+        let pack = root.join("jar/assets/pack");
+        std::fs::create_dir_all(pack.join("items/gems")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        std::fs::write(
+            pack.join("items/gems/ruby.json"),
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/ruby"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("models/item/ruby.json"),
+            r#"{"parent":"minecraft:item/generated","textures":{"layer0":"pack:item/ruby"}}"#,
+        )
+        .unwrap();
+
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert_eq!(
+            baked
+                .flat_texture_keys
+                .get("pack:gems/ruby")
+                .map(Vec::as_slice),
+            Some([Some("pack:item/ruby".to_string())].as_slice())
+        );
+        let id = ResourceId::from_parts("minecraft", "items/stone.json").unwrap();
+        assert_eq!(item_definition_key(&id).as_deref(), Some("stone"));
+    }
 
     #[test]
     fn generated_item_layers_keep_their_layer_positions() {

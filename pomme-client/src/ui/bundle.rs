@@ -301,7 +301,7 @@ pub fn push_tooltip(
             y,
             title,
             items,
-            item_tints: Vec::new(),
+            item_icons: Vec::new(),
             selected,
             weight,
             footer,

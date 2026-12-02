@@ -13,14 +13,16 @@ use crate::renderer::rhi;
 use crate::world::block::model::{CardinalLightType, ModelInputs};
 
 pub struct HeldItemInfo {
-    /// The item, whose model JSON gives the display transforms.
-    pub name: String,
+    /// The item definition, whose model JSON gives the display transforms.
+    pub definition: String,
     /// The baked mesh this stack draws with
     /// (`BlockRenderAssets::stack_model_key`).
     pub model: String,
     pub item_tints: Vec<u32>,
     pub has_3d_model: bool,
     pub charged_crossbow: bool,
+    /// A `ShieldItem`, which raises without the block pose's turn.
+    pub shield: bool,
 }
 
 /// One first-person hand holding an item (vanilla `submitArmWithItem` for a
@@ -149,10 +151,11 @@ impl HeldItemPipeline {
         right_arm: bool,
     ) -> DisplayTransform {
         if right_arm {
-            self.display.resolve(&item.name, in_use, keys[0], default)
+            self.display
+                .resolve(&item.definition, in_use, keys[0], default)
         } else {
             self.display
-                .resolve(&item.name, in_use, keys[1], default)
+                .resolve(&item.definition, in_use, keys[1], default)
                 .mirrored()
         }
     }
@@ -214,7 +217,7 @@ impl HeldItemPipeline {
             let invert = hand::arm_invert(hand.right_arm);
             let mut arm = match hand.use_anim {
                 Some(UseAnim::Eat(anim)) => eat_item_matrix(anim, invert),
-                Some(UseAnim::Block) if item.name == "shield" => item_arm_matrix(invert),
+                Some(UseAnim::Block) if item.shield => item_arm_matrix(invert),
                 Some(UseAnim::Block) => item_arm_matrix(invert) * block_matrix(invert),
                 None => first_person_item_matrix(hand.swing_progress, invert),
             };
