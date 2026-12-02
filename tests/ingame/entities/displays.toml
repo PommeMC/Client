@@ -3,9 +3,9 @@
 # facing the player, a gold block display turned and stretched by its
 # transformation beside oak stairs, a sword in its fixed pose, and a grass
 # block in its gui pose lit full bright and turning to face the camera.
-# Then a diamond block display halfway through easing up and turning, and
-# an interaction entity, used through the use input, which takes the click
-# from a held ender pearl.
+# Then a diamond block display halfway through easing up and turning, a
+# text display riding a teleported pig, and an interaction entity, used
+# through the use input, which takes the click from a held ender pearl.
 
 [[step]]
 wait_ms = 2000
@@ -83,6 +83,25 @@ wait_ms = 5000
 
 [[step]]
 screenshot = "display_easing"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+# A text display riding a pig follows it when the pig is teleported.
+[[step]]
+chat = '/summon minecraft:pig 2.5 -60 5 {NoAI:1b,Passengers:[{id:"minecraft:text_display",text:"Rider",billboard:"center"}]}'
+
+[[step]]
+expect = { entity = "text_display" }
+
+[[step]]
+chat = "/tp @e[type=minecraft:pig,limit=1] -1.5 -60 5"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "display_riding"
 
 [[step]]
 chat = "/kill @e[type=!player]"

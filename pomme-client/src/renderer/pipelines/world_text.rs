@@ -12,6 +12,9 @@ use crate::ui::text::TextSpan;
 
 pub const MAX_WORLD_TEXT_VERTS: usize = 65536;
 
+/// The two triangles `push_quad` draws a quad with.
+const QUAD_VERTS: usize = 6;
+
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct WorldTextVertex {
@@ -166,18 +169,18 @@ impl WorldTextPipeline {
         self.see_through_pipeline = create_pipeline(device, targets, self.pipeline_layout, false);
     }
 
-    /// Uploads this frame's vertices, see-through first.
+    /// Uploads this frame's vertices, see-through first; past the buffer's
+    /// room the last-pushed depth-tested quads are left out.
     pub fn prepare(&mut self, frame: usize, verts: WorldTextVertices) {
-        self.see_through_counts[frame] = 0;
-        self.depth_tested_counts[frame] = 0;
-        if verts.len() == 0 || verts.len() > MAX_WORLD_TEXT_VERTS {
-            return;
-        }
-        self.see_through_counts[frame] = verts.see_through.len() as u32;
-        self.depth_tested_counts[frame] = verts.depth_tested.len() as u32;
         let mut combined = verts.see_through;
-        combined.extend(verts.depth_tested);
-        self.vertex_buffers[frame].write(bytemuck::cast_slice(&combined));
+        let see_through = combined.len();
+        let room = (MAX_WORLD_TEXT_VERTS - see_through) / QUAD_VERTS * QUAD_VERTS;
+        combined.extend(verts.depth_tested.into_iter().take(room));
+        self.see_through_counts[frame] = see_through as u32;
+        self.depth_tested_counts[frame] = (combined.len() - see_through) as u32;
+        if !combined.is_empty() {
+            self.vertex_buffers[frame].write(bytemuck::cast_slice(&combined));
+        }
     }
 
     pub fn draw(&self, pass: &mut rhi::backend::RenderPassEncoder, frame: usize) {
@@ -270,7 +273,7 @@ pub(crate) fn push_quad(
     color: [f32; 4],
     light: f32,
 ) {
-    if verts.len() + 6 > MAX_WORLD_TEXT_VERTS {
+    if verts.len() + QUAD_VERTS > MAX_WORLD_TEXT_VERTS {
         return;
     }
     let vertex = |corner: usize, uv: [f32; 2]| WorldTextVertex {

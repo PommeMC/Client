@@ -769,6 +769,16 @@ mod tests {
         }
     }
 
+    /// In front of the player the camera turns around and its pitch flips.
+    #[test]
+    fn the_front_camera_faces_back() {
+        let mut camera = Camera::new(16.0 / 9.0);
+        camera.set_look_dir(LookDirection::new(30.0, 20.0));
+        assert_eq!(camera.rotation_deg(), (30.0, 20.0));
+        camera.mode = CameraMode::ThirdPersonFront;
+        assert_eq!(camera.rotation_deg(), (210.0, -20.0));
+    }
+
     #[test]
     fn hurt_matrix_matches_vanilla_timing_direction_and_damage_tilt() {
         let mut camera = Camera::new(16.0 / 9.0);

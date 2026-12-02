@@ -221,7 +221,7 @@ fn push_entity(
 
 /// `EntityRenderer.extractShadow`'s caster, `(radius, strength)`; an
 /// invisible entity casts none.
-fn push_shadow(
+pub(super) fn push_shadow(
     out: &mut NonLivingRenders,
     e: &NonLivingEntity,
     position: Position,

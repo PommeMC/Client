@@ -789,6 +789,11 @@ impl GameState {
         let vehicle = self.entity_store.living.get(&vehicle_id);
         let (position, vehicle_kind, yaw) = match vehicle {
             Some(v) => (*v.position, v.entity_type, v.look_dir.y_rot_deg()),
+            None if vehicle_id == self.player.entity_id => (
+                *self.player.position,
+                EntityKind::Player,
+                self.player.look_dir.y_rot_deg(),
+            ),
             None => (
                 glam::DVec3::from(*self.entity_positions.get(&vehicle_id)?),
                 *self.entity_kinds.get(&vehicle_id)?,
@@ -852,6 +857,12 @@ impl GameState {
             .filter(|&(_, id)| id != self.player.entity_id)
             .collect();
         for (vehicle_id, id) in riders {
+            if let Some(e) = self.non_living_store.get(id) {
+                if let Some(seat) = self.seat(vehicle_id, id, e.kind, e.y_rot) {
+                    self.non_living_store.seat(id, seat.feet);
+                }
+                continue;
+            }
             let Some(e) = self.entity_store.living.get(&id) else {
                 continue;
             };

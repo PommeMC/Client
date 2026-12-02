@@ -475,7 +475,9 @@ impl NonLivingEntity {
         if self.is_hanging() {
             self.block_pos = BlockPos::containing(*position);
             self.recalculate_bounding_box();
-        } else if may_snap && self.position.distance_squared(*position) > 4096.0 {
+        } else if self.snaps_moves()
+            || may_snap && self.position.distance_squared(*position) > 4096.0
+        {
             // `snapTo`.
             self.interpolation = None;
             self.prev_position = position;
@@ -501,8 +503,13 @@ impl NonLivingEntity {
         if self.kind == EntityKind::ExperienceOrb {
             return Some(INTERPOLATION_STEPS);
         }
-        let steps = self.display.as_ref()?.pos_rot_duration;
-        (steps > 0).then_some(steps as u32)
+        Some(self.display.as_ref()?.pos_rot_duration.max(0) as u32)
+    }
+
+    /// `AbstractInterpolationHandler.interpolateTo` with no steps, which
+    /// snaps a move, its rotation and the last tick's to it.
+    fn snaps_moves(&self) -> bool {
+        self.interpolation_steps() == Some(0)
     }
 }
 
@@ -688,6 +695,17 @@ impl NonLivingStore {
                 e.y_rot = y_rot;
                 e.x_rot = x_rot;
             }
+            if e.snaps_moves() {
+                e.prev_y_rot = y_rot;
+                e.prev_x_rot = x_rot;
+            }
+        }
+    }
+
+    /// `positionRider` seating a passenger at `feet`.
+    pub fn seat(&mut self, id: i32, feet: DVec3) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.position = Position::from(feet);
         }
     }
 
@@ -1823,6 +1841,20 @@ mod tests {
         assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Y, 2)));
         store.teleport(1, Position::from(DVec3::Z), None);
         assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Z, 5)));
+    }
+
+    /// With no `teleport_duration` a display snaps a move and its turn,
+    /// last tick's included, and drops an ease under way.
+    #[test]
+    fn a_display_without_a_duration_snaps() {
+        let mut store = spawn(EntityKind::TextDisplay, DVec3::ZERO, 0);
+        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        store.teleport(1, Position::from(DVec3::X), None);
+        store.rotate(1, 90.0, 10.0, false);
+        let display = store.get(1).unwrap();
+        assert_eq!(display.interpolation, None);
+        assert_eq!(*display.prev_position, DVec3::X);
+        assert_eq!((display.prev_y_rot, display.prev_x_rot), (90.0, 10.0));
     }
 
     #[test]

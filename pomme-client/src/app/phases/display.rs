@@ -14,7 +14,6 @@ use crate::entity::non_living::NonLivingEntity;
 use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::pipelines::entity_renderer::NO_OVERLAY;
-use crate::renderer::pipelines::entity_shadow::ShadowCaster;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
 use crate::renderer::pipelines::text_display::TextDisplayRenderInfo;
 
@@ -51,13 +50,13 @@ pub(super) fn push(
     // `getTeamColor`: the override colours the glow.
     let outline = outline.map(|team| display.glow_color().unwrap_or(team));
     // `extractShadow`, whether or not there's anything to draw.
-    if render.shadow_radius > 0.0 && !e.is_invisible() {
-        out.shadows.push(ShadowCaster {
-            position: *position,
-            radius: render.shadow_radius.min(32.0),
-            strength: render.shadow_strength,
-            ..Default::default()
-        });
+    if render.shadow_radius > 0.0 {
+        super::non_living::push_shadow(
+            out,
+            e,
+            position,
+            (render.shadow_radius.min(32.0), render.shadow_strength),
+        );
     }
     let pose = Mat4::from_translation((*position - frame.anchor).as_vec3())
         * orientation(&render, e, frame, partial)
@@ -140,24 +139,39 @@ fn orientation(
     frame: &Frame<'_>,
     partial: f32,
 ) -> Mat4 {
-    let (camera_y_rot, camera_x_rot) = frame.camera_rot;
-    let (entity_y_rot, entity_x_rot) = (e.lerped_y_rot(partial), e.lerped_x_rot(partial));
-    let (y_rot, x_rot) = match render.billboard {
+    let entity_rot = (e.lerped_y_rot(partial), e.lerped_x_rot(partial));
+    let (y_rot, x_rot) = billboard_rotation(render.billboard, frame.camera_rot, entity_rot);
+    Mat4::from_rotation_y(-y_rot.to_radians()) * Mat4::from_rotation_x(x_rot.to_radians())
+}
+
+/// The yaw and pitch a billboard turns a display by, from the camera's and
+/// the entity's.
+fn billboard_rotation(
+    billboard: Billboard,
+    (camera_y_rot, camera_x_rot): (f32, f32),
+    (entity_y_rot, entity_x_rot): (f32, f32),
+) -> (f32, f32) {
+    match billboard {
         Billboard::Fixed => (entity_y_rot, entity_x_rot),
         Billboard::Horizontal => (entity_y_rot, -camera_x_rot),
         Billboard::Vertical => (camera_y_rot - 180.0, entity_x_rot),
         Billboard::Center => (camera_y_rot - 180.0, -camera_x_rot),
-    };
-    Mat4::from_rotation_y(-y_rot.to_radians()) * Mat4::from_rotation_x(x_rot.to_radians())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The default text background is a quarter-opaque black.
+    /// Each billboard takes the camera's yaw, pitch or both, turned to face
+    /// it, and the entity's for the rest.
     #[test]
-    fn the_default_background_is_quarter_black() {
-        assert_eq!(DEFAULT_BACKGROUND, 63 << 24);
+    fn billboards_follow_the_camera_on_their_axes() {
+        let (camera, entity) = ((30.0, 20.0), (90.0, 10.0));
+        let turn = |billboard| billboard_rotation(billboard, camera, entity);
+        assert_eq!(turn(Billboard::Fixed), (90.0, 10.0));
+        assert_eq!(turn(Billboard::Horizontal), (90.0, -20.0));
+        assert_eq!(turn(Billboard::Vertical), (-150.0, 10.0));
+        assert_eq!(turn(Billboard::Center), (-150.0, -20.0));
     }
 }
