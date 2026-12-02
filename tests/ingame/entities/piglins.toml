@@ -1,0 +1,96 @@
+# Piglins from a pillar: a piglin with a golden sword, one aiming a charged
+# crossbow, one admiring a gold ingot in its off hand, one in golden armour,
+# a baby, a brute with a golden axe, then a zombified piglin with a golden
+# sword (arms out) and a baby one holding one (arms down).
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+# A pillar to look out from.
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 20"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+chat = '/summon minecraft:piglin -5 -60 7 {NoAI:1b,IsImmuneToZombification:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:golden_sword",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:piglin -3 -60 7 {NoAI:1b,IsImmuneToZombification:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:crossbow",count:1,components:{"minecraft:charged_projectiles":[{id:"minecraft:arrow",count:1}]}}}}'
+
+[[step]]
+chat = '/summon minecraft:piglin -1 -60 7 {NoAI:1b,IsImmuneToZombification:1b,Rotation:[180f,0f],equipment:{offhand:{id:"minecraft:gold_ingot",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:piglin 1 -60 7 {NoAI:1b,IsImmuneToZombification:1b,Rotation:[180f,0f],equipment:{head:{id:"minecraft:golden_helmet",count:1},chest:{id:"minecraft:golden_chestplate",count:1},legs:{id:"minecraft:golden_leggings",count:1},feet:{id:"minecraft:golden_boots",count:1}}}'
+
+[[step]]
+chat = "/summon minecraft:piglin 3 -60 5 {NoAI:1b,IsImmuneToZombification:1b,IsBaby:1b,Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "piglin", baby = true }
+
+[[step]]
+chat = '/summon minecraft:piglin_brute 5 -60 7 {NoAI:1b,IsImmuneToZombification:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:golden_axe",count:1}}}'
+
+[[step]]
+expect = { entity = "piglin_brute" }
+
+[[step]]
+look_at = [0.0, -59.0, 7.0]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "piglins"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = '/summon minecraft:zombified_piglin -2 -60 6 {NoAI:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:golden_sword",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:zombified_piglin 2 -60 5 {NoAI:1b,IsBaby:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:golden_sword",count:1}}}'
+
+[[step]]
+expect = { entity = "zombified_piglin", baby = true }
+
+[[step]]
+look_at = [0.0, -59.0, 5.5]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "zombified_piglins"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
+
+[[step]]
+chat = "/gamerule advance_time true"

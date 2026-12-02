@@ -5097,7 +5097,7 @@ pub fn update_game(
                         &world_light,
                         e.entity_type,
                         e.eye_position(partial_tick),
-                        e.is_on_fire,
+                        e.on_fire_flag(),
                         e.dark_ticks,
                     ),
                     head_y_rot_deg,
@@ -5110,7 +5110,7 @@ pub fn update_game(
                     sleeping_eye_height: standing_eye_height(e.entity_type, e.is_baby),
                     is_baby: e.is_baby,
                     is_crouching: e.is_crouching,
-                    flame: (super::flame::displays_fire(e.entity_type, e.is_on_fire)
+                    flame: (super::flame::displays_fire(e.entity_type, e.on_fire_flag())
                         && !game.tab_list.is_spectator(e))
                     .then(|| crate::entity::living_entity_dimensions(e)),
                     elytra_rot: e.elytra.rot(partial_tick),
@@ -5143,8 +5143,14 @@ pub fn update_game(
                     flap: extras.flap,
                     flap_speed: extras.flap_speed,
                     is_creepy: e.is_creepy,
-                    is_converting: e.is_converting,
-                    is_holding_item: e.equipment(EquipmentSlot::Mainhand).is_some(),
+                    // `isShaking`: `StriderRenderer` adds `isSuffocating`,
+                    // `HoglinRenderer` and `PiglinRenderer` `isConverting`.
+                    is_converting: e.is_converting
+                        || e.is_suffocating
+                        || e.is_zombifying(game.environment.piglins_zombify),
+                    main_hand: e
+                        .equipment(EquipmentSlot::Mainhand)
+                        .map(pomme_item::ItemStack::kind),
                     held_items: [true, false]
                         .map(|right| e.item_held_by_arm(right).and_then(held_stack)),
                     nose_wobble_speed: extras.nose_wobble_speed,
@@ -5166,6 +5172,7 @@ pub fn update_game(
                     animate_tail: extras.animate_tail,
                     is_in_water: e.is_in_water,
                     tentacle_angle: extras.tentacle_angle,
+                    squish: extras.squish,
                     bat_resting: e.bat_resting,
                     bat_elapsed_secs: extras.bat_elapsed_secs,
                     sniffer: extras.sniffer,
@@ -5174,6 +5181,8 @@ pub fn update_game(
                     llama_decor: extras.llama_decor,
                     happy_ghast_harness: extras.happy_ghast_harness,
                     happy_ghast: extras.happy_ghast,
+                    saddle: extras.saddle,
+                    is_ridden: e.is_vehicle,
                     bee: extras.bee,
                     fox: extras.fox,
                     axolotl: extras.axolotl,
@@ -5185,6 +5194,7 @@ pub fn update_game(
                     parrot: extras.parrot,
                     dolphin_moving: extras.dolphin_moving,
                     turtle: extras.turtle,
+                    piglin: extras.piglin,
                     arrow_shake: 0.0,
                     armor_stand: extras.armor_stand,
                     golem_attack_ticks: extras.golem_attack_ticks,
@@ -5698,7 +5708,7 @@ pub fn update_game(
                     &world_light,
                     entity.entity_type,
                     entity.eye_position(partial_tick),
-                    entity.is_on_fire,
+                    entity.on_fire_flag(),
                     entity.dark_ticks,
                 ),
             });
@@ -6388,12 +6398,14 @@ struct EntityExtras {
     feeding_anim: f32,
     animate_tail: bool,
     tentacle_angle: f32,
+    squish: f32,
     bat_elapsed_secs: Option<f32>,
     sniffer: crate::renderer::entity_model::SnifferAnims,
     allay: crate::renderer::entity_model::AllayAnims,
     copper_golem: crate::renderer::entity_model::CopperGolemAnims,
     llama_decor: Option<crate::renderer::pipelines::entity_renderer::LlamaDecor>,
     happy_ghast_harness: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
+    saddle: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
     happy_ghast: crate::renderer::entity_model::HappyGhastAnims,
     bee: crate::renderer::entity_model::BeeAnims,
     fox: crate::renderer::entity_model::FoxAnims,
@@ -6408,6 +6420,7 @@ struct EntityExtras {
     parrot: crate::renderer::entity_model::ParrotAnims,
     dolphin_moving: bool,
     turtle: crate::renderer::entity_model::TurtleAnims,
+    piglin: crate::renderer::entity_model::PiglinAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -6526,6 +6539,11 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::SulfurCube => sulfur_cube_extras(e, alpha),
+        EntityKind::MagmaCube => EntityExtras {
+            squish: cube_squish(e, alpha),
+            body_transform: Some(cube_size_and_squish(e, alpha, true)),
+            ..Default::default()
+        },
         EntityKind::Allay => EntityExtras {
             allay: crate::renderer::entity_model::AllayAnims {
                 dancing: e.allay.dancing,
@@ -6616,6 +6634,11 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::Panda => panda_extras(e, alpha),
+        // `AbstractHoglinRenderer.extractRenderState`.
+        EntityKind::Hoglin | EntityKind::Zoglin => EntityExtras {
+            golem_attack_ticks: e.golem_attack_ticks.into(),
+            ..Default::default()
+        },
         EntityKind::EnderDragon => ender_dragon_extras(e, alpha),
         EntityKind::Wither => wither_extras(e, alpha),
         // `GhastRenderer.getTextureLocation`.
@@ -6624,6 +6647,20 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::HappyGhast => happy_ghast_extras(e, item_tags),
+        EntityKind::Piglin | EntityKind::PiglinBrute | EntityKind::ZombifiedPiglin => {
+            EntityExtras {
+                piglin: piglin_anims(e, alpha, item_tags),
+                ..Default::default()
+            }
+        }
+        // `StriderRenderer.extractRenderState` and `getTextureLocation`.
+        EntityKind::Strider => EntityExtras {
+            variant_index: e.is_suffocating as u32,
+            saddle: e
+                .equipment(EquipmentSlot::Saddle)
+                .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
+            ..Default::default()
+        },
         EntityKind::Parrot => parrot_extras(e, alpha),
         EntityKind::Sniffer => EntityExtras {
             sniffer: sniffer_anims(e, alpha),
@@ -6682,6 +6719,48 @@ fn wither_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
         overlay_tints: slot0_tints(crate::entity::wither::is_powered(e.health, e.max_health)),
         body_transform: Some(glam::Mat4::from_scale(glam::Vec3::splat(scale))),
         ..Default::default()
+    }
+}
+
+/// Vanilla `PiglinRenderer.extractRenderState` with `Piglin.getArmPose` and
+/// `PiglinBrute.getArmPose`; a zombified piglin keeps the `DEFAULT` pose.
+fn piglin_anims(
+    e: &crate::entity::LivingEntity,
+    alpha: f32,
+    item_tags: &crate::recipe::ItemTags,
+) -> crate::renderer::entity_model::PiglinAnims {
+    use pomme_registry::builtin::{DataComponentKind, ItemKind};
+
+    use crate::renderer::entity_model::PiglinArmPose;
+    let held = |slot| e.equipment(slot).and_then(|stack| stack.as_present());
+    let (main, off) = (held(EquipmentSlot::Mainhand), held(EquipmentSlot::Offhand));
+    // `AbstractPiglin.isHoldingMeleeWeapon`.
+    let melee = e.aggressive && main.is_some_and(|d| d.has_component(DataComponentKind::Tool));
+    let arm_pose = match e.entity_type {
+        EntityKind::PiglinBrute if melee => PiglinArmPose::AttackingWithMeleeWeapon,
+        EntityKind::Piglin if e.is_dancing => PiglinArmPose::Dancing,
+        EntityKind::Piglin if off.is_some_and(|d| item_tags.is_tagged("piglin_loved", d.kind)) => {
+            PiglinArmPose::AdmiringItem
+        }
+        EntityKind::Piglin if melee => PiglinArmPose::AttackingWithMeleeWeapon,
+        EntityKind::Piglin if e.is_charging_crossbow => PiglinArmPose::CrossbowCharge,
+        // `isHolding(Items.CROSSBOW) && CrossbowItem.isCharged(getWeaponItem())`.
+        EntityKind::Piglin
+            if [main, off]
+                .iter()
+                .any(|d| d.is_some_and(|d| d.kind == ItemKind::Crossbow))
+                && main
+                    .and_then(|d| d.component::<pomme_item::components::ChargedProjectiles>())
+                    .is_some_and(|charged| !charged.items.is_empty()) =>
+        {
+            PiglinArmPose::CrossbowHold
+        }
+        _ => PiglinArmPose::Default,
+    };
+    crate::renderer::entity_model::PiglinAnims {
+        arm_pose,
+        left_handed: e.left_handed,
+        ticks_using_item: e.use_item_ticks.map_or(0.0, |ticks| ticks as f32 + alpha),
     }
 }
 
@@ -7071,21 +7150,27 @@ fn sulfur_cube_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtr
     }
 }
 
-/// Vanilla `AbstractCubeMobRenderer.applySizeAndSquish` plus
-/// `downscaleSlightly` (0.999 shrink + a 0.001 drop that tucks the inner body
-/// under the shell surface; vanilla's +0.001 is in flipped space = down).
+/// `AbstractCubeMobRenderer.downscaleSlightly` (0.999 shrink + a 0.001 drop
+/// that tucks the inner body under the shell surface; vanilla's +0.001 is in
+/// flipped space = down), then `applySizeAndSquish`.
 fn cube_body_transform(e: &crate::entity::LivingEntity, alpha: f32, squishes: bool) -> glam::Mat4 {
-    let squish = if squishes {
-        e.prev_squish + (e.squish - e.prev_squish) * alpha
-    } else {
-        0.0
-    };
+    glam::Mat4::from_scale(glam::Vec3::splat(0.999))
+        * glam::Mat4::from_translation(glam::Vec3::new(0.0, -0.001, 0.0))
+        * cube_size_and_squish(e, alpha, squishes)
+}
+
+/// Vanilla `SlimeRenderState.squish`: `lerp(partialTick, oSquish, squish)`.
+fn cube_squish(e: &crate::entity::LivingEntity, alpha: f32) -> f32 {
+    e.prev_squish + (e.squish - e.prev_squish) * alpha
+}
+
+/// Vanilla `AbstractCubeMobRenderer.applySizeAndSquish`.
+fn cube_size_and_squish(e: &crate::entity::LivingEntity, alpha: f32, squishes: bool) -> glam::Mat4 {
+    let squish = if squishes { cube_squish(e, alpha) } else { 0.0 };
     let size = e.slime_size as f32;
     let ss = squish / (size * 0.5 + 1.0);
     let w = 1.0 / (ss + 1.0);
-    glam::Mat4::from_scale(glam::Vec3::splat(0.999))
-        * glam::Mat4::from_translation(glam::Vec3::new(0.0, -0.001, 0.0))
-        * glam::Mat4::from_scale(glam::Vec3::new(w * size, size / w, w * size))
+    glam::Mat4::from_scale(glam::Vec3::new(w * size, size / w, w * size))
 }
 
 /// Iron golem: `IronGolemRenderer.setupRotations` body sway, the punch /
