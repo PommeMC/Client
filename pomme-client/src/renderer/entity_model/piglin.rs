@@ -10,9 +10,12 @@ use std::f32::consts::PI;
 
 use glam::Vec3;
 
+use super::animation_utils::{
+    ArmedAnims, Arms, animate_crossbow_charge, animate_crossbow_hold, bob_arms, swing_weapon_down,
+};
 use super::{
-    BakedEntityModel, EntityPart, HumanoidArmorSlot, ModelPose, PartAnim, bake_model, bob_arm,
-    deformed, find_part, humanoid_armor_parts, inflate, rotated, vbox, vpart, zombie_arms,
+    BakedEntityModel, EntityPart, HumanoidArmorSlot, ModelPose, PartAnim, bake_model, deformed,
+    find_part, humanoid_armor_parts, inflate, rotated, vbox, vpart, zombie_arms,
 };
 use crate::physics::movement::{mth_cos, mth_sin};
 
@@ -20,11 +23,6 @@ use crate::physics::movement::{mth_cos, mth_sin};
 /// `BABY_EAR_ANGLE_IN_DEGREES`.
 const ADULT_EAR_ANGLE_IN_DEGREES: f32 = 30.0;
 const BABY_EAR_ANGLE_IN_DEGREES: f32 = 5.0;
-
-/// `CrossbowItem.getChargeDuration` without Quick Charge: 1.25 s.
-// TODO: `EnchantmentHelper.modifyCrossbowChargingTime` (Quick Charge
-// shortens it).
-const CROSSBOW_CHARGE_DURATION: f32 = 25.0;
 
 /// A player-mesh limb: the base box and its 0.25-inflated overlay (sleeve or
 /// pants), which vanilla hangs off the limb as a cubeless child.
@@ -200,18 +198,9 @@ pub enum PiglinArmPose {
     Default,
 }
 
-/// What `PiglinRenderer.extractRenderState` adds to the render state, and
-/// the `ArmedEntityRenderState` fields the piglin models read.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct PiglinAnims {
-    /// `PiglinRenderState.armPose`; always `Default` for the zombified
-    /// piglin.
-    pub arm_pose: PiglinArmPose,
-    /// `mainArm == HumanoidArm.LEFT`.
-    pub left_handed: bool,
-    /// `ticksUsingItem`.
-    pub ticks_using_item: f32,
-}
+/// What `PiglinRenderer.extractRenderState` adds to the render state; the
+/// zombified piglin's arm pose stays `Default`.
+pub type PiglinAnims = ArmedAnims<PiglinArmPose>;
 
 /// A piglin family `HumanoidRenderState`.
 pub struct PiglinState {
@@ -263,17 +252,15 @@ impl Parts {
         })
     }
 
-    fn arm(&self, right: bool) -> usize {
-        if right { self.right_arm } else { self.left_arm }
+    fn arms(&self) -> Arms {
+        Arms {
+            right: self.right_arm,
+            left: self.left_arm,
+        }
     }
-}
 
-/// Vanilla `AnimationUtils.bobArms`.
-fn bob_arms(m: &mut ModelPose, p: &Parts, age_in_ticks: f32) {
-    for (arm, side) in [(p.right_arm, 1.0), (p.left_arm, -1.0)] {
-        let (x, z) = bob_arm(age_in_ticks, side);
-        m.rot[arm].x += x;
-        m.rot[arm].z += z;
+    fn arm(&self, right: bool) -> usize {
+        self.arms().get(right)
     }
 }
 
@@ -307,58 +294,6 @@ fn humanoid_attack(m: &mut ModelPose, p: &Parts, s: &PiglinState) {
     attack_arm.x -= aa * 1.2 + bb;
     attack_arm.y += body_y * 2.0;
     attack_arm.z += mth_sin(swing * PI) * -0.4;
-}
-
-/// Vanilla `AnimationUtils.swingWeaponDown`.
-fn swing_weapon_down(
-    m: &mut ModelPose,
-    p: &Parts,
-    main_right: bool,
-    attack_time: f32,
-    age_in_ticks: f32,
-) {
-    let attack2 = mth_sin(attack_time * PI);
-    let attack = mth_sin((1.0 - (1.0 - attack_time) * (1.0 - attack_time)) * PI);
-    m.rot[p.right_arm].z = 0.0;
-    m.rot[p.left_arm].z = 0.0;
-    m.rot[p.right_arm].y = 0.15707964;
-    m.rot[p.left_arm].y = -0.15707964;
-    let (main, off) = (p.arm(main_right), p.arm(!main_right));
-    m.rot[main].x = -1.8849558 + mth_cos(age_in_ticks * 0.09) * 0.15;
-    m.rot[off].x = -0.0 + mth_cos(age_in_ticks * 0.19) * 0.5;
-    m.rot[main].x += attack2 * 2.2 - attack * 0.4;
-    m.rot[off].x += attack2 * 1.2 - attack * 0.4;
-    bob_arms(m, p, age_in_ticks);
-}
-
-/// Vanilla `AnimationUtils.animateCrossbowHold`.
-fn animate_crossbow_hold(m: &mut ModelPose, p: &Parts, holding_in_right_arm: bool) {
-    let head = m.rot[p.head];
-    let sign = if holding_in_right_arm { 1.0 } else { -1.0 };
-    let holding = &mut m.rot[p.arm(holding_in_right_arm)];
-    holding.y = -0.3 * sign + head.y;
-    holding.x = -1.5707964 + head.x + 0.1;
-    let shooting = &mut m.rot[p.arm(!holding_in_right_arm)];
-    shooting.y = 0.6 * sign + head.y;
-    shooting.x = -1.5 + head.x;
-}
-
-/// Vanilla `AnimationUtils.animateCrossbowCharge`.
-fn animate_crossbow_charge(
-    m: &mut ModelPose,
-    p: &Parts,
-    ticks_using_item: f32,
-    holding_in_right_arm: bool,
-) {
-    let sign = if holding_in_right_arm { 1.0 } else { -1.0 };
-    let holding = &mut m.rot[p.arm(holding_in_right_arm)];
-    holding.y = -0.8 * sign;
-    holding.x = -0.97079635;
-    let use_ticks = ticks_using_item.clamp(0.0, CROSSBOW_CHARGE_DURATION);
-    let lerp_alpha = use_ticks / CROSSBOW_CHARGE_DURATION;
-    let pulling = &mut m.rot[p.arm(!holding_in_right_arm)];
-    pulling.y = super::lerp(lerp_alpha, 0.4, 0.85) * sign;
-    pulling.x = super::lerp(lerp_alpha, -0.97079635, -1.5707964);
 }
 
 /// Vanilla `HumanoidModel.setupAnim`, `AbstractPiglinModel.setupAnim` and
@@ -411,7 +346,13 @@ pub fn compute_piglin_anim(model: &BakedEntityModel, s: &PiglinState) -> PartAni
                 zombie_arms(aggressive, raise_arms, s.swing_animation);
         }
         None if s.swing_animation > 0.0 && pose == PiglinArmPose::AttackingWithMeleeWeapon => {
-            swing_weapon_down(&mut m, &p, main_right, s.swing_animation, s.age_in_ticks);
+            swing_weapon_down(
+                &mut m,
+                p.arms(),
+                main_right,
+                s.swing_animation,
+                s.age_in_ticks,
+            );
         }
         None => humanoid_attack(&mut m, &p, s),
     }
@@ -426,7 +367,7 @@ pub fn compute_piglin_anim(model: &BakedEntityModel, s: &PiglinState) -> PartAni
         m.pos[p.left_arm].y += 3.2;
         m.pos[p.right_arm].y += 3.2;
     }
-    bob_arms(&mut m, &p, s.age_in_ticks);
+    bob_arms(&mut m, p.arms(), s.age_in_ticks);
 
     let default_angle = if s.is_baby {
         BABY_EAR_ANGLE_IN_DEGREES
@@ -460,9 +401,11 @@ pub fn compute_piglin_anim(model: &BakedEntityModel, s: &PiglinState) -> PartAni
                 // `holdWeaponHigh`.
                 m.rot[p.arm(main_right)].x = -1.8;
             }
-            PiglinArmPose::CrossbowHold => animate_crossbow_hold(&mut m, &p, main_right),
+            PiglinArmPose::CrossbowHold => {
+                animate_crossbow_hold(&mut m, p.arms(), p.head, main_right)
+            }
             PiglinArmPose::CrossbowCharge => {
-                animate_crossbow_charge(&mut m, &p, s.piglin.ticks_using_item, main_right)
+                animate_crossbow_charge(&mut m, p.arms(), s.piglin.ticks_using_item, main_right)
             }
             PiglinArmPose::AdmiringItem => {
                 m.rot[p.head].x = 0.5;

@@ -184,6 +184,7 @@ impl FallFlyingPose {
     }
 }
 
+#[derive(Clone)]
 pub struct EntityRenderInfo {
     pub position: Position,
     pub head_x_rot_deg: f32,
@@ -301,6 +302,7 @@ pub struct EntityRenderInfo {
     pub dolphin_moving: bool,
     pub turtle: entity_model::TurtleAnims,
     pub piglin: entity_model::PiglinAnims,
+    pub illager: entity_model::IllagerAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
     /// `EndCrystalRenderState.showsBottom`.
@@ -345,6 +347,18 @@ pub struct EntityRenderInfo {
 
 /// Everything inert: mob-family animation inputs zeroed, no overlays, white
 /// tint. Construction sites spell out only the fields that apply to them.
+impl EntityRenderInfo {
+    /// `swingAnimation`: `attack_time`, which rests at 1 between swings, as
+    /// 0 then.
+    fn swing_animation(&self) -> f32 {
+        if self.attack_time < 1.0 {
+            self.attack_time
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Default for EntityRenderInfo {
     fn default() -> Self {
         Self {
@@ -424,6 +438,7 @@ impl Default for EntityRenderInfo {
             dolphin_moving: false,
             turtle: entity_model::TurtleAnims::default(),
             piglin: entity_model::PiglinAnims::default(),
+            illager: entity_model::IllagerAnims::default(),
             arrow_shake: 0.0,
             crystal_shows_bottom: true,
             crystal_beam: None,
@@ -1119,6 +1134,7 @@ enum AnimationType {
     Silverfish,
     EndCrystal,
     Villager,
+    Illager,
     Witch,
     Wolf,
     /// Cat and ocelot (ocelots only drive the crouch/sprint inputs).
@@ -2644,6 +2660,10 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
+    const PILLAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "pillager");
+    const VINDICATOR_TEX: &[&[ResourceId]] = tex_table!("illager" => "vindicator");
+    const EVOKER_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker");
+    const ILLUSIONER_TEX: &[&[ResourceId]] = tex_table!("illager" => "illusioner");
     const TRIDENT_TEX: &[&[ResourceId]] = &[&[
         resource_id!("minecraft:textures/entity/trident/trident.png"),
         resource_id!("minecraft:textures/entity/trident.png"),
@@ -2659,6 +2679,15 @@ fn mob_definitions() -> Vec<MobDef> {
         baby: None,
         adult_overlays: vec![],
         baby_overlays: vec![],
+    };
+    // The `IllagerRenderer`s; only the illusioner shows the hat.
+    // TODO: `CustomHeadLayer` (a raid captain's banner).
+    let illager = |kind, tex, hat| {
+        single(
+            kind,
+            AnimationType::Illager,
+            opaque(entity_model::bake_illager_model(hat), tex, 64),
+        )
     };
     defs.extend([
         // `TippableArrowRenderer` (variant 1 tipped) and `SpectralArrowRenderer`.
@@ -2678,6 +2707,10 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_trident_model(), TRIDENT_TEX, 32),
         ),
+        illager(EntityKind::Pillager, PILLAGER_TEX, false),
+        illager(EntityKind::Vindicator, VINDICATOR_TEX, false),
+        illager(EntityKind::Evoker, EVOKER_TEX, false),
+        illager(EntityKind::Illusioner, ILLUSIONER_TEX, true),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
@@ -3391,12 +3424,7 @@ impl EntityRenderer {
                     speed_value: info.fall_flying.map_or(1.0, |glide| glide.speed_value),
                     is_fall_flying: info.fall_flying.is_some(),
                     age_in_ticks: info.age_in_ticks,
-                    // `attack_time` rests at 1 between swings.
-                    swing_animation: if info.attack_time < 1.0 {
-                        info.attack_time
-                    } else {
-                        0.0
-                    },
+                    swing_animation: info.swing_animation(),
                     is_baby: info.is_baby,
                     is_crouching: info.is_crouching,
                     is_passenger: info.is_passenger,
@@ -3404,6 +3432,21 @@ impl EntityRenderer {
                     zombified_aggressive: (info.entity_kind == EntityKind::ZombifiedPiglin)
                         .then_some(info.aggressive),
                     piglin: info.piglin,
+                },
+            ),
+            AnimationType::Illager => entity_model::compute_illager_anim(
+                model,
+                &entity_model::IllagerState {
+                    head_x_rot_deg: info.head_x_rot_deg,
+                    local_head_y_rot_deg: local_head_y,
+                    walk_pos: info.walk_anim_pos,
+                    walk_speed: info.walk_anim_speed,
+                    age_in_ticks: info.age_in_ticks,
+                    swing_animation: info.swing_animation(),
+                    is_riding: info.is_passenger,
+                    has_main_hand_item: info.held_items[info.illager.left_handed as usize]
+                        .is_some(),
+                    illager: info.illager,
                 },
             ),
             AnimationType::Strider => entity_model::compute_strider_anim(
@@ -3622,6 +3665,18 @@ impl EntityRenderer {
         info: &EntityRenderInfo,
         anchor: glam::DVec3,
     ) -> Option<[glam::Mat4; 2]> {
+        // The vindicator's, evoker's and illusioner's `ItemInHandLayer`s
+        // draw only while fighting or casting.
+        let casting = info.illager.arm_pose == entity_model::IllagerArmPose::Spellcasting;
+        let shown = match info.entity_kind {
+            EntityKind::Vindicator => info.aggressive,
+            EntityKind::Evoker => casting,
+            EntityKind::Illusioner => casting || info.aggressive,
+            _ => true,
+        };
+        if !shown {
+            return None;
+        }
         if !matches!(
             info.entity_kind,
             EntityKind::Zombie
@@ -3635,6 +3690,10 @@ impl EntityRenderer {
                 | EntityKind::Piglin
                 | EntityKind::PiglinBrute
                 | EntityKind::ZombifiedPiglin
+                | EntityKind::Pillager
+                | EntityKind::Vindicator
+                | EntityKind::Evoker
+                | EntityKind::Illusioner
                 | EntityKind::ArmorStand
         ) {
             return None;

@@ -1,6 +1,7 @@
 mod copper_golem;
 pub mod core;
 mod ender_dragon;
+mod illusioner;
 pub mod input;
 mod install;
 pub mod level_load;
