@@ -165,6 +165,8 @@ fn main() {
         ("end_portal_screen.vert", shaderc::ShaderKind::Vertex),
         ("end_portal.frag", shaderc::ShaderKind::Fragment),
         ("end_gateway.frag", shaderc::ShaderKind::Fragment),
+        ("beacon_beam.vert", shaderc::ShaderKind::Vertex),
+        ("beacon_beam.frag", shaderc::ShaderKind::Fragment),
         ("entity.frag", shaderc::ShaderKind::Fragment),
         ("entity_outline.frag", shaderc::ShaderKind::Fragment),
         ("entity_sobel.frag", shaderc::ShaderKind::Fragment),

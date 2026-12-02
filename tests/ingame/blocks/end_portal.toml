@@ -1,6 +1,6 @@
 # A 3x3 end portal set into the ground and an end gateway half sunk into
-# stone, so it shows only its open faces. Ticks are frozen so the layers hold
-# still.
+# stone, so it shows only its open faces, then the gateway's beam halfway
+# through its spawning. Ticks are frozen so the layers hold still.
 
 [[step]]
 wait_ms = 2000
@@ -29,8 +29,9 @@ chat = "/fill -2 -61 3 0 -61 5 minecraft:end_portal"
 [[step]]
 chat = "/fill 2 -60 4 3 -60 5 minecraft:stone"
 
+# Grown, so it has no beam.
 [[step]]
-chat = "/setblock 2 -59 4 minecraft:end_gateway"
+chat = "/setblock 2 -59 4 minecraft:end_gateway{Age:200L}"
 
 [[step]]
 look_at = [0.5, -60.5, 4.5]
@@ -47,6 +48,27 @@ wait_ms = 10000
 
 [[step]]
 screenshot = "portals"
+
+# Halfway through spawning its beam reaches the top of the level. Pomme
+# ignores `/tick freeze`, so the shot comes before its age moves on much;
+# the GUI is hidden so the command's feedback doesn't show.
+[[step]]
+chat = "/data merge block 2 -59 4 {Age:100L}"
+
+[[step]]
+look_at = [2.5, -54, 4.5]
+
+[[step]]
+press = { key = "key.keyboard.f1" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "beam"
+
+[[step]]
+press = { key = "key.keyboard.f1" }
 
 [[step]]
 chat = "/fill -2 -61 3 0 -61 5 minecraft:grass_block"

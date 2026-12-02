@@ -3186,6 +3186,7 @@ fn run_ticks(
         game.particle_store
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
+        game.chunk_store.block_entities.tick_gateways();
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
@@ -5573,6 +5574,16 @@ pub fn update_game(
                 continue;
             }
             let origin = (pos.corner() - anchor).as_vec3();
+            if let Some(gateway) = &be.gateway {
+                super::end_portal::push_gateway_beam(
+                    &mut custom_quads,
+                    gateway,
+                    origin,
+                    partial_tick,
+                    game.sky_state.game_time,
+                    game.chunk_store.min_y() + game.chunk_store.height() as i32 - 1,
+                );
+            }
             super::end_portal::push_quads(&mut custom_quads, be.kind, origin, |direction| {
                 let [dx, dy, dz] = direction.offset();
                 let neighbour = state_at(BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz));
