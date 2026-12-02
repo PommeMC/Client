@@ -16,6 +16,7 @@ use crate::ui::common;
 
 pub mod beacon_beam;
 pub mod connecting;
+pub mod display;
 pub mod end_crystal;
 pub mod end_portal;
 pub mod flame;

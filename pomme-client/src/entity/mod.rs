@@ -3,6 +3,7 @@ pub mod body_rotation;
 pub mod components;
 pub mod creaking;
 pub mod dimensions;
+pub mod display;
 pub mod elytra;
 pub mod ender_dragon;
 pub mod glowing;
@@ -78,6 +79,9 @@ pub enum MetaValue {
     BlockState(u32),
     OptionalBlockState(Option<u32>),
     OptionalBlockPos(Option<BlockPos>),
+    Vector3([f32; 3]),
+    /// x, y, z, w.
+    Quaternion([f32; 4]),
 }
 
 /// `ArmorStand`'s synced client flags and poses, and its last hit.
@@ -1596,6 +1600,12 @@ impl LivingEntity {
         )
     }
 
+    /// `Avatar.POSES`' crouching height, for a crouching player.
+    pub fn crouched_height(&self) -> Option<f32> {
+        (self.entity_type == EntityKind::Player && self.is_crouching)
+            .then_some(crate::player::CROUCH_HEIGHT as f32)
+    }
+
     /// The height of its `NAME_TAG` attachment above its feet: the top of
     /// its current dimensions, or the sniffer's `nameTagOffset`, scaled with
     /// a baby and by the `scale` attribute unless the size is fixed.
@@ -1611,9 +1621,8 @@ impl LivingEntity {
         if self.sleeping_pos.is_some() || is_player && self.health <= 0.0 {
             return 0.2;
         }
-        let height = if is_player && self.is_crouching {
-            // `Avatar.POSES`' crouching height.
-            1.5
+        let height = if let Some(height) = self.crouched_height() {
+            height
         } else if self.entity_type == EntityKind::Sniffer {
             2.05 * bounds(self.is_baby) / bounds(false)
         } else if self.entity_type == EntityKind::ArmorStand || self.size_scale().is_some() {

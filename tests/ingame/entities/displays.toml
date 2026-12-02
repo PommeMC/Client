@@ -1,0 +1,181 @@
+# Display entities: a bold gold text display turned to the camera with a
+# shadow, a wrapped, left-aligned see-through one on a blue background
+# facing the player, a gold block display turned and stretched by its
+# transformation beside oak stairs, a sword in its fixed pose, and a grass
+# block in its gui pose lit full bright and turning to face the camera.
+# Then a diamond block display halfway through easing up and turning, a
+# text display riding a teleported pig, a text display and a pig riding
+# interaction entities, and an interaction entity, used through the use
+# input, which takes the click from a held ender pearl.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+chat = '/summon minecraft:text_display -2.5 -57 6.5 {text:{text:"Pomme",color:"gold",bold:true},billboard:"center",shadow:1b}'
+
+[[step]]
+chat = '/summon minecraft:text_display 1.5 -57 6.5 {Rotation:[180f,0f],text:{text:"A longer line that wraps across rows"},line_width:60,see_through:1b,alignment:"left",background:-2147483393}'
+
+[[step]]
+chat = '/summon minecraft:block_display -1.5 -60 7 {block_state:{id:"minecraft:oak_stairs",properties:{facing:"east"}}}'
+
+[[step]]
+chat = '/summon minecraft:block_display 1.5 -60 7 {block_state:"minecraft:gold_block",transformation:{translation:[0f,0f,0f],left_rotation:[0f,0.38268343f,0f,0.9238795f],scale:[1f,1.5f,1f],right_rotation:[0f,0f,0f,1f]}}'
+
+[[step]]
+chat = '/summon minecraft:item_display -4.5 -58.5 5.5 {item:{id:"minecraft:diamond_sword",count:1},item_display:"fixed"}'
+
+[[step]]
+chat = '/summon minecraft:item_display 5.5 -58.5 6.5 {item:{id:"minecraft:grass_block",count:1},item_display:"gui",billboard:"vertical",brightness:{block:15,sky:15}}'
+
+[[step]]
+expect = { entity = "text_display" }
+
+[[step]]
+expect = { entity = "block_display" }
+
+[[step]]
+expect = { entity = "item_display" }
+
+[[step]]
+look_at = [0.5, -58.0, 6.0]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "displays"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+# A 200-tick interpolation, screenshotted near its middle.
+[[step]]
+chat = '/summon minecraft:block_display -0.5 -60 5 {block_state:"minecraft:diamond_block",interpolation_duration:200}'
+
+[[step]]
+expect = { entity = "block_display" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+chat = '/data merge entity @e[type=minecraft:block_display,limit=1] {start_interpolation:0,transformation:{translation:[0f,2f,0f],left_rotation:[0f,0.7071068f,0f,0.7071068f],scale:[1f,1f,1f],right_rotation:[0f,0f,0f,1f]}}'
+
+[[step]]
+wait_ms = 5000
+
+[[step]]
+screenshot = "display_easing"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+# A text display riding a pig follows it when the pig is teleported, a
+# text display riding a sized interaction sits on its height, and a pig
+# riding a default-sized one at its feet: no size is synced, so its
+# dimensions stay the type's.
+[[step]]
+chat = '/summon minecraft:pig 2.5 -60 5 {NoAI:1b,Passengers:[{id:"minecraft:text_display",text:"Rider",billboard:"center"}]}'
+
+[[step]]
+chat = '/summon minecraft:interaction 1.5 -60 6 {height:2f,Passengers:[{id:"minecraft:text_display",text:"On top",billboard:"center"}]}'
+
+[[step]]
+chat = '/summon minecraft:interaction -3.5 -60 6 {Passengers:[{id:"minecraft:pig",NoAI:1b}]}'
+
+[[step]]
+expect = { entity = "text_display" }
+
+[[step]]
+chat = "/tp @e[type=minecraft:pig,limit=1] -1.5 -60 5"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "display_riding"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+# An interaction entity is picked by its own size: using it records the
+# click on the server.
+[[step]]
+chat = "/summon minecraft:interaction 0.5 -60 3 {width:1f,height:2f}"
+
+[[step]]
+expect = { entity = "interaction" }
+
+[[step]]
+look_at = [0.5, -59.0, 3.0]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = "/execute if data entity @e[type=minecraft:interaction,limit=1] interaction run say used"
+
+[[step]]
+expect = { chat = "used" }
+
+# The interaction takes the click, so the held pearl isn't thrown.
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/give @s minecraft:ender_pearl 2"
+
+[[step]]
+expect = { slot = 36, item = "ender_pearl", count = 2 }
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+expect = { slot = 36, item = "ender_pearl", count = 2 }
+timeout_ms = 100
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/gamerule advance_time true"

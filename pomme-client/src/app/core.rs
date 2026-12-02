@@ -3733,7 +3733,10 @@ impl AppCore {
                     // `HangingEntity.DATA_DIRECTION` moves its centre.
                     sync_hanging_position(game, id);
                 }
-                NetworkEvent::EntityPose { id, pose } => game.entity_store.set_pose(id, pose),
+                NetworkEvent::EntityPose { id, pose } => {
+                    game.entity_store.set_pose(id, pose);
+                    game.non_living_store.set_pose(id);
+                }
                 NetworkEvent::SetCamera { id } => {
                     if id == game.player.entity_id {
                         game.set_camera(None);
@@ -3834,6 +3837,9 @@ impl AppCore {
                             fastrand::u64(..),
                         );
                     }
+                }
+                NetworkEvent::DisplayText { id, spans } => {
+                    game.non_living_store.set_display_text(id, spans);
                 }
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
