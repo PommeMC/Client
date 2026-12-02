@@ -13,6 +13,9 @@ mod axolotl;
 mod bee;
 mod blaze;
 mod copper_golem_anim;
+mod creaking;
+mod creaking_anim;
+mod cushion;
 mod dolphin;
 mod elytra;
 mod end_crystal;
@@ -20,12 +23,14 @@ mod ender_dragon;
 mod fox;
 mod ghast;
 mod goat;
+mod guardian;
 mod hoglin;
 mod illager;
 mod llama;
 mod magma_cube;
 mod panda;
 mod parrot;
+mod phantom;
 mod piglin;
 mod polar_bear;
 mod projectile;
@@ -33,6 +38,8 @@ mod silverfish;
 mod sniffer_anim;
 mod strider;
 mod turtle;
+mod warden;
+mod warden_anim;
 mod wither;
 pub use animation_utils::ArmedAnims;
 pub use armadillo::*;
@@ -40,6 +47,8 @@ pub use armor_stand::*;
 pub use axolotl::*;
 pub use bee::*;
 pub use blaze::*;
+pub use creaking::*;
+pub use cushion::*;
 pub use dolphin::*;
 pub use elytra::*;
 pub use end_crystal::*;
@@ -47,18 +56,21 @@ pub use ender_dragon::*;
 pub use fox::*;
 pub use ghast::*;
 pub use goat::*;
+pub use guardian::*;
 pub use hoglin::*;
 pub use illager::*;
 pub use llama::*;
 pub use magma_cube::*;
 pub use panda::*;
 pub use parrot::*;
+pub use phantom::*;
 pub use piglin::*;
 pub use polar_bear::*;
 pub use projectile::*;
 pub use silverfish::*;
 pub use strider::*;
 pub use turtle::*;
+pub use warden::*;
 pub use wither::*;
 
 /// An entity or block-entity model vertex: its position, UV and face normal.
@@ -352,6 +364,17 @@ pub fn bake_model(parts: Vec<EntityPart>, tex_w: u32, tex_h: u32) -> BakedEntity
 
 /// [`bake_model`] in [`ModelConvention::BlockYUp`], for the models a
 /// renderer submits without `LivingEntityRenderer`'s flip.
+/// Vanilla `PartDefinition.retainExactParts`: the whole rig, with only the
+/// `keep` parts keeping their cubes, so a layer mesh poses as its body does.
+fn retain_exact_parts(mut parts: Vec<EntityPart>, keep: &[&str]) -> Vec<EntityPart> {
+    for part in &mut parts {
+        if !keep.contains(&part.name.as_str()) {
+            part.cubes.clear();
+        }
+    }
+    parts
+}
+
 pub(crate) fn bake_model_y_up(parts: Vec<EntityPart>, tex_w: u32, tex_h: u32) -> BakedEntityModel {
     bake_parts(parts, tex_w, tex_h, false).with_convention(ModelConvention::BlockYUp)
 }
@@ -727,6 +750,11 @@ fn zombie_parts() -> Vec<EntityPart> {
 
 pub fn bake_zombie_model() -> BakedEntityModel {
     bake_model(zombie_parts(), 64, 64)
+}
+
+/// Vanilla `ModelLayers.GIANT`: the humanoid mesh `MeshTransformer.scaling(6)`.
+pub fn bake_giant_model() -> BakedEntityModel {
+    bake_scaled(zombie_parts(), 6.0, 64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

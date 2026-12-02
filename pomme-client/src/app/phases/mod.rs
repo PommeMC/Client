@@ -19,6 +19,7 @@ pub mod connecting;
 pub mod end_crystal;
 pub mod end_portal;
 pub mod flame;
+pub mod guardian_beam;
 pub mod in_game;
 pub mod in_menu;
 pub mod non_living;

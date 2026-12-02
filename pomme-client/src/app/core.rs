@@ -3475,6 +3475,11 @@ impl AppCore {
                             }
                             self.queue_player_skin(uuid, info.and_then(|p| p.textures.clone()));
                         }
+                        // `Warden.recreateFromPacket`: data 1 spawns it emerging.
+                        if entity_type == pomme_registry::builtin::EntityKind::Warden && data == 1 {
+                            game.entity_store
+                                .set_pose(id, crate::entity::warden::POSE_EMERGING);
+                        }
                     }
                     if entity_type == pomme_registry::builtin::EntityKind::Item {
                         game.item_entity_store
@@ -3728,9 +3733,7 @@ impl AppCore {
                     // `HangingEntity.DATA_DIRECTION` moves its centre.
                     sync_hanging_position(game, id);
                 }
-                NetworkEvent::EntityPose { id, is_crouching } => {
-                    game.entity_store.set_crouching(id, is_crouching);
-                }
+                NetworkEvent::EntityPose { id, pose } => game.entity_store.set_pose(id, pose),
                 NetworkEvent::SetCamera { id } => {
                     if id == game.player.entity_id {
                         game.set_camera(None);
@@ -3834,7 +3837,9 @@ impl AppCore {
                 }
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
+                    self.mob_event(game, id, 4);
                 }
+                NetworkEvent::MobEvent { id, event } => self.mob_event(game, id, event),
                 NetworkEvent::GolemOfferFlower { id, offering } => {
                     game.entity_store.set_golem_offering_flower(id, offering);
                 }
@@ -4267,8 +4272,27 @@ impl AppCore {
         super::sniffer::tick(&mut self.audio, game, renderer.camera_render_position());
         super::ender_dragon::tick(&self.audio, game);
         super::illusioner::tick(&self.audio, game);
+        super::phantom::tick(&self.audio, game);
+        super::guardian::tick(&self.audio, game);
+        super::warden::tick(&self.audio, game);
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
+    }
+
+    /// The creaking's and warden's entity `event`, and the sound the creaking
+    /// then makes (`Creaking.makeSound`).
+    fn mob_event(&self, game: &mut GameState, id: i32, event: i8) {
+        let silent = game.silent_entities.contains(&id);
+        if let Some((sound, pos)) = game.entity_store.mob_event(id, event, silent) {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event(sound),
+                crate::audio::CATEGORY_HOSTILE,
+                pos,
+                1.0,
+                crate::entity::voice_pitch(false),
+                fastrand::u64(..),
+            );
+        }
     }
 
     /// `LivingEntity.pushEntities` from every remote living entity's tick,
@@ -4672,6 +4696,7 @@ impl AppCore {
         let dx = game.player.position.x - game.player.prev_position.x;
         let dz = game.player.position.z - game.player.prev_position.z;
         crate::entity::update_walk_animation(
+            pomme_registry::builtin::EntityKind::Player,
             dx,
             0.0,
             dz,

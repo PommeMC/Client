@@ -21,7 +21,7 @@ use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId, resource_id};
 use crate::world::block::BedDirection;
 
-pub const MAX_OVERLAYS: usize = 4;
+pub const MAX_OVERLAYS: usize = 5;
 
 fn flip_degrees(kind: EntityKind) -> f32 {
     match kind {
@@ -303,6 +303,9 @@ pub struct EntityRenderInfo {
     pub turtle: entity_model::TurtleAnims,
     pub piglin: entity_model::PiglinAnims,
     pub illager: entity_model::IllagerAnims,
+    pub guardian: entity_model::GuardianAnims,
+    pub creaking: entity_model::CreakingAnims,
+    pub warden: entity_model::WardenAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
     /// `EndCrystalRenderState.showsBottom`.
@@ -439,6 +442,9 @@ impl Default for EntityRenderInfo {
             turtle: entity_model::TurtleAnims::default(),
             piglin: entity_model::PiglinAnims::default(),
             illager: entity_model::IllagerAnims::default(),
+            guardian: entity_model::GuardianAnims::default(),
+            creaking: entity_model::CreakingAnims::default(),
+            warden: entity_model::WardenAnims::default(),
             arrow_shake: 0.0,
             crystal_shows_bottom: true,
             crystal_beam: None,
@@ -1135,6 +1141,10 @@ enum AnimationType {
     EndCrystal,
     Villager,
     Illager,
+    Phantom,
+    Guardian,
+    Creaking,
+    Warden,
     Witch,
     Wolf,
     /// Cat and ocelot (ocelots only drive the crouch/sprint inputs).
@@ -1376,7 +1386,7 @@ fn mob_definitions() -> Vec<MobDef> {
     // `BoatRenderer` and `RaftRenderer` for each wood, with their chest
     // forms.
     #[rustfmt::skip]
-    const BOATS: [(EntityKind, &[&[ResourceId]]); 20] = [
+    const BOATS: [(EntityKind, &[&[ResourceId]]); 22] = [
         (EntityKind::OakBoat, tex_table!("boat" => "oak")),
         (EntityKind::SpruceBoat, tex_table!("boat" => "spruce")),
         (EntityKind::BirchBoat, tex_table!("boat" => "birch")),
@@ -1386,6 +1396,7 @@ fn mob_definitions() -> Vec<MobDef> {
         (EntityKind::DarkOakBoat, tex_table!("boat" => "dark_oak")),
         (EntityKind::MangroveBoat, tex_table!("boat" => "mangrove")),
         (EntityKind::PaleOakBoat, tex_table!("boat" => "pale_oak")),
+        (EntityKind::PoplarBoat, tex_table!("boat" => "poplar")),
         (EntityKind::BambooRaft, tex_table!("boat" => "bamboo")),
         (EntityKind::OakChestBoat, tex_table!("chest_boat" => "oak")),
         (EntityKind::SpruceChestBoat, tex_table!("chest_boat" => "spruce")),
@@ -1396,6 +1407,7 @@ fn mob_definitions() -> Vec<MobDef> {
         (EntityKind::DarkOakChestBoat, tex_table!("chest_boat" => "dark_oak")),
         (EntityKind::MangroveChestBoat, tex_table!("chest_boat" => "mangrove")),
         (EntityKind::PaleOakChestBoat, tex_table!("chest_boat" => "pale_oak")),
+        (EntityKind::PoplarChestBoat, tex_table!("chest_boat" => "poplar")),
         (EntityKind::BambooChestRaft, tex_table!("chest_boat" => "bamboo")),
     ];
     const SKELETON_HORSE_TEX: &[&[ResourceId]] = tex_table!("horse" => "horse_skeleton");
@@ -2660,10 +2672,28 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
+    // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
+    const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
+        "orange_cushion", "magenta_cushion", "light_blue_cushion", "yellow_cushion",
+        "lime_cushion", "pink_cushion", "gray_cushion", "light_gray_cushion", "cyan_cushion",
+        "purple_cushion", "blue_cushion", "brown_cushion", "green_cushion", "red_cushion",
+        "black_cushion");
     const PILLAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "pillager");
     const VINDICATOR_TEX: &[&[ResourceId]] = tex_table!("illager" => "vindicator");
     const EVOKER_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker");
     const ILLUSIONER_TEX: &[&[ResourceId]] = tex_table!("illager" => "illusioner");
+    const PHANTOM_TEX: &[&[ResourceId]] = tex_table!("phantom" => "phantom");
+    const PHANTOM_EYES_TEX: &[&[ResourceId]] = tex_table!("phantom" => "phantom_eyes");
+    const GUARDIAN_TEX: &[&[ResourceId]] = tex_table!("guardian" => "guardian");
+    const CREAKING_TEX: &[&[ResourceId]] = tex_table!("creaking" => "creaking");
+    const WARDEN_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden");
+    const WARDEN_BIOLUMINESCENT_TEX: &[&[ResourceId]] =
+        tex_table!("warden" => "warden_bioluminescent_layer");
+    const WARDEN_SPOTS_1_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden_pulsating_spots_1");
+    const WARDEN_SPOTS_2_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden_pulsating_spots_2");
+    const WARDEN_HEART_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden_heart");
+    const CREAKING_EYES_TEX: &[&[ResourceId]] = tex_table!("creaking" => "creaking_eyes");
+    const ELDER_GUARDIAN_TEX: &[&[ResourceId]] = tex_table!("guardian" => "guardian_elder");
     const TRIDENT_TEX: &[&[ResourceId]] = &[&[
         resource_id!("minecraft:textures/entity/trident/trident.png"),
         resource_id!("minecraft:textures/entity/trident.png"),
@@ -2711,6 +2741,95 @@ fn mob_definitions() -> Vec<MobDef> {
         illager(EntityKind::Vindicator, VINDICATOR_TEX, false),
         illager(EntityKind::Evoker, EVOKER_TEX, false),
         illager(EntityKind::Illusioner, ILLUSIONER_TEX, true),
+        // `GiantMobRenderer`.
+        // TODO: its `HumanoidArmorLayer` (`GIANT_ARMOR`, the armour meshes
+        // scaled by 6).
+        single(
+            EntityKind::Giant,
+            AnimationType::Zombie,
+            opaque(entity_model::bake_giant_model(), ZOMBIE_TEX, 64),
+        ),
+        // `PhantomRenderer` and its `PhantomEyesLayer`.
+        MobDef {
+            adult_overlays: vec![eyes(
+                entity_model::bake_phantom_model(),
+                PHANTOM_EYES_TEX,
+                64,
+            )],
+            ..single(
+                EntityKind::Phantom,
+                AnimationType::Phantom,
+                opaque(entity_model::bake_phantom_model(), PHANTOM_TEX, 64),
+            )
+        },
+        // `WardenRenderer` and its five `LivingEntityEmissiveLayer`s, each a
+        // mesh of only its own parts, faded by `warden_layer_alphas`.
+        // TODO: `entityTranslucentEmissive` writes depth; the eyes pipeline
+        // these draw with doesn't.
+        MobDef {
+            adult_overlays: vec![
+                eyes(
+                    entity_model::bake_warden_bioluminescent_model(),
+                    WARDEN_BIOLUMINESCENT_TEX,
+                    128,
+                ),
+                eyes(
+                    entity_model::bake_warden_pulsating_spots_model(),
+                    WARDEN_SPOTS_1_TEX,
+                    128,
+                ),
+                eyes(
+                    entity_model::bake_warden_pulsating_spots_model(),
+                    WARDEN_SPOTS_2_TEX,
+                    128,
+                ),
+                eyes(entity_model::bake_warden_tendrils_model(), WARDEN_TEX, 128),
+                eyes(
+                    entity_model::bake_warden_heart_model(),
+                    WARDEN_HEART_TEX,
+                    128,
+                ),
+            ],
+            ..single(
+                EntityKind::Warden,
+                AnimationType::Warden,
+                opaque(entity_model::bake_warden_model(), WARDEN_TEX, 128),
+            )
+        },
+        // `CreakingRenderer` and its `LivingEntityEmissiveLayer` eyes.
+        // TODO: the eyes still draw while it's invisible (`alwaysVisible`).
+        MobDef {
+            adult_overlays: vec![eyes(
+                entity_model::bake_creaking_eyes_model(),
+                CREAKING_EYES_TEX,
+                64,
+            )],
+            ..single(
+                EntityKind::Creaking,
+                AnimationType::Creaking,
+                opaque(entity_model::bake_creaking_model(), CREAKING_TEX, 64),
+            )
+        },
+        // `GuardianRenderer` and `ElderGuardianRenderer`.
+        single(
+            EntityKind::Guardian,
+            AnimationType::Guardian,
+            opaque(entity_model::bake_guardian_model(false), GUARDIAN_TEX, 64),
+        ),
+        single(
+            EntityKind::ElderGuardian,
+            AnimationType::Guardian,
+            opaque(
+                entity_model::bake_guardian_model(true),
+                ELDER_GUARDIAN_TEX,
+                64,
+            ),
+        ),
+        single(
+            EntityKind::Cushion,
+            AnimationType::Static,
+            opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
+        ),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
@@ -3434,6 +3553,33 @@ impl EntityRenderer {
                     piglin: info.piglin,
                 },
             ),
+            AnimationType::Phantom => entity_model::compute_phantom_anim(model, info.flap),
+            AnimationType::Warden => entity_model::compute_warden_anim(
+                model,
+                info.head_x_rot_deg,
+                local_head_y,
+                info.walk_anim_pos,
+                info.walk_anim_speed,
+                info.age_in_ticks,
+                &info.warden,
+            ),
+            AnimationType::Creaking => entity_model::compute_creaking_anim(
+                model,
+                info.head_x_rot_deg,
+                local_head_y,
+                info.walk_anim_pos,
+                info.walk_anim_speed,
+                &info.creaking,
+            ),
+            AnimationType::Guardian => entity_model::compute_guardian_anim(
+                model,
+                &entity_model::GuardianState {
+                    head_x_rot_deg: info.head_x_rot_deg,
+                    local_head_y_rot_deg: local_head_y,
+                    age_in_ticks: info.age_in_ticks,
+                    guardian: info.guardian,
+                },
+            ),
             AnimationType::Illager => entity_model::compute_illager_anim(
                 model,
                 &entity_model::IllagerState {
@@ -3690,6 +3836,7 @@ impl EntityRenderer {
                 | EntityKind::Piglin
                 | EntityKind::PiglinBrute
                 | EntityKind::ZombifiedPiglin
+                | EntityKind::Giant
                 | EntityKind::Pillager
                 | EntityKind::Vindicator
                 | EntityKind::Evoker

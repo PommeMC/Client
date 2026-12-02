@@ -165,6 +165,20 @@ fn push_entity(
             falling_block(out, frame, e, position);
             push_shadow(out, e, position, BLOCK_SHADOW);
         }
+        // `CushionRenderer`: no shadow.
+        EntityKind::Cushion => out.entities.push(EntityRenderInfo {
+            position: (*position).into(),
+            entity_kind: e.kind,
+            // `entity_matrix` turns by 180 minus this: no turn.
+            body_y_rot_deg: 180.0,
+            body_transform: Some(crate::renderer::entity_model::cushion_body_transform(
+                e.lerped_y_rot(partial),
+            )),
+            variant_index: e.color.into(),
+            outline_color: outline,
+            light: light(),
+            ..Default::default()
+        }),
         EntityKind::EndCrystal => {
             out.entities.push(EntityRenderInfo {
                 outline_color: outline,
