@@ -4,7 +4,8 @@
 //! (`ExperienceOrbRenderer`, `entityTranslucent`), a burning entity's
 //! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas),
 //! the end portal's and gateway's faces (`AbstractEndPortalRenderer`) and the
-//! gateway's beam (`BeaconRenderer.submitBeaconBeam`).
+//! gateway's beam (`BeaconRenderer.submitBeaconBeam`). The end portal shader
+//! also fills the win screen (`WinScreen.extractBackground`).
 //! Each vertex carries its own light, since a painting samples one per block
 //! it covers.
 
@@ -123,6 +124,8 @@ pub struct CustomGeometryPipeline {
     pipeline_layout: rhi::backend::PipelineLayout,
     /// The portals': both their textures, and `GameTime` pushed.
     portal_layout: rhi::backend::PipelineLayout,
+    /// `WinScreen`'s end portal fill of the whole screen.
+    screen_portal: rhi::backend::RenderPipeline,
     camera_layout: rhi::backend::BindGroupLayout,
     tex_layout: rhi::backend::BindGroupLayout,
     camera_sets: Vec<rhi::backend::BindGroup>,
@@ -183,6 +186,7 @@ impl CustomGeometryPipeline {
             pipelines: create_pipelines(device, targets, pipeline_layout, portal_layout),
             pipeline_layout,
             portal_layout,
+            screen_portal: create_screen_portal_pipeline(device, targets, portal_layout),
             camera_layout,
             tex_layout,
             camera_sets,
@@ -406,11 +410,35 @@ impl CustomGeometryPipeline {
         }
     }
 
+    /// Vanilla `WinScreen.extractBackground` under the poem: the end portal
+    /// over the whole screen, at the world frame's `GameTime`.
+    pub fn draw_screen_portal(&self, pass: &mut rhi::backend::RenderPassEncoder) {
+        let (Some(end_sky), Some(end_portal)) =
+            (self.textures.get(&CustomTexture::EndSky), &self.end_portal)
+        else {
+            return;
+        };
+        pass.set_pipeline(&self.screen_portal);
+        pass.set_bind_group(1, end_sky.set);
+        pass.set_bind_group(2, end_portal.set);
+        pass.set_push_constants(
+            rhi::ShaderStages::FRAGMENT,
+            0,
+            bytemuck::bytes_of(&self.game_time),
+        );
+        pass.draw(3, 1, 0, 0);
+    }
+
     pub fn recreate_pipeline(
         &mut self,
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
     ) {
+        std::mem::replace(
+            &mut self.screen_portal,
+            create_screen_portal_pipeline(device, targets, self.portal_layout),
+        )
+        .destroy(device);
         for pipeline in std::mem::replace(
             &mut self.pipelines,
             create_pipelines(device, targets, self.pipeline_layout, self.portal_layout),
@@ -429,6 +457,7 @@ impl CustomGeometryPipeline {
         for pipeline in std::mem::take(&mut self.pipelines) {
             pipeline.destroy(device);
         }
+        std::mem::take(&mut self.screen_portal).destroy(device);
         self.pipeline_layout.destroy(device);
         self.portal_layout.destroy(device);
         util::destroy_bind_groups(device, self.camera_sets.drain(..));
@@ -482,6 +511,25 @@ fn create_beam_pipeline(
                 &[CustomVertex::BUFFER],
             )
         },
+    )
+}
+
+/// The end portal pipeline drawn over the GUI: no depth, no vertex input.
+fn create_screen_portal_pipeline(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+) -> rhi::backend::RenderPipeline {
+    rhi::backend::create_render_pipeline(
+        device,
+        targets,
+        layout,
+        &rhi::RenderPipelineDesc::new(
+            "end_portal_screen",
+            shader::include_shader!("end_portal_screen.vert"),
+            shader::include_shader!("end_portal.frag"),
+            &[],
+        ),
     )
 }
 

@@ -1130,7 +1130,7 @@ pub struct AppCore {
 /// keys count separately in vanilla's `speedupModifiers`, so this can't go
 /// through `InputState::ctrl_held`, which folds them into one winit modifier
 /// bit.
-fn credits_key_mask(mut is_set: impl FnMut(KeyCode) -> bool) -> u8 {
+pub(crate) fn credits_key_mask(mut is_set: impl FnMut(KeyCode) -> bool) -> u8 {
     [
         (KeyCode::ArrowUp, CREDITS_KEY_UP),
         (KeyCode::Space, CREDITS_KEY_SPACE),
@@ -1663,6 +1663,21 @@ impl AppCore {
         game.server_dialog = None;
     }
 
+    /// `Minecraft.setScreen` for a screen over the whole game: whatever was
+    /// open closes, any block breaking stops and the cursor comes free.
+    fn open_full_screen(
+        &mut self,
+        connection: &ConnectionHandle,
+        window: &Window,
+        game: &mut GameState,
+    ) {
+        game.interaction
+            .stop_destroying_for_screen(&connection.packet_tx);
+        self.replace_screen(connection, game);
+        game.close_menu();
+        self.release_cursor(window);
+    }
+
     pub(crate) fn open_death_screen(
         &mut self,
         connection: &ConnectionHandle,
@@ -1670,17 +1685,27 @@ impl AppCore {
         game: &mut GameState,
         message: Option<String>,
     ) {
-        game.interaction
-            .stop_destroying_for_screen(&connection.packet_tx);
-        self.replace_screen(connection, game);
-        game.close_menu();
-
+        self.open_full_screen(connection, window, game);
         if let Some(message) = message {
             game.death_message = message;
         }
         game.reset_death_screen();
         game.death_screen_open = true;
-        self.release_cursor(window);
+    }
+
+    /// Vanilla `ClientPacketListener.handleGameEvent`'s `WIN_GAME`.
+    fn open_win_screen(
+        &mut self,
+        connection: &ConnectionHandle,
+        window: &Window,
+        game: &mut GameState,
+    ) {
+        self.open_full_screen(connection, window, game);
+        game.respawn_sent = false;
+        game.win_screen = Some(crate::ui::win_screen::WinScreen::new(
+            &self.resources,
+            &self.user.username,
+        ));
     }
 
     pub fn send_respawn(&mut self, connection: &ConnectionHandle, game: &mut GameState) {
@@ -2527,6 +2552,7 @@ impl AppCore {
                         tracker.loading_packets_received();
                     }
                 }
+                NetworkEvent::WinGame => self.open_win_screen(connection, window, game),
                 NetworkEvent::BiomeColors { colors } => game.set_biome_climate(colors),
                 NetworkEvent::DimensionInfo(dim) => {
                     game.enter_dimension(

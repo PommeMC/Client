@@ -8,7 +8,7 @@ use pomme_item::components::EquipmentSlot;
 use pomme_protocol::serverbound::{ContainerClick, GamePacket};
 use pomme_registry::builtin::{BlockEntityKind, EntityKind};
 
-use crate::app::core::{AppCore, PlayerInputState};
+use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
 use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
 use crate::app::phases::Gfx;
@@ -228,6 +228,8 @@ pub struct GameState {
     pub paused: bool,
     pub dead: bool,
     pub death_screen_open: bool,
+    /// Vanilla `WinScreen`, open after leaving the End.
+    pub win_screen: Option<crate::ui::win_screen::WinScreen>,
     pub show_death_screen: bool,
     pub hardcore: bool,
     /// The login packet's `onlineMode`: the tab list shows player heads.
@@ -616,6 +618,7 @@ impl GameState {
             paused: false,
             dead: false,
             death_screen_open: false,
+            win_screen: None,
             show_death_screen: true,
             hardcore: false,
             online_mode: false,
@@ -982,7 +985,7 @@ impl GameState {
     pub fn world_has_pointer(&self) -> bool {
         !self.paused
             && !self.dead
-            && !self.death_screen_open
+            && !self.full_screen_open()
             && !self.gui_open()
             && !self.chat.is_open()
     }
@@ -1034,6 +1037,12 @@ impl GameState {
             )
         });
         (effects, tooltip)
+    }
+
+    /// The death or win screen, which cover the whole screen and take every
+    /// input.
+    pub fn full_screen_open(&self) -> bool {
+        self.death_screen_open || self.win_screen.is_some()
     }
 
     pub fn gui_open(&self) -> bool {
@@ -1383,7 +1392,7 @@ impl GameState {
     /// No menu (pause, inventory, chat) is capturing input.
     pub fn input_live(&self) -> bool {
         !self.paused
-            && !self.death_screen_open
+            && !self.full_screen_open()
             && !self.gui_open()
             && !self.chat.is_open()
             && self.benchmark_result.is_none()
@@ -3139,7 +3148,7 @@ fn run_ticks(
         AppCore::tick_level_load(gfx.renderer.camera_render_position(), connection, game);
         // Vanilla Gui.tick falls back from dead health alone when no screen is
         // open, so death UI/auto-respawn must not depend on PlayerCombatKill.
-        let has_screen = game.death_screen_open
+        let has_screen = game.full_screen_open()
             || game.paused
             || game.options_from_game
             || game.gui_open()
@@ -3461,7 +3470,7 @@ pub fn update_game(
     // Chat counts as text capture too, so digits/E/Q/F type instead of acting
     // as game keys (vanilla suppresses KeyMappings while any screen is open).
     core.input.text_capture = game.wants_text_input() || game.chat.is_open();
-    let screen_open = game.paused || game.gui_open() || game.death_screen_open;
+    let screen_open = game.paused || game.gui_open() || game.full_screen_open();
     core.input.set_menu_capture(screen_open);
     core.input.controls = core.menu.controls;
     core.input
@@ -3943,7 +3952,7 @@ pub fn update_game(
         && !game.gui_open()
         && !game.chat.is_open()
         && !game.dead
-        && !game.death_screen_open
+        && !game.full_screen_open()
     {
         let r = &gfx.renderer;
         crate::ui::player_tab::build_player_tab_overlay(
@@ -4215,6 +4224,26 @@ pub fn update_game(
         elements.extend(result.elements);
         core.input.clear_just_pressed_actions();
         core.sync_display_mode(&gfx.window);
+    } else if let Some(win) = game.win_screen.as_mut() {
+        // Its end portal covers everything drawn before it.
+        elements.clear();
+        let r = &gfx.renderer;
+        let finished = win.build(
+            &mut elements,
+            sw,
+            sh,
+            gs,
+            dt,
+            credits_key_mask(|code| core.input.key_pressed(code)),
+            credits_key_mask(|code| core.input.key_just_pressed(code)),
+            &|spans| r.menu_spans_width(spans, common::FONT_SIZE),
+        );
+        if finished {
+            // The `onFinished` `ClientPacketListener` gave it.
+            game.win_screen = None;
+            core.send_respawn(connection, game);
+            core.apply_cursor_grab(&gfx.window, Some(game));
+        }
     } else if game.death_screen_open && !dialog_open {
         let cursor = core.input.cursor_pos();
         let clicked = core.input.left_just_pressed() && !game.respawn_sent;

@@ -18,6 +18,7 @@ use crate::chat_component::ComponentText;
 const START_RAINING: u8 = 1;
 const STOP_RAINING: u8 = 2;
 const CHANGE_GAME_MODE: u8 = 3;
+const WIN_GAME: u8 = 4;
 const RAIN_LEVEL_CHANGE: u8 = 7;
 const THUNDER_LEVEL_CHANGE: u8 = 8;
 const LEVEL_CHUNKS_LOAD_START: u8 = 13;
@@ -96,6 +97,7 @@ fn event(packet: PlayerPacket) -> Option<NetworkEvent> {
                 previous: None,
             },
             LEVEL_CHUNKS_LOAD_START => NetworkEvent::LevelChunksLoadStart,
+            WIN_GAME => NetworkEvent::WinGame,
             START_RAINING => NetworkEvent::WeatherUpdate(Weather::StartRaining),
             STOP_RAINING => NetworkEvent::WeatherUpdate(Weather::StopRaining),
             RAIN_LEVEL_CHANGE => NetworkEvent::WeatherUpdate(Weather::RainLevel(param)),
