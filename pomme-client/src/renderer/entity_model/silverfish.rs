@@ -28,17 +28,15 @@ struct Layer {
     y: f32,
     width: f32,
     height: f32,
+    /// The segment it sits over, whose depth it takes.
     segment: usize,
-    /// The segment whose depth centres the box; it takes `depth_of`'s.
+    /// The segment whose depth centres the box: `segment`, except `layer2`'s.
     centred_on: usize,
-    depth_of: usize,
     /// Whether it also copies the segment's sideways slide.
     slides: bool,
 }
 
-/// `createBodyLayer`'s `layer0` to `layer2`. Vanilla centres `layer2` on
-/// segment 4's depth but gives it segment 1's, and `setupAnim` leaves
-/// `layer0`'s slide alone.
+/// `createBodyLayer`'s `layer0` to `layer2`.
 const LAYERS: [Layer; 3] = [
     Layer {
         tex: (20, 0),
@@ -47,7 +45,6 @@ const LAYERS: [Layer; 3] = [
         height: 8.0,
         segment: 2,
         centred_on: 2,
-        depth_of: 2,
         slides: false,
     },
     Layer {
@@ -57,7 +54,6 @@ const LAYERS: [Layer; 3] = [
         height: 4.0,
         segment: 4,
         centred_on: 4,
-        depth_of: 4,
         slides: true,
     },
     Layer {
@@ -67,7 +63,6 @@ const LAYERS: [Layer; 3] = [
         height: 5.0,
         segment: 1,
         centred_on: 4,
-        depth_of: 1,
         slides: true,
     },
 ];
@@ -75,6 +70,11 @@ const LAYERS: [Layer; 3] = [
 /// `SilverfishModel.getSegmentName(i)`.
 fn segment_name(i: usize) -> String {
     format!("segment{i}")
+}
+
+/// `SilverfishModel.getLayerName(i)`.
+fn layer_name(i: usize) -> String {
+    format!("layer{i}")
 }
 
 /// Vanilla `SilverfishModel.createBodyLayer`, 64x32: seven segments head to
@@ -96,9 +96,9 @@ pub fn bake_silverfish_model() -> BakedEntityModel {
         }
     }
     for (i, layer) in LAYERS.iter().enumerate() {
-        let depth = BODY_SIZES[layer.depth_of][2];
+        let depth = BODY_SIZES[layer.segment][2];
         parts.push(vpart(
-            &format!("layer{i}"),
+            &layer_name(i),
             None,
             Vec3::new(0.0, layer.y, z_placement[layer.segment]),
             vec![vbox(
@@ -139,10 +139,7 @@ pub fn compute_silverfish_anim(model: &BakedEntityModel, age_in_ticks: f32) -> P
     }
     for (i, layer) in LAYERS.iter().enumerate() {
         let (y_rot, x) = segments[layer.segment];
-        pose(
-            &format!("layer{i}"),
-            (y_rot, if layer.slides { x } else { 0.0 }),
-        );
+        pose(&layer_name(i), (y_rot, if layer.slides { x } else { 0.0 }));
     }
     anim
 }
