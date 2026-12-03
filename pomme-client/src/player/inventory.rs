@@ -111,6 +111,18 @@ impl Inventory {
         )
     }
 
+    /// Vanilla `Player.getProjectile`'s search for a bow's ammo: an arrow in
+    /// the hands or anywhere in the inventory.
+    pub fn has_arrows(&self, item_tags: &crate::recipe::ItemTags) -> bool {
+        self.main_slots()
+            .iter()
+            .chain(self.hotbar_slots())
+            .chain(self.armor_slots())
+            .chain([self.offhand()])
+            .filter_map(ItemStack::as_present)
+            .any(|stack| item_tags.is_tagged("arrows", stack.kind))
+    }
+
     pub fn offhand(&self) -> &ItemStack {
         self.slot(OFFHAND)
     }
@@ -186,6 +198,25 @@ pub fn item_resource_name(kind: ItemKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Any `#arrows` item, in any slot but the crafting grid, is a bow's ammo.
+    #[test]
+    fn a_bow_finds_arrows_anywhere_in_the_inventory() {
+        use pomme_registry::builtin::ItemKind as I;
+        let tags = crate::recipe::ItemTags::default();
+        let with = |slot, kind| {
+            let mut inventory = Inventory::new();
+            inventory.set_slot(slot, ItemStack::new(kind, 1));
+            inventory.has_arrows(&tags)
+        };
+        assert!(!Inventory::new().has_arrows(&tags));
+        assert!(with(MAIN_START, I::Arrow));
+        assert!(with(HOTBAR_START, I::TippedArrow));
+        assert!(with(OFFHAND, I::SpectralArrow));
+        assert!(with(ARMOR_START, I::Arrow));
+        assert!(!with(MAIN_START, I::FireworkRocket));
+        assert!(!with(1, I::Arrow));
+    }
 
     #[test]
     fn the_listener_hears_of_each_changed_slot_once() {
