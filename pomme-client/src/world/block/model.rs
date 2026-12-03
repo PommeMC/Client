@@ -1071,9 +1071,8 @@ pub fn bake_item_models(
         // `ClientItemInfoLoader` drops a definition that doesn't decode, which
         // then draws the missing model.
         // `minecraft:empty` decodes, and draws nothing.
-        // TODO: so does a tree whose every leaf is `empty`, or a
-        // `range_dispatch` without entries or fallback; these draw the
-        // missing model here.
+        // TODO: so does a tree whose every leaf, fallbacks included, is
+        // `empty`; it draws the missing model here.
         let empty = json.get("model").and_then(node_type) == Some("empty");
         let parts = collect_model_parts(&json);
         if !empty && (parts.is_empty() || !bake(item_name, &parts)) {
