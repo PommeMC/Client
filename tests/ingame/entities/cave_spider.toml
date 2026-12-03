@@ -1,0 +1,80 @@
+# A cave spider next to a spider: the same model at 0.7 scale with its own
+# texture, from the front and from above, standing on an invisible barrier so nobody falls. The mobs are frozen with /tick
+# instead of NoAI, and the commands avoid selectors and NBT, so the same
+# lines can be typed into a vanilla client.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/tp @s 0.5 -60 5.5 180 35"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 5.5] } }
+
+[[step]]
+chat = "/summon cave_spider -0.5 -60 2.5"
+
+[[step]]
+expect = { entity = "cave_spider" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+chat = "/summon spider 1.5 -60 3"
+
+[[step]]
+expect = { entity = "spider" }
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/setblock 0 -58 2 barrier"
+
+[[step]]
+chat = "/tp @s 0.5 -57 2.7 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 2.7] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/setblock 0 -58 2 air"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/gamerule advance_time true"
+
+[[step]]
+chat = "/tick unfreeze"

@@ -3235,6 +3235,12 @@ pub fn bake_spider_model() -> BakedEntityModel {
     bake_model(spider_parts(), 64, 32)
 }
 
+/// Vanilla `ModelLayers.CAVE_SPIDER`: the spider mesh under
+/// `MeshTransformer.scaling(0.7)`.
+pub fn bake_cave_spider_model() -> BakedEntityModel {
+    bake_root_scaled(spider_parts(), 0.7, 64, 32)
+}
+
 fn spider_parts() -> Vec<EntityPart> {
     use std::f32::consts::{FRAC_PI_4, FRAC_PI_8};
     // Vanilla middle-leg z-rotation; not a named constant.
@@ -6683,6 +6689,29 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `ModelLayers.CAVE_SPIDER` is the spider mesh under
+    /// `MeshTransformer.scaling(0.7)`: one scaled root over the same parts,
+    /// shifted down so the feet stay on the ground.
+    #[test]
+    fn the_cave_spider_is_the_spider_under_a_scaled_root() {
+        let spider = bake_spider_model();
+        let cave = bake_cave_spider_model();
+        assert_eq!(cave.parts.len(), spider.parts.len() + 1);
+        assert_eq!(cave.part_scales[0], 0.7);
+        assert!(cave.part_scales[1..].iter().all(|&s| s == 1.0));
+        assert_eq!(
+            cave.parts[0].offset,
+            Vec3::new(0.0, 24.016 * (1.0 - 0.7), 0.0)
+        );
+        let spider_names = spider.parts.iter().map(|p| p.name.as_str());
+        let cave_names = cave
+            .parts
+            .iter()
+            .map(|p| p.name.as_str())
+            .filter(|&n| n != "root");
+        assert!(cave_names.eq(spider_names));
+    }
 
     /// `AnimationUtils.animateZombieArms`: arms out, unless a baby holds
     /// something, which keeps them down.

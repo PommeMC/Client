@@ -1533,6 +1533,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const WITHER_ARMOR_TEX: &[&[ResourceId]] = tex_table!("wither" => "wither_armor");
     const SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider");
     const SPIDER_EYES_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider_eyes");
+    const CAVE_SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "cave_spider");
     const SILVERFISH_TEX: &[&[ResourceId]] = tex_table!("silverfish" => "silverfish");
     const DRAGON_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon");
     const DRAGON_EYES_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon_eyes");
@@ -2203,6 +2204,24 @@ fn mob_definitions() -> Vec<MobDef> {
             baby: None,
             // Slot 0: glowing eyes (translucent, full-bright), always visible.
             adult_overlays: vec![eyes(entity_model::bake_spider_model(), SPIDER_EYES_TEX, 64)],
+            baby_overlays: vec![],
+        },
+        // Vanilla `CaveSpiderRenderer`: the spider's renderer with the 0.7-scaled
+        // model, its own texture and the same eyes layer.
+        MobDef {
+            kind: EntityKind::CaveSpider,
+            anim: AnimationType::Spider,
+            adult: vec![opaque(
+                entity_model::bake_cave_spider_model(),
+                CAVE_SPIDER_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![eyes(
+                entity_model::bake_cave_spider_model(),
+                SPIDER_EYES_TEX,
+                64,
+            )],
             baby_overlays: vec![],
         },
         // Vanilla `SilverfishRenderer`.
@@ -4739,6 +4758,7 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
         EntityKind::WitherSkeleton => (0.7, 2.4),
         EntityKind::Creeper => (0.6, 1.7),
         EntityKind::Spider => (1.4, 0.9),
+        EntityKind::CaveSpider => (0.7, 0.5),
         EntityKind::Silverfish => (0.4, 0.3),
         EntityKind::Enderman => (0.6, 2.9),
         EntityKind::Slime => (0.52, 0.52),
