@@ -208,10 +208,24 @@ impl Sound {
 /// Vanilla's selected-bundle GUI model in place of the hovered slot's closed
 /// icon: the definition's back layers, the selected stack, its front layers.
 /// `push_slot` draws the hovered slot's back highlight right before its icon,
-/// and the icon's decorations and front highlight stay drawn after it.
-pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData, selected: i32) {
+/// and the icon's decorations and front highlight stay drawn after it. Only
+/// a definition with `bundle/has_selected_item` layers composes the selected
+/// stack; any other draws itself.
+// TODO: gate on the condition itself, so a pack's selection without a back
+// layer, or without the `bundle/selected_item` placeholder, still composes.
+pub fn push_selected_icon(
+    elements: &mut Vec<MenuElement>,
+    data: &ItemStackData,
+    selected: i32,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
+) {
     use crate::player::inventory::item_resource_name;
     use crate::world::block::model::selected_bundle_layer_key;
+    let Some(bundle) = crate::world::block::render_assets::item_definition(data)
+        .filter(|def| render_assets.has_item_mesh(&selected_bundle_layer_key(def, false)))
+    else {
+        return;
+    };
     let Some(selected) = usize::try_from(selected)
         .ok()
         .and_then(|i| contents(data)?.items.get(i)?.as_present().cloned())
@@ -242,9 +256,6 @@ pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData,
         ..
     }) = elements.get(index)
     else {
-        return;
-    };
-    let Some(bundle) = crate::world::block::render_assets::item_definition(data) else {
         return;
     };
     let icon = |item_name, item_stack| MenuElement::ItemIcon {

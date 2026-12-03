@@ -161,12 +161,9 @@ impl Inventory {
     }
 }
 
-/// The stack unless vanilla's `ItemStack.isEmpty`: air, or none left.
+/// The stack unless it's empty (vanilla `ItemStack.isEmpty`).
 fn non_empty(stack: &ItemStack) -> Option<&ItemStackData> {
-    match stack {
-        ItemStack::Present(data) if data.count > 0 && data.kind != ItemKind::Air => Some(data),
-        _ => None,
-    }
+    stack.as_present().filter(|data| !data.is_empty())
 }
 
 /// Vanilla `Item.canFitInsideContainerItems`: false only for shulker boxes.

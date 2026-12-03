@@ -781,7 +781,7 @@ pub struct BakedItemModels {
     pub(crate) gui_transforms: HashMap<String, DisplayTransform>,
     pub ground_transforms: HashMap<String, Mat4>,
     pub tint_sources: HashMap<String, Vec<ItemTintSource>>,
-    /// Every loaded item definition's key.
+    /// Every decoded item definition's key.
     pub definitions: HashSet<String>,
     /// Vanilla `GrassColor.getDefaultColor`, as ARGB.
     pub default_grass_color: u32,
@@ -943,6 +943,8 @@ pub fn bake_item_models(
     );
 
     // Whether `parts` bake, as vanilla's `ClientItem.CODEC` decoding them.
+    // TODO: a part whose model no pack has bakes nothing; vanilla swaps in
+    // the missing model (`ModelDiscovery.getReferencedModel`).
     let mut bake = |name: &str, parts: &[ModelPart]| -> bool {
         let mut merged: Option<BakedModel> = None;
         let mut item_tints = Vec::new();
@@ -1069,6 +1071,9 @@ pub fn bake_item_models(
         // `ClientItemInfoLoader` drops a definition that doesn't decode, which
         // then draws the missing model.
         // `minecraft:empty` decodes, and draws nothing.
+        // TODO: so does a tree whose every leaf is `empty`, or a
+        // `range_dispatch` without entries or fallback; these draw the
+        // missing model here.
         let empty = json.get("model").and_then(node_type) == Some("empty");
         let parts = collect_model_parts(&json);
         if !empty && (parts.is_empty() || !bake(item_name, &parts)) {
@@ -3422,6 +3427,40 @@ mod tests {
     }
 
     use crate::test_util::test_temp_dir;
+
+    /// A definition that doesn't decode is dropped, so it draws the missing
+    /// model; `minecraft:empty` decodes.
+    #[test]
+    fn definitions_that_fail_to_decode_are_dropped() {
+        let root = test_temp_dir("undecodable_item_definitions");
+        let pack = root.join("jar/assets/pack");
+        std::fs::create_dir_all(pack.join("items")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        let write = |path: &str, json: &str| std::fs::write(pack.join(path), json).unwrap();
+        write(
+            "models/item/gem.json",
+            r#"{"parent":"minecraft:item/generated","textures":{"layer0":"pack:item/gem"}}"#,
+        );
+        write(
+            "items/good.json",
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/gem"}}"#,
+        );
+        write(
+            "items/bad_tint.json",
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/gem","tints":[{"type":"pack:nope"}]}}"#,
+        );
+        write(
+            "items/nothing.json",
+            r#"{"model":{"type":"minecraft:empty"}}"#,
+        );
+
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert!(baked.definitions.contains("pack:good"));
+        assert!(baked.definitions.contains("pack:nothing"));
+        assert!(!baked.definitions.contains("pack:bad_tint"));
+    }
 
     /// The missing model bakes as a full cube.
     #[test]

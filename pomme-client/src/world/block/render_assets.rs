@@ -297,11 +297,14 @@ impl BlockRenderAssets {
     /// no pack has draws the missing model (`ModelManager.getItemModel`).
     pub fn resolve_item(&self, stack: &ItemStackData) -> Option<ResolvedItem> {
         let definition = item_definition(stack)?;
-        let model = if self.item_definitions.contains(&definition) {
-            self.variant_key(&definition, stack)
-        } else {
-            model::MISSING_ITEM.to_owned()
-        };
+        if !self.item_definitions.contains(&definition) {
+            // Its definition too, which no pack has, so it's placed untransformed.
+            return Some(ResolvedItem {
+                definition: model::MISSING_ITEM.to_owned(),
+                model: model::MISSING_ITEM.to_owned(),
+            });
+        }
+        let model = self.variant_key(&definition, stack);
         Some(ResolvedItem { definition, model })
     }
 

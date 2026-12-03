@@ -2697,16 +2697,7 @@ fn bundle_slot_hover(
         }
     }
     let selected = game.selected_bundle_item(menu_id, slot);
-    // Only a definition with `bundle/has_selected_item` layers composes the
-    // selected stack; any other draws itself.
-    let layered = crate::world::block::render_assets::item_definition(&data).is_some_and(|def| {
-        render_assets.has_item_mesh(&crate::world::block::model::selected_bundle_layer_key(
-            &def, false,
-        ))
-    });
-    if layered {
-        bundle::push_selected_icon(elements, &data, selected);
-    }
+    bundle::push_selected_icon(elements, &data, selected, render_assets);
     let footer = if tab_names {
         game.creative_state.tab_name_lines(&data)
     } else {
