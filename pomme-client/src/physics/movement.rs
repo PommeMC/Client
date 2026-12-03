@@ -527,9 +527,9 @@ fn jump_from_ground(
     cos_y_rot: f32,
 ) {
     // `LivingEntity.getJumpPower`.
-    // TODO: `getJumpBoostPower` adds the jump boost effect's 0.1 a level.
     let jump_power = player.attribute(AttributeKind::JumpStrength) as f32
-        * block_jump_factor(player, world, tags);
+        * block_jump_factor(player, world, tags)
+        + jump_boost_power(player);
     if jump_power <= 1.0e-5 {
         return;
     }
@@ -539,6 +539,14 @@ fn jump_from_ground(
         player.velocity.x += f64::from(-sin_y_rot) * SPRINT_JUMP_BOOST;
         player.velocity.z += f64::from(cos_y_rot) * SPRINT_JUMP_BOOST;
     }
+}
+
+/// `LivingEntity.getJumpBoostPower`.
+fn jump_boost_power(player: &LocalPlayer) -> f32 {
+    player
+        .effects
+        .amplifier(crate::mob_effect::JUMP_BOOST)
+        .map_or(0.0, |amplifier| 0.1 * (amplifier as f32 + 1.0))
 }
 
 pub(super) fn is_climbable_state(block_state_data: &BlockStateData, tags: &BlockTags) -> bool {
@@ -3612,6 +3620,35 @@ mod tests {
     /// A tick with jump pressed, nothing around.
     fn jump_in_open_air(player: &mut LocalPlayer) {
         tick_in(player, &ChunkStore::new(2), &BlockTags::default(), true);
+    }
+
+    fn jump_velocity(amplifier: Option<i32>) -> f64 {
+        let mut player = LocalPlayer::new();
+        if let Some(amplifier) = amplifier {
+            player.effects.update(crate::mob_effect::MobEffectInstance {
+                effect_id: crate::mob_effect::JUMP_BOOST,
+                amplifier,
+                duration: 600,
+                ambient: false,
+                show_icon: true,
+            });
+        }
+        let chunks = ChunkStore::new(2);
+        jump_from_ground(
+            &mut player,
+            test_world(&chunks, &BlockEntityAnimStore::default()),
+            &BlockTags::default(),
+            0.0,
+            1.0,
+        );
+        player.velocity.y
+    }
+
+    #[test]
+    fn jump_boost_adds_a_tenth_of_a_block_a_level_to_the_jump() {
+        let base = jump_velocity(None);
+        assert!((jump_velocity(Some(0)) - (base + 0.1)).abs() < 1.0e-6);
+        assert!((jump_velocity(Some(2)) - (base + 0.3)).abs() < 1.0e-6);
     }
 
     #[test]
