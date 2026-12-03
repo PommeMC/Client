@@ -382,8 +382,6 @@ fn default_first_person(has_3d_model: bool, right_arm: bool) -> DisplayTransform
     }
 }
 
-/// Vanilla `FirstPersonHandsAndItemsRenderer`'s `BLOCK` pose for an item
-/// other than a shield.
 /// Vanilla `case BOW`: the bow turned to draw, shaking past a tenth of full
 /// power, then pulled in and stretched with its power.
 fn bow_matrix(time_held: f32, invert: f32) -> Mat4 {
@@ -403,6 +401,8 @@ fn bow_matrix(time_held: f32, invert: f32) -> Mat4 {
         * Mat4::from_rotation_y((invert * -45.0f32).to_radians())
 }
 
+/// Vanilla `FirstPersonHandsAndItemsRenderer`'s `BLOCK` pose for an item
+/// other than a shield.
 fn block_matrix(invert: f32) -> Mat4 {
     Mat4::from_translation(Vec3::new(invert * -0.14142136, 0.08, 0.14142136))
         * Mat4::from_rotation_x((-102.25f32).to_radians())

@@ -175,6 +175,11 @@ fn block_use(hand: InteractionHand, stack: &ItemStackData) -> Option<ActiveUse> 
 }
 
 impl ActiveUse {
+    /// Vanilla `getTicksUsingItem`.
+    fn ticks_using(&self) -> i32 {
+        self.duration - self.remaining
+    }
+
     /// A plain use of `stack` lasting `duration` ticks.
     fn new(
         hand: InteractionHand,
@@ -1270,7 +1275,7 @@ impl InteractionState {
             return;
         };
         // `Consumable.shouldEmitParticlesAndSounds`.
-        let elapsed = active.duration - active.remaining;
+        let elapsed = active.ticks_using();
         let wait = (active.duration as f32 * CONSUME_EFFECTS_START_FRACTION) as i32;
         if let Some(consume) = &active.consume
             && elapsed > wait
@@ -1359,7 +1364,8 @@ impl InteractionState {
     }
 
     /// First-person use-animation state for the held-item renderer: `None`
-    /// unless `hand` is in an eat, drink or block use with ticks remaining.
+    /// unless `hand` is in an eat, drink, block or bow use with ticks
+    /// remaining.
     pub fn use_animation(&self, hand: InteractionHand, partial_tick: f32) -> Option<UseAnim> {
         let active = self.using_item.as_ref()?;
         if active.hand != hand || active.remaining <= 0 {
@@ -1378,13 +1384,12 @@ impl InteractionState {
         }
     }
 
-    /// Vanilla `getTicksUsingItem` while drawing a bow, which narrows the
-    /// FOV.
+    /// How long a bow has been drawn, which narrows the FOV.
     pub fn bow_draw_ticks(&self) -> Option<i32> {
         self.using_item
             .as_ref()
             .filter(|active| active.kind == ItemKind::Bow)
-            .map(|active| active.duration - active.remaining)
+            .map(ActiveUse::ticks_using)
     }
 
     /// Predicts placement locally for unambiguous single-state blocks,
