@@ -78,11 +78,13 @@ impl Translation {
 
     /// Notes a wire `add_entity` whose kind syncs a field this wire lacks:
     /// 1.21.6 gave hanging entities a `direction` at 8, 1.21.2 arrows an
-    /// `in_ground` at 10, each moving what followed up one. A spawn of any
-    /// other kind clears what its id held.
+    /// `in_ground` at 10 and 1.20.2 displays a `teleport_duration` at 10,
+    /// each moving what followed up one. A spawn of any other kind clears
+    /// what its id held.
     fn record_index_lift(&self, ids: &GameIds, payload: &[u8], state: &mut SessionState) {
         use pomme_registry::builtin::EntityKind;
 
+        use crate::entity::display::is_display;
         use crate::entity::non_living::{is_arrow, is_item_frame};
 
         let mut cur = Cursor::new(payload);
@@ -99,6 +101,7 @@ impl Translation {
                 ids.v770.is_some().then_some(8)
             }
             Some(kind) if is_arrow(kind) => ids.v767.is_some().then_some(10),
+            Some(kind) if is_display(kind) => ids.v763.is_some().then_some(10),
             _ => None,
         };
         if let Some(at) = inserted_at {

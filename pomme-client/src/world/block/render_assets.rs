@@ -9,7 +9,7 @@ use pomme_item::components::{
     CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotionContents,
 };
 use pomme_registry::Registry;
-use pomme_registry::builtin::{MobEffect, Potion};
+use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
 use serde::{Deserialize, Serialize};
 
 use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
@@ -108,6 +108,7 @@ pub struct BlockRenderAssets {
     item_ground_transforms: HashMap<String, glam::Mat4>,
     item_tint_sources: HashMap<String, Vec<model::ItemTintSource>>,
     item_trees: HashMap<String, ItemModelTree>,
+    item_bundle_selections: std::collections::HashSet<String>,
     default_grass_color: u32,
 }
 
@@ -195,14 +196,12 @@ impl LoadProgress {
 }
 
 /// The item definition `stack` draws with (vanilla
-/// `ItemModelResolver.appendItemLayers`): its `item_model` component's id.
-// TODO: a stack whose `item_model` is removed draws nothing; it keeps its
-// item's own here.
-pub fn item_definition(stack: &ItemStackData) -> String {
-    stack.component::<ItemModel>().map_or_else(
-        || crate::player::inventory::item_resource_name(stack.kind),
-        |model| model.id.to_short_string(),
-    )
+/// `ItemModelResolver.appendItemLayers`): its `item_model` component's id,
+/// and none, so nothing drawn, when the component is removed.
+pub fn item_definition(stack: &ItemStackData) -> Option<String> {
+    stack
+        .component::<ItemModel>()
+        .map(|model| model.id.to_short_string())
 }
 
 impl BlockRenderAssets {
@@ -259,6 +258,7 @@ impl BlockRenderAssets {
         let item_ground_transforms = baked_items.ground_transforms;
         let item_tint_sources = baked_items.tint_sources;
         let item_trees = baked_items.trees;
+        let item_bundle_selections = baked_items.bundle_selections;
         let default_grass_color = baked_items.default_grass_color;
 
         Self {
@@ -272,6 +272,7 @@ impl BlockRenderAssets {
             item_ground_transforms,
             item_tint_sources,
             item_trees,
+            item_bundle_selections,
             default_grass_color,
         }
     }
@@ -289,34 +290,58 @@ impl BlockRenderAssets {
 
     /// The mesh and display model `stack` draws with in `context`: its item
     /// definition's tree evaluated for it (vanilla
-    /// `ItemModelResolver.appendItemLayers`).
-    pub fn resolve_item(&self, stack: &ItemStackData, context: &ItemContext) -> ResolvedItem {
-        let definition = item_definition(stack);
-        match self.item_trees.get(&definition) {
-            Some(tree) => tree.resolve(stack, context),
-            None => ResolvedItem {
-                model: definition,
-                display: None,
-            },
+    /// `ItemModelResolver.appendItemLayers`), the missing model for a
+    /// definition no pack has (`ModelManager.getItemModel`), and none when it
+    /// draws nothing.
+    pub fn resolve_item(
+        &self,
+        stack: &ItemStackData,
+        context: &ItemContext,
+    ) -> Option<ResolvedItem> {
+        let definition = item_definition(stack)?;
+        let Some(tree) = self.item_trees.get(&definition) else {
+            return Some(ResolvedItem::missing());
+        };
+        let mut resolved = tree.resolve(stack, context)?;
+        // A special renderer Pomme draws as its flat sprite is placed as one,
+        // not by a `base` posed for the renderer's model.
+        if resolved.special && !self.item_models.contains_key(&resolved.model) {
+            resolved.display = None;
         }
+        Some(resolved)
     }
 
-    /// The mesh `stack` draws with in `context`.
-    pub fn stack_model_key(&self, stack: &ItemStackData, context: &ItemContext) -> String {
-        self.resolve_item(stack, context).model
+    /// The mesh `stack` draws with in `context`, if any.
+    pub fn stack_model_key(&self, stack: &ItemStackData, context: &ItemContext) -> Option<String> {
+        self.resolve_item(stack, context)
+            .map(|resolved| resolved.model)
     }
 
-    /// The mesh `stack` draws with in `context`, or `name` for no stack.
+    /// The mesh `stack` draws with in `context`. For no stack, the item
+    /// `name`'s default stack, as vanilla icons draw one; a `name` naming no
+    /// item is a mesh key already.
     pub fn model_key(
         &self,
         name: &str,
         stack: Option<&ItemStackData>,
         context: &ItemContext,
-    ) -> String {
-        stack.map_or_else(
-            || name.to_owned(),
-            |stack| self.stack_model_key(stack, context),
-        )
+    ) -> Option<String> {
+        match (stack, name.parse::<ItemKind>()) {
+            (Some(stack), _) => self.stack_model_key(stack, context),
+            (None, Ok(kind)) => self.stack_model_key(&ItemStackData::new(kind, 1), context),
+            (None, Err(())) => Some(name.to_owned()),
+        }
+    }
+
+    /// Whether `definition` composes a selected bundle's stack between its
+    /// layers (`bundle/has_selected_item`).
+    pub fn composes_bundle_selection(&self, definition: &str) -> bool {
+        self.item_bundle_selections.contains(definition)
+    }
+
+    /// Whether `key` bakes a 3D model or a generated flat sprite.
+    pub fn has_item_mesh(&self, key: &str) -> bool {
+        self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
     }
 
     /// Every item with a baked 3D model or a generated flat sprite.
@@ -881,15 +906,16 @@ mod tint_tests {
     fn a_stack_draws_with_its_item_model() {
         use pomme_item::components::ItemModel;
         let stick = ItemStackData::new(ItemKind::Stick, 1);
-        assert_eq!(item_definition(&stick), "stick");
+        assert_eq!(item_definition(&stick).as_deref(), Some("stick"));
         let ruby = stick.with(&ItemModel {
             id: pomme_registry::Identifier::new("pack:gems/ruby"),
         });
-        assert_eq!(item_definition(&ruby), "pack:gems/ruby");
+        assert_eq!(item_definition(&ruby).as_deref(), Some("pack:gems/ruby"));
         let diamond = ruby.with(&ItemModel {
             id: pomme_registry::Identifier::new("minecraft:diamond"),
         });
-        assert_eq!(item_definition(&diamond), "diamond");
+        assert_eq!(item_definition(&diamond).as_deref(), Some("diamond"));
+        assert_eq!(item_definition(&diamond.without::<ItemModel>()), None);
     }
 
     #[test]

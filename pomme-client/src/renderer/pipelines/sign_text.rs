@@ -94,7 +94,7 @@ pub fn push_signs(
                     let at =
                         |x: f32, ty: f32| m.transform_point3(Vec3::new(x + dx, y + ty + dy, 0.0));
                     let color = |span: &TextSpan| color.unwrap_or(span.color);
-                    push_spans(verts, glyph_map, &shown, x1, &at, &color, light);
+                    push_spans(verts, glyph_map, &shown, x1, &at, &color, light, false);
                 }
             }
         }

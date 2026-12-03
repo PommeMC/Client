@@ -12,6 +12,9 @@ use crate::ui::text::TextSpan;
 
 pub const MAX_WORLD_TEXT_VERTS: usize = 65536;
 
+/// The two triangles `push_quad` draws a quad with.
+const QUAD_VERTS: usize = 6;
+
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct WorldTextVertex {
@@ -166,18 +169,18 @@ impl WorldTextPipeline {
         self.see_through_pipeline = create_pipeline(device, targets, self.pipeline_layout, false);
     }
 
-    /// Uploads this frame's vertices, see-through first.
+    /// Uploads this frame's vertices, see-through first; past the buffer's
+    /// room the last-pushed depth-tested quads are left out.
     pub fn prepare(&mut self, frame: usize, verts: WorldTextVertices) {
-        self.see_through_counts[frame] = 0;
-        self.depth_tested_counts[frame] = 0;
-        if verts.len() == 0 || verts.len() > MAX_WORLD_TEXT_VERTS {
-            return;
-        }
-        self.see_through_counts[frame] = verts.see_through.len() as u32;
-        self.depth_tested_counts[frame] = verts.depth_tested.len() as u32;
         let mut combined = verts.see_through;
-        combined.extend(verts.depth_tested);
-        self.vertex_buffers[frame].write(bytemuck::cast_slice(&combined));
+        let see_through = combined.len();
+        let room = (MAX_WORLD_TEXT_VERTS - see_through) / QUAD_VERTS * QUAD_VERTS;
+        combined.extend(verts.depth_tested.into_iter().take(room));
+        self.see_through_counts[frame] = see_through as u32;
+        self.depth_tested_counts[frame] = (combined.len() - see_through) as u32;
+        if !combined.is_empty() {
+            self.vertex_buffers[frame].write(bytemuck::cast_slice(&combined));
+        }
     }
 
     pub fn draw(&self, pass: &mut rhi::backend::RenderPassEncoder, frame: usize) {
@@ -228,12 +231,19 @@ fn create_pipeline(
     layout: rhi::backend::PipelineLayout,
     depth_tested: bool,
 ) -> rhi::backend::RenderPipeline {
-    let depth = if depth_tested {
-        Some(rhi::DepthState::READ_ONLY)
+    let (label, depth, vertex) = if depth_tested {
+        (
+            "world_text_depth",
+            Some(rhi::DepthState::READ_ONLY),
+            shader::include_shader!("world_text.vert").as_slice(),
+        )
     } else {
-        None
+        (
+            "world_text_see_through",
+            None,
+            shader::include_shader!("world_text_see_through.vert").as_slice(),
+        )
     };
-
     rhi::backend::create_render_pipeline(
         device,
         targets,
@@ -243,12 +253,8 @@ fn create_pipeline(
             depth,
             blend: Some(rhi::BlendState::TRANSLUCENT),
             ..rhi::RenderPipelineDesc::new(
-                if depth_tested {
-                    "world_text_depth"
-                } else {
-                    "world_text_see_through"
-                },
-                shader::include_shader!("world_text.vert"),
+                label,
+                vertex,
                 shader::include_shader!("world_text.frag"),
                 &[WorldTextVertex::BUFFER],
             )
@@ -267,7 +273,7 @@ pub(crate) fn push_quad(
     color: [f32; 4],
     light: f32,
 ) {
-    if verts.len() + 6 > MAX_WORLD_TEXT_VERTS {
+    if verts.len() + QUAD_VERTS > MAX_WORLD_TEXT_VERTS {
         return;
     }
     let vertex = |corner: usize, uv: [f32; 2]| WorldTextVertex {
@@ -289,7 +295,9 @@ pub(crate) fn push_quad(
 
 /// The glyphs of `spans` from text x `start_x` on a line whose top is text
 /// y 0; `at` maps text space (x right, y down) to world space and `color`
-/// gives each span's colour.
+/// gives each span's colour. A `shadow` pass draws each glyph down and right
+/// by its shadow offset, as `BakedSheetGlyph.renderChar` draws a drop shadow.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_spans(
     verts: &mut Vec<WorldTextVertex>,
     glyph_map: &GlyphMap,
@@ -298,6 +306,7 @@ pub(crate) fn push_spans(
     at: &dyn Fn(f32, f32) -> Vec3,
     color: &dyn Fn(&TextSpan) -> [f32; 4],
     light: f32,
+    shadow: bool,
 ) {
     let inv_atlas = 1.0 / GLYPH_ATLAS_SIZE as f32;
     let mut cur_x = start_x;
@@ -319,9 +328,10 @@ pub(crate) fn push_spans(
                     (gi.atlas_y + gi.pixel_h) as f32 * inv_atlas,
                 ];
                 let tex = if gi.colored { 1.0 } else { 0.0 };
+                let shift = if shadow { gi.shadow_offset } else { 0.0 };
                 for &offset in offsets {
-                    let x = cur_x + gi.left + offset;
-                    let y = gi.top;
+                    let x = cur_x + gi.left + offset + shift;
+                    let y = gi.top + shift;
                     let corners = [
                         at(x, y),
                         at(x + gi.draw_w, y),

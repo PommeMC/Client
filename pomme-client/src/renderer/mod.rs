@@ -236,6 +236,9 @@ enum RenderMode<'a> {
         held_items: [Option<pipelines::held_item::HeldItemInfo>; 2],
         /// The same items as the inventory's player preview holds them.
         preview_items: Option<[Option<pipelines::held_item::HeldItemInfo>; 2]>,
+        /// Whether each hand holds a stack, which shows no arm even when it
+        /// draws nothing.
+        hands_held: [bool; 2],
         main_hand_right: bool,
         /// The local player's light, for the first-person arm (vanilla
         /// `renderHandsWithItems`).
@@ -338,6 +341,8 @@ pub struct Renderer {
     /// The next frame's custom geometry and `GameTime`
     /// (`set_custom_geometry`).
     custom_quads: (Vec<pipelines::custom_geometry::CustomQuad>, f32),
+    /// The text displays the next world frame draws.
+    text_displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
     particle_pipeline: ParticlePipeline,
     cloud_pipeline: CloudPipeline,
     world_text_pipeline: WorldTextPipeline,
@@ -713,6 +718,7 @@ impl Renderer {
             world_border_pipeline,
             custom_geometry_pipeline,
             custom_quads: (Vec::new(), 0.0),
+            text_displays: Vec::new(),
             particle_pipeline,
             cloud_pipeline,
             world_text_pipeline,
@@ -1492,6 +1498,10 @@ impl Renderer {
         self.camera.orientation()
     }
 
+    pub fn camera_rotation_deg(&self) -> (f32, f32) {
+        self.camera.rotation_deg()
+    }
+
     /// The render anchor (camera block position); world-space data uploaded
     /// to the GPU is rebased against this in f64 first (see `Camera::anchor`).
     pub fn camera_anchor(&self) -> glam::DVec3 {
@@ -1828,6 +1838,7 @@ impl Renderer {
     ) -> Result<(), RendererError> {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
+        let hands_held = held_items.each_ref().map(Option::is_some);
         let hands = PlayerHands {
             stacks: &held_items,
             uses: item_uses,
@@ -1859,6 +1870,7 @@ impl Renderer {
                 use_anim,
                 held_items,
                 preview_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -1902,7 +1914,7 @@ impl Renderer {
             .filter_map(|(arm, (hand, held))| {
                 let context = third_person_context(arm == 0);
                 Some((
-                    self.held_item(held.as_ref()?, &context, None),
+                    self.held_item(held.as_ref()?, &context, None)?,
                     arm == 0,
                     hand,
                 ))
@@ -2247,33 +2259,32 @@ impl Renderer {
             };
             let display = DisplayContext::hand(first_person, hands.main_hand_right == main);
             let context = ItemContext::new(display, Some(holder));
-            let stack = hands.stacks[hand].as_ref()?;
-            Some(self.held_item(stack, &context, hands.team_color))
+            self.held_item(hands.stacks[hand].as_ref()?, &context, hands.team_color)
         })
     }
 
-    /// A stack to draw in `context`, its mesh loaded; `team_color` is its
-    /// holder's, for `team` tints.
+    /// A stack to draw in `context`, its mesh loaded, or none for a stack
+    /// that draws nothing; `team_color` is its holder's, for `team` tints.
     fn held_item(
         &mut self,
         stack: &pomme_item::ItemStackData,
         context: &ItemContext,
         team_color: Option<u32>,
-    ) -> pipelines::held_item::HeldItemInfo {
-        let resolved = self.render_assets.resolve_item(stack, context);
+    ) -> Option<pipelines::held_item::HeldItemInfo> {
+        let resolved = self.render_assets.resolve_item(stack, context)?;
         let model = resolved.model;
         let item_tints = self
             .render_assets
             .item_tint_palette(&model, Some(stack), team_color);
         let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
-        pipelines::held_item::HeldItemInfo {
+        Some(pipelines::held_item::HeldItemInfo {
             display: resolved.display,
             model,
             item_tints,
             has_3d_model,
             charged_crossbow: crate::player::interaction::is_charged_crossbow(stack),
             shield: stack.kind == pomme_registry::builtin::ItemKind::Shield,
-        }
+        })
     }
 
     /// `item_entities` plus the items `entities` hold (vanilla
@@ -2312,7 +2323,10 @@ impl Renderer {
                 let Some(stack) = held else {
                     continue;
                 };
-                let item = self.held_item(stack, &third_person_context(arm == 0), None);
+                let Some(item) = self.held_item(stack, &third_person_context(arm == 0), None)
+                else {
+                    continue;
+                };
                 let display = self
                     .held_item_pipeline
                     .third_person_display(&item, arm == 0);
@@ -2348,24 +2362,32 @@ impl Renderer {
         self.custom_quads = (quads, game_time);
     }
 
+    /// Hands the next world frame its text displays.
+    pub fn set_text_displays(
+        &mut self,
+        displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
+    ) {
+        self.text_displays = displays;
+    }
+
     pub fn has_custom_texture(&self, texture: &pipelines::custom_geometry::CustomTexture) -> bool {
         self.custom_geometry_pipeline.has_texture(texture)
     }
 
-    /// The mesh key and tint palette `stack` draws with in `display`,
-    /// unheld, and its model's `display.fixed` transform
-    /// (`ItemDisplayContext.FIXED`).
-    pub fn item_draw(
+    /// `stack`'s mesh key, tints and display transform in `context`; none
+    /// when it draws nothing.
+    pub fn item_context_draw(
         &mut self,
         stack: &pomme_item::ItemStackData,
-        display: DisplayContext,
-    ) -> (std::sync::Arc<str>, std::sync::Arc<[u32]>, glam::Mat4) {
-        let item = self.held_item(stack, &ItemContext::new(display, None), None);
-        let fixed = self
-            .held_item_pipeline
-            .fixed_display(item.display.as_deref())
-            .to_matrix();
-        (item.model.into(), item.item_tints.into(), fixed)
+        context: DisplayContext,
+    ) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>, glam::Mat4)> {
+        let item = self.held_item(stack, &ItemContext::new(context, None), None)?;
+        let display = self.held_item_pipeline.context_display(&item, context);
+        Some((
+            item.model.into(),
+            item.item_tints.into(),
+            display.to_matrix(),
+        ))
     }
 
     /// Local item-mesh classification and bounds used by dropped-item layout.
@@ -2577,7 +2599,7 @@ impl Renderer {
             RenderMode::World { overlay, .. } => overlay.as_mut_slice(),
             RenderMode::MainMenu { elements, .. } => elements.as_mut_slice(),
         };
-        let mut unique_items: HashMap<String, (String, Vec<u32>)> = HashMap::new();
+        let mut unique_items: HashMap<String, pipelines::menu_overlay::ItemIcon> = HashMap::new();
         let mut add_item = |name: &str, tints: &[u32]| {
             unique_items
                 .entry(pipelines::menu_overlay::item_icon_atlas_key(name, tints))
@@ -2593,11 +2615,15 @@ impl Renderer {
                     ..
                 } => {
                     let owner_team_color = owner.and(player_team_color);
-                    *item_name = self.render_assets.model_key(
+                    let Some(model) = self.render_assets.model_key(
                         item_name,
                         item_stack.as_ref(),
                         &ItemContext::new(DisplayContext::Gui, *owner),
-                    );
+                    ) else {
+                        item_name.clear();
+                        continue;
+                    };
+                    *item_name = model;
                     *item_tints = self.render_assets.item_tint_palette(
                         item_name,
                         item_stack.as_ref(),
@@ -2627,10 +2653,15 @@ impl Renderer {
                             let pomme_item::ItemStack::Present(data) = item else {
                                 return (String::new(), Vec::new());
                             };
-                            let model = self.render_assets.stack_model_key(
+                            let Some(model) = self.render_assets.stack_model_key(
                                 data,
-                                &ItemContext::new(DisplayContext::Gui, None),
-                            );
+                                &ItemContext::new(
+                                    DisplayContext::Gui,
+                                    Some(ItemHolder::RIGHT_HANDED),
+                                ),
+                            ) else {
+                                return (String::new(), Vec::new());
+                            };
                             let tints = self.render_assets.item_tint_palette(
                                 &model,
                                 Some(data),
@@ -2687,6 +2718,9 @@ impl Renderer {
             if let Some((slot, state)) = self.gui_item_atlas.get_or_allocate(key, discard) {
                 item_atlas_uvs.insert(key.clone(), self.gui_item_atlas.slot_uv(&slot));
                 if !matches!(state, pipelines::gui_item_atlas::SlotState::Ready) {
+                    if !name.starts_with(HEAD_SKIN_ITEM_PREFIX) {
+                        self.ensure_item_mesh(name);
+                    }
                     bake_list.push(BakeJob {
                         slot,
                         name: name.clone(),
@@ -2780,6 +2814,12 @@ impl Renderer {
                     nameplates,
                 );
                 pipelines::sign_text::push_signs(&mut text, anchor, glyph_map, signs);
+                pipelines::text_display::push_text_displays(
+                    &mut text,
+                    camera,
+                    glyph_map,
+                    &std::mem::take(&mut self.text_displays),
+                );
             }
             self.world_text_pipeline.prepare(frame, text);
         }
@@ -2807,6 +2847,7 @@ impl Renderer {
                 use_anim,
                 held_items,
                 preview_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -3064,7 +3105,7 @@ impl Renderer {
                     // TODO: map (`renderOneHandedMap`/`renderTwoHandedMap`)
                     // and the crossbow loading pose, once crossbow use is
                     // tracked.
-                    if shown_hands.main && held_items[0].is_none() {
+                    if shown_hands.main && !hands_held[0] {
                         self.hand_pipeline.update_and_draw(
                             &mut pass,
                             frame,
@@ -3178,7 +3219,7 @@ impl Renderer {
                     let arm_poses = [0, 1].map(|arm| {
                         let hand = arm_hand(arm);
                         HumanoidArmPose::for_hand(
-                            held_items[hand].is_some(),
+                            hands_held[hand],
                             matches!(use_anim[hand], Some(UseAnim::Block)),
                         )
                     });
@@ -3376,7 +3417,11 @@ fn warm_item_meshes(
             model,
         );
     }
-    for name in render_assets.item_names() {
+    // A pack's own namespaces build on first draw.
+    for name in render_assets
+        .item_names()
+        .filter(|name| !name.contains(':'))
+    {
         if let Some(model) = render_assets.get_item_model(name) {
             item_entity_pipeline.ensure_mesh(device, name, model, uv_map);
         } else {

@@ -208,12 +208,23 @@ impl Sound {
 /// Vanilla's selected-bundle GUI model in place of the hovered slot's closed
 /// icon: the definition's back layers, the selected stack, its front layers.
 /// `push_slot` draws the hovered slot's back highlight right before its icon,
-/// and the icon's decorations and front highlight stay drawn after it.
-// TODO: a pack definition without the `has_selected_item` condition keeps the
-// closed icon in vanilla; here its missing layers draw nothing.
-pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData, selected: i32) {
+/// and the icon's decorations and front highlight stay drawn after it. Only
+/// a definition whose `bundle/has_selected_item` holds a
+/// `bundle/selected_item` composes the selected stack; any other draws
+/// itself.
+pub fn push_selected_icon(
+    elements: &mut Vec<MenuElement>,
+    data: &ItemStackData,
+    selected: i32,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
+) {
     use crate::player::inventory::item_resource_name;
     use crate::world::block::model::selected_bundle_layer_key;
+    let Some(bundle) = crate::world::block::render_assets::item_definition(data)
+        .filter(|def| render_assets.composes_bundle_selection(def))
+    else {
+        return;
+    };
     let Some(selected) = usize::try_from(selected)
         .ok()
         .and_then(|i| contents(data)?.items.get(i)?.as_present().cloned())
@@ -241,8 +252,7 @@ pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData,
     else {
         return;
     };
-    let bundle = item_resource_name(data.kind);
-    let icon = |item_name, item_stack| MenuElement::ItemIcon {
+    let icon = |item_name, item_stack, owner| MenuElement::ItemIcon {
         x,
         y,
         w,
@@ -253,13 +263,26 @@ pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData,
         item_tints: Vec::new(),
         tint: [1.0; 4],
     };
+    let layer = |front| {
+        let key = selected_bundle_layer_key(&bundle, front);
+        render_assets
+            .has_item_mesh(&key)
+            .then(|| icon(key, None, owner))
+    };
+    // `BundleSelectedItemSpecialRenderer` draws a stack of its own, which
+    // its holder neither uses nor selects.
+    let inner = owner.map(|holder| crate::world::block::item_model::ItemHolder {
+        using: None,
+        selected: false,
+        ..holder
+    });
+    let selected = icon(item_resource_name(selected.kind), Some(selected), inner);
     elements.splice(
         index..=index,
-        [
-            icon(selected_bundle_layer_key(&bundle, false), None),
-            icon(item_resource_name(selected.kind), Some(selected)),
-            icon(selected_bundle_layer_key(&bundle, true), None),
-        ],
+        layer(false)
+            .into_iter()
+            .chain([selected])
+            .chain(layer(true)),
     );
 }
 

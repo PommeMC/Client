@@ -4236,14 +4236,18 @@ fn entity_nine_index(
     native[at + 1]
 }
 
-/// 1.21.6 gave hanging entities a synced direction at 8 and 1.21.2 arrows
-/// `in_ground` at 10; older wires' later values move up one, for the
-/// entities `add_entity` named only.
+/// 1.21.6 gave hanging entities a synced direction at 8, 1.21.2 arrows
+/// `in_ground` at 10 and 1.20.2 displays `teleport_duration` at 10; older
+/// wires' later values move up one, for the entities `add_entity` named
+/// only.
 #[test]
 fn older_entity_data_indices_lift_by_kind() {
-    // An item frame's rotation, a tipped arrow's colour.
+    // An item frame's rotation, a tipped arrow's colour, a text display's
+    // line width.
     assert_eq!(lifted_index(770, "item_frame", 9), 10);
     assert_eq!(lifted_index(767, "arrow", 10), 11);
+    assert_eq!(lifted_index(763, "text_display", 23), 24);
+    assert_eq!(lifted_index(764, "text_display", 24), 24);
     // Before the inserted field, and for other kinds, nothing moves.
     assert_eq!(lifted_index(767, "arrow", 8), 8);
     assert_eq!(lifted_index(770, "snowball", 9), 9);

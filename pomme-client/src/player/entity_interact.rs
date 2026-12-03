@@ -163,14 +163,22 @@ pub fn interact_on(target: Target, clicker: Clicker) -> Option<Taken> {
     taken.or_else(|| item_interact(target, clicker))
 }
 
-/// Vanilla `Player.interactOn` for a frame or painting, which tries no held
-/// item on a non-living entity: `ItemFrame.interact` takes the click when the
-/// frame or the hand holds something (`fixed` isn't synced, so it's never set
-/// on the client), and a painting's `Entity.interact` passes.
+/// Vanilla `Player.interactOn` for a non-living entity, which tries no held
+/// item on it: `ItemFrame.interact` takes the click when the frame or the
+/// hand holds something (`fixed` isn't synced, so it's never set on the
+/// client), `Interaction.interact` always takes it, swinging only when it
+/// responds, and a painting's `Entity.interact` passes.
 pub fn non_living_interact(
     entity: &NonLivingEntity,
     held: Option<&ItemStackData>,
 ) -> Option<Taken> {
+    if entity.kind == EntityKind::Interaction {
+        return Some(if entity.interaction_response {
+            Taken::Swing
+        } else {
+            Taken::Quiet
+        });
+    }
     swing_if(is_item_frame(entity.kind) && (entity.item.is_some() || held.is_some()))
 }
 
@@ -602,13 +610,10 @@ mod tests {
         assert_eq!(click(&stand, Some(I::NameTag)), None);
     }
 
-    /// `ItemFrame.interact` takes a click with something in the frame or the
-    /// hand; a painting passes.
-    #[test]
-    fn frames_take_a_click_with_an_item_on_either_side() {
-        use crate::entity::non_living::NonLivingStore;
-        let mut store = NonLivingStore::new();
-        for (id, kind) in [(1, E::ItemFrame), (2, E::Painting)] {
+    /// A store holding `kinds` as ids 1, 2, ...
+    fn non_living(kinds: &[E]) -> crate::entity::non_living::NonLivingStore {
+        let mut store = crate::entity::non_living::NonLivingStore::new();
+        for (id, &kind) in (1..).zip(kinds) {
             store.spawn(
                 id,
                 kind,
@@ -620,20 +625,35 @@ mod tests {
                 3,
             );
         }
+        store
+    }
+
+    /// `ItemFrame.interact` takes a click with something in the frame or the
+    /// hand; a painting passes.
+    #[test]
+    fn frames_take_a_click_with_an_item_on_either_side() {
+        let mut store = non_living(&[E::ItemFrame, E::Painting]);
         let pearl = ItemStackData::new(I::EnderPearl, 1);
         let frame = store.get(1).unwrap();
         assert_eq!(non_living_interact(frame, Some(&pearl)), SWING);
         assert_eq!(non_living_interact(frame, None), None);
         let painting = store.get(2).unwrap();
         assert_eq!(non_living_interact(painting, Some(&pearl)), None);
-        store.set_item(
-            1,
-            9,
-            Some((
-                "minecraft:diamond".into(),
-                ItemStackData::new(I::Diamond, 1),
-            )),
+        store.set_item(1, 9, Some(ItemStackData::new(I::Diamond, 1)));
+        assert_eq!(non_living_interact(store.get(1).unwrap(), None), SWING);
+    }
+
+    /// `Interaction.interact` takes every click, swinging only when it
+    /// responds.
+    #[test]
+    fn an_interaction_takes_the_click() {
+        let mut store = non_living(&[E::Interaction]);
+        let pearl = ItemStackData::new(I::EnderPearl, 1);
+        assert_eq!(
+            non_living_interact(store.get(1).unwrap(), Some(&pearl)),
+            QUIET
         );
+        store.apply_entity_data(1, 10, crate::entity::MetaValue::Bool(true));
         assert_eq!(non_living_interact(store.get(1).unwrap(), None), SWING);
     }
 

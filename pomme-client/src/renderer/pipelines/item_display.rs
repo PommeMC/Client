@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::resources::{ResourceContent, ResourceId};
 pub(crate) use crate::world::block::model::DisplayTransform;
 use crate::world::block::model::{
-    ModelInputs, parse_display_transform, read_model_json, strip_mc_prefix,
+    MISSING_MODEL, ModelInputs, parse_display_transform, read_model_json, strip_mc_prefix,
 };
 
 const MODEL_PARENT_LIMIT: u32 = 16;
@@ -16,7 +16,7 @@ pub type DisplayKeys = &'static [&'static str];
 /// Per-model cache of display transforms, each resolved from the model JSON
 /// parent chain: the first model with any of the lookup's keys.
 pub struct DisplayResolver {
-    cache: RefCell<HashMap<(String, DisplayKeys), Option<DisplayTransform>>>,
+    cache: RefCell<HashMap<String, HashMap<DisplayKeys, Option<DisplayTransform>>>>,
     models: BTreeMap<ResourceId, ResourceContent>,
 }
 
@@ -28,8 +28,9 @@ impl DisplayResolver {
         }
     }
 
-    /// The transform the item model `model` sets under `keys`, `default`
-    /// for none.
+    /// The transform the item model `model` sets under `keys`: `default` for
+    /// no model, and none for the missing model
+    /// (`ItemTransforms.NO_TRANSFORMS`).
     pub fn resolve(
         &self,
         model: Option<&str>,
@@ -39,12 +40,18 @@ impl DisplayResolver {
         let Some(model) = model else {
             return default;
         };
-        let lookup = (model.to_owned(), keys);
-        if let Some(t) = self.cache.borrow().get(&lookup) {
+        if model == MISSING_MODEL {
+            return DisplayTransform::IDENTITY;
+        }
+        if let Some(t) = self.cache.borrow().get(model).and_then(|m| m.get(keys)) {
             return t.unwrap_or(default);
         }
         let resolved = resolve_display(model, &self.models, keys);
-        self.cache.borrow_mut().insert(lookup, resolved);
+        self.cache
+            .borrow_mut()
+            .entry(model.to_owned())
+            .or_default()
+            .insert(keys, resolved);
         resolved.unwrap_or(default)
     }
 }
@@ -96,6 +103,46 @@ fn resolve_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The missing model is drawn untransformed.
+    #[test]
+    fn the_missing_model_has_no_transform() {
+        let dir = crate::test_util::test_temp_dir("display_missing");
+        std::fs::create_dir_all(dir.join("assets/minecraft")).unwrap();
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let default = DisplayTransform {
+            scale: glam::Vec3::splat(0.5),
+            ..DisplayTransform::IDENTITY
+        };
+        let resolved =
+            DisplayResolver::new(&inputs).resolve(Some(MISSING_MODEL), &["fixed"], default);
+        assert_eq!(resolved, DisplayTransform::IDENTITY);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A pack's model, and its parent, resolve in their own namespace.
+    #[test]
+    fn a_namespaced_model_resolves_its_display() {
+        let dir = crate::test_util::test_temp_dir("display_namespaced");
+        let pack = dir.join("assets/pack");
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        let write = |path: &str, json: &str| std::fs::write(pack.join(path), json).unwrap();
+        write("models/item/ruby.json", r#"{"parent": "pack:item/base"}"#);
+        write(
+            "models/item/base.json",
+            r#"{"display": {"fixed": {"rotation": [0, 30, 0]}}}"#,
+        );
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let resolved = DisplayResolver::new(&inputs).resolve(
+            Some("pack:item/ruby"),
+            &["fixed"],
+            DisplayTransform::IDENTITY,
+        );
+        assert_eq!(resolved.rotation, glam::Vec3::new(0.0, 30.0, 0.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_missing_left_hand_falls_back_to_the_same_models_right_hand() {

@@ -49,7 +49,6 @@ use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
-use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
@@ -341,6 +340,8 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
 }
 
 /// The texture of what `e` holds in its main hand, for its eating crumbs.
+// TODO: vanilla picks the sprite from the stack's item model
+// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     let pomme_item::ItemStack::Present(held) =
         e.equipment(pomme_item::components::EquipmentSlot::Mainhand)?
@@ -3509,14 +3510,6 @@ impl AppCore {
                             game.non_living_store.set_painting(id, shape);
                         }
                         sync_hanging_position(game, id);
-                        if let Some((_, stack)) =
-                            game.non_living_store.get(id).and_then(|e| e.item.as_ref())
-                        {
-                            let model = renderer
-                                .render_assets()
-                                .stack_model_key(stack, &FRAMED_ITEM);
-                            renderer.ensure_item_mesh(&model);
-                        }
                     }
                 }
                 NetworkEvent::EntityMoved {
@@ -3682,13 +3675,8 @@ impl AppCore {
                     count,
                     stack,
                 } => {
-                    let model = renderer
-                        .render_assets()
-                        .stack_model_key(&stack, &FRAMED_ITEM);
-                    renderer.ensure_item_mesh(&model);
                     if game.non_living_store.contains(id) {
-                        game.non_living_store
-                            .set_item(id, index, Some((item_name, stack)));
+                        game.non_living_store.set_item(id, index, Some(stack));
                         sync_hanging_position(game, id);
                     } else if index == 8 {
                         // `ItemEntity.DATA_ITEM`.
@@ -3740,7 +3728,10 @@ impl AppCore {
                     // `HangingEntity.DATA_DIRECTION` moves its centre.
                     sync_hanging_position(game, id);
                 }
-                NetworkEvent::EntityPose { id, pose } => game.entity_store.set_pose(id, pose),
+                NetworkEvent::EntityPose { id, pose } => {
+                    game.entity_store.set_pose(id, pose);
+                    game.non_living_store.set_pose(id);
+                }
                 NetworkEvent::SetCamera { id } => {
                     if id == game.player.entity_id {
                         game.set_camera(None);
@@ -3841,6 +3832,9 @@ impl AppCore {
                             fastrand::u64(..),
                         );
                     }
+                }
+                NetworkEvent::DisplayText { id, spans } => {
+                    game.non_living_store.set_display_text(id, spans);
                 }
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
@@ -5131,9 +5125,6 @@ fn compute_fov_modifier(player: &LocalPlayer, effect_scale: f32) -> f32 {
     // TODO: bow-draw narrowing and spyglass scoping (need item-use-duration state).
     1.0_f32.lerp(modifier, effect_scale)
 }
-
-/// An item a frame shows or a dropped stack, whose mesh loads on arrival.
-const FRAMED_ITEM: ItemContext = ItemContext::new(DisplayContext::Fixed, None);
 
 const DEFAULT_PAINTING: pomme_protocol::entity_data::PaintingVariant =
     pomme_protocol::entity_data::PaintingVariant::Registered(0);

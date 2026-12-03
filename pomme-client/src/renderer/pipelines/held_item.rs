@@ -10,13 +10,14 @@ use crate::renderer::pipelines::item_entity::{
 };
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::rhi;
+use crate::world::block::item_model::DisplayContext;
 use crate::world::block::model::{CardinalLightType, ModelInputs};
 
 pub struct HeldItemInfo {
     /// The item model whose `display` places it.
     pub display: Option<String>,
     /// The baked mesh this stack draws with
-    /// (`BlockRenderAssets::stack_model_key`).
+    /// (`BlockRenderAssets::resolve_item`).
     pub model: String,
     pub item_tints: Vec<u32>,
     pub has_3d_model: bool,
@@ -158,11 +159,32 @@ impl HeldItemPipeline {
         }
     }
 
-    /// `model`'s `display.fixed`; `ItemTransforms` leaves a missing one
-    /// `NO_TRANSFORM`.
-    pub fn fixed_display(&self, model: Option<&str>) -> DisplayTransform {
+    /// `item`'s display in `context`; `NONE` has none, and `ItemTransforms`
+    /// leaves a missing one `NO_TRANSFORM`.
+    pub fn context_display(
+        &self,
+        item: &HeldItemInfo,
+        context: DisplayContext,
+    ) -> DisplayTransform {
+        use DisplayContext as C;
+        let keys: DisplayKeys = match context {
+            C::ThirdPersonLeftHand | C::ThirdPersonRightHand => {
+                return self.third_person_display(item, context == C::ThirdPersonRightHand);
+            }
+            C::FirstPersonLeftHand | C::FirstPersonRightHand => {
+                let right_arm = context == C::FirstPersonRightHand;
+                let default = default_first_person(item.has_3d_model, right_arm);
+                return self.hand_display(FIRST_PERSON_KEYS, item, default, right_arm);
+            }
+            C::None => return DisplayTransform::IDENTITY,
+            C::Head => &["head"],
+            C::Gui => &["gui"],
+            C::Ground => &["ground"],
+            C::Fixed => &["fixed"],
+            C::OnShelf => &["on_shelf"],
+        };
         self.display
-            .resolve(model, &["fixed"], DisplayTransform::IDENTITY)
+            .resolve(item.display.as_deref(), keys, DisplayTransform::IDENTITY)
     }
 
     /// `item`'s `thirdperson_*hand` display, as an arm holds it.

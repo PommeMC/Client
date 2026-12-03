@@ -4,23 +4,26 @@
 //! baked as one mesh, keyed by the definition and the combination; the one a
 //! stack with no context reaches keeps the definition's own key.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use glam::Mat4;
 use pomme_item::ItemStackData;
-use pomme_item::components::{BlockItemStateProperties, ChargedProjectiles, CustomModelData};
+use pomme_item::components::{
+    BlockItemStateProperties, ChargedProjectiles, CustomModelData, Damage, MaxDamage, MaxStackSize,
+};
 use pomme_registry::builtin::{DataComponentKind, ItemKind};
 
 use super::model::{
-    ModelPart, node_property, node_type, parse_item_transformation, strip_mc_prefix,
+    MISSING_ITEM, MISSING_MODEL, ModelPart, node_property, node_type, parse_item_transformation,
+    strip_mc_prefix,
 };
 
 /// The most leaf combinations one definition bakes; a tree reaching more
 /// draws its default for the rest.
-const MAX_COMBINATIONS: usize = 128;
+// TODO: bake combinations on first draw, so no tree has a limit.
+const MAX_COMBINATIONS: usize = 256;
 
-/// Vanilla `ItemDisplayContext`, by its serialized name: the contexts Pomme
-/// draws items in.
+/// Vanilla `ItemDisplayContext`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DisplayContext {
     #[default]
@@ -29,12 +32,27 @@ pub enum DisplayContext {
     ThirdPersonRightHand,
     FirstPersonLeftHand,
     FirstPersonRightHand,
+    Head,
     Gui,
     Ground,
     Fixed,
+    OnShelf,
 }
 
 impl DisplayContext {
+    const ALL: [Self; 10] = [
+        Self::None,
+        Self::ThirdPersonLeftHand,
+        Self::ThirdPersonRightHand,
+        Self::FirstPersonLeftHand,
+        Self::FirstPersonRightHand,
+        Self::Head,
+        Self::Gui,
+        Self::Ground,
+        Self::Fixed,
+        Self::OnShelf,
+    ];
+
     /// The hand context of an arm, in first or third person.
     pub fn hand(first_person: bool, right_arm: bool) -> Self {
         match (first_person, right_arm) {
@@ -45,6 +63,15 @@ impl DisplayContext {
         }
     }
 
+    /// The context with `ItemDisplayContext` id `id`; past the last is `NONE`
+    /// (`BY_ID`'s `ZERO` strategy).
+    pub fn from_id(id: u8) -> Self {
+        Self::ALL
+            .get(usize::from(id))
+            .copied()
+            .unwrap_or(Self::None)
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -52,9 +79,11 @@ impl DisplayContext {
             Self::ThirdPersonRightHand => "thirdperson_righthand",
             Self::FirstPersonLeftHand => "firstperson_lefthand",
             Self::FirstPersonRightHand => "firstperson_righthand",
+            Self::Head => "head",
             Self::Gui => "gui",
             Self::Ground => "ground",
             Self::Fixed => "fixed",
+            Self::OnShelf => "on_shelf",
         }
     }
 }
@@ -67,7 +96,7 @@ pub struct ItemUse {
 }
 
 /// The living entity holding the stack drawn, as the properties read it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ItemHolder {
     pub using: Option<ItemUse>,
     /// The local player's selected stack (`IsSelected`).
@@ -76,9 +105,9 @@ pub struct ItemHolder {
 }
 
 impl ItemHolder {
-    /// A right-handed holder using and selecting nothing: the local player
-    /// owning a GUI icon (`GuiGraphics.item`), or a mob.
-    // TODO: the holder's own main arm.
+    /// A right-handed holder using and selecting nothing.
+    // TODO: GUI icons stand for the local player, whose main arm and selected
+    // stack vanilla reads; mobs, their own main arm.
     pub const RIGHT_HANDED: Self = Self {
         using: None,
         selected: false,
@@ -100,21 +129,23 @@ impl ItemContext {
 }
 
 // TODO: `carried`, `extended_view`, `keybind_down`, `view_entity`,
-// `fishing_rod/cast`, `bundle/has_selected_item` and `component` read
-// false; `trim_material`, `context_dimension`, `context_entity_type`,
-// `local_time` and `component` select their fallback; `cooldown`,
-// `compass`, `time`, `crossbow/pull` and `bundle/fullness` read 0.
+// `fishing_rod/cast` and `component` read false; `trim_material`,
+// `context_dimension`, `context_entity_type`, `local_time` and `component`
+// select their fallback; `cooldown`, `compass`, `time`, `crossbow/pull` and
+// `bundle/fullness` read 0.
 #[derive(Clone, Debug)]
 enum Condition {
     UsingItem,
     Broken,
     Damaged,
     HasComponent {
-        kind: Option<DataComponentKind>,
+        kind: DataComponentKind,
         ignore_default: bool,
     },
     CustomModelData(usize),
     Selected,
+    /// Reads false: `push_selected_icon` composes the selected stack.
+    BundleHasSelectedItem,
     Unsupported,
 }
 
@@ -125,6 +156,8 @@ enum Select {
     BlockState(String),
     CustomModelData(usize),
     MainHand,
+    /// An identifier-valued property, whose `when`s are ids.
+    UnsupportedId,
     Unsupported,
 }
 
@@ -162,6 +195,8 @@ enum Node {
         entries: Vec<(f32, Node)>,
         fallback: Box<Node>,
     },
+    /// `bundle/selected_item`, which `push_selected_icon` draws.
+    SelectedItem,
     Empty,
 }
 
@@ -171,6 +206,19 @@ enum Node {
 pub struct ResolvedItem {
     pub model: String,
     pub display: Option<String>,
+    /// Drawn by a special renderer, as the item's own mesh.
+    pub special: bool,
+}
+
+impl ResolvedItem {
+    /// Vanilla `MissingItemModel`, untransformed.
+    pub fn missing() -> Self {
+        Self {
+            model: MISSING_ITEM.to_owned(),
+            display: Some(MISSING_MODEL.to_owned()),
+            special: false,
+        }
+    }
 }
 
 /// An item definition's model tree and the meshes its leaf combinations bake
@@ -185,8 +233,9 @@ pub struct ItemModelTree {
 }
 
 impl ItemModelTree {
-    /// The definition `name`'s tree, from its JSON.
-    pub(super) fn parse(name: &str, json: &serde_json::Value) -> Self {
+    /// The definition `name`'s tree, from its JSON, or why it doesn't decode
+    /// (vanilla `ClientItem.CODEC`).
+    pub(super) fn parse(name: &str, json: &serde_json::Value) -> Result<Self, String> {
         let mut tree = Self {
             name: name.to_owned(),
             parts: Vec::new(),
@@ -194,13 +243,16 @@ impl ItemModelTree {
             root: Node::Empty,
             keys: HashMap::new(),
         };
-        tree.root = json
-            .get("model")
-            .map_or(Node::Empty, |node| tree.parse_node(node, None));
-        tree
+        let root = json.get("model").ok_or("no `model`")?;
+        tree.root = tree.parse_node(root, None)?;
+        Ok(tree)
     }
 
-    fn parse_node(&mut self, node: &serde_json::Value, parent: Option<Mat4>) -> Node {
+    fn parse_node(
+        &mut self,
+        node: &serde_json::Value,
+        parent: Option<Mat4>,
+    ) -> Result<Node, String> {
         let own = node.get("transformation").map(parse_item_transformation);
         let transform = match (parent, own) {
             (_, Some(None)) => {
@@ -208,93 +260,105 @@ impl ItemModelTree {
                     "{}: skipping an item-model node with an unsupported transformation",
                     self.name
                 );
-                return Node::Empty;
+                return Ok(Node::Empty);
             }
             (Some(parent), Some(Some(own))) => Some(parent * own),
             (parent, own) => parent.or(own.flatten()),
         };
-        match node_type(node) {
-            Some("model") => match node.get("model").and_then(serde_json::Value::as_str) {
-                Some(path) => Node::Model(self.push_part(path, transform, node, false)),
-                None => Node::Empty,
-            },
-            Some("special") => match node.get("base").and_then(serde_json::Value::as_str) {
-                Some(base) => Node::Special(self.push_part(base, transform, node, true)),
-                None => Node::Empty,
-            },
+        let node = match node_type(node) {
+            Some("model") => {
+                let path = string(node, "model")?;
+                Node::Model(self.push_part(path, transform, node, false))
+            }
+            Some("special") => {
+                node.get("model").ok_or("a special without its `model`")?;
+                let base = string(node, "base")?;
+                Node::Special(self.push_part(base, transform, node, true))
+            }
             Some("composite") => Node::Composite(
-                node.get("models")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
+                array(node, "models")?
+                    .iter()
                     .map(|child| self.parse_node(child, transform))
-                    .collect(),
+                    .collect::<Result<_, _>>()?,
             ),
             Some("condition") => Node::Condition {
-                property: Condition::parse(node),
-                on_true: Box::new(self.parse_child(node, "on_true", transform)),
-                on_false: Box::new(self.parse_child(node, "on_false", transform)),
+                property: Condition::parse(node)?,
+                on_true: Box::new(self.parse_node(required(node, "on_true")?, transform)?),
+                on_false: Box::new(self.parse_node(required(node, "on_false")?, transform)?),
             },
             Some("select") => {
-                let mut cases = Vec::new();
-                for case in node
-                    .get("cases")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let (Some(when), Some(model)) = (case.get("when"), case.get("model")) else {
-                        continue;
+                let property = Select::parse(node)?;
+                let mut cases: Vec<(String, Node)> = Vec::new();
+                for case in array(node, "cases")? {
+                    let model = self.parse_node(required(case, "model")?, transform)?;
+                    let whens = match required(case, "when")? {
+                        serde_json::Value::Array(whens) => whens.iter().collect(),
+                        when => vec![when],
                     };
-                    let model = self.parse_node(model, transform);
-                    let whens: Vec<String> = match when {
-                        serde_json::Value::Array(whens) => {
-                            whens.iter().filter_map(select_value).collect()
-                        }
-                        when => select_value(when).into_iter().collect(),
-                    };
-                    // One parse per case; each value shares its leaves.
                     for when in whens {
+                        let when = property.when(when)?;
+                        // `UnbakedSwitch.bake` puts each case in a map, so a
+                        // later one replaces an earlier.
+                        cases.retain(|(existing, _)| *existing != when);
                         cases.push((when, model.clone()));
                     }
                 }
                 Node::Select {
-                    property: Select::parse(node),
+                    property,
                     cases,
-                    fallback: Box::new(self.parse_child(node, "fallback", transform)),
+                    fallback: Box::new(self.parse_fallback(node, transform)?),
                 }
             }
             Some("range_dispatch") => {
-                let mut entries: Vec<(f32, Node)> = node
-                    .get("entries")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|entry| {
-                        let threshold = entry.get("threshold")?.as_f64()? as f32;
-                        Some((threshold, self.parse_node(entry.get("model")?, transform)))
+                let property = Range::parse(node)?;
+                let mut entries = array(node, "entries")?
+                    .iter()
+                    .map(|entry| {
+                        let threshold = required(entry, "threshold")?
+                            .as_f64()
+                            .ok_or("a non-numeric `threshold`")?;
+                        let model = self.parse_node(required(entry, "model")?, transform)?;
+                        Ok((threshold as f32, model))
                     })
-                    .collect();
+                    .collect::<Result<Vec<_>, String>>()?;
                 entries.sort_by(|a, b| a.0.total_cmp(&b.0));
                 Node::Range {
-                    property: Range::parse(node),
+                    property,
                     scale: node
                         .get("scale")
                         .and_then(serde_json::Value::as_f64)
                         .map_or(1.0, |scale| scale as f32),
                     entries,
-                    fallback: Box::new(self.parse_child(node, "fallback", transform)),
+                    fallback: Box::new(self.parse_fallback(node, transform)?),
                 }
             }
-            _ => Node::Empty,
+            Some("bundle/selected_item") => Node::SelectedItem,
+            Some("empty") => Node::Empty,
+            Some(other) => return Err(format!("unknown item model type `{other}`")),
+            None => return Err("an item model without a `type`".to_owned()),
+        };
+        Ok(node)
+    }
+
+    /// A select's or range's `fallback`, or the missing model
+    /// (`context.missingItemModel`) for none.
+    fn parse_fallback(
+        &mut self,
+        node: &serde_json::Value,
+        transform: Option<Mat4>,
+    ) -> Result<Node, String> {
+        match node.get("fallback") {
+            Some(fallback) => self.parse_node(fallback, transform),
+            None => Ok(Node::Model(self.push_part(
+                MISSING_MODEL,
+                transform,
+                &serde_json::Value::Null,
+                false,
+            ))),
         }
     }
 
-    fn parse_child(&mut self, node: &serde_json::Value, key: &str, parent: Option<Mat4>) -> Node {
-        node.get(key)
-            .map_or(Node::Empty, |child| self.parse_node(child, parent))
-    }
-
+    /// The index of a leaf drawing `path`; identical leaves share one.
     fn push_part(
         &mut self,
         path: &str,
@@ -302,7 +366,7 @@ impl ItemModelTree {
         node: &serde_json::Value,
         special: bool,
     ) -> usize {
-        self.parts.push(ModelPart {
+        let part = ModelPart {
             path: strip_mc_prefix(path).to_string(),
             transform,
             tints: node
@@ -310,9 +374,20 @@ impl ItemModelTree {
                 .and_then(serde_json::Value::as_array)
                 .cloned()
                 .unwrap_or_default(),
-        });
+        };
+        if let Some(index) =
+            (0..self.parts.len()).find(|&i| self.parts[i] == part && self.specials[i] == special)
+        {
+            return index;
+        }
+        self.parts.push(part);
         self.specials.push(special);
         self.parts.len() - 1
+    }
+
+    /// Every leaf's part.
+    pub(super) fn parts(&self) -> &[ModelPart] {
+        &self.parts
     }
 
     /// Each leaf combination to bake, with its key and parts: the one a
@@ -328,7 +403,7 @@ impl ItemModelTree {
             );
             combinations.truncate(MAX_COMBINATIONS);
         }
-        self.keys.insert(default.clone(), self.name.clone());
+        self.keys.insert(default, self.name.clone());
         let mut index = 0;
         for leaves in combinations {
             if self.keys.contains_key(&leaves) || leaves.iter().any(|&leaf| self.specials[leaf]) {
@@ -352,24 +427,63 @@ impl ItemModelTree {
         leaves
     }
 
-    /// The mesh `stack` draws with in `context`, and its display model.
-    pub fn resolve(&self, stack: &ItemStackData, context: &ItemContext) -> ResolvedItem {
+    /// The mesh `stack` draws with in `context`, and its display model; none
+    /// when it reaches no leaf, so draws nothing.
+    pub fn resolve(&self, stack: &ItemStackData, context: &ItemContext) -> Option<ResolvedItem> {
         let leaves = self.leaves(Some(stack), context);
+        let first = *leaves.first()?;
         let special = leaves.iter().any(|&leaf| self.specials[leaf]);
-        ResolvedItem {
+        Some(ResolvedItem {
             model: (!special)
                 .then(|| self.keys.get(&leaves))
                 .flatten()
                 .unwrap_or(&self.name)
                 .clone(),
-            display: leaves.first().map(|&leaf| self.parts[leaf].path.clone()),
+            display: Some(self.parts[first].path.clone()),
+            special,
+        })
+    }
+
+    /// The parts drawn behind and in front of the selected stack by the
+    /// `on_true` of the tree's `bundle/has_selected_item` condition, split
+    /// around its `bundle/selected_item` (vanilla
+    /// `BundleSelectedItemSpecialRenderer`).
+    // TODO: an `on_true` without `bundle/selected_item` draws in vanilla.
+    pub(super) fn selected_bundle_layers(&self) -> Option<[Vec<ModelPart>; 2]> {
+        let on_true = self.root.bundle_selection()?;
+        let children = match on_true {
+            Node::Composite(children) => children.as_slice(),
+            node => std::slice::from_ref(node),
+        };
+        let split = children
+            .iter()
+            .position(|child| matches!(child, Node::SelectedItem))?;
+        let mut layers = [Vec::new(), Vec::new()];
+        for (i, child) in children.iter().enumerate() {
+            let mut leaves = Vec::new();
+            child.collect(None, &ItemContext::default(), &mut leaves);
+            let side = &mut layers[usize::from(i > split)];
+            side.extend(leaves.into_iter().map(|leaf| self.parts[leaf].clone()));
         }
+        Some(layers)
     }
 }
 
-/// A `when` as its string form; values that aren't strings never match.
-fn select_value(value: &serde_json::Value) -> Option<String> {
-    value.as_str().map(|s| strip_mc_prefix(s).to_owned())
+fn required<'a>(node: &'a serde_json::Value, key: &str) -> Result<&'a serde_json::Value, String> {
+    node.get(key).ok_or_else(|| format!("no `{key}`"))
+}
+
+fn string<'a>(node: &'a serde_json::Value, key: &str) -> Result<&'a str, String> {
+    required(node, key)?
+        .as_str()
+        .ok_or_else(|| format!("a non-string `{key}`"))
+}
+
+fn array<'a>(node: &'a serde_json::Value, key: &str) -> Result<&'a [serde_json::Value], String> {
+    required(node, key)?
+        .as_array()
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("a non-list `{key}`"))
 }
 
 impl Node {
@@ -426,13 +540,39 @@ impl Node {
                     .map_or(&**fallback, |(_, node)| node)
                     .collect(stack, context, out);
             }
-            Self::Empty => {}
+            Self::SelectedItem | Self::Empty => {}
         }
     }
 
-    /// Every leaf combination the subtree can reach.
+    /// The node's children: a composite's parts, a condition's branches, or
+    /// a select's or range's cases then fallback.
+    fn branches(&self) -> Vec<&Node> {
+        match self {
+            Self::Composite(children) => children.iter().collect(),
+            Self::Condition {
+                on_true, on_false, ..
+            } => vec![on_false, on_true],
+            Self::Select {
+                cases, fallback, ..
+            } => cases
+                .iter()
+                .map(|(_, node)| node)
+                .chain([&**fallback])
+                .collect(),
+            Self::Range {
+                entries, fallback, ..
+            } => entries
+                .iter()
+                .map(|(_, node)| node)
+                .chain([&**fallback])
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Every distinct leaf combination the subtree can reach.
     fn combinations(&self) -> Vec<Vec<usize>> {
-        let mut out: Vec<Vec<usize>> = match self {
+        let out: Vec<Vec<usize>> = match self {
             Self::Model(leaf) | Self::Special(leaf) => vec![vec![*leaf]],
             Self::Composite(children) => children.iter().fold(vec![Vec::new()], |acc, child| {
                 let child = child.combinations();
@@ -445,32 +585,30 @@ impl Node {
                     .take(MAX_COMBINATIONS + 1)
                     .collect()
             }),
-            Self::Condition {
-                on_true, on_false, ..
-            } => [on_false, on_true]
+            Self::SelectedItem | Self::Empty => vec![Vec::new()],
+            _ => self
+                .branches()
                 .into_iter()
-                .flat_map(|node| node.combinations())
-                .collect(),
-            Self::Select {
-                cases, fallback, ..
-            } => cases
-                .iter()
-                .map(|(_, node)| node)
-                .chain([&**fallback])
                 .flat_map(Self::combinations)
                 .collect(),
-            Self::Range {
-                entries, fallback, ..
-            } => entries
-                .iter()
-                .map(|(_, node)| node)
-                .chain([&**fallback])
-                .flat_map(Self::combinations)
-                .collect(),
-            Self::Empty => vec![Vec::new()],
         };
-        out.dedup();
-        out
+        let mut seen = HashSet::new();
+        out.into_iter()
+            .filter(|leaves| seen.insert(leaves.clone()))
+            .collect()
+    }
+
+    /// The `on_true` of the first `bundle/has_selected_item` condition.
+    fn bundle_selection(&self) -> Option<&Node> {
+        if let Self::Condition {
+            property: Condition::BundleHasSelectedItem,
+            on_true,
+            ..
+        } = self
+        {
+            return Some(on_true);
+        }
+        self.branches().into_iter().find_map(Self::bundle_selection)
     }
 }
 
@@ -486,23 +624,52 @@ fn flag(node: &serde_json::Value, key: &str, default: bool) -> bool {
         .unwrap_or(default)
 }
 
+/// A node's `property`, which must name one of `known`.
+fn property<'a>(node: &'a serde_json::Value, known: &[&str]) -> Result<&'a str, String> {
+    let property = node_property(node).ok_or("no `property`")?;
+    known
+        .contains(&property)
+        .then_some(property)
+        .ok_or_else(|| format!("unknown property `{property}`"))
+}
+
 impl Condition {
-    fn parse(node: &serde_json::Value) -> Self {
-        match node_property(node) {
-            Some("using_item") => Self::UsingItem,
-            Some("broken") => Self::Broken,
-            Some("damaged") => Self::Damaged,
-            Some("has_component") => Self::HasComponent {
-                kind: node
-                    .get("component")
-                    .and_then(serde_json::Value::as_str)
-                    .and_then(|name| name.parse().ok()),
-                ignore_default: flag(node, "ignore_default", false),
-            },
-            Some("custom_model_data") => Self::CustomModelData(index(node)),
-            Some("selected") => Self::Selected,
+    /// `ConditionalItemModelProperties`.
+    const KNOWN: &[&str] = &[
+        "custom_model_data",
+        "using_item",
+        "broken",
+        "damaged",
+        "fishing_rod/cast",
+        "has_component",
+        "bundle/has_selected_item",
+        "selected",
+        "carried",
+        "extended_view",
+        "keybind_down",
+        "view_entity",
+        "component",
+    ];
+
+    fn parse(node: &serde_json::Value) -> Result<Self, String> {
+        Ok(match property(node, Self::KNOWN)? {
+            "using_item" => Self::UsingItem,
+            "broken" => Self::Broken,
+            "damaged" => Self::Damaged,
+            "has_component" => {
+                let name = string(node, "component")?;
+                Self::HasComponent {
+                    kind: name
+                        .parse()
+                        .map_err(|()| format!("unknown component `{name}`"))?,
+                    ignore_default: flag(node, "ignore_default", false),
+                }
+            }
+            "custom_model_data" => Self::CustomModelData(index(node)),
+            "selected" => Self::Selected,
+            "bundle/has_selected_item" => Self::BundleHasSelectedItem,
             _ => Self::Unsupported,
-        }
+        })
     }
 
     fn get(&self, stack: Option<&ItemStackData>, context: &ItemContext) -> bool {
@@ -515,37 +682,67 @@ impl Condition {
             Self::Broken => stack.next_damage_will_break(),
             // `ItemStack.isDamaged`.
             Self::Damaged => stack.durability().is_some_and(|(damage, _)| damage > 0),
+            // `hasNonDefault` is whether the patch names it, set or removed.
             Self::HasComponent {
                 kind,
-                ignore_default,
-            } => kind.is_some_and(|kind| {
-                if *ignore_default {
-                    stack.component_patch.get(kind).is_some()
-                } else {
-                    stack.has_component(kind)
-                }
-            }),
+                ignore_default: true,
+            } => stack.component_patch.has(*kind),
+            Self::HasComponent { kind, .. } => stack.has_component(*kind),
             Self::CustomModelData(i) => stack
                 .component::<CustomModelData>()
                 .is_some_and(|data| data.flags.get(*i) == Some(&true)),
             Self::Selected => holder.is_some_and(|h| h.selected),
-            Self::Unsupported => false,
+            Self::BundleHasSelectedItem | Self::Unsupported => false,
         }
     }
 }
 
 impl Select {
-    fn parse(node: &serde_json::Value) -> Self {
-        match node_property(node) {
-            Some("display_context") => Self::DisplayContext,
-            Some("charge_type") => Self::Charge,
-            Some("block_state") => node
-                .get("block_state_property")
-                .and_then(serde_json::Value::as_str)
-                .map_or(Self::Unsupported, |p| Self::BlockState(p.to_owned())),
-            Some("custom_model_data") => Self::CustomModelData(index(node)),
-            Some("main_hand") => Self::MainHand,
+    /// `SelectItemModelProperties`.
+    const KNOWN: &[&str] = &[
+        "custom_model_data",
+        "main_hand",
+        "charge_type",
+        "trim_material",
+        "block_state",
+        "display_context",
+        "local_time",
+        "context_entity_type",
+        "context_dimension",
+        "component",
+    ];
+
+    fn parse(node: &serde_json::Value) -> Result<Self, String> {
+        Ok(match property(node, Self::KNOWN)? {
+            "display_context" => Self::DisplayContext,
+            "charge_type" => Self::Charge,
+            "block_state" => Self::BlockState(string(node, "block_state_property")?.to_owned()),
+            "custom_model_data" => Self::CustomModelData(index(node)),
+            "main_hand" => Self::MainHand,
+            "trim_material" | "context_entity_type" | "context_dimension" => Self::UnsupportedId,
             _ => Self::Unsupported,
+        })
+    }
+
+    /// A case's `when` as the property's values read, or why it doesn't
+    /// decode as one.
+    fn when(&self, value: &serde_json::Value) -> Result<String, String> {
+        let when = value.as_str().ok_or("a non-string `when`")?;
+        let named = |names: &[&str]| {
+            names
+                .contains(&when)
+                .then(|| when.to_owned())
+                .ok_or_else(|| format!("`{when}` isn't a case of its property"))
+        };
+        match self {
+            Self::DisplayContext => {
+                let names: Vec<_> = DisplayContext::ALL.iter().map(|c| c.name()).collect();
+                named(&names)
+            }
+            Self::Charge => named(&["none", "arrow", "rocket"]),
+            Self::MainHand => named(&["left", "right"]),
+            Self::UnsupportedId => Ok(strip_mc_prefix(when).to_owned()),
+            _ => Ok(when.to_owned()),
         }
     }
 
@@ -577,31 +774,45 @@ impl Select {
             Self::MainHand => context
                 .holder
                 .map(|h| if h.right_handed { "right" } else { "left" }.to_owned()),
-            Self::Unsupported => None,
+            Self::UnsupportedId | Self::Unsupported => None,
         }
     }
 }
 
 impl Range {
-    fn parse(node: &serde_json::Value) -> Self {
-        match node_property(node) {
-            Some("use_duration") => Self::UseDuration {
+    /// `RangeSelectItemModelProperties`.
+    const KNOWN: &[&str] = &[
+        "custom_model_data",
+        "bundle/fullness",
+        "damage",
+        "cooldown",
+        "time",
+        "compass",
+        "crossbow/pull",
+        "use_cycle",
+        "use_duration",
+        "count",
+    ];
+
+    fn parse(node: &serde_json::Value) -> Result<Self, String> {
+        Ok(match property(node, Self::KNOWN)? {
+            "use_duration" => Self::UseDuration {
                 remaining: flag(node, "remaining", false),
             },
-            Some("use_cycle") => Self::UseCycle(
+            "use_cycle" => Self::UseCycle(
                 node.get("period")
                     .and_then(serde_json::Value::as_f64)
                     .map_or(1.0, |p| p as f32),
             ),
-            Some("damage") => Self::Damage {
+            "damage" => Self::Damage {
                 normalize: flag(node, "normalize", true),
             },
-            Some("count") => Self::Count {
+            "count" => Self::Count {
                 normalize: flag(node, "normalize", true),
             },
-            Some("custom_model_data") => Self::CustomModelData(index(node)),
+            "custom_model_data" => Self::CustomModelData(index(node)),
             _ => Self::Unsupported,
-        }
+        })
     }
 
     fn get(&self, stack: Option<&ItemStackData>, context: &ItemContext) -> f32 {
@@ -626,14 +837,16 @@ impl Range {
                 }
             }),
             Self::UseCycle(period) => using.map_or(0.0, |u| u.remaining as f32 % period),
+            // `getDamageValue` and `getMaxDamage`, which read the components
+            // whether or not the stack is unbreakable.
             Self::Damage { normalize } => {
-                let (damage, max) = stack.durability().unwrap_or((0, 0));
+                let max = stack.component::<MaxDamage>().map_or(0, |m| m.amount);
+                let damage = stack.component::<Damage>().map_or(0, |d| d.amount);
+                let damage = if damage < 0 { 0 } else { damage.min(max) };
                 scaled(damage as f32, max as f32, *normalize)
             }
             Self::Count { normalize } => {
-                let max = stack
-                    .component::<pomme_item::components::MaxStackSize>()
-                    .map_or(1, |m| m.count);
+                let max = stack.component::<MaxStackSize>().map_or(1, |m| m.count);
                 scaled(stack.count as f32, max as f32, *normalize)
             }
             Self::CustomModelData(i) => stack
@@ -642,5 +855,202 @@ impl Range {
                 .unwrap_or(0.0),
             Self::Unsupported => 0.0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pomme_item::components::Unbreakable;
+    use serde_json::json;
+
+    use super::*;
+
+    fn tree(model: serde_json::Value) -> ItemModelTree {
+        let mut tree = ItemModelTree::parse("item", &json!({ "model": model })).unwrap();
+        tree.meshes();
+        tree
+    }
+
+    fn model(path: &str) -> serde_json::Value {
+        json!({"type": "minecraft:model", "model": path})
+    }
+
+    /// The model `stack` is placed by in `context`.
+    fn display(tree: &ItemModelTree, stack: &ItemStackData, context: &ItemContext) -> String {
+        tree.resolve(stack, context).unwrap().display.unwrap()
+    }
+
+    fn stack(kind: ItemKind) -> ItemStackData {
+        ItemStackData::new(kind, 1)
+    }
+
+    fn gui() -> ItemContext {
+        ItemContext::new(DisplayContext::Gui, None)
+    }
+
+    /// A bow's pull: the last threshold at or below the scaled use time.
+    #[test]
+    fn a_range_takes_the_last_threshold_reached() {
+        let bow = tree(json!({
+            "type": "range_dispatch",
+            "property": "use_duration",
+            "scale": 0.05,
+            "entries": [
+                {"threshold": 0.9, "model": model("item/bow_pulling_2")},
+                {"threshold": 0.65, "model": model("item/bow_pulling_1")}
+            ],
+            "fallback": model("item/bow_pulling_0")
+        }));
+        let drawn = |ticks| {
+            let using = ItemUse {
+                duration: 72000,
+                remaining: 72000 - ticks,
+            };
+            let holder = ItemHolder {
+                using: Some(using),
+                ..ItemHolder::RIGHT_HANDED
+            };
+            let context = ItemContext::new(DisplayContext::FirstPersonRightHand, Some(holder));
+            display(&bow, &stack(ItemKind::Bow), &context)
+        };
+        assert_eq!(drawn(0), "item/bow_pulling_0");
+        assert_eq!(drawn(13), "item/bow_pulling_1");
+        assert_eq!(drawn(18), "item/bow_pulling_2");
+        assert_eq!(drawn(400), "item/bow_pulling_2");
+    }
+
+    /// `when` lists share a case, a later case replaces an earlier one, and
+    /// a select without a fallback draws the missing model.
+    #[test]
+    fn a_select_matches_its_cases_or_draws_the_missing_model() {
+        let picker = tree(json!({
+            "type": "select",
+            "property": "display_context",
+            "cases": [
+                {"when": ["gui", "fixed"], "model": model("item/flat")},
+                {"when": "fixed", "model": model("item/framed")}
+            ]
+        }));
+        let at = |context| {
+            display(
+                &picker,
+                &stack(ItemKind::Stick),
+                &ItemContext::new(context, None),
+            )
+        };
+        assert_eq!(at(DisplayContext::Gui), "item/flat");
+        assert_eq!(at(DisplayContext::Fixed), "item/framed");
+        assert_eq!(at(DisplayContext::Ground), MISSING_MODEL);
+    }
+
+    #[test]
+    fn a_definition_that_doesnt_decode_is_rejected() {
+        let parse = |model| ItemModelTree::parse("item", &json!({ "model": model }));
+        assert!(parse(json!({"type": "nope"})).is_err());
+        assert!(parse(json!({"type": "condition", "property": "nope"})).is_err());
+        let missing_branch =
+            json!({"type": "condition", "property": "broken", "on_true": model("a")});
+        assert!(parse(missing_branch).is_err());
+        let bad_case = json!({
+            "type": "select",
+            "property": "main_hand",
+            "cases": [{"when": "middle", "model": model("a")}]
+        });
+        assert!(parse(bad_case).is_err());
+        let unknown_component = json!({
+            "type": "condition",
+            "property": "has_component",
+            "component": "pomme:nope",
+            "on_true": model("a"),
+            "on_false": model("b")
+        });
+        assert!(parse(unknown_component).is_err());
+        // A known property Pomme doesn't read yet still decodes.
+        let unread = json!({"type": "condition", "property": "carried", "on_true": model("a"), "on_false": model("b")});
+        assert!(parse(unread).is_ok());
+    }
+
+    /// `ignore_default` asks whether the stack's patch names the component,
+    /// removing it included.
+    #[test]
+    fn has_component_can_ignore_defaults() {
+        let check = |ignore_default| {
+            tree(json!({
+                "type": "condition",
+                "property": "has_component",
+                "component": "minecraft:max_stack_size",
+                "ignore_default": ignore_default,
+                "on_true": model("item/has"),
+                "on_false": model("item/hasnt")
+            }))
+        };
+        let apple = stack(ItemKind::Apple);
+        let removed = apple.clone().without::<MaxStackSize>();
+        assert_eq!(display(&check(false), &apple, &gui()), "item/has");
+        assert_eq!(display(&check(true), &apple, &gui()), "item/hasnt");
+        assert_eq!(display(&check(true), &removed, &gui()), "item/has");
+    }
+
+    /// `damage` reads the components even on an unbreakable stack.
+    #[test]
+    fn damage_ignores_unbreakable() {
+        let worn = tree(json!({
+            "type": "range_dispatch",
+            "property": "damage",
+            "normalize": false,
+            "entries": [{"threshold": 5, "model": model("item/worn")}],
+            "fallback": model("item/new")
+        }));
+        let hoe = stack(ItemKind::DiamondHoe)
+            .with(&Damage { amount: 5 })
+            .with(&Unbreakable);
+        assert_eq!(display(&worn, &hoe, &gui()), "item/worn");
+    }
+
+    /// Each combination has its own mesh, identical leaves share one, and a
+    /// stack reaching no leaf draws nothing.
+    #[test]
+    fn combinations_key_their_own_meshes() {
+        let mut keyed = ItemModelTree::parse(
+            "thing",
+            &json!({"model": {
+                "type": "condition",
+                "property": "selected",
+                "on_false": model("item/a"),
+                "on_true": {"type": "composite", "models": [model("item/a"), model("item/b")]}
+            }}),
+        )
+        .unwrap();
+        let meshes = keyed.meshes();
+        assert_eq!(meshes.len(), 2);
+        assert_eq!(keyed.parts().len(), 2);
+        let selected = ItemHolder {
+            selected: true,
+            ..ItemHolder::RIGHT_HANDED
+        };
+        let resolve = |holder| {
+            keyed
+                .resolve(
+                    &stack(ItemKind::Stick),
+                    &ItemContext::new(DisplayContext::Gui, holder),
+                )
+                .unwrap()
+                .model
+        };
+        assert_eq!(resolve(None), "thing");
+        assert_eq!(resolve(Some(selected)), "thing#1");
+
+        let empty = tree(json!({"type": "empty"}));
+        assert!(empty.resolve(&stack(ItemKind::Stick), &gui()).is_none());
+    }
+
+    #[test]
+    fn display_contexts_come_from_their_ids() {
+        assert_eq!(
+            DisplayContext::from_id(4),
+            DisplayContext::FirstPersonRightHand
+        );
+        assert_eq!(DisplayContext::from_id(9), DisplayContext::OnShelf);
+        assert_eq!(DisplayContext::from_id(10), DisplayContext::None);
     }
 }
