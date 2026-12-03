@@ -3668,6 +3668,9 @@ impl AppCore {
                         renderer.camera_render_position(),
                     );
                 }
+                NetworkEvent::TrackExplosion(explosion) => {
+                    game.particle_store.track_explosion(explosion);
+                }
                 NetworkEvent::EntitiesRemoved { ids } => {
                     self.remove_entities(renderer, game, &ids);
                 }
@@ -4292,6 +4295,11 @@ impl AppCore {
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
         tnt_smoke(game, renderer.camera_render_position());
+        game.particle_store.tick_explosions(
+            &game.chunk_store,
+            game.block_registry.block_state_table(),
+            renderer.camera_render_position(),
+        );
     }
 
     /// The creaking's and warden's entity `event`, and the sound the creaking

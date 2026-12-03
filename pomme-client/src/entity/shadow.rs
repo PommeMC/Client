@@ -55,9 +55,9 @@ fn scale(attributes: &AttributeMap) -> f32 {
 }
 
 /// A living entity's shadow radius and strength.
-/// TODO: boats (0.8), minecarts (0.7), primed TNT, falling blocks, end
-/// crystals (0.5), experience orbs (0.15, strength 0.75) and display entities
-/// (their own `shadow_radius`/`shadow_strength`) aren't tracked client-side.
+/// TODO: boats (0.8) and minecarts (0.7) aren't tracked client-side. Primed
+/// TNT, falling blocks, end crystals, experience orbs and display entities
+/// are, in `app/phases/non_living.rs`.
 pub fn shadow(kind: EntityKind, entity: &ShadowInputs) -> (f32, f32) {
     use EntityKind as K;
     // `LivingEntityRenderer` scales by the `scale` attribute, `MobRenderer`

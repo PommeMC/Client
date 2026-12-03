@@ -387,12 +387,13 @@ struct ExplosionEffects {
     /// A `particle_type` registry id.
     particle: u32,
     sound: pomme_protocol::sound::SoundEvent,
+    block_particles: Vec<crate::particle::ExplosionBlockParticle>,
     play_sound: bool,
 }
 
 /// `ClientboundExplodePacket.STREAM_CODEC` after the knockback: the
-/// explosion particle, the sound, the weighted block particles (skipped:
-/// pomme draws none) and whether to play the sound.
+/// explosion particle, the sound, the weighted block particles and whether
+/// to play the sound.
 fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
     let codec = pomme_protocol::item::ItemCodec::native();
     let particle_at = r.pos();
@@ -401,26 +402,33 @@ fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
     let sound = pomme_protocol::sound::sound_event(r)?;
     // `WeightedList.streamCodec` over `ExplosionParticleInfo`: the particle,
     // its scaling and speed, then the weight.
+    let mut block_particles = Vec::new();
     for _ in 0..r.varint()? {
+        let at = r.pos();
         codec.skip(r, &pomme_protocol::item::PARTICLE)?;
-        r.f32()?;
-        r.f32()?;
-        r.varint()?;
+        let id = Reader::new(r.since(at)).varint()?;
+        block_particles.push(crate::particle::ExplosionBlockParticle {
+            kind: crate::particle::ServerParticleKind::from_id(id),
+            scaling: r.f32()?,
+            speed: r.f32()?,
+            weight: r.varint()? as i32,
+        });
     }
     Ok(ExplosionEffects {
         particle,
         sound,
+        block_particles,
         play_sound: r.bool()?,
     })
 }
 
 /// Vanilla 26.3 `ClientPacketListener.handleExplosion`: the sound (volume 4,
 /// pitch `(1 + (r - r) * 0.2) * 0.7`, as blocks), the particle with a speed of
-/// `(1, 0, 0)`, then the player's knockback. Block particles are not drawn.
+/// `(1, 0, 0)`, the block particles to track, then the player's knockback.
 fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> DecodeResult<()> {
     let center = r.vec3()?;
-    let _radius = r.f32()?;
-    let _block_count = r.i32()?;
+    let radius = r.f32()?;
+    let block_count = r.i32()?;
     let knockback = if r.bool()? { Some(r.vec3()?) } else { None };
 
     // A tail that doesn't decode must not cost the knockback.
@@ -455,6 +463,15 @@ fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> Decode
                 },
             );
         }
+        send_ordered(
+            event_tx,
+            NetworkEvent::TrackExplosion(crate::particle::TrackedExplosion {
+                center,
+                radius,
+                block_count,
+                particles: effects.block_particles,
+            }),
+        );
     }
     if let Some(delta) = knockback {
         send_ordered(event_tx, NetworkEvent::PlayerKnockback { delta });
@@ -817,6 +834,15 @@ mod tests {
             }
             _ => panic!("expected the particle second"),
         }
+        // The block particles are tracked once the sound and particle went.
+        match rx.try_recv().unwrap() {
+            NetworkEvent::TrackExplosion(explosion) => {
+                assert_eq!(explosion.center, glam::DVec3::new(12.5, 64.0, -3.25));
+                assert_eq!((explosion.radius, explosion.block_count), (4.0, 7));
+                assert!(explosion.particles.is_empty());
+            }
+            _ => panic!("expected the block particles third"),
+        }
         assert!(matches!(
             rx.try_recv().unwrap(),
             NetworkEvent::PlayerKnockback { delta } if delta == expected
@@ -824,7 +850,7 @@ mod tests {
     }
 
     #[test]
-    fn raw_native_explosion_skips_block_particles_and_honors_play_sound() {
+    fn raw_native_explosion_tracks_its_block_particles_and_honors_play_sound() {
         let mut raw = explosion_prefix(None);
         let mut tail = Vec::new();
         wire::write_varint(&mut tail, 30);
@@ -851,6 +877,18 @@ mod tests {
                 ..
             }
         ));
+        let NetworkEvent::TrackExplosion(explosion) = rx.try_recv().unwrap() else {
+            panic!("expected the block particles");
+        };
+        let [first, second] = &explosion.particles[..] else {
+            panic!("two block particles");
+        };
+        assert!(matches!(
+            first.kind,
+            Some(crate::particle::ServerParticleKind::Smoke)
+        ));
+        assert_eq!((first.scaling, first.speed, first.weight), (1.0, 0.5, 1));
+        assert_eq!(second.weight, 3);
         assert!(rx.try_recv().is_err());
     }
 
