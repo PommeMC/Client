@@ -174,6 +174,20 @@ fn block_use(hand: InteractionHand, stack: &ItemStackData) -> Option<ActiveUse> 
     ))
 }
 
+/// Vanilla `BowItem.use`: drawn until released, given ammo or infinite
+/// materials, or a failed use.
+// TODO: infinite materials are `abilities.instabuild`, which a server can
+// set apart from the game mode.
+fn bow_use(
+    hand: InteractionHand,
+    stack: &ItemStackData,
+    creative: bool,
+    projectile: bool,
+) -> Option<ActiveUse> {
+    (creative || projectile)
+        .then(|| ActiveUse::new(hand, stack, ItemUseAnimation::Bow, HELD_USE_DURATION))
+}
+
 impl ActiveUse {
     /// Vanilla `getTicksUsingItem`.
     fn ticks_using(&self) -> i32 {
@@ -1074,18 +1088,11 @@ impl InteractionState {
             return UseResult::Pass;
         }
 
-        // `BowItem.use`: drawn until released, given ammo or infinite
-        // materials.
         if stack.kind == ItemKind::Bow {
-            if !(creative || held.projectile) {
+            let Some(draw) = bow_use(hand, stack, creative, held.projectile) else {
                 return UseResult::Fail;
-            }
-            self.using_item = Some(ActiveUse::new(
-                hand,
-                stack,
-                ItemUseAnimation::Bow,
-                HELD_USE_DURATION,
-            ));
+            };
+            self.using_item = Some(draw);
             return UseResult::Success { swing: false };
         }
 
@@ -2670,6 +2677,28 @@ mod tests {
         assert!(use_.consume.is_none());
         let apple = ItemStackData::new(ItemKind::Apple, 1);
         assert!(block_use(InteractionHand::MainHand, &apple).is_none());
+    }
+
+    #[test]
+    fn a_bow_draws_given_ammo_or_creative() {
+        let bow = ItemStackData::new(ItemKind::Bow, 1);
+        assert!(bow_use(InteractionHand::MainHand, &bow, false, false).is_none());
+        assert!(bow_use(InteractionHand::MainHand, &bow, true, false).is_some());
+        let draw = bow_use(InteractionHand::OffHand, &bow, false, true).expect("ammo draws");
+        assert_eq!(draw.anim, ItemUseAnimation::Bow);
+        assert_eq!(
+            (draw.duration, draw.hand),
+            (HELD_USE_DURATION, InteractionHand::OffHand)
+        );
+
+        let mut state = InteractionState::new();
+        assert_eq!(state.bow_draw_ticks(), None);
+        state.using_item = Some(draw);
+        assert_eq!(state.bow_draw_ticks(), Some(0));
+        state.using_item.as_mut().unwrap().remaining -= 5;
+        assert_eq!(state.bow_draw_ticks(), Some(5));
+        state.using_item = Some(eating_apple(InteractionHand::MainHand));
+        assert_eq!(state.bow_draw_ticks(), None);
     }
 
     #[test]

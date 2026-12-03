@@ -4347,6 +4347,20 @@ impl AppCore {
         });
     }
 
+    /// Vanilla `GameRenderer.tickFov`'s target.
+    fn update_fov_modifier(
+        renderer: &mut Renderer,
+        player: &LocalPlayer,
+        interaction: &crate::player::interaction::InteractionState,
+        effect_scale: f32,
+    ) {
+        renderer.update_fov_mod(compute_fov_modifier(
+            player,
+            interaction.bow_draw_ticks(),
+            effect_scale,
+        ));
+    }
+
     fn tick_local_player(
         &mut self,
         renderer: &mut Renderer,
@@ -4364,11 +4378,11 @@ impl AppCore {
         // Vanilla ticks the camera FOV interpolation even while dead.
         renderer.set_base_fov(self.menu.fov as f32);
         let fov_effect_scale = self.menu.fov_effect();
-        renderer.update_fov_mod(compute_fov_modifier(
-            &game.player,
-            game.interaction.bow_draw_ticks(),
-            fov_effect_scale,
-        ));
+        // A live player's follows its use actions: `handleKeybinds` runs
+        // first and can end a draw.
+        if !game.client_loaded || game.dead {
+            Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
+        }
         // TODO: lava camera fluid (no eyes_in_lava).
         renderer.set_fluid_fov_factor(if game.player.eyes_in_water {
             1.0_f32.lerp(0.857_142_87, fov_effect_scale)
@@ -4620,14 +4634,18 @@ impl AppCore {
                 .filter_map(|stack| stack.as_present()),
             game.block_registry.protocol(),
         );
-        let arrows = game
-            .player
-            .inventory
-            .has_arrows(game.recipe_book.item_tags());
+        // Only a bow searches for ammo.
+        let arrows = hand_stacks
+            .iter()
+            .flatten()
+            .any(|s| s.kind == pomme_registry::builtin::ItemKind::Bow)
+            && game
+                .player
+                .inventory
+                .has_arrows(game.recipe_book.item_tags());
         let hands = hand_stacks.map(|stack| crate::player::interaction::HandItem {
             stack,
-            projectile: arrows
-                && stack.is_some_and(|s| s.kind == pomme_registry::builtin::ItemKind::Bow),
+            projectile: arrows,
             place_block: stack.and_then(|s| {
                 game.block_registry
                     .placeable_block_for_item(&crate::player::inventory::item_resource_name(s.kind))
@@ -4676,6 +4694,7 @@ impl AppCore {
             },
             &mut effects,
         );
+        Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
         game.interaction.tick_using_item(
             hand_stacks,
             &connection.packet_tx,

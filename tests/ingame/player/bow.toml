@@ -1,6 +1,6 @@
 # A bow draws while use is held, turned and pulled in first person with the
 # view narrowed, and shoots its arrow on release. With no arrow left, a
-# survival player can't draw it at all.
+# survival player can't draw it at all; a creative one still can.
 
 [[step]]
 chat = "/clear"
@@ -65,10 +65,22 @@ timeout_ms = 100
 mouse_up = "right"
 
 [[step]]
+chat = "/gamemode creative"
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { using_item = true } }
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { player = { using_item = false } }
+
+[[step]]
 chat = "/kill @e[type=minecraft:arrow]"
 
 [[step]]
 chat = "/clear"
-
-[[step]]
-chat = "/gamemode creative"
