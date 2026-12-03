@@ -75,11 +75,14 @@ pub(super) fn push(
                 .push(block.submit(pose, light, NO_OVERLAY, outline));
         }
         EntityKind::ItemDisplay => {
-            let Some((name, stack)) = &e.item else {
+            let Some(stack) = &e.item else {
                 return;
             };
-            let (item_name, tints, transform) =
-                renderer.item_context_draw(name, stack, display.item_context);
+            let Some((item_name, tints, transform)) =
+                renderer.item_context_draw(stack, display.item_context)
+            else {
+                return;
+            };
             out.items.push(ItemRenderInfo {
                 item_name,
                 outline_color: outline,

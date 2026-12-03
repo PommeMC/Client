@@ -148,7 +148,7 @@ pub struct NonLivingEntity {
     first_tick: bool,
     /// The item it shows: a thrown item's or firework's stack, or what an
     /// item frame holds.
-    pub item: Option<(String, ItemStackData)>,
+    pub item: Option<ItemStackData>,
     // Arrows and tridents.
     arrow_flags: u8,
     pub in_ground: bool,
@@ -221,12 +221,7 @@ impl NonLivingEntity {
         y_rot: f32,
         x_rot: f32,
     ) -> Self {
-        let item = default_item(kind).map(|kind| {
-            (
-                crate::player::inventory::item_resource_name(kind),
-                ItemStackData::new(kind, 1),
-            )
-        });
+        let item = default_item(kind).map(|kind| ItemStackData::new(kind, 1));
         Self {
             kind,
             uuid,
@@ -326,7 +321,7 @@ impl NonLivingEntity {
 
     /// `ItemFrame.hasFramedMap`.
     pub fn has_framed_map(&self) -> bool {
-        self.item.as_ref().is_some_and(|(_, stack)| {
+        self.item.as_ref().is_some_and(|stack| {
             stack
                 .component_patch
                 .get(pomme_registry::builtin::DataComponentKind::MapId)
@@ -847,7 +842,7 @@ impl NonLivingStore {
     /// The item stack value at `index`: `DATA_ITEM_STACK` (8) on the thrown
     /// items and fireworks, `ItemFrame.DATA_ITEM` (9), and
     /// `ItemDisplay.DATA_ITEM_STACK_ID` (23).
-    pub fn set_item(&mut self, id: i32, index: u8, item: Option<(String, ItemStackData)>) {
+    pub fn set_item(&mut self, id: i32, index: u8, item: Option<ItemStackData>) {
         let Some(e) = self.entities.get_mut(&id) else {
             return;
         };
@@ -1914,7 +1909,10 @@ mod tests {
     #[test]
     fn thrown_items_default_to_their_item() {
         let mut store = spawn(EntityKind::Snowball, DVec3::ZERO, 0);
-        assert_eq!(store.get(1).unwrap().item.as_ref().unwrap().0, "snowball");
+        assert_eq!(
+            store.get(1).unwrap().item.as_ref().unwrap().kind,
+            ItemKind::Snowball
+        );
         // An item frame's item lives at 9, not 8.
         store.spawn(
             2,
@@ -1926,16 +1924,14 @@ mod tests {
             0.0,
             2,
         );
-        let stack = |kind| {
-            Some((
-                crate::player::inventory::item_resource_name(kind),
-                ItemStackData::new(kind, 1),
-            ))
-        };
+        let stack = |kind| Some(ItemStackData::new(kind, 1));
         store.set_item(2, 8, stack(ItemKind::Diamond));
         assert!(store.get(2).unwrap().item.is_none());
         store.set_item(2, 9, stack(ItemKind::Diamond));
-        assert_eq!(store.get(2).unwrap().item.as_ref().unwrap().0, "diamond");
+        assert_eq!(
+            store.get(2).unwrap().item.as_ref().unwrap().kind,
+            ItemKind::Diamond
+        );
     }
 
     /// Move deltas build on the server's last position, whatever the client

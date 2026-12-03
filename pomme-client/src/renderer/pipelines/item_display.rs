@@ -53,8 +53,15 @@ impl DisplayResolver {
         {
             return t.unwrap_or(default);
         }
-        let resolved = resolve_item_model_path(item_name, in_use, &self.items)
-            .and_then(|path| resolve_display(&path, &self.models, keys));
+        let resolved = match definition_json(item_name, &self.items) {
+            // The missing model's `ItemTransforms.NO_TRANSFORMS`.
+            None => Some(DisplayTransform::IDENTITY),
+            Some(json) => in_use
+                .then(|| using_item_model_ref(&json))
+                .flatten()
+                .or_else(|| first_item_model_ref(&json))
+                .and_then(|path| resolve_display(&path, &self.models, keys)),
+        };
         self.cache
             .borrow_mut()
             .entry(item_name.to_owned())
@@ -69,17 +76,15 @@ fn read_json(content: &ResourceContent) -> Option<serde_json::Value> {
     serde_json::from_str(&s).ok()
 }
 
-fn resolve_item_model_path(
+/// The item definition `name`'s JSON, none when no pack has it.
+fn definition_json(
     name: &str,
-    in_use: bool,
     items: &BTreeMap<ResourceId, ResourceContent>,
-) -> Option<String> {
-    let id = ResourceId::from_parts("minecraft", &format!("items/{name}.json")).ok()?;
-    let item_json = read_json(items.get(&id)?)?;
-    in_use
-        .then(|| using_item_model_ref(&item_json))
-        .flatten()
-        .or_else(|| first_item_model_ref(&item_json))
+) -> Option<serde_json::Value> {
+    let id = crate::assets::AssetId::parse(name)
+        .resource_id("items", ".json")
+        .ok()?;
+    read_json(items.get(&id)?)
 }
 
 /// The first model up the parent chain with any of `keys` in its `display`,
@@ -97,7 +102,9 @@ fn resolve_display(
         }
         depth += 1;
 
-        let id = ResourceId::from_parts("minecraft", &format!("models/{path}.json")).ok()?;
+        let id = crate::assets::AssetId::parse(&path)
+            .resource_id("models", ".json")
+            .ok()?;
         let json = read_json(models.get(&id)?)?;
 
         if let Some(display) = json.get("display")
@@ -120,6 +127,53 @@ fn resolve_display(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A definition no pack has draws the missing model, untransformed.
+    #[test]
+    fn a_missing_definition_has_no_transform() {
+        let dir = crate::test_util::test_temp_dir("display_missing");
+        std::fs::create_dir_all(dir.join("assets/minecraft")).unwrap();
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let default = DisplayTransform {
+            scale: glam::Vec3::splat(0.5),
+            ..DisplayTransform::IDENTITY
+        };
+        let resolved =
+            DisplayResolver::new(&inputs).resolve("pomme:nothing", false, &["fixed"], default);
+        assert_eq!(resolved, DisplayTransform::IDENTITY);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A pack's item definition, and its model's parent, resolve in their
+    /// own namespace.
+    #[test]
+    fn a_namespaced_definition_resolves_its_display() {
+        let dir = crate::test_util::test_temp_dir("display_namespaced");
+        let pack = dir.join("assets/pack");
+        std::fs::create_dir_all(pack.join("items/gems")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        let write = |path: &str, json: &str| std::fs::write(pack.join(path), json).unwrap();
+        write(
+            "items/gems/ruby.json",
+            r#"{"model": {"type": "minecraft:model", "model": "pack:item/ruby"}}"#,
+        );
+        write("models/item/ruby.json", r#"{"parent": "pack:item/base"}"#);
+        write(
+            "models/item/base.json",
+            r#"{"display": {"fixed": {"rotation": [0, 30, 0]}}}"#,
+        );
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let resolved = DisplayResolver::new(&inputs).resolve(
+            "pack:gems/ruby",
+            false,
+            &["fixed"],
+            DisplayTransform::IDENTITY,
+        );
+        assert_eq!(resolved.rotation, glam::Vec3::new(0.0, 30.0, 0.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn a_missing_left_hand_falls_back_to_the_same_models_right_hand() {

@@ -2659,6 +2659,7 @@ fn bundle_slot_hover(
     elements: &mut Vec<MenuElement>,
     game: &mut GameState,
     sender: &crate::net::sender::PacketSender,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
     menu_id: i32,
     hovered: Option<u16>,
     packet_offset: u16,
@@ -2696,7 +2697,7 @@ fn bundle_slot_hover(
         }
     }
     let selected = game.selected_bundle_item(menu_id, slot);
-    bundle::push_selected_icon(elements, &data, selected);
+    bundle::push_selected_icon(elements, &data, selected, render_assets);
     let footer = if tab_names {
         game.creative_state.tab_name_lines(&data)
     } else {
@@ -4817,6 +4818,7 @@ pub fn update_game(
             &mut elements,
             game,
             &connection.packet_tx,
+            gfx.renderer.render_assets(),
             menu_id,
             hovered,
             0,
@@ -4972,6 +4974,7 @@ pub fn update_game(
             &mut elements,
             game,
             &connection.packet_tx,
+            gfx.renderer.render_assets(),
             0,
             game.creative_state.hovered_slot,
             game.creative_state.bundle_packet_offset(),
@@ -5482,12 +5485,16 @@ pub fn update_game(
     let mut item_renders = if benchmark_running {
         Vec::new()
     } else {
+        let (camera, anchor) = (
+            *gfx.renderer.camera_pivot_position(),
+            gfx.renderer.camera_anchor(),
+        );
         build_item_render_infos(
             &game.item_entity_store,
             &world_light,
-            &gfx.renderer,
-            *gfx.renderer.camera_pivot_position(),
-            gfx.renderer.camera_anchor(),
+            &mut gfx.renderer,
+            camera,
+            anchor,
             partial_tick,
             |item| {
                 outline(item.is_glowing, false, &|| {
@@ -6444,11 +6451,22 @@ fn shadow_casters(
     entities.chain(items).collect()
 }
 
+/// A dropped stack's mesh key, its mesh built; none when it draws nothing.
+fn dropped_item_model(
+    renderer: &mut Renderer,
+    name: &str,
+    stack: Option<&pomme_item::ItemStackData>,
+) -> Option<String> {
+    let model = renderer.render_assets().model_key(name, stack)?;
+    renderer.ensure_item_mesh(&model);
+    Some(model)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_item_render_infos(
     entity_store: &crate::entity::ItemEntityStore,
     world_light: &WorldLight,
-    renderer: &Renderer,
+    renderer: &mut Renderer,
     camera_pos: glam::DVec3,
     anchor: glam::DVec3,
     partial_tick: f32,
@@ -6464,11 +6482,14 @@ fn build_item_render_infos(
     for item in entity_store.visible_items(camera_pos, 64.0) {
         let age_f = item.age as f32 + partial_tick;
         let lerped = item.prev_position.lerp(item.position, partial_tick as f64);
-        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &item.item_name);
+        let Some(model) = dropped_item_model(renderer, &item.item_name, item.stack.as_ref()) else {
+            continue;
+        };
+        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,
             renderer.render_assets(),
-            &item.item_name,
+            &model,
             item.item_id,
             item.damage,
             item.count,
@@ -6488,11 +6509,15 @@ fn build_item_render_infos(
     // pickup.
     for pickup in entity_store.active_pickups(partial_tick) {
         let age_f = pickup.age as f32 + partial_tick;
-        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &pickup.item_name);
+        let Some(model) = dropped_item_model(renderer, &pickup.item_name, pickup.stack.as_ref())
+        else {
+            continue;
+        };
+        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,
             renderer.render_assets(),
-            &pickup.item_name,
+            &model,
             pickup.item_id,
             pickup.damage,
             pickup.count,

@@ -26,8 +26,8 @@ pub(crate) struct ModelInputs {
 
 impl ModelInputs {
     pub(crate) fn prepare(resources: &dyn ResourceManager) -> io::Result<Self> {
-        // COMPAT: retain the existing shallow Minecraft blockstate/item scope;
-        // model parents and equipment definitions may use other namespaces.
+        // COMPAT: retain the existing shallow Minecraft blockstate scope;
+        // item definitions and models may use any namespace and folder.
         let shallow_minecraft_json = |id: &ResourceId| {
             id.namespace() == "minecraft"
                 && id.path().ends_with(".json")
@@ -47,7 +47,7 @@ impl ModelInputs {
             .map(|(id, resource)| (id, resource.content().clone()))
             .collect();
         let items = resources
-            .list_resources("items", &shallow_minecraft_json)?
+            .list_resources("items", &|id| id.path().ends_with(".json"))?
             .into_iter()
             .map(|(id, resource)| (id, resource.content().clone()))
             .collect();
@@ -781,6 +781,8 @@ pub struct BakedItemModels {
     pub(crate) gui_transforms: HashMap<String, DisplayTransform>,
     pub ground_transforms: HashMap<String, Mat4>,
     pub tint_sources: HashMap<String, Vec<ItemTintSource>>,
+    /// Every decoded item definition's key.
+    pub definitions: HashSet<String>,
     /// Vanilla `GrassColor.getDefaultColor`, as ARGB.
     pub default_grass_color: u32,
 }
@@ -911,12 +913,13 @@ fn parse_item_tint_sources(
         .collect()
 }
 
-/// `blockstates/(glow_)item_frame.json`'s model for `map=false`.
+/// The key `blockstates/(glow_)item_frame.json`'s model for `map=false`
+/// bakes under: its path behind a `#`, which no item definition's id holds.
 pub fn item_frame_model_key(glow: bool) -> &'static str {
     if glow {
-        "block/glow_item_frame"
+        "#block/glow_item_frame"
     } else {
-        "block/item_frame"
+        "#block/item_frame"
     }
 }
 
@@ -931,10 +934,18 @@ pub fn bake_item_models(
     let mut gui_transforms: HashMap<String, DisplayTransform> = HashMap::new();
     let mut ground_transforms: HashMap<String, Mat4> = HashMap::new();
     let mut tint_sources: HashMap<String, Vec<ItemTintSource>> = HashMap::new();
+    let mut definitions = HashSet::new();
     let grass_colormap = Colormap::from_content(inputs.grass_colormap.as_ref());
     let mut model_cache = ModelLoader::new(bundle);
+    model_cache.models.insert(
+        MISSING_MODEL.to_owned(),
+        serde_json::from_str(MISSING_MODEL_JSON).ok(),
+    );
 
-    let mut bake = |name: &str, parts: &[ModelPart]| {
+    // Whether `parts` bake, as vanilla's `ClientItem.CODEC` decoding them.
+    // TODO: a part whose model no pack has bakes nothing; vanilla swaps in
+    // the missing model (`ModelDiscovery.getReferencedModel`).
+    let mut bake = |name: &str, parts: &[ModelPart]| -> bool {
         let mut merged: Option<BakedModel> = None;
         let mut item_tints = Vec::new();
         // Vanilla applies each composite part's own display transforms. Pomme
@@ -974,7 +985,7 @@ pub fn bake_item_models(
                 Ok(tints) => tints,
                 Err(error) => {
                     tracing::error!("Couldn't parse item model '{name}': {error}");
-                    return;
+                    return false;
                 }
             };
             let tint_base = item_tints.len() as u32;
@@ -1041,17 +1052,15 @@ pub fn bake_item_models(
             );
             item_models.insert(name.to_string(), baked);
         }
+        true
     };
 
     for (id, content) in &inputs.items {
         LoadProgress::step(progress);
-        let Some(item_name) = id
-            .path()
-            .strip_prefix("items/")
-            .and_then(|path| path.strip_suffix(".json"))
-        else {
+        let Some(item_name) = item_definition_key(id) else {
             continue;
         };
+        let item_name = item_name.as_str();
         let Some(contents) = read_json(bundle, id, || Some(content)) else {
             continue;
         };
@@ -1059,11 +1068,17 @@ pub fn bake_item_models(
             continue;
         };
 
+        // `ClientItemInfoLoader` drops a definition that doesn't decode, which
+        // then draws the missing model.
+        // `minecraft:empty` decodes, and draws nothing.
+        // TODO: so does a tree whose every leaf, fallbacks included, is
+        // `empty`; it draws the missing model here.
+        let empty = json.get("model").and_then(node_type) == Some("empty");
         let parts = collect_model_parts(&json);
-        if parts.is_empty() {
+        if !empty && (parts.is_empty() || !bake(item_name, &parts)) {
             continue;
         }
-        bake(item_name, &parts);
+        definitions.insert(item_name.to_owned());
         let variants = select_cases(&json, "charge_type")
             .into_iter()
             .map(|(charge, node)| (charge_model_key(item_name, charge), node))
@@ -1083,6 +1098,15 @@ pub fn bake_item_models(
             }
         }
     }
+
+    bake(
+        MISSING_ITEM,
+        &[ModelPart {
+            path: MISSING_MODEL.to_owned(),
+            transform: None,
+            tints: Vec::new(),
+        }],
+    );
 
     // Special renderers' meshes, with their display transforms from the
     // item's `base` model like any other item's.
@@ -1139,11 +1163,10 @@ pub fn bake_item_models(
     register_special("shield", &shield, model);
 
     // `BlockStateDefinitions.getItemFrameFakeState`'s models, which
-    // `ItemFrameRenderer` draws the frame with; the `block/` keys can't
-    // collide with an item's name.
+    // `ItemFrameRenderer` draws the frame with.
     for glow in [false, true] {
         let key = item_frame_model_key(glow);
-        let resolved = resolve_model(key, inputs, &mut model_cache);
+        let resolved = resolve_model(key.trim_start_matches('#'), inputs, &mut model_cache);
         if let Some(baked) = bake_resolved_model(&resolved, 0, 0, false, Tint::None) {
             item_models.insert(key.to_string(), baked);
         }
@@ -1162,6 +1185,7 @@ pub fn bake_item_models(
         gui_transforms,
         ground_transforms,
         tint_sources,
+        definitions,
         default_grass_color: opaque(grass_colormap.rgb(0.5, 1.0)),
     }
 }
@@ -1641,6 +1665,45 @@ fn node_property(node: &serde_json::Value) -> Option<&str> {
     node.get("property")
         .and_then(serde_json::Value::as_str)
         .map(strip_mc_prefix)
+}
+
+/// The key the missing item model bakes under, drawn for an `item_model`
+/// no pack defines (`ModelManager.getItemModel`); no item definition's id
+/// holds a `#`.
+pub const MISSING_ITEM: &str = "#missing";
+
+/// Vanilla `MissingCuboidModel.LOCATION`.
+const MISSING_MODEL: &str = "builtin/missing";
+
+/// Vanilla `MissingCuboidModel.missingModel`: a full cube with the missing
+/// texture on every face, and no display transforms.
+const MISSING_MODEL_JSON: &str = r##"{
+    "textures": {"particle": "#missingno", "missingno": "missingno"},
+    "elements": [{
+        "from": [0, 0, 0],
+        "to": [16, 16, 16],
+        "faces": {
+            "down": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "up": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "north": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "south": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "west": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "east": {"uv": [0, 0, 16, 16], "texture": "#missingno"}
+        }
+    }]
+}"##;
+
+/// An item definition's key: its id (`assets/<namespace>/items/<path>.json`)
+/// as `Identifier.toShortString` writes it, the path alone in `minecraft`.
+pub fn item_definition_key(id: &ResourceId) -> Option<String> {
+    let path = id.path().strip_prefix("items/")?.strip_suffix(".json")?;
+    Some(
+        crate::assets::AssetId {
+            namespace: id.namespace(),
+            path,
+        }
+        .canonical(),
+    )
 }
 
 /// The item-model key the bundle's selected layers bake under: behind the
@@ -3363,6 +3426,84 @@ mod tests {
     }
 
     use crate::test_util::test_temp_dir;
+
+    /// A definition that doesn't decode is dropped, so it draws the missing
+    /// model; `minecraft:empty` decodes.
+    #[test]
+    fn definitions_that_fail_to_decode_are_dropped() {
+        let root = test_temp_dir("undecodable_item_definitions");
+        let pack = root.join("jar/assets/pack");
+        std::fs::create_dir_all(pack.join("items")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        let write = |path: &str, json: &str| std::fs::write(pack.join(path), json).unwrap();
+        write(
+            "models/item/gem.json",
+            r#"{"parent":"minecraft:item/generated","textures":{"layer0":"pack:item/gem"}}"#,
+        );
+        write(
+            "items/good.json",
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/gem"}}"#,
+        );
+        write(
+            "items/bad_tint.json",
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/gem","tints":[{"type":"pack:nope"}]}}"#,
+        );
+        write(
+            "items/nothing.json",
+            r#"{"model":{"type":"minecraft:empty"}}"#,
+        );
+
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert!(baked.definitions.contains("pack:good"));
+        assert!(baked.definitions.contains("pack:nothing"));
+        assert!(!baked.definitions.contains("pack:bad_tint"));
+    }
+
+    /// The missing model bakes as a full cube.
+    #[test]
+    fn the_missing_item_model_bakes() {
+        let root = test_temp_dir("missing_item_model");
+        std::fs::create_dir_all(root.join("jar/assets/minecraft")).unwrap();
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert!(baked.models.contains_key(MISSING_ITEM));
+    }
+
+    /// A pack's item definitions load from its own namespace and folders,
+    /// keyed by their id without the default namespace.
+    #[test]
+    fn item_definitions_bake_under_their_namespaced_ids() {
+        let root = test_temp_dir("namespaced_item_definitions");
+        let pack = root.join("jar/assets/pack");
+        std::fs::create_dir_all(pack.join("items/gems")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        std::fs::write(
+            pack.join("items/gems/ruby.json"),
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/ruby"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("models/item/ruby.json"),
+            r#"{"parent":"minecraft:item/generated","textures":{"layer0":"pack:item/ruby"}}"#,
+        )
+        .unwrap();
+
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert_eq!(
+            baked
+                .flat_texture_keys
+                .get("pack:gems/ruby")
+                .map(Vec::as_slice),
+            Some([Some("pack:item/ruby".to_string())].as_slice())
+        );
+        let id = ResourceId::from_parts("minecraft", "items/stone.json").unwrap();
+        assert_eq!(item_definition_key(&id).as_deref(), Some("stone"));
+    }
 
     #[test]
     fn generated_item_layers_keep_their_layer_positions() {

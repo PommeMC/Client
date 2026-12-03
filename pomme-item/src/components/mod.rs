@@ -91,6 +91,7 @@ pub fn value_of(kind: DataComponentKind, bytes: &[u8], names: &dyn Names) -> Opt
         CustomData,
         TooltipDisplay,
         CustomModelData,
+        ItemModel,
         Equippable,
         Trim,
         ProvidesTrimMaterial,
@@ -533,6 +534,10 @@ mod tests {
         assert_eq!(name.style.color, Some(0xffaa00));
 
         assert_eq!(
+            fixture::<ItemModel>("item_model").id,
+            Identifier::new("minecraft:custom")
+        );
+        assert_eq!(
             fixture::<CustomModelData>("custom_model_data"),
             CustomModelData {
                 floats: vec![1.5],
@@ -684,6 +689,9 @@ mod tests {
         round_trips(&DyedColor { rgb: 0x12_34_56 });
         round_trips(&CustomName {
             name: Text::literal("Excalibur"),
+        });
+        round_trips(&ItemModel {
+            id: Identifier::new("hypixel_skyblock:item/power_stones/rock_candy"),
         });
         round_trips(&CustomModelData {
             floats: vec![1.5],

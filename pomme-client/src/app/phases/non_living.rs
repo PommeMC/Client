@@ -22,6 +22,7 @@ use crate::renderer::pipelines::custom_geometry::{
 };
 use crate::renderer::pipelines::entity_renderer::{EntityRenderInfo, NO_OVERLAY, white_overlay};
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
+use crate::renderer::pipelines::held_item::{FIXED, GROUND};
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
 use crate::world::block::render_assets::BlockRenderView;
 
@@ -319,10 +320,12 @@ fn push_ground_item(
     light: LightLevels,
     outline_color: Option<u32>,
 ) {
-    let Some((name, stack)) = &e.item else {
+    let Some(stack) = &e.item else {
         return;
     };
-    let (model, tints) = renderer.item_draw(name, stack);
+    let Some((model, tints, _)) = renderer.item_context_draw(stack, GROUND) else {
+        return;
+    };
     let ground = super::in_game::dropped_item_geometry(renderer, &model).0;
     out.items.push(ItemRenderInfo {
         item_name: model,
@@ -452,14 +455,13 @@ fn item_frame(
         out.items
             .push(frame.submit(pose * corner, light, NO_OVERLAY, outline_color));
     }
-    let Some((name, stack)) = &e.item else {
+    let Some(stack) = &e.item else {
         return;
     };
     let depth = if e.is_invisible() { 0.5 } else { 0.4375 };
-    let (model, tints) = renderer.item_draw(name, stack);
-    // TODO: the display transform resolves from the item's own model, as the
-    // hands' do, not the stack's (an `item_model` component, a select).
-    let fixed = renderer.item_fixed_transform(name);
+    let Some((model, tints, fixed)) = renderer.item_context_draw(stack, FIXED) else {
+        return;
+    };
     out.items.push(ItemRenderInfo {
         item_name: model,
         outline_color,

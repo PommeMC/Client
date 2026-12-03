@@ -662,6 +662,7 @@ fn push_spans(elements: &mut Vec<MenuElement>, x: f32, y: f32, spans: Vec<TextSp
 
 fn push_item(elements: &mut Vec<MenuElement>, item: Option<&String>, x: f32, y: f32, size: f32) {
     if let Some(item) = item {
+        // TODO: the icon's stack, whose `item_model` vanilla draws.
         elements.push(MenuElement::ItemIcon {
             x,
             y,
