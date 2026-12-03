@@ -8,11 +8,12 @@ use std::time::Instant;
 
 use pomme_item::ItemStack;
 
-use super::common::{SLOT_SIZE, hit_test, push_item_icon, push_tooltip_lines};
+use super::common::{SLOT_SIZE, hit_test, push_item_glyph, push_tooltip_lines};
 use super::container::{
     ContainerInput, ContainerResult, DragState, Panel, SlotCtx, gesture_result, push_cursor_stack,
     push_panel,
 };
+use crate::player::inventory::item_resource_name;
 use crate::player::menu_click::ContainerKind;
 use crate::recipe::RecipeBookState;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
@@ -198,13 +199,19 @@ pub fn build_stonecutter(
         };
         panel.image(elements, sprite, rect[0], rect[1] - 1.0, rect[2], rect[3]);
         if let ItemStack::Present(stack) = option {
-            push_item_icon(
+            // `GuiGraphics.fakeItem`: no count, though a slab makes two.
+            let size = SLOT_SIZE * panel.scale;
+            push_item_glyph(
                 elements,
-                panel.ox + rect[0] * panel.scale,
-                panel.oy + rect[1] * panel.scale,
-                SLOT_SIZE * panel.scale,
-                panel.scale,
-                stack,
+                [
+                    panel.ox + rect[0] * panel.scale,
+                    panel.oy + rect[1] * panel.scale,
+                    size,
+                    size,
+                ],
+                item_resource_name(stack.kind),
+                Some(stack),
+                true,
             );
             if hovering {
                 hovered_option = Some(stack);
