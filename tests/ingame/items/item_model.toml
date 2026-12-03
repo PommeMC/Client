@@ -2,7 +2,8 @@
 # a stick as a diamond, a stick as a grass block and a sword as an apple, in
 # the hotbar, in hand, dropped and in an item frame. A player head drawn as
 # a diamond takes no skin, a stick whose `item_model` is removed draws
-# nothing, and one naming a definition no pack has draws the missing model.
+# nothing, in hand too, and one naming a definition no pack has draws the
+# missing model.
 
 [[step]]
 chat = "/clear"
@@ -66,6 +67,26 @@ wait_ms = 1000
 
 [[step]]
 screenshot = "world"
+
+# The stick whose `item_model` is removed draws nothing in hand, and no arm;
+# the one naming no definition holds the missing model untransformed.
+[[step]]
+press = { action = "key.hotbar.5" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "removed_in_hand"
+
+[[step]]
+press = { action = "key.hotbar.6" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "missing_in_hand"
 
 [[step]]
 chat = "/kill @e[type=!player]"

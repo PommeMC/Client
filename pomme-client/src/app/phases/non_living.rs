@@ -22,6 +22,7 @@ use crate::renderer::pipelines::custom_geometry::{
 };
 use crate::renderer::pipelines::entity_renderer::{EntityRenderInfo, NO_OVERLAY, white_overlay};
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
+use crate::renderer::pipelines::held_item::{FIXED, GROUND};
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
 use crate::world::block::render_assets::BlockRenderView;
 
@@ -322,7 +323,7 @@ fn push_ground_item(
     let Some((_, stack)) = &e.item else {
         return;
     };
-    let Some((model, tints, _)) = renderer.item_draw(stack) else {
+    let Some((model, tints, _)) = renderer.item_context_draw(stack, GROUND) else {
         return;
     };
     let ground = super::in_game::dropped_item_geometry(renderer, &model).0;
@@ -458,7 +459,7 @@ fn item_frame(
         return;
     };
     let depth = if e.is_invisible() { 0.5 } else { 0.4375 };
-    let Some((model, tints, fixed)) = renderer.item_draw(stack) else {
+    let Some((model, tints, fixed)) = renderer.item_context_draw(stack, FIXED) else {
         return;
     };
     out.items.push(ItemRenderInfo {

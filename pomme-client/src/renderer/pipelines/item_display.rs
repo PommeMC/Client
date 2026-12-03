@@ -53,8 +53,15 @@ impl DisplayResolver {
         {
             return t.unwrap_or(default);
         }
-        let resolved = resolve_item_model_path(item_name, in_use, &self.items)
-            .and_then(|path| resolve_display(&path, &self.models, keys));
+        let resolved = match definition_json(item_name, &self.items) {
+            // The missing model's `ItemTransforms.NO_TRANSFORMS`.
+            None => Some(DisplayTransform::IDENTITY),
+            Some(json) => in_use
+                .then(|| using_item_model_ref(&json))
+                .flatten()
+                .or_else(|| first_item_model_ref(&json))
+                .and_then(|path| resolve_display(&path, &self.models, keys)),
+        };
         self.cache
             .borrow_mut()
             .entry(item_name.to_owned())
@@ -69,19 +76,15 @@ fn read_json(content: &ResourceContent) -> Option<serde_json::Value> {
     serde_json::from_str(&s).ok()
 }
 
-fn resolve_item_model_path(
+/// The item definition `name`'s JSON, none when no pack has it.
+fn definition_json(
     name: &str,
-    in_use: bool,
     items: &BTreeMap<ResourceId, ResourceContent>,
-) -> Option<String> {
+) -> Option<serde_json::Value> {
     let id = crate::assets::AssetId::parse(name)
         .resource_id("items", ".json")
         .ok()?;
-    let item_json = read_json(items.get(&id)?)?;
-    in_use
-        .then(|| using_item_model_ref(&item_json))
-        .flatten()
-        .or_else(|| first_item_model_ref(&item_json))
+    read_json(items.get(&id)?)
 }
 
 /// The first model up the parent chain with any of `keys` in its `display`,

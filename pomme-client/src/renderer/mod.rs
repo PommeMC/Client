@@ -233,6 +233,9 @@ enum RenderMode<'a> {
         use_anim: [Option<UseAnim>; 2],
         /// The main hand's then the offhand's item.
         held_items: [Option<pipelines::held_item::HeldItemInfo>; 2],
+        /// Whether each hand holds a stack, which shows no arm even when it
+        /// draws nothing.
+        hands_held: [bool; 2],
         main_hand_right: bool,
         /// The local player's light, for the first-person arm (vanilla
         /// `renderHandsWithItems`).
@@ -1816,6 +1819,7 @@ impl Renderer {
     ) -> Result<(), RendererError> {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
+        let hands_held = held_items.each_ref().map(Option::is_some);
         let held_items =
             held_items.map(|held| held.and_then(|stack| self.held_item(&stack, player_team_color)));
         let item_entities = &*self.with_mob_layers(block_render, item_entities, entities);
@@ -1838,6 +1842,7 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -2314,23 +2319,8 @@ impl Renderer {
         self.custom_geometry_pipeline.has_texture(texture)
     }
 
-    /// The mesh key and tint palette `stack` draws with, and its
-    /// `display.fixed` transform (`ItemDisplayContext.FIXED`); none when it
-    /// draws nothing.
-    pub fn item_draw(
-        &mut self,
-        stack: &pomme_item::ItemStackData,
-    ) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>, glam::Mat4)> {
-        let item = self.held_item(stack, None)?;
-        let fixed = self
-            .held_item_pipeline
-            .fixed_display(&item.definition)
-            .to_matrix();
-        Some((item.model.into(), item.item_tints.into(), fixed))
-    }
-
     /// `stack`'s mesh key, tints and display transform under
-    /// `ItemDisplayContext` id `context`, as an item display draws it.
+    /// `ItemDisplayContext` id `context`; none when it draws nothing.
     pub fn item_context_draw(
         &mut self,
         stack: &pomme_item::ItemStackData,
@@ -2668,6 +2658,9 @@ impl Renderer {
             if let Some((slot, state)) = self.gui_item_atlas.get_or_allocate(key, discard) {
                 item_atlas_uvs.insert(key.clone(), self.gui_item_atlas.slot_uv(&slot));
                 if !matches!(state, pipelines::gui_item_atlas::SlotState::Ready) {
+                    if !name.starts_with(HEAD_SKIN_ITEM_PREFIX) {
+                        self.ensure_item_mesh(name);
+                    }
                     bake_list.push(BakeJob {
                         slot,
                         name: name.clone(),
@@ -2793,6 +2786,7 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -3050,7 +3044,7 @@ impl Renderer {
                     // TODO: map (`renderOneHandedMap`/`renderTwoHandedMap`)
                     // and the crossbow loading pose, once crossbow use is
                     // tracked.
-                    if shown_hands.main && held_items[0].is_none() {
+                    if shown_hands.main && !hands_held[0] {
                         self.hand_pipeline.update_and_draw(
                             &mut pass,
                             frame,
@@ -3164,7 +3158,7 @@ impl Renderer {
                     let arm_poses = [0, 1].map(|arm| {
                         let hand = arm_hand(arm);
                         HumanoidArmPose::for_hand(
-                            held_items[hand].is_some(),
+                            hands_held[hand],
                             matches!(use_anim[hand], Some(UseAnim::Block)),
                         )
                     });

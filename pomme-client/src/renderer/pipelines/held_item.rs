@@ -12,11 +12,16 @@ use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::rhi;
 use crate::world::block::model::{CardinalLightType, ModelInputs};
 
+/// `ItemDisplayContext.GROUND`'s id.
+pub const GROUND: u8 = 7;
+/// `ItemDisplayContext.FIXED`'s id.
+pub const FIXED: u8 = 8;
+
 pub struct HeldItemInfo {
     /// The item definition, whose model JSON gives the display transforms.
     pub definition: String,
     /// The baked mesh this stack draws with
-    /// (`BlockRenderAssets::stack_model_key`).
+    /// (`BlockRenderAssets::resolve_item`).
     pub model: String,
     pub item_tints: Vec<u32>,
     pub has_3d_model: bool,
@@ -183,8 +188,8 @@ impl HeldItemPipeline {
             }
             5 => self.keyed_display(&item.definition, &["head"]),
             6 => self.keyed_display(&item.definition, &["gui"]),
-            7 => self.keyed_display(&item.definition, &["ground"]),
-            8 => self.fixed_display(&item.definition),
+            GROUND => self.keyed_display(&item.definition, &["ground"]),
+            FIXED => self.fixed_display(&item.definition),
             9 => self.keyed_display(&item.definition, &["on_shelf"]),
             _ => DisplayTransform::IDENTITY,
         }

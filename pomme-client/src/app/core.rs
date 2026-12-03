@@ -3510,12 +3510,6 @@ impl AppCore {
                             game.non_living_store.set_painting(id, shape);
                         }
                         sync_hanging_position(game, id);
-                        if let Some((_, stack)) =
-                            game.non_living_store.get(id).and_then(|e| e.item.as_ref())
-                            && let Some(model) = renderer.render_assets().stack_model_key(stack)
-                        {
-                            renderer.ensure_item_mesh(&model);
-                        }
                     }
                 }
                 NetworkEvent::EntityMoved {
@@ -3681,9 +3675,6 @@ impl AppCore {
                     count,
                     stack,
                 } => {
-                    if let Some(model) = renderer.render_assets().stack_model_key(&stack) {
-                        renderer.ensure_item_mesh(&model);
-                    }
                     if game.non_living_store.contains(id) {
                         game.non_living_store
                             .set_item(id, index, Some((item_name, stack)));

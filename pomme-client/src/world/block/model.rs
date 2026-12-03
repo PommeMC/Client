@@ -3418,6 +3418,17 @@ mod tests {
 
     use crate::test_util::test_temp_dir;
 
+    /// The missing model bakes as a full cube.
+    #[test]
+    fn the_missing_item_model_bakes() {
+        let root = test_temp_dir("missing_item_model");
+        std::fs::create_dir_all(root.join("jar/assets/minecraft")).unwrap();
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert!(baked.models.contains_key(MISSING_ITEM));
+    }
+
     /// A pack's item definitions load from its own namespace and folders,
     /// keyed by their id without the default namespace.
     #[test]
