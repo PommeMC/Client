@@ -1845,7 +1845,7 @@ impl Draw<'_> {
             h: common::SLOT_SIZE * gs,
             item_name: item.icon_name().to_owned(),
             item_stack: None,
-            use_player_team: false,
+            owner: None,
             item_tints: Vec::new(),
             tint: common::WHITE,
         });

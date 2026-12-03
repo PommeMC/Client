@@ -10,6 +10,7 @@ use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::bundle::Frac;
 use crate::ui::text_edit::TextFieldRenderInfo;
+use crate::world::block::item_model::ItemHolder;
 
 pub const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 pub const FONT_SIZE: f32 = 8.0;
@@ -566,7 +567,7 @@ pub fn push_slot(
         cursor,
         item,
         empty_sprite,
-        true,
+        Some(ItemHolder::RIGHT_HANDED),
     )
 }
 
@@ -580,7 +581,7 @@ pub(crate) fn push_slot_with_owner(
     cursor: (f32, f32),
     item: &ItemStack,
     empty_sprite: Option<SpriteId>,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) -> bool {
     let hovered = slot_hovered(cursor, x, y, size, scale);
     push_slot_contents(
@@ -592,7 +593,7 @@ pub(crate) fn push_slot_with_owner(
         hovered,
         item,
         empty_sprite,
-        use_player_team,
+        owner,
     );
     hovered
 }
@@ -608,7 +609,7 @@ pub(crate) fn push_slot_contents(
     hovered: bool,
     item: &ItemStack,
     empty_sprite: Option<SpriteId>,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) {
     push_highlighted(elements, x, y, scale, hovered, |elements| match item {
         ItemStack::Empty => {
@@ -624,7 +625,7 @@ pub(crate) fn push_slot_contents(
             }
         }
         ItemStack::Present(data) => {
-            push_item_icon_with_owner(elements, x, y, size, scale, data, use_player_team)
+            push_item_icon_with_owner(elements, x, y, size, scale, data, owner)
         }
     });
 }
@@ -683,7 +684,15 @@ pub fn push_item_icon(
     scale: f32,
     data: &ItemStackData,
 ) {
-    push_item_icon_with_owner(elements, x, y, size, scale, data, true);
+    push_item_icon_with_owner(
+        elements,
+        x,
+        y,
+        size,
+        scale,
+        data,
+        Some(ItemHolder::RIGHT_HANDED),
+    );
 }
 
 /// The identity vanilla's `PlayerSkinRenderCache` keys on: a whole
@@ -792,14 +801,14 @@ pub(crate) fn push_item_icon_with_owner(
     size: f32,
     scale: f32,
     data: &ItemStackData,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) {
     push_item_glyph(
         elements,
         [x, y, size, size],
         item_resource_name(data.kind),
         Some(data),
-        use_player_team,
+        owner,
     );
     push_item_decorations(elements, x, y, size, scale, data);
 }
@@ -810,7 +819,7 @@ pub(crate) fn push_item_glyph(
     [x, y, w, h]: [f32; 4],
     item_name: String,
     data: Option<&ItemStackData>,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) {
     elements.push(MenuElement::ItemIcon {
         x,
@@ -819,7 +828,7 @@ pub(crate) fn push_item_glyph(
         h,
         item_name,
         item_stack: data.cloned(),
-        use_player_team,
+        owner,
         item_tints: Vec::new(),
         tint: WHITE,
     });
@@ -1562,7 +1571,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_item_icon_does_not_use_player_team_owner() {
+    fn fake_item_icon_has_no_owner() {
         let item = ItemStack::from(ItemKind::Stone);
         let mut elements = Vec::new();
         push_slot_with_owner(
@@ -1574,15 +1583,13 @@ mod tests {
             (-1.0, -1.0),
             &item,
             None,
-            false,
+            None,
         );
-        assert!(elements.iter().any(|element| matches!(
-            element,
-            MenuElement::ItemIcon {
-                use_player_team: false,
-                ..
-            }
-        )));
+        assert!(
+            elements
+                .iter()
+                .any(|element| matches!(element, MenuElement::ItemIcon { owner: None, .. }))
+        );
     }
 
     #[test]
@@ -1599,7 +1606,7 @@ mod tests {
                 cursor,
                 &item,
                 None,
-                true,
+                Some(crate::world::block::item_model::ItemHolder::RIGHT_HANDED),
             )
         };
         assert!(hovered((18.0, 30.0)));

@@ -23,6 +23,7 @@ use crate::recipe::{
     RecipeDisplayId, SlotDisplay, TrimPatternHolder,
 };
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
+use crate::world::block::item_model::ItemHolder;
 
 const BOOK_W: f32 = 147.0;
 const BOOK_H: f32 = 166.0;
@@ -1910,14 +1911,14 @@ fn push_book_stack(
         [x, y, size, size],
         crate::player::inventory::item_resource_name(stack.stack.kind),
         Some(&stack.stack),
-        true,
+        Some(ItemHolder::RIGHT_HANDED),
     );
 }
 
 /// A tab icon (vanilla `fakeItem` of the icon's default stack).
 fn push_tab_icon(elements: &mut Vec<MenuElement>, rect: [f32; 4], icon: &str) {
     let name = icon.strip_prefix("minecraft:").unwrap_or(icon).to_owned();
-    push_item_glyph(elements, rect, name, None, true);
+    push_item_glyph(elements, rect, name, None, Some(ItemHolder::RIGHT_HANDED));
 }
 
 /// The container panel the book sits beside, in screen pixels.

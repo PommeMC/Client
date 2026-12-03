@@ -6,12 +6,13 @@ use std::sync::{Arc, OnceLock};
 use pomme_block::BlockState;
 use pomme_item::ItemStackData;
 use pomme_item::components::{
-    BlockItemStateProperties, ChargedProjectiles, CustomModelData, DyedColor, FireworkExplosion,
-    ItemModel, PotionContents,
+    CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotionContents,
 };
 use pomme_registry::Registry;
-use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
+use pomme_registry::builtin::{MobEffect, Potion};
 use serde::{Deserialize, Serialize};
+
+use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
 
 const BLOCK_CACHE_FILE: &str = "block_cache_v4.json";
 
@@ -106,6 +107,7 @@ pub struct BlockRenderAssets {
     item_gui_transforms: HashMap<String, model::DisplayTransform>,
     item_ground_transforms: HashMap<String, glam::Mat4>,
     item_tint_sources: HashMap<String, Vec<model::ItemTintSource>>,
+    item_trees: HashMap<String, ItemModelTree>,
     default_grass_color: u32,
 }
 
@@ -256,6 +258,7 @@ impl BlockRenderAssets {
         let item_gui_transforms = baked_items.gui_transforms;
         let item_ground_transforms = baked_items.ground_transforms;
         let item_tint_sources = baked_items.tint_sources;
+        let item_trees = baked_items.trees;
         let default_grass_color = baked_items.default_grass_color;
 
         Self {
@@ -268,6 +271,7 @@ impl BlockRenderAssets {
             item_gui_transforms,
             item_ground_transforms,
             item_tint_sources,
+            item_trees,
             default_grass_color,
         }
     }
@@ -283,39 +287,36 @@ impl BlockRenderAssets {
         self.item_models.get(name)
     }
 
-    /// The model `stack` draws with: its item definition's, or the variant
-    /// its loaded projectile or its `block_state` component selects (vanilla
-    /// `Charge` and `ItemBlockState`) if it bakes one.
-    pub fn stack_model_key(&self, stack: &ItemStackData) -> String {
-        let name = &item_definition(stack);
-        let charge = stack
-            .component::<ChargedProjectiles>()
-            .filter(|c| !c.items.is_empty())
-            .map(|c| {
-                let rocket = c.items.iter().any(|i| i.kind() == ItemKind::FireworkRocket);
-                if rocket { "rocket" } else { "arrow" }
-            });
-        let block_state = stack.component::<BlockItemStateProperties>();
-        let state_keys = block_state.iter().flat_map(|state| {
-            state
-                .properties
-                .iter()
-                .map(|(property, value)| model::block_state_model_key(name, property, value))
-        });
-        charge
-            .map(|charge| model::charge_model_key(name, charge))
-            .into_iter()
-            .chain(state_keys)
-            .find(|key| {
-                self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
-            })
-            .unwrap_or_else(|| name.to_string())
+    /// The mesh and display model `stack` draws with in `context`: its item
+    /// definition's tree evaluated for it (vanilla
+    /// `ItemModelResolver.appendItemLayers`).
+    pub fn resolve_item(&self, stack: &ItemStackData, context: &ItemContext) -> ResolvedItem {
+        let definition = item_definition(stack);
+        match self.item_trees.get(&definition) {
+            Some(tree) => tree.resolve(stack, context),
+            None => ResolvedItem {
+                model: definition,
+                display: None,
+            },
+        }
     }
 
-    /// The model `stack` draws with, its mesh's key as
-    /// [`Self::stack_model_key`] gives it, or `name` for no stack.
-    pub fn model_key(&self, name: &str, stack: Option<&ItemStackData>) -> String {
-        stack.map_or_else(|| name.to_owned(), |stack| self.stack_model_key(stack))
+    /// The mesh `stack` draws with in `context`.
+    pub fn stack_model_key(&self, stack: &ItemStackData, context: &ItemContext) -> String {
+        self.resolve_item(stack, context).model
+    }
+
+    /// The mesh `stack` draws with in `context`, or `name` for no stack.
+    pub fn model_key(
+        &self,
+        name: &str,
+        stack: Option<&ItemStackData>,
+        context: &ItemContext,
+    ) -> String {
+        stack.map_or_else(
+            || name.to_owned(),
+            |stack| self.stack_model_key(stack, context),
+        )
     }
 
     /// Every item with a baked 3D model or a generated flat sprite.
@@ -845,6 +846,7 @@ mod load_progress_tests {
 mod tint_tests {
     use pomme_item::ItemStack;
     use pomme_item::components::CustomModelData;
+    use pomme_registry::builtin::ItemKind;
 
     use super::*;
 

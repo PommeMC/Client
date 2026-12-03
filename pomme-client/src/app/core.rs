@@ -49,6 +49,7 @@ use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
+use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
@@ -3511,7 +3512,9 @@ impl AppCore {
                         if let Some((_, stack)) =
                             game.non_living_store.get(id).and_then(|e| e.item.as_ref())
                         {
-                            let model = renderer.render_assets().stack_model_key(stack);
+                            let model = renderer
+                                .render_assets()
+                                .stack_model_key(stack, &FRAMED_ITEM);
                             renderer.ensure_item_mesh(&model);
                         }
                     }
@@ -3679,7 +3682,9 @@ impl AppCore {
                     count,
                     stack,
                 } => {
-                    let model = renderer.render_assets().stack_model_key(&stack);
+                    let model = renderer
+                        .render_assets()
+                        .stack_model_key(&stack, &FRAMED_ITEM);
                     renderer.ensure_item_mesh(&model);
                     if game.non_living_store.contains(id) {
                         game.non_living_store
@@ -5126,6 +5131,9 @@ fn compute_fov_modifier(player: &LocalPlayer, effect_scale: f32) -> f32 {
     // TODO: bow-draw narrowing and spyglass scoping (need item-use-duration state).
     1.0_f32.lerp(modifier, effect_scale)
 }
+
+/// An item a frame shows or a dropped stack, whose mesh loads on arrival.
+const FRAMED_ITEM: ItemContext = ItemContext::new(DisplayContext::Fixed, None);
 
 const DEFAULT_PAINTING: pomme_protocol::entity_data::PaintingVariant =
     pomme_protocol::entity_data::PaintingVariant::Registered(0);

@@ -4,6 +4,7 @@
 use super::common;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
 use crate::ui::text::TextSpan;
+use crate::world::block::item_model::ItemHolder;
 
 const SLOT_AREA: f32 = 26.0;
 const SLOT_STRIDE: f32 = 31.0;
@@ -132,7 +133,7 @@ pub fn build_game_mode_switcher(
             h: 16.0 * gs,
             item_name: (*item).into(),
             item_stack: None,
-            use_player_team: true,
+            owner: Some(ItemHolder::RIGHT_HANDED),
             item_tints: Vec::new(),
             tint: WHITE,
         });

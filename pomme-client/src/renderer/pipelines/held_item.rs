@@ -13,8 +13,8 @@ use crate::renderer::rhi;
 use crate::world::block::model::{CardinalLightType, ModelInputs};
 
 pub struct HeldItemInfo {
-    /// The item definition, whose model JSON gives the display transforms.
-    pub definition: String,
+    /// The item model whose `display` places it.
+    pub display: Option<String>,
     /// The baked mesh this stack draws with
     /// (`BlockRenderAssets::stack_model_key`).
     pub model: String,
@@ -40,7 +40,6 @@ pub struct HeldHand<'a> {
 pub struct PreviewHand<'a> {
     pub item: &'a HeldItemInfo,
     pub right_arm: bool,
-    pub in_use: bool,
     /// The hand's transform, up to the item's display transform.
     pub hand: Mat4,
 }
@@ -146,36 +145,30 @@ impl HeldItemPipeline {
         &self,
         keys: HandKeys,
         item: &HeldItemInfo,
-        in_use: bool,
         default: DisplayTransform,
         right_arm: bool,
     ) -> DisplayTransform {
         if right_arm {
             self.display
-                .resolve(&item.definition, in_use, keys[0], default)
+                .resolve(item.display.as_deref(), keys[0], default)
         } else {
             self.display
-                .resolve(&item.definition, in_use, keys[1], default)
+                .resolve(item.display.as_deref(), keys[1], default)
                 .mirrored()
         }
     }
 
-    /// `item_name`'s `display.fixed`; `ItemTransforms` leaves a missing one
+    /// `model`'s `display.fixed`; `ItemTransforms` leaves a missing one
     /// `NO_TRANSFORM`.
-    pub fn fixed_display(&self, item_name: &str) -> DisplayTransform {
+    pub fn fixed_display(&self, model: Option<&str>) -> DisplayTransform {
         self.display
-            .resolve(item_name, false, &["fixed"], DisplayTransform::IDENTITY)
+            .resolve(model, &["fixed"], DisplayTransform::IDENTITY)
     }
 
     /// `item`'s `thirdperson_*hand` display, as an arm holds it.
-    pub fn third_person_display(
-        &self,
-        item: &HeldItemInfo,
-        in_use: bool,
-        right_arm: bool,
-    ) -> DisplayTransform {
+    pub fn third_person_display(&self, item: &HeldItemInfo, right_arm: bool) -> DisplayTransform {
         let default = default_third_person(item.has_3d_model);
-        self.hand_display(THIRD_PERSON_KEYS, item, in_use, default, right_arm)
+        self.hand_display(THIRD_PERSON_KEYS, item, default, right_arm)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -207,13 +200,7 @@ impl HeldItemPipeline {
                 continue;
             };
             let default = default_first_person(item.has_3d_model, hand.right_arm);
-            let display = self.hand_display(
-                FIRST_PERSON_KEYS,
-                item,
-                hand.use_anim.is_some(),
-                default,
-                hand.right_arm,
-            );
+            let display = self.hand_display(FIRST_PERSON_KEYS, item, default, hand.right_arm);
             let invert = hand::arm_invert(hand.right_arm);
             let mut arm = match hand.use_anim {
                 Some(UseAnim::Eat(anim)) => eat_item_matrix(anim, invert),
@@ -265,7 +252,7 @@ impl HeldItemPipeline {
             let Some((buffer, vertex_count)) = meshes.mesh_handle(&item.model) else {
                 continue;
             };
-            let display = self.third_person_display(item, hand.in_use, hand.right_arm);
+            let display = self.third_person_display(item, hand.right_arm);
             let instance = self.preview.push_item(
                 frame,
                 &(hand.hand * display.to_matrix()),

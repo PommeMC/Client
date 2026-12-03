@@ -3,7 +3,7 @@ use std::collections::{HashMap, HashSet};
 use glam::DVec3;
 use pomme_item::ItemStack;
 
-use super::common::{self, FONT_SIZE, TextWidthFn, WHITE, push_item_icon};
+use super::common::{self, FONT_SIZE, TextWidthFn, WHITE, push_item_icon_with_owner};
 use crate::app::input::{Action, KeyBindings};
 use crate::entity::wrap_degrees;
 use crate::mob_effect::ActiveMobEffects;
@@ -12,6 +12,7 @@ use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
 use crate::ui::boss_bar::BossBarState;
 use crate::ui::debug_entries::DebugColumns;
 use crate::ui::text::TextSpan;
+use crate::world::block::item_model::{ItemHolder, ItemUse};
 use crate::world::waypoints::{LocatorDot, PitchDirection, WaypointStyleId};
 
 /// Which bar occupies the slot above the hotbar (vanilla `ContextualInfo`).
@@ -696,6 +697,8 @@ pub fn build_hud(
     spectator_crosshair: bool,
     hotbar: &[ItemStack],
     offhand: &ItemStack,
+    // The main hand's and the offhand's use, as their icons' models read it.
+    item_uses: [Option<ItemUse>; 2],
     main_hand_right: bool,
     tool_highlight_timer: u32,
     action_bar: Option<(&[TextSpan], u64)>,
@@ -750,10 +753,21 @@ pub fn build_hud(
 
         let item_size = 16.0 * gs;
         let item_y = (hotbar_y + 3.0 * gs).round();
+        // The player owns its hotbar's icons (`Gui.extractSlot`).
+        let owner = |using, selected| {
+            Some(ItemHolder {
+                using,
+                selected,
+                right_handed: main_hand_right,
+            })
+        };
         for (i, item) in hotbar.iter().enumerate().take(9) {
             if let ItemStack::Present(data) = item {
                 let ix = (hotbar_x + 3.0 * gs + i as f32 * SLOT_STRIDE * gs).round();
-                push_item_icon(elements, ix, item_y, item_size, gs, data);
+                let selected = i == selected_slot as usize;
+                let using = item_uses[0].filter(|_| selected);
+                let owner = owner(using, selected);
+                push_item_icon_with_owner(elements, ix, item_y, item_size, gs, data, owner);
             }
         }
 
@@ -767,7 +781,8 @@ pub fn build_hud(
                 sprite,
                 tint: WHITE,
             });
-            push_item_icon(elements, item_x, item_y, item_size, gs, data);
+            let owner = owner(item_uses[1], false);
+            push_item_icon_with_owner(elements, item_x, item_y, item_size, gs, data, owner);
         }
     }
 

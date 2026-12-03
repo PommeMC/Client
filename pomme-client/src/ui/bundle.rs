@@ -236,12 +236,7 @@ pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData,
         return;
     };
     let Some(&MenuElement::ItemIcon {
-        x,
-        y,
-        w,
-        h,
-        use_player_team,
-        ..
+        x, y, w, h, owner, ..
     }) = elements.get(index)
     else {
         return;
@@ -254,7 +249,7 @@ pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData,
         h,
         item_name,
         item_stack,
-        use_player_team,
+        owner,
         item_tints: Vec::new(),
         tint: [1.0; 4],
     };

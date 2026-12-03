@@ -59,6 +59,7 @@ use crate::ui::pause::{self, PauseAction, PauseScreen};
 use crate::ui::{common, hud};
 use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
+use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
@@ -3855,6 +3856,7 @@ pub fn update_game(
             spectator_crosshair(game),
             game.player.inventory.hotbar_slots(),
             game.player.inventory.offhand(),
+            HANDS.map(|hand| game.interaction.item_use(hand)),
             core.menu.main_hand_right(),
             game.tool_highlight_timer,
             game.shown_action_bar(),
@@ -5849,6 +5851,7 @@ pub fn update_game(
         swing_progress,
         use_anim,
         held_items,
+        HANDS.map(|hand| game.interaction.item_use(hand)),
         core.menu.main_hand_right(),
         player_light,
         shown_hands,
@@ -6163,6 +6166,9 @@ mod dropped_item_tests {
     }
 }
 
+/// A dropped item, which no living entity holds.
+const DROPPED_ITEM: ItemContext = ItemContext::new(DisplayContext::Ground, None);
+
 /// A stack's item name and data, for drawing it in a hand; `None` when empty.
 pub(super) fn dropped_item_geometry(
     renderer: &Renderer,
@@ -6378,9 +6384,10 @@ fn build_item_render_infos(
     for item in entity_store.visible_items(camera_pos, 64.0) {
         let age_f = item.age as f32 + partial_tick;
         let lerped = item.prev_position.lerp(item.position, partial_tick as f64);
-        let model = renderer
-            .render_assets()
-            .model_key(&item.item_name, item.stack.as_ref());
+        let model =
+            renderer
+                .render_assets()
+                .model_key(&item.item_name, item.stack.as_ref(), &DROPPED_ITEM);
         let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,
@@ -6405,9 +6412,11 @@ fn build_item_render_infos(
     // pickup.
     for pickup in entity_store.active_pickups(partial_tick) {
         let age_f = pickup.age as f32 + partial_tick;
-        let model = renderer
-            .render_assets()
-            .model_key(&pickup.item_name, pickup.stack.as_ref());
+        let model = renderer.render_assets().model_key(
+            &pickup.item_name,
+            pickup.stack.as_ref(),
+            &DROPPED_ITEM,
+        );
         let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,
