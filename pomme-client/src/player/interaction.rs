@@ -106,6 +106,8 @@ pub struct HandItem<'a> {
     pub stack: Option<&'a ItemStackData>,
     pub place_block: Option<BlockState>,
     pub worn: Worn<'a>,
+    /// Vanilla `Player.getProjectile`: whether the hand's weapon finds ammo.
+    pub projectile: bool,
 }
 
 /// What a hand's swappable equippable would swap with, vanilla
@@ -154,14 +156,22 @@ struct ActiveUse {
     remaining: i32,
 }
 
-/// Vanilla `Item.use` for an item that blocks attacks: held up until released
-/// (`getUseDuration`'s 72000 ticks). A swappable `equippable` swaps instead.
+/// `getUseDuration` of an item held in use until released: a shield, a bow.
+const HELD_USE_DURATION: i32 = 72000;
+
+/// Vanilla `Item.use` for an item that blocks attacks: held up until released.
+/// A swappable `equippable` swaps instead.
 fn block_use(hand: InteractionHand, stack: &ItemStackData) -> Option<ActiveUse> {
     if swappable(stack).is_some() {
         return None;
     }
     stack.component::<BlocksAttacks>()?;
-    Some(ActiveUse::new(hand, stack, ItemUseAnimation::Block, 72000))
+    Some(ActiveUse::new(
+        hand,
+        stack,
+        ItemUseAnimation::Block,
+        HELD_USE_DURATION,
+    ))
 }
 
 impl ActiveUse {
@@ -944,8 +954,8 @@ impl InteractionState {
             let result = match (result, held.stack) {
                 (UseResult::Fail, _) => return false,
                 (UseResult::Pass, Some(stack)) if !entity_use.spectator => self.use_item(
-                    sender, audio, player_pos, eye_pos, look, hand, stack, held.worn, food,
-                    creative, effects,
+                    sender, audio, player_pos, eye_pos, look, hand, stack, held, food, creative,
+                    effects,
                 ),
                 (result, _) => result,
             };
@@ -1043,7 +1053,7 @@ impl InteractionState {
         look: LookDirection,
         hand: InteractionHand,
         stack: &ItemStackData,
-        worn: Worn,
+        held: HandItem,
         food: u32,
         creative: bool,
         effects: &mut BreakEffects,
@@ -1057,6 +1067,21 @@ impl InteractionState {
         });
         if self.item_cooldowns.is_on_cooldown(stack) {
             return UseResult::Pass;
+        }
+
+        // `BowItem.use`: drawn until released, given ammo or infinite
+        // materials.
+        if stack.kind == ItemKind::Bow {
+            if !(creative || held.projectile) {
+                return UseResult::Fail;
+            }
+            self.using_item = Some(ActiveUse::new(
+                hand,
+                stack,
+                ItemUseAnimation::Bow,
+                HELD_USE_DURATION,
+            ));
+            return UseResult::Success { swing: false };
         }
 
         // `BundleItem`: a 200-tick use. Its BUNDLE animation is the plain
@@ -1075,7 +1100,7 @@ impl InteractionState {
             if let Some(block) = block_use(hand, stack) {
                 self.using_item = Some(block);
             }
-            return item_use_result(stack, worn);
+            return item_use_result(stack, held.worn);
         };
         // Vanilla `Consumable.canConsume` → `Player.canEat`: food needs
         // hunger unless it can always be eaten; creative players (vanilla
@@ -1346,8 +1371,20 @@ impl InteractionState {
                 duration: active.duration as f32,
             })),
             ItemUseAnimation::Block => Some(UseAnim::Block),
+            ItemUseAnimation::Bow => Some(UseAnim::Bow {
+                time_held: active.duration as f32 - (active.remaining as f32 - partial_tick + 1.0),
+            }),
             _ => None,
         }
+    }
+
+    /// Vanilla `getTicksUsingItem` while drawing a bow, which narrows the
+    /// FOV.
+    pub fn bow_draw_ticks(&self) -> Option<i32> {
+        self.using_item
+            .as_ref()
+            .filter(|active| active.kind == ItemKind::Bow)
+            .map(|active| active.duration - active.remaining)
     }
 
     /// Predicts placement locally for unambiguous single-state blocks,
@@ -1751,9 +1788,7 @@ fn item_use_result(stack: &ItemStackData, worn: Worn) -> UseResult {
         | "writable_book" | "written_book" | "map" | "knowledge_book" => {
             UseResult::Success { swing: true }
         }
-        "bow" | "crossbow" | "trident" | "spyglass" | "goat_horn" => {
-            UseResult::Success { swing: false }
-        }
+        "crossbow" | "trident" | "spyglass" | "goat_horn" => UseResult::Success { swing: false },
         _ => UseResult::Pass,
     }
 }
@@ -2512,6 +2547,7 @@ mod tests {
             stack: Some(&stone),
             place_block: Some(BlockState::AIR),
             worn: Worn::default(),
+            projectile: false,
         };
         assert!(state.placed_block(&held).is_some());
         state.item_cooldowns.set("minecraft:stone".into(), 20);
@@ -2570,7 +2606,6 @@ mod tests {
             result(ItemKind::Shield),
             UseResult::Success { swing: false }
         );
-        assert_eq!(result(ItemKind::Bow), UseResult::Success { swing: false });
         assert_eq!(
             result(ItemKind::DiamondHelmet),
             UseResult::Success { swing: true }
@@ -2625,7 +2660,7 @@ mod tests {
         assert_eq!(use_.anim, ItemUseAnimation::Block);
         assert_eq!(
             (use_.duration, use_.hand),
-            (72000, InteractionHand::OffHand)
+            (HELD_USE_DURATION, InteractionHand::OffHand)
         );
         assert!(use_.consume.is_none());
         let apple = ItemStackData::new(ItemKind::Apple, 1);

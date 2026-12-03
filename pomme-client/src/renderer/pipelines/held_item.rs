@@ -51,6 +51,8 @@ pub enum UseAnim {
     Eat(EatAnim),
     /// A shield held up: its blocking display, without the swing.
     Block,
+    /// A bow drawn for `time_held` ticks, partial ones included.
+    Bow { time_held: f32 },
 }
 
 /// The inputs to vanilla `applyEatTransform`.
@@ -239,6 +241,9 @@ impl HeldItemPipeline {
                 Some(UseAnim::Eat(anim)) => eat_item_matrix(anim, invert),
                 Some(UseAnim::Block) if item.name == "shield" => item_arm_matrix(invert),
                 Some(UseAnim::Block) => item_arm_matrix(invert) * block_matrix(invert),
+                Some(UseAnim::Bow { time_held }) => {
+                    item_arm_matrix(invert) * bow_matrix(time_held, invert)
+                }
                 None => first_person_item_matrix(hand.swing_progress, invert),
             };
             // Vanilla `submitArmWithItem`'s crossbow branch: a charged one
@@ -379,6 +384,25 @@ fn default_first_person(has_3d_model: bool, right_arm: bool) -> DisplayTransform
 
 /// Vanilla `FirstPersonHandsAndItemsRenderer`'s `BLOCK` pose for an item
 /// other than a shield.
+/// Vanilla `case BOW`: the bow turned to draw, shaking past a tenth of full
+/// power, then pulled in and stretched with its power.
+fn bow_matrix(time_held: f32, invert: f32) -> Mat4 {
+    let pull = time_held / 20.0;
+    let power = ((pull * pull + pull * 2.0) / 3.0).min(1.0);
+    let shake = if power > 0.1 {
+        ((time_held - 0.1) * 1.3).sin() * (power - 0.1)
+    } else {
+        0.0
+    };
+    Mat4::from_translation(Vec3::new(invert * -0.2785682, 0.18344387, 0.15731531))
+        * Mat4::from_rotation_x((-13.935f32).to_radians())
+        * Mat4::from_rotation_y((invert * 35.3f32).to_radians())
+        * Mat4::from_rotation_z((invert * -9.785f32).to_radians())
+        * Mat4::from_translation(Vec3::new(0.0, shake * 0.004, power * 0.04))
+        * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + power * 0.2))
+        * Mat4::from_rotation_y((invert * -45.0f32).to_radians())
+}
+
 fn block_matrix(invert: f32) -> Mat4 {
     Mat4::from_translation(Vec3::new(invert * -0.14142136, 0.08, 0.14142136))
         * Mat4::from_rotation_x((-102.25f32).to_radians())

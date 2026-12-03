@@ -111,6 +111,18 @@ impl Inventory {
         )
     }
 
+    /// Vanilla `Player.getProjectile`'s search for a bow's ammo: an arrow in
+    /// the hands or anywhere in the inventory.
+    pub fn has_arrows(&self, item_tags: &crate::recipe::ItemTags) -> bool {
+        self.main_slots()
+            .iter()
+            .chain(self.hotbar_slots())
+            .chain(self.armor_slots())
+            .chain([self.offhand()])
+            .filter_map(ItemStack::as_present)
+            .any(|stack| item_tags.is_tagged("arrows", stack.kind))
+    }
+
     pub fn offhand(&self) -> &ItemStack {
         self.slot(OFFHAND)
     }
