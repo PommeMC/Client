@@ -106,6 +106,7 @@ pub struct BlockRenderAssets {
     item_gui_transforms: HashMap<String, model::DisplayTransform>,
     item_ground_transforms: HashMap<String, glam::Mat4>,
     item_tint_sources: HashMap<String, Vec<model::ItemTintSource>>,
+    item_definitions: std::collections::HashSet<String>,
     default_grass_color: u32,
 }
 
@@ -193,14 +194,19 @@ impl LoadProgress {
 }
 
 /// The item definition `stack` draws with (vanilla
-/// `ItemModelResolver.appendItemLayers`): its `item_model` component's id.
-// TODO: a stack whose `item_model` is removed draws nothing; it keeps its
-// item's own here.
-pub fn item_definition(stack: &ItemStackData) -> String {
-    stack.component::<ItemModel>().map_or_else(
-        || crate::player::inventory::item_resource_name(stack.kind),
-        |model| model.id.to_short_string(),
-    )
+/// `ItemModelResolver.appendItemLayers`): its `item_model` component's id,
+/// and none, so nothing drawn, when the component is removed.
+pub fn item_definition(stack: &ItemStackData) -> Option<String> {
+    stack
+        .component::<ItemModel>()
+        .map(|model| model.id.to_short_string())
+}
+
+/// What a stack draws with: its item definition, whose models place it, and
+/// its mesh.
+pub struct ResolvedItem {
+    pub definition: String,
+    pub model: String,
 }
 
 impl BlockRenderAssets {
@@ -256,6 +262,7 @@ impl BlockRenderAssets {
         let item_gui_transforms = baked_items.gui_transforms;
         let item_ground_transforms = baked_items.ground_transforms;
         let item_tint_sources = baked_items.tint_sources;
+        let item_definitions = baked_items.definitions;
         let default_grass_color = baked_items.default_grass_color;
 
         Self {
@@ -268,6 +275,7 @@ impl BlockRenderAssets {
             item_gui_transforms,
             item_ground_transforms,
             item_tint_sources,
+            item_definitions,
             default_grass_color,
         }
     }
@@ -283,11 +291,26 @@ impl BlockRenderAssets {
         self.item_models.get(name)
     }
 
-    /// The model `stack` draws with: its item definition's, or the variant
-    /// its loaded projectile or its `block_state` component selects (vanilla
-    /// `Charge` and `ItemBlockState`) if it bakes one.
-    pub fn stack_model_key(&self, stack: &ItemStackData) -> String {
-        let name = &item_definition(stack);
+    /// What `stack` draws with: its item definition and its model, or the
+    /// variant its loaded projectile or its `block_state` component selects
+    /// (vanilla `Charge` and `ItemBlockState`) if it bakes one. A definition
+    /// no pack has draws the missing model (`ModelManager.getItemModel`).
+    pub fn resolve_item(&self, stack: &ItemStackData) -> Option<ResolvedItem> {
+        let definition = item_definition(stack)?;
+        let model = if self.item_definitions.contains(&definition) {
+            self.variant_key(&definition, stack)
+        } else {
+            model::MISSING_ITEM.to_owned()
+        };
+        Some(ResolvedItem { definition, model })
+    }
+
+    /// The mesh `stack` draws with, if any.
+    pub fn stack_model_key(&self, stack: &ItemStackData) -> Option<String> {
+        self.resolve_item(stack).map(|resolved| resolved.model)
+    }
+
+    fn variant_key(&self, name: &str, stack: &ItemStackData) -> String {
         let charge = stack
             .component::<ChargedProjectiles>()
             .filter(|c| !c.items.is_empty())
@@ -312,10 +335,12 @@ impl BlockRenderAssets {
             .unwrap_or_else(|| name.to_string())
     }
 
-    /// The model `stack` draws with, its mesh's key as
-    /// [`Self::stack_model_key`] gives it, or `name` for no stack.
-    pub fn model_key(&self, name: &str, stack: Option<&ItemStackData>) -> String {
-        stack.map_or_else(|| name.to_owned(), |stack| self.stack_model_key(stack))
+    /// The mesh `stack` draws with, or `name`'s for no stack.
+    pub fn model_key(&self, name: &str, stack: Option<&ItemStackData>) -> Option<String> {
+        stack.map_or_else(
+            || Some(name.to_owned()),
+            |stack| self.stack_model_key(stack),
+        )
     }
 
     /// Every item with a baked 3D model or a generated flat sprite.
@@ -879,15 +904,16 @@ mod tint_tests {
     fn a_stack_draws_with_its_item_model() {
         use pomme_item::components::ItemModel;
         let stick = ItemStackData::new(ItemKind::Stick, 1);
-        assert_eq!(item_definition(&stick), "stick");
+        assert_eq!(item_definition(&stick).as_deref(), Some("stick"));
         let ruby = stick.with(&ItemModel {
             id: pomme_registry::Identifier::new("pack:gems/ruby"),
         });
-        assert_eq!(item_definition(&ruby), "pack:gems/ruby");
+        assert_eq!(item_definition(&ruby).as_deref(), Some("pack:gems/ruby"));
         let diamond = ruby.with(&ItemModel {
             id: pomme_registry::Identifier::new("minecraft:diamond"),
         });
-        assert_eq!(item_definition(&diamond), "diamond");
+        assert_eq!(item_definition(&diamond).as_deref(), Some("diamond"));
+        assert_eq!(item_definition(&diamond.without::<ItemModel>()), None);
     }
 
     #[test]

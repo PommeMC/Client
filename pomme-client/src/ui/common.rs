@@ -1,6 +1,5 @@
 use pomme_item::components::{CustomName, ItemName, Profile, ProfileContents, ProfileProperty};
 use pomme_item::{ItemStack, ItemStackData};
-use pomme_registry::builtin::ItemKind;
 use pomme_registry::tags::items::BUNDLES;
 
 use crate::benchmark::UploadStatus;
@@ -702,7 +701,9 @@ pub(crate) struct HeadProfile {
 impl HeadProfile {
     /// A player head item's `profile` component.
     pub(crate) fn of_stack(data: &ItemStackData) -> Option<Self> {
-        if data.kind != ItemKind::PlayerHead {
+        // The `player_head` definition's `head` special model reads it.
+        let definition = crate::world::block::render_assets::item_definition(data);
+        if definition.as_deref() != Some("player_head") {
             return None;
         }
         let profile = data.component::<Profile>()?;

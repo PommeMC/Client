@@ -181,11 +181,11 @@ impl HeldItemPipeline {
                 let default = default_first_person(item.has_3d_model, right_arm);
                 self.hand_display(FIRST_PERSON_KEYS, item, false, default, right_arm)
             }
-            5 => self.keyed_display(&item.name, &["head"]),
-            6 => self.keyed_display(&item.name, &["gui"]),
-            7 => self.keyed_display(&item.name, &["ground"]),
-            8 => self.fixed_display(&item.name),
-            9 => self.keyed_display(&item.name, &["on_shelf"]),
+            5 => self.keyed_display(&item.definition, &["head"]),
+            6 => self.keyed_display(&item.definition, &["gui"]),
+            7 => self.keyed_display(&item.definition, &["ground"]),
+            8 => self.fixed_display(&item.definition),
+            9 => self.keyed_display(&item.definition, &["on_shelf"]),
             _ => DisplayTransform::IDENTITY,
         }
     }

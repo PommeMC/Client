@@ -246,7 +246,9 @@ pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData,
     else {
         return;
     };
-    let bundle = item_resource_name(data.kind);
+    let Some(bundle) = crate::world::block::render_assets::item_definition(data) else {
+        return;
+    };
     let icon = |item_name, item_stack| MenuElement::ItemIcon {
         x,
         y,

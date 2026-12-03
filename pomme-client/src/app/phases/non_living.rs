@@ -322,7 +322,9 @@ fn push_ground_item(
     let Some((_, stack)) = &e.item else {
         return;
     };
-    let (model, tints) = renderer.item_draw(stack);
+    let Some((model, tints, _)) = renderer.item_draw(stack) else {
+        return;
+    };
     let ground = super::in_game::dropped_item_geometry(renderer, &model).0;
     out.items.push(ItemRenderInfo {
         item_name: model,
@@ -456,8 +458,9 @@ fn item_frame(
         return;
     };
     let depth = if e.is_invisible() { 0.5 } else { 0.4375 };
-    let (model, tints) = renderer.item_draw(stack);
-    let fixed = renderer.item_fixed_transform(stack);
+    let Some((model, tints, fixed)) = renderer.item_draw(stack) else {
+        return;
+    };
     out.items.push(ItemRenderInfo {
         item_name: model,
         outline_color,

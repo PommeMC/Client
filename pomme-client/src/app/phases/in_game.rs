@@ -6464,9 +6464,12 @@ fn build_item_render_infos(
     for item in entity_store.visible_items(camera_pos, 64.0) {
         let age_f = item.age as f32 + partial_tick;
         let lerped = item.prev_position.lerp(item.position, partial_tick as f64);
-        let model = renderer
+        let Some(model) = renderer
             .render_assets()
-            .model_key(&item.item_name, item.stack.as_ref());
+            .model_key(&item.item_name, item.stack.as_ref())
+        else {
+            continue;
+        };
         let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,
@@ -6491,9 +6494,12 @@ fn build_item_render_infos(
     // pickup.
     for pickup in entity_store.active_pickups(partial_tick) {
         let age_f = pickup.age as f32 + partial_tick;
-        let model = renderer
+        let Some(model) = renderer
             .render_assets()
-            .model_key(&pickup.item_name, pickup.stack.as_ref());
+            .model_key(&pickup.item_name, pickup.stack.as_ref())
+        else {
+            continue;
+        };
         let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,

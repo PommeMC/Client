@@ -22,7 +22,7 @@ const BUNDLE_FILE: &str = "asset_json_v1.json";
 pub struct JsonBundle {
     /// Blockstate file stems and contents, in name order.
     blockstates: Vec<(String, String)>,
-    /// Item definition names (`minecraft/items/*.json` stems), in name order.
+    /// Item definition keys (`<namespace>/items/**.json`), in name order.
     items: Vec<String>,
     /// Selected model and item contents by asset key
     /// (`minecraft/models/block/stone.json`).

@@ -781,6 +781,8 @@ pub struct BakedItemModels {
     pub(crate) gui_transforms: HashMap<String, DisplayTransform>,
     pub ground_transforms: HashMap<String, Mat4>,
     pub tint_sources: HashMap<String, Vec<ItemTintSource>>,
+    /// Every loaded item definition's key.
+    pub definitions: HashSet<String>,
     /// Vanilla `GrassColor.getDefaultColor`, as ARGB.
     pub default_grass_color: u32,
 }
@@ -911,12 +913,13 @@ fn parse_item_tint_sources(
         .collect()
 }
 
-/// `blockstates/(glow_)item_frame.json`'s model for `map=false`.
+/// The key `blockstates/(glow_)item_frame.json`'s model for `map=false`
+/// bakes under: its path behind a `#`, which no item definition's id holds.
 pub fn item_frame_model_key(glow: bool) -> &'static str {
     if glow {
-        "block/glow_item_frame"
+        "#block/glow_item_frame"
     } else {
-        "block/item_frame"
+        "#block/item_frame"
     }
 }
 
@@ -931,8 +934,13 @@ pub fn bake_item_models(
     let mut gui_transforms: HashMap<String, DisplayTransform> = HashMap::new();
     let mut ground_transforms: HashMap<String, Mat4> = HashMap::new();
     let mut tint_sources: HashMap<String, Vec<ItemTintSource>> = HashMap::new();
+    let mut definitions = HashSet::new();
     let grass_colormap = Colormap::from_content(inputs.grass_colormap.as_ref());
     let mut model_cache = ModelLoader::new(bundle);
+    model_cache.models.insert(
+        MISSING_MODEL.to_owned(),
+        serde_json::from_str(MISSING_MODEL_JSON).ok(),
+    );
 
     let mut bake = |name: &str, parts: &[ModelPart]| {
         let mut merged: Option<BakedModel> = None;
@@ -1048,6 +1056,7 @@ pub fn bake_item_models(
         let Some(item_name) = item_definition_key(id) else {
             continue;
         };
+        definitions.insert(item_name.clone());
         let item_name = item_name.as_str();
         let Some(contents) = read_json(bundle, id, || Some(content)) else {
             continue;
@@ -1080,6 +1089,15 @@ pub fn bake_item_models(
             }
         }
     }
+
+    bake(
+        MISSING_ITEM,
+        &[ModelPart {
+            path: MISSING_MODEL.to_owned(),
+            transform: None,
+            tints: Vec::new(),
+        }],
+    );
 
     // Special renderers' meshes, with their display transforms from the
     // item's `base` model like any other item's.
@@ -1136,11 +1154,10 @@ pub fn bake_item_models(
     register_special("shield", &shield, model);
 
     // `BlockStateDefinitions.getItemFrameFakeState`'s models, which
-    // `ItemFrameRenderer` draws the frame with; the `block/` keys can't
-    // collide with an item's name.
+    // `ItemFrameRenderer` draws the frame with.
     for glow in [false, true] {
         let key = item_frame_model_key(glow);
-        let resolved = resolve_model(key, inputs, &mut model_cache);
+        let resolved = resolve_model(key.trim_start_matches('#'), inputs, &mut model_cache);
         if let Some(baked) = bake_resolved_model(&resolved, 0, 0, false, Tint::None) {
             item_models.insert(key.to_string(), baked);
         }
@@ -1159,6 +1176,7 @@ pub fn bake_item_models(
         gui_transforms,
         ground_transforms,
         tint_sources,
+        definitions,
         default_grass_color: opaque(grass_colormap.rgb(0.5, 1.0)),
     }
 }
@@ -1639,6 +1657,32 @@ fn node_property(node: &serde_json::Value) -> Option<&str> {
         .and_then(serde_json::Value::as_str)
         .map(strip_mc_prefix)
 }
+
+/// The key the missing item model bakes under, drawn for an `item_model`
+/// no pack defines (`ModelManager.getItemModel`); no item definition's id
+/// holds a `#`.
+pub const MISSING_ITEM: &str = "#missing";
+
+/// Vanilla `MissingCuboidModel.LOCATION`.
+const MISSING_MODEL: &str = "builtin/missing";
+
+/// Vanilla `MissingCuboidModel.missingModel`: a full cube with the missing
+/// texture on every face, and no display transforms.
+const MISSING_MODEL_JSON: &str = r##"{
+    "textures": {"particle": "#missingno", "missingno": "missingno"},
+    "elements": [{
+        "from": [0, 0, 0],
+        "to": [16, 16, 16],
+        "faces": {
+            "down": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "up": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "north": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "south": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "west": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "east": {"uv": [0, 0, 16, 16], "texture": "#missingno"}
+        }
+    }]
+}"##;
 
 /// An item definition's key: its id (`assets/<namespace>/items/<path>.json`)
 /// as `Identifier.toShortString` writes it, the path alone in `minecraft`.

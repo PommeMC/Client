@@ -1,6 +1,8 @@
 # Stacks draw with the item definition their `item_model` component names:
 # a stick as a diamond, a stick as a grass block and a sword as an apple, in
-# the hotbar, in hand, dropped and in an item frame.
+# the hotbar, in hand, dropped and in an item frame. A player head drawn as
+# a diamond takes no skin, a stick whose `item_model` is removed draws
+# nothing, and one naming a definition no pack has draws the missing model.
 
 [[step]]
 chat = "/clear"
@@ -22,6 +24,18 @@ chat = '/give @s minecraft:stick[minecraft:item_model="minecraft:grass_block"]'
 
 [[step]]
 chat = '/give @s minecraft:diamond_sword[minecraft:item_model="minecraft:apple"]'
+
+[[step]]
+chat = '/give @s minecraft:player_head[minecraft:profile={name:"Steve"},minecraft:item_model="minecraft:diamond"]'
+
+[[step]]
+chat = '/give @s minecraft:stick[!minecraft:item_model]'
+
+[[step]]
+chat = '/give @s minecraft:stick[minecraft:item_model="pomme:nothing"]'
+
+[[step]]
+expect = { slot = 41, item = "stick" }
 
 [[step]]
 expect = { slot = 36, item = "stick" }

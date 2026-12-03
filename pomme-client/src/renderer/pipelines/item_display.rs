@@ -125,6 +125,36 @@ fn resolve_display(
 mod tests {
     use super::*;
 
+    /// A pack's item definition, and its model's parent, resolve in their
+    /// own namespace.
+    #[test]
+    fn a_namespaced_definition_resolves_its_display() {
+        let dir = crate::test_util::test_temp_dir("display_namespaced");
+        let pack = dir.join("assets/pack");
+        std::fs::create_dir_all(pack.join("items/gems")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        let write = |path: &str, json: &str| std::fs::write(pack.join(path), json).unwrap();
+        write(
+            "items/gems/ruby.json",
+            r#"{"model": {"type": "minecraft:model", "model": "pack:item/ruby"}}"#,
+        );
+        write("models/item/ruby.json", r#"{"parent": "pack:item/base"}"#);
+        write(
+            "models/item/base.json",
+            r#"{"display": {"fixed": {"rotation": [0, 30, 0]}}}"#,
+        );
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let resolved = DisplayResolver::new(&inputs).resolve(
+            "pack:gems/ruby",
+            false,
+            &["fixed"],
+            DisplayTransform::IDENTITY,
+        );
+        assert_eq!(resolved.rotation, glam::Vec3::new(0.0, 30.0, 0.0));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn a_missing_left_hand_falls_back_to_the_same_models_right_hand() {
         let dir = crate::test_util::test_temp_dir("display_fallback");

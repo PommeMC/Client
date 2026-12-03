@@ -340,6 +340,8 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
 }
 
 /// The texture of what `e` holds in its main hand, for its eating crumbs.
+// TODO: vanilla picks the sprite from the stack's item model
+// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     let pomme_item::ItemStack::Present(held) =
         e.equipment(pomme_item::components::EquipmentSlot::Mainhand)?
@@ -3510,8 +3512,8 @@ impl AppCore {
                         sync_hanging_position(game, id);
                         if let Some((_, stack)) =
                             game.non_living_store.get(id).and_then(|e| e.item.as_ref())
+                            && let Some(model) = renderer.render_assets().stack_model_key(stack)
                         {
-                            let model = renderer.render_assets().stack_model_key(stack);
                             renderer.ensure_item_mesh(&model);
                         }
                     }
@@ -3679,8 +3681,9 @@ impl AppCore {
                     count,
                     stack,
                 } => {
-                    let model = renderer.render_assets().stack_model_key(&stack);
-                    renderer.ensure_item_mesh(&model);
+                    if let Some(model) = renderer.render_assets().stack_model_key(&stack) {
+                        renderer.ensure_item_mesh(&model);
+                    }
                     if game.non_living_store.contains(id) {
                         game.non_living_store
                             .set_item(id, index, Some((item_name, stack)));
