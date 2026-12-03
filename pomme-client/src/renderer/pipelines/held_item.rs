@@ -163,8 +163,31 @@ impl HeldItemPipeline {
     /// `item_name`'s `display.fixed`; `ItemTransforms` leaves a missing one
     /// `NO_TRANSFORM`.
     pub fn fixed_display(&self, item_name: &str) -> DisplayTransform {
+        self.keyed_display(item_name, &["fixed"])
+    }
+
+    fn keyed_display(&self, item_name: &str, keys: DisplayKeys) -> DisplayTransform {
         self.display
-            .resolve(item_name, false, &["fixed"], DisplayTransform::IDENTITY)
+            .resolve(item_name, false, keys, DisplayTransform::IDENTITY)
+    }
+
+    /// `item`'s display under `ItemDisplayContext` id `context`; `NONE`, and
+    /// any id past the last (`BY_ID`'s `ZERO` strategy), has none.
+    pub fn context_display(&self, item: &HeldItemInfo, context: u8) -> DisplayTransform {
+        match context {
+            1 | 2 => self.third_person_display(item, false, context == 2),
+            3 | 4 => {
+                let right_arm = context == 4;
+                let default = default_first_person(item.has_3d_model, right_arm);
+                self.hand_display(FIRST_PERSON_KEYS, item, false, default, right_arm)
+            }
+            5 => self.keyed_display(&item.name, &["head"]),
+            6 => self.keyed_display(&item.name, &["gui"]),
+            7 => self.keyed_display(&item.name, &["ground"]),
+            8 => self.fixed_display(&item.name),
+            9 => self.keyed_display(&item.name, &["on_shelf"]),
+            _ => DisplayTransform::IDENTITY,
+        }
     }
 
     /// `item`'s `thirdperson_*hand` display, as an arm holds it.
