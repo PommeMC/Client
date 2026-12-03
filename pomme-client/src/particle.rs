@@ -44,6 +44,9 @@ enum Kind {
     /// world-lit, an 8-frame animation by age, opaque layer, and a quad that
     /// grows over its first 1/32 of life.
     Smoke,
+    /// `HugeExplosionParticle`: no motion, full-bright, a 16-frame animation
+    /// by age, opaque layer.
+    Explosion,
 }
 
 impl Kind {
@@ -173,6 +176,22 @@ impl Particle {
         p
     }
 
+    /// Vanilla `HugeExplosionParticle` as `HugeExplosionParticle.Provider`
+    /// makes it: `size` is the spawn call's x argument, which sets the quad
+    /// size to `2 * (1 - size * 0.5)`.
+    fn explosion(pos: DVec3, size: f64, frames: &[AtlasRegion; 16]) -> Self {
+        let mut p = Self::terrain(pos, DVec3::ZERO, frames[0], [1.0; 3]);
+        p.kind = Kind::Explosion;
+        p.vel = DVec3::ZERO;
+        p.gravity = 0.0;
+        p.lifetime = 6 + fastrand::i32(0..4);
+        let grey = fastrand::f32() * 0.6 + 0.4;
+        p.color = [grey; 3];
+        p.size = 2.0 * (1.0 - size as f32 * 0.5);
+        p.set_sprite(&frames[0]);
+        p
+    }
+
     /// Vanilla `SpriteSet.get(age, lifetime)`: the frame `age` of `lifetime`
     /// falls on, out of `count`.
     fn sprite_index(&self, count: usize) -> usize {
@@ -187,7 +206,7 @@ impl Particle {
                     * ((self.age as f32 + partial_tick) / self.lifetime as f32 * 32.0)
                         .clamp(0.0, 1.0)
             }
-            Kind::Terrain | Kind::EndRod => self.size,
+            Kind::Terrain | Kind::EndRod | Kind::Explosion => self.size,
         }
     }
 
@@ -207,8 +226,9 @@ impl Particle {
                     LightLevels::new(15, 0)
                 }
             }
-            // `SimpleAnimatedParticle`.
-            Kind::EndRod => LightLevels::FULL_BRIGHT,
+            // `SimpleAnimatedParticle`, and `HugeExplosionParticle`'s
+            // 15728880.
+            Kind::EndRod | Kind::Explosion => LightLevels::FULL_BRIGHT,
         }
     }
 
@@ -236,6 +256,7 @@ impl Particle {
         block_state_table: BlockStateTable,
         end_rod_frames: &[AtlasRegion; 8],
         smoke_frames: &[AtlasRegion; 8],
+        explosion_frames: &[AtlasRegion; 16],
     ) -> bool {
         self.prev_pos = self.pos;
         if self.age >= self.lifetime {
@@ -247,6 +268,8 @@ impl Particle {
             Kind::Terrain | Kind::Smoke => self.move_with_collision(chunks, block_state_table),
             // EndRodParticle.move() skips collision entirely.
             Kind::EndRod => self.pos += self.vel,
+            // `HugeExplosionParticle.tick` never moves.
+            Kind::Explosion => {}
         }
         if self.speed_up_when_y_blocked && self.pos.y == self.prev_pos.y {
             self.vel.x *= 1.1;
@@ -261,6 +284,9 @@ impl Particle {
             Kind::Terrain => {}
             // `BaseAshSmokeParticle.tick`: `setSpriteFromAge`.
             Kind::Smoke => self.set_sprite(&smoke_frames[self.sprite_index(smoke_frames.len())]),
+            Kind::Explosion => {
+                self.set_sprite(&explosion_frames[self.sprite_index(explosion_frames.len())])
+            }
             // SimpleAnimatedParticle.tick: advance the sprite frame, then
             // after half-life fade alpha out and lerp toward the fade color.
             Kind::EndRod => {
@@ -337,13 +363,57 @@ pub const SMOKE_SPRITES: [&str; 8] = [
     "particle/generic_0",
 ];
 
+/// Frame order from `assets/minecraft/particles/explosion.json`.
+pub const EXPLOSION_SPRITES: [&str; 16] = [
+    "particle/explosion_0",
+    "particle/explosion_1",
+    "particle/explosion_2",
+    "particle/explosion_3",
+    "particle/explosion_4",
+    "particle/explosion_5",
+    "particle/explosion_6",
+    "particle/explosion_7",
+    "particle/explosion_8",
+    "particle/explosion_9",
+    "particle/explosion_10",
+    "particle/explosion_11",
+    "particle/explosion_12",
+    "particle/explosion_13",
+    "particle/explosion_14",
+    "particle/explosion_15",
+];
+
 /// Every sprite a particle animation samples, for the atlas to pack: a set
 /// missing here draws as nothing.
-pub fn atlas_sprites() -> [&'static str; 16] {
-    let mut sprites = [""; 16];
+pub fn atlas_sprites() -> [&'static str; 32] {
+    let mut sprites = [""; 32];
     sprites[..8].copy_from_slice(&END_ROD_SPRITES);
-    sprites[8..].copy_from_slice(&SMOKE_SPRITES);
+    sprites[8..16].copy_from_slice(&SMOKE_SPRITES);
+    sprites[16..].copy_from_slice(&EXPLOSION_SPRITES);
     sprites
+}
+
+/// Vanilla `HugeExplosionSeedParticle`: draws nothing, and for its 8 ticks
+/// scatters 6 explosion particles a tick across a 4-block spread.
+struct ExplosionEmitter {
+    pos: DVec3,
+    age: i32,
+}
+
+impl ExplosionEmitter {
+    const LIFETIME: i32 = 8;
+
+    /// One tick: hands each of the 6 spawns' position and size to `spawn`.
+    /// False once the emitter is spent.
+    fn tick(&mut self, mut spawn: impl FnMut(DVec3, f64)) -> bool {
+        let size = f64::from(self.age as f32 / Self::LIFETIME as f32);
+        for _ in 0..6 {
+            let offset = || (fastrand::f64() - fastrand::f64()) * 4.0;
+            spawn(self.pos + DVec3::new(offset(), offset(), offset()), size);
+        }
+        self.age += 1;
+        self.age != Self::LIFETIME
+    }
 }
 
 /// Server-sent particle types pomme implements. `from_id` returning `None`
@@ -351,6 +421,10 @@ pub fn atlas_sprites() -> [&'static str; 16] {
 #[derive(Clone, Copy, Debug)]
 pub enum ServerParticleKind {
     EndRod,
+    /// `ParticleTypes.EXPLOSION`: its x speed is the particle's size.
+    Explosion,
+    /// `ParticleTypes.EXPLOSION_EMITTER`.
+    ExplosionEmitter,
 }
 
 impl ServerParticleKind {
@@ -359,6 +433,8 @@ impl ServerParticleKind {
     pub fn from_id(id: u32) -> Option<Self> {
         match id {
             27 => Some(Self::EndRod),
+            29 => Some(Self::ExplosionEmitter),
+            30 => Some(Self::Explosion),
             _ => None,
         }
     }
@@ -367,6 +443,8 @@ impl ServerParticleKind {
     fn override_limiter(self) -> bool {
         match self {
             Self::EndRod => false,
+            // `ParticleTypes.register("explosion", true)`.
+            Self::Explosion | Self::ExplosionEmitter => true,
         }
     }
 }
@@ -380,6 +458,8 @@ pub struct ParticleStore {
     uv_map: AtlasUVMap,
     end_rod_frames: [AtlasRegion; 8],
     smoke_frames: [AtlasRegion; 8],
+    explosion_frames: [AtlasRegion; 16],
+    emitters: Vec<ExplosionEmitter>,
     grass_colormap: Arc<Colormap>,
     foliage_colormap: Arc<Colormap>,
     dry_foliage_colormap: Arc<Colormap>,
@@ -394,12 +474,15 @@ impl ParticleStore {
     ) -> Self {
         let end_rod_frames = END_ROD_SPRITES.map(|k| uv_map.get_region(k));
         let smoke_frames = SMOKE_SPRITES.map(|k| uv_map.get_region(k));
+        let explosion_frames = EXPLOSION_SPRITES.map(|k| uv_map.get_region(k));
         Self {
             particles: Vec::new(),
             pending: Vec::new(),
             uv_map,
             end_rod_frames,
             smoke_frames,
+            explosion_frames,
+            emitters: Vec::new(),
             grass_colormap,
             foliage_colormap,
             dry_foliage_colormap,
@@ -701,6 +784,13 @@ impl ParticleStore {
                 let frames = self.end_rod_frames;
                 self.push(Particle::end_rod(pos, vel, &frames));
             }
+            ServerParticleKind::Explosion => {
+                let frames = self.explosion_frames;
+                self.push(Particle::explosion(pos, vel.x, &frames));
+            }
+            ServerParticleKind::ExplosionEmitter => {
+                self.emitters.push(ExplosionEmitter { pos, age: 0 });
+            }
         }
     }
 
@@ -763,13 +853,31 @@ impl ParticleStore {
     pub fn clear(&mut self) {
         self.particles.clear();
         self.pending.clear();
+        self.emitters.clear();
     }
 
     pub fn tick(&mut self, chunks: &ChunkStore, block_state_table: BlockStateTable) {
-        let (end_rod, smoke) = (&self.end_rod_frames, &self.smoke_frames);
+        let (end_rod, smoke, explosion) = (
+            &self.end_rod_frames,
+            &self.smoke_frames,
+            &self.explosion_frames,
+        );
         self.particles
-            .retain_mut(|p| p.tick(chunks, block_state_table, end_rod, smoke));
+            .retain_mut(|p| p.tick(chunks, block_state_table, end_rod, smoke, explosion));
+        self.tick_emitters();
         self.particles.append(&mut self.pending);
+    }
+
+    /// Vanilla `HugeExplosionSeedParticle.tick`: 6 explosion particles a
+    /// tick, each at a triangular-distributed offset of up to 4 blocks per
+    /// axis, sized by how far through its life the emitter is.
+    fn tick_emitters(&mut self) {
+        let frames = self.explosion_frames;
+        let mut emitters = std::mem::take(&mut self.emitters);
+        emitters.retain_mut(|emitter| {
+            emitter.tick(|pos, size| self.push(Particle::explosion(pos, size, &frames)))
+        });
+        self.emitters = emitters;
     }
 
     /// Quad positions are anchor-relative, subtracted in f64 (see
@@ -873,10 +981,85 @@ mod tests {
     #[test]
     fn the_atlas_packs_every_sprite_set() {
         let packed = atlas_sprites();
-        for set in [END_ROD_SPRITES, SMOKE_SPRITES] {
+        for set in [
+            END_ROD_SPRITES.as_slice(),
+            SMOKE_SPRITES.as_slice(),
+            EXPLOSION_SPRITES.as_slice(),
+        ] {
             assert!(set.iter().all(|sprite| packed.contains(sprite)));
         }
         assert!(packed.contains(&"particle/generic_0"));
+    }
+
+    fn explosion_frames() -> [AtlasRegion; 16] {
+        std::array::from_fn(|i| AtlasRegion {
+            u_min: i as f32,
+            ..AtlasRegion::UNIT
+        })
+    }
+
+    /// `HugeExplosionParticle`'s constructor: a lifetime of 6 to 9, a grey
+    /// from 0.4 to 1, and a quad of `2 * (1 - size * 0.5)`.
+    #[test]
+    fn explosion_takes_the_huge_explosion_constructor_values() {
+        for _ in 0..200 {
+            let p = Particle::explosion(DVec3::ZERO, 1.0, &explosion_frames());
+            assert!((6..=9).contains(&p.lifetime));
+            assert!((0.4..=1.0).contains(&p.color[0]));
+            assert_eq!(p.color[0], p.color[2]);
+            assert_eq!(p.size, 1.0);
+        }
+        assert_eq!(
+            Particle::explosion(DVec3::ZERO, 0.0, &explosion_frames()).size,
+            2.0
+        );
+        assert_eq!(
+            Particle::explosion(DVec3::ZERO, 0.5, &explosion_frames()).size,
+            1.5
+        );
+    }
+
+    #[test]
+    fn explosion_stays_put_full_bright_and_walks_its_sixteen_frames() {
+        let chunks = ChunkStore::new(8);
+        let frames = numbered_frames();
+        let explosion = explosion_frames();
+        let mut p = Particle::explosion(dvec3(1.0, 2.0, 3.0), 1.0, &explosion);
+        p.lifetime = 8;
+        let mut seen = Vec::new();
+        while p.tick(
+            &chunks,
+            BlockStateTable::native(),
+            &frames,
+            &frames,
+            &explosion,
+        ) {
+            seen.push(p.u0);
+            assert_eq!(p.pos, dvec3(1.0, 2.0, 3.0));
+        }
+        // `SpriteSet.get`: `age * 15 / 8` for ages 1 to 8.
+        assert_eq!(seen, [1.0, 3.0, 5.0, 7.0, 9.0, 11.0, 13.0, 15.0]);
+        assert!(!p.kind.translucent());
+    }
+
+    /// `HugeExplosionSeedParticle`: 6 particles a tick for 8 ticks, sized by
+    /// `age / 8`, within 4 blocks of the center on each axis.
+    #[test]
+    fn explosion_emitter_scatters_six_a_tick_for_eight_ticks() {
+        let mut emitter = ExplosionEmitter {
+            pos: dvec3(10.0, 20.0, 30.0),
+            age: 0,
+        };
+        for tick in 0..8 {
+            let mut spawned = Vec::new();
+            let alive = emitter.tick(|pos, size| spawned.push((pos, size)));
+            assert_eq!(alive, tick < 7);
+            assert_eq!(spawned.len(), 6);
+            for (pos, size) in spawned {
+                assert_eq!(size, f64::from(tick as f32 / 8.0));
+                assert!((pos - emitter.pos).abs().max_element() <= 4.0);
+            }
+        }
     }
 
     /// Eight distinguishable frames, `u_min` being the frame's index.
@@ -919,11 +1102,11 @@ mod tests {
         let table = BlockStateTable::native();
         assert_eq!(p.u0, 0.0);
         for age in 1..=16 {
-            assert!(p.tick(&chunks, table, &frames, &frames));
+            assert!(p.tick(&chunks, table, &frames, &frames, &explosion_frames()));
             assert_eq!(p.age, age);
             assert_eq!(p.u0, (age as usize * 7 / 16) as f32, "age {age}");
         }
-        assert!(!p.tick(&chunks, table, &frames, &frames));
+        assert!(!p.tick(&chunks, table, &frames, &frames, &explosion_frames()));
     }
 
     /// `BaseAshSmokeParticle.getQuadSize`: full size from 1/32 of its life.
@@ -950,7 +1133,13 @@ mod tests {
         p.gravity = 0.0;
         // An empty world has no chunk to rest on, so y stays put.
         let chunks = ChunkStore::new(8);
-        assert!(p.tick(&chunks, BlockStateTable::native(), &frames, &frames));
+        assert!(p.tick(
+            &chunks,
+            BlockStateTable::native(),
+            &frames,
+            &frames,
+            &explosion_frames()
+        ));
         assert!((p.vel.x - 0.01 * 1.1 * f64::from(0.96f32)).abs() < 1e-12);
     }
 }

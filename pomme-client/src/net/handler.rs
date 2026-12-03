@@ -381,18 +381,82 @@ pub(crate) fn handle_raw_for_test(
     (took, out_rx)
 }
 
-/// Vanilla 26.2 `ClientboundExplodePacket` starts with the center, radius,
-/// block count and optional player knockback: that prefix is read here and
-/// the rest of the frame consumed.
+/// The tail of a `ClientboundExplodePacket`: what `handleExplosion` plays
+/// and spawns at the center.
+struct ExplosionEffects {
+    /// A `particle_type` registry id.
+    particle: u32,
+    sound: pomme_protocol::sound::SoundEvent,
+    play_sound: bool,
+}
+
+/// `ClientboundExplodePacket.STREAM_CODEC` after the knockback: the
+/// explosion particle, the sound, the weighted block particles (skipped:
+/// pomme draws none) and whether to play the sound.
+fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
+    let codec = pomme_protocol::item::ItemCodec::native();
+    let particle_at = r.pos();
+    codec.skip(r, &pomme_protocol::item::PARTICLE)?;
+    let particle = Reader::new(r.since(particle_at)).varint()?;
+    let sound = pomme_protocol::sound::sound_event(r)?;
+    // `WeightedList.streamCodec` over `ExplosionParticleInfo`: the particle,
+    // its scaling and speed, then the weight.
+    for _ in 0..r.varint()? {
+        codec.skip(r, &pomme_protocol::item::PARTICLE)?;
+        r.f32()?;
+        r.f32()?;
+        r.varint()?;
+    }
+    Ok(ExplosionEffects {
+        particle,
+        sound,
+        play_sound: r.bool()?,
+    })
+}
+
+/// Vanilla 26.3 `ClientPacketListener.handleExplosion`: the sound (volume 4,
+/// pitch `(1 + (r - r) * 0.2) * 0.7`, as blocks), the particle with a speed of
+/// `(1, 0, 0)`, then the player's knockback. Block particles are not drawn.
 fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> DecodeResult<()> {
-    // TODO: vanilla `handleExplosion` also plays the explosion sound and
-    // spawns its particles from the center and the payload tail.
-    let _center = r.vec3()?;
+    let center = r.vec3()?;
     let _radius = r.f32()?;
     let _block_count = r.i32()?;
+    let knockback = if r.bool()? { Some(r.vec3()?) } else { None };
 
-    if r.bool()? {
-        let delta = r.vec3()?;
+    // A tail that doesn't decode must not cost the knockback.
+    if let Ok(effects) = parse_explosion_effects(r) {
+        if effects.play_sound
+            && let Some(sound) = super::sound_wire::sound_ref(effects.sound)
+        {
+            send_ordered(
+                event_tx,
+                NetworkEvent::PlaySound {
+                    sound,
+                    category: crate::audio::CATEGORY_BLOCKS,
+                    pos: crate::entity::components::Position::new(center.x, center.y, center.z),
+                    volume: 4.0,
+                    pitch: (1.0 + (fastrand::f32() - fastrand::f32()) * 0.2) * 0.7,
+                    seed: fastrand::u64(..),
+                },
+            );
+        }
+        if let Some(kind) = crate::particle::ServerParticleKind::from_id(effects.particle) {
+            send_ordered(
+                event_tx,
+                NetworkEvent::LevelParticles {
+                    kind,
+                    override_limiter: true,
+                    pos: center,
+                    x_dist: 1.0,
+                    y_dist: 0.0,
+                    z_dist: 0.0,
+                    max_speed: 1.0,
+                    count: 0,
+                },
+            );
+        }
+    }
+    if let Some(delta) = knockback {
         send_ordered(event_tx, NetworkEvent::PlayerKnockback { delta });
     }
     Ok(())
@@ -701,6 +765,93 @@ mod tests {
             rx.recv().unwrap(),
             NetworkEvent::PlayerKnockback { delta } if delta == expected
         ));
+    }
+
+    /// The tail after the knockback: particle id, sound holder (registry id
+    /// 5), no block particles and `play_sound`.
+    fn explosion_tail(particle: u32, play_sound: bool) -> Vec<u8> {
+        let mut tail = Vec::new();
+        wire::write_varint(&mut tail, particle);
+        wire::write_varint(&mut tail, 5 + 1);
+        wire::write_varint(&mut tail, 0);
+        tail.push(play_sound as u8);
+        tail
+    }
+
+    #[test]
+    fn raw_native_explosion_plays_its_sound_and_spawns_its_particle_then_knocks_back() {
+        let expected = glam::DVec3::new(0.25, 0.5, -0.125);
+        let mut raw = explosion_prefix(Some(expected));
+        raw.extend(explosion_tail(29, true));
+
+        let (tx, rx) = crossbeam_channel::bounded(8);
+        assert!(handle_raw(&raw, &tx));
+        match rx.try_recv().unwrap() {
+            NetworkEvent::PlaySound {
+                category,
+                pos,
+                volume,
+                pitch,
+                ..
+            } => {
+                assert_eq!(category, crate::audio::CATEGORY_BLOCKS);
+                assert_eq!((pos.x, pos.y, pos.z), (12.5, 64.0, -3.25));
+                assert_eq!(volume, 4.0);
+                // (1 + (-1..1) * 0.2) * 0.7
+                assert!((0.56..=0.84).contains(&pitch), "{pitch}");
+            }
+            _ => panic!("expected the sound first"),
+        }
+        match rx.try_recv().unwrap() {
+            NetworkEvent::LevelParticles {
+                kind: crate::particle::ServerParticleKind::ExplosionEmitter,
+                override_limiter: true,
+                pos,
+                x_dist,
+                max_speed,
+                count: 0,
+                ..
+            } => {
+                assert_eq!(pos, glam::DVec3::new(12.5, 64.0, -3.25));
+                assert_eq!((x_dist, max_speed), (1.0, 1.0));
+            }
+            _ => panic!("expected the particle second"),
+        }
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            NetworkEvent::PlayerKnockback { delta } if delta == expected
+        ));
+    }
+
+    #[test]
+    fn raw_native_explosion_skips_block_particles_and_honors_play_sound() {
+        let mut raw = explosion_prefix(None);
+        let mut tail = Vec::new();
+        wire::write_varint(&mut tail, 30);
+        wire::write_varint(&mut tail, 5 + 1);
+        // Two block particles: the particle (a bare `smoke`, 72), its
+        // scaling and speed, then the weight.
+        wire::write_varint(&mut tail, 2);
+        for weight in [1, 3] {
+            wire::write_varint(&mut tail, 72);
+            tail.extend_from_slice(&1.0_f32.to_be_bytes());
+            tail.extend_from_slice(&0.5_f32.to_be_bytes());
+            wire::write_varint(&mut tail, weight);
+        }
+        tail.push(0);
+        raw.extend(tail);
+
+        let (tx, rx) = crossbeam_channel::bounded(8);
+        assert!(handle_raw(&raw, &tx));
+        // No sound, since the packet says not to play it.
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            NetworkEvent::LevelParticles {
+                kind: crate::particle::ServerParticleKind::Explosion,
+                ..
+            }
+        ));
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
