@@ -1,0 +1,59 @@
+# Lit TNT puffing smoke half a block above itself each tick. The server
+# keeps TNT from exploding and the commands avoid selectors and NBT where a
+# vanilla client has to type them, so the same lines can be typed there.
+# Particles are random and the harness draws none while deterministic, so
+# this script turns that off.
+
+deterministic = false
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/gamerule tnt_explodes false"
+
+[[step]]
+chat = "/gamerule send_command_feedback false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 5.5 180 20"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 5.5] } }
+
+# The fuse is 80 ticks, four seconds.
+[[step]]
+chat = "/summon tnt 0.5 -60 2.5"
+
+[[step]]
+expect = { entity = "tnt" }
+
+[[step]]
+wait_ms = 1200
+
+[[step]]
+screenshot = "smoke"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/gamerule send_command_feedback true"
+
+[[step]]
+chat = "/gamerule tnt_explodes true"
+
+[[step]]
+chat = "/gamerule advance_time true"

@@ -40,6 +40,10 @@ enum Kind {
     /// full-bright, 8-frame animation, fades after half-life, translucent
     /// layer.
     EndRod,
+    /// `SmokeParticle` (a `BaseAshSmokeParticle`): collision physics,
+    /// world-lit, an 8-frame animation by age, opaque layer, and a quad that
+    /// grows over its first 1/32 of life.
+    Smoke,
 }
 
 impl Kind {
@@ -62,6 +66,8 @@ pub struct Particle {
     /// Vanilla `Particle.gravity` and `friction`.
     gravity: f64,
     friction: f64,
+    /// Vanilla `Particle.speedUpWhenYMotionIsBlocked`.
+    speed_up_when_y_blocked: bool,
     /// Vanilla `quadSize`; the billboard spans twice this.
     size: f32,
     u0: f32,
@@ -105,6 +111,7 @@ impl Particle {
             stopped_by_collision: false,
             gravity: 1.0,
             friction: 0.98,
+            speed_up_when_y_blocked: false,
             size,
             u0: sprite_u((uo + 1.0) / 4.0),
             u1: sprite_u(uo / 4.0),
@@ -132,6 +139,7 @@ impl Particle {
             stopped_by_collision: false,
             gravity: f64::from(0.0125f32),
             friction: f64::from(0.91f32),
+            speed_up_when_y_blocked: false,
             size,
             u0: 0.0,
             u1: 0.0,
@@ -144,11 +152,50 @@ impl Particle {
         p
     }
 
+    /// Vanilla `SmokeParticle` as `SmokeParticle.Provider` makes it (scale
+    /// 1): `BaseAshSmokeParticle` over the 7-argument `Particle`
+    /// constructor, whose velocity is the jitter-only one of [`Self::terrain`]
+    /// scaled to 10% plus the spawn velocity.
+    fn smoke(pos: DVec3, velocity: DVec3, frames: &[AtlasRegion; 8]) -> Self {
+        let mut p = Self::terrain(pos, DVec3::ZERO, frames[0], [1.0; 3]);
+        p.kind = Kind::Smoke;
+        p.vel = p.vel * 0.1 + velocity;
+        p.gravity = f64::from(-0.1f32);
+        p.friction = f64::from(0.96f32);
+        p.speed_up_when_y_blocked = true;
+        let grey = fastrand::f32() * 0.3;
+        p.color = [grey; 3];
+        // The base quad size from the `SingleQuadParticle` constructor, not
+        // the halved terrain one, times `BaseAshSmokeParticle`'s 0.75.
+        p.size = 0.1 * (fastrand::f32() * 0.5 + 0.5) * 2.0 * 0.75;
+        p.lifetime = ((8.0 / (f64::from(fastrand::f32()) * 0.8 + 0.2)) as i32).max(1);
+        p.set_sprite(&frames[p.sprite_index(frames.len())]);
+        p
+    }
+
+    /// Vanilla `SpriteSet.get(age, lifetime)`: the frame `age` of `lifetime`
+    /// falls on, out of `count`.
+    fn sprite_index(&self, count: usize) -> usize {
+        self.age as usize * (count - 1) / self.lifetime as usize
+    }
+
+    /// Vanilla `getQuadSize(partialTick)`.
+    fn quad_size(&self, partial_tick: f32) -> f32 {
+        match self.kind {
+            Kind::Smoke => {
+                self.size
+                    * ((self.age as f32 + partial_tick) / self.lifetime as f32 * 32.0)
+                        .clamp(0.0, 1.0)
+            }
+            Kind::Terrain | Kind::EndRod => self.size,
+        }
+    }
+
     /// Vanilla `getLightCoords`, read each frame at the current position.
     fn light(&self, world: &WorldLight) -> LightLevels {
         match self.kind {
             // `Particle.getLightCoords`: sky light alone outside loaded chunks.
-            Kind::Terrain => {
+            Kind::Terrain | Kind::Smoke => {
                 let at = self.pos.floor().as_ivec3();
                 let loaded = world
                     .chunks
@@ -188,6 +235,7 @@ impl Particle {
         chunks: &ChunkStore,
         block_state_table: BlockStateTable,
         end_rod_frames: &[AtlasRegion; 8],
+        smoke_frames: &[AtlasRegion; 8],
     ) -> bool {
         self.prev_pos = self.pos;
         if self.age >= self.lifetime {
@@ -196,9 +244,13 @@ impl Particle {
         self.age += 1;
         self.vel.y -= 0.04 * self.gravity;
         match self.kind {
-            Kind::Terrain => self.move_with_collision(chunks, block_state_table),
+            Kind::Terrain | Kind::Smoke => self.move_with_collision(chunks, block_state_table),
             // EndRodParticle.move() skips collision entirely.
             Kind::EndRod => self.pos += self.vel,
+        }
+        if self.speed_up_when_y_blocked && self.pos.y == self.prev_pos.y {
+            self.vel.x *= 1.1;
+            self.vel.z *= 1.1;
         }
         self.vel *= self.friction;
         if self.on_ground {
@@ -207,6 +259,8 @@ impl Particle {
         }
         match self.kind {
             Kind::Terrain => {}
+            // `BaseAshSmokeParticle.tick`: `setSpriteFromAge`.
+            Kind::Smoke => self.set_sprite(&smoke_frames[self.sprite_index(smoke_frames.len())]),
             // SimpleAnimatedParticle.tick: advance the sprite frame, then
             // after half-life fade alpha out and lerp toward the fade color.
             Kind::EndRod => {
@@ -270,6 +324,28 @@ pub const END_ROD_SPRITES: [&str; 8] = [
     "particle/glitter_0",
 ];
 
+/// Frame order from `assets/minecraft/particles/smoke.json`: frame 0 is
+/// `generic_7` and the animation walks toward `generic_0`.
+pub const SMOKE_SPRITES: [&str; 8] = [
+    "particle/generic_7",
+    "particle/generic_6",
+    "particle/generic_5",
+    "particle/generic_4",
+    "particle/generic_3",
+    "particle/generic_2",
+    "particle/generic_1",
+    "particle/generic_0",
+];
+
+/// Every sprite a particle animation samples, for the atlas to pack: a set
+/// missing here draws as nothing.
+pub fn atlas_sprites() -> [&'static str; 16] {
+    let mut sprites = [""; 16];
+    sprites[..8].copy_from_slice(&END_ROD_SPRITES);
+    sprites[8..].copy_from_slice(&SMOKE_SPRITES);
+    sprites
+}
+
 /// Server-sent particle types pomme implements. `from_id` returning `None`
 /// drops the packet in the network handler, before the event channel.
 #[derive(Clone, Copy, Debug)]
@@ -303,6 +379,7 @@ pub struct ParticleStore {
     pending: Vec<Particle>,
     uv_map: AtlasUVMap,
     end_rod_frames: [AtlasRegion; 8],
+    smoke_frames: [AtlasRegion; 8],
     grass_colormap: Arc<Colormap>,
     foliage_colormap: Arc<Colormap>,
     dry_foliage_colormap: Arc<Colormap>,
@@ -316,11 +393,13 @@ impl ParticleStore {
         dry_foliage_colormap: Arc<Colormap>,
     ) -> Self {
         let end_rod_frames = END_ROD_SPRITES.map(|k| uv_map.get_region(k));
+        let smoke_frames = SMOKE_SPRITES.map(|k| uv_map.get_region(k));
         Self {
             particles: Vec::new(),
             pending: Vec::new(),
             uv_map,
             end_rod_frames,
+            smoke_frames,
             grass_colormap,
             foliage_colormap,
             dry_foliage_colormap,
@@ -625,6 +704,17 @@ impl ParticleStore {
         }
     }
 
+    /// `Level.addParticle(ParticleTypes.SMOKE, ...)` with the velocity the
+    /// caller passes (`PrimedTnt.tick` gives none): a smoke particle, unless
+    /// it is beyond the 32-block camera cull.
+    pub fn add_smoke(&mut self, pos: DVec3, velocity: DVec3, camera_pos: DVec3) {
+        if beyond_particle_range(camera_pos, pos) {
+            return;
+        }
+        let frames = self.smoke_frames;
+        self.push(Particle::smoke(pos, velocity, &frames));
+    }
+
     /// The block's biome tint using vanilla's default blend radius.
     fn blend_tint(
         &self,
@@ -676,9 +766,9 @@ impl ParticleStore {
     }
 
     pub fn tick(&mut self, chunks: &ChunkStore, block_state_table: BlockStateTable) {
-        let frames = self.end_rod_frames;
+        let (end_rod, smoke) = (&self.end_rod_frames, &self.smoke_frames);
         self.particles
-            .retain_mut(|p| p.tick(chunks, block_state_table, &frames));
+            .retain_mut(|p| p.tick(chunks, block_state_table, end_rod, smoke));
         self.particles.append(&mut self.pending);
     }
 
@@ -697,7 +787,7 @@ impl ParticleStore {
                 let channel = |c: f32| (c * 255.0).round() as u8;
                 ParticleQuad {
                     pos: pos.into(),
-                    size: p.size,
+                    size: p.quad_size(partial_tick),
                     u0: p.u0,
                     u1: p.u1,
                     v0: p.v0,
@@ -774,5 +864,93 @@ mod tests {
         assert_eq!(terrain.light(&world), LightLevels::new(15, 0));
         let end_rod = Particle::end_rod(DVec3::ZERO, DVec3::ZERO, &[region; 8]);
         assert_eq!(end_rod.light(&world), LightLevels::FULL_BRIGHT);
+        let smoke = Particle::smoke(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8]);
+        assert_eq!(smoke.light(&world), LightLevels::new(15, 0));
+    }
+
+    /// A sprite set the atlas does not pack draws as nothing, so every set
+    /// the store samples is among [`atlas_sprites`].
+    #[test]
+    fn the_atlas_packs_every_sprite_set() {
+        let packed = atlas_sprites();
+        for set in [END_ROD_SPRITES, SMOKE_SPRITES] {
+            assert!(set.iter().all(|sprite| packed.contains(sprite)));
+        }
+        assert!(packed.contains(&"particle/generic_0"));
+    }
+
+    /// Eight distinguishable frames, `u_min` being the frame's index.
+    fn numbered_frames() -> [AtlasRegion; 8] {
+        std::array::from_fn(|i| AtlasRegion {
+            u_min: i as f32,
+            ..AtlasRegion::UNIT
+        })
+    }
+
+    /// `BaseAshSmokeParticle`'s constructor, as `SmokeParticle` calls it: a
+    /// grey up to 0.3, a lifetime of `8 / (0.2..1.0)`, an upward drift from
+    /// the -0.1 gravity and the 0.96 friction.
+    #[test]
+    fn smoke_takes_the_ash_constructor_values() {
+        for _ in 0..200 {
+            let p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &numbered_frames());
+            assert!(p.color[0] <= 0.3 && p.color.iter().all(|&c| c == p.color[0]));
+            assert!((8..=40).contains(&p.lifetime), "{}", p.lifetime);
+            assert!(p.size >= 0.1 * 0.5 * 2.0 * 0.75 && p.size <= 0.1 * 2.0 * 0.75);
+            assert_eq!(p.gravity, f64::from(-0.1f32));
+            assert_eq!(p.friction, f64::from(0.96f32));
+            assert!(p.speed_up_when_y_blocked);
+            assert!(matches!(p.kind, Kind::Smoke) && !p.kind.translucent());
+            // The 7-argument constructor's jitter, scaled to 10%.
+            // speed is at most (1 + 1 + 1) * 0.15, shrunk by the 0.4 factor.
+            let reach = 0.45 * 0.4 * 0.1;
+            assert!(p.vel.x.abs() <= reach && p.vel.z.abs() <= reach);
+            assert!((p.vel.y - 0.01).abs() <= reach);
+        }
+    }
+
+    /// `SpriteSet.get(age, lifetime)`: `age * (frames - 1) / lifetime`.
+    #[test]
+    fn smoke_walks_through_its_frames_by_age() {
+        let frames = numbered_frames();
+        let mut p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &frames);
+        p.lifetime = 16;
+        let chunks = ChunkStore::new(8);
+        let table = BlockStateTable::native();
+        assert_eq!(p.u0, 0.0);
+        for age in 1..=16 {
+            assert!(p.tick(&chunks, table, &frames, &frames));
+            assert_eq!(p.age, age);
+            assert_eq!(p.u0, (age as usize * 7 / 16) as f32, "age {age}");
+        }
+        assert!(!p.tick(&chunks, table, &frames, &frames));
+    }
+
+    /// `BaseAshSmokeParticle.getQuadSize`: full size from 1/32 of its life.
+    #[test]
+    fn smoke_grows_in_over_its_first_thirty_second() {
+        let mut p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &numbered_frames());
+        (p.size, p.lifetime, p.age) = (0.2, 32, 0);
+        assert_eq!(p.quad_size(0.0), 0.0);
+        assert_eq!(p.quad_size(0.5), 0.1);
+        assert_eq!(p.quad_size(1.0), 0.2);
+        p.age = 10;
+        assert_eq!(p.quad_size(0.0), 0.2);
+    }
+
+    /// `Particle.speedUpWhenYMotionIsBlocked`: a particle whose y didn't
+    /// change this tick has its horizontal motion multiplied by 1.1 before
+    /// the friction.
+    #[test]
+    fn smoke_speeds_up_sideways_when_blocked_above() {
+        let frames = numbered_frames();
+        let mut p = Particle::smoke(DVec3::new(0.5, 64.5, 0.5), DVec3::ZERO, &frames);
+        p.lifetime = 100;
+        p.vel = dvec3(0.01, 0.0, 0.0);
+        p.gravity = 0.0;
+        // An empty world has no chunk to rest on, so y stays put.
+        let chunks = ChunkStore::new(8);
+        assert!(p.tick(&chunks, BlockStateTable::native(), &frames, &frames));
+        assert!((p.vel.x - 0.01 * 1.1 * f64::from(0.96f32)).abs() < 1e-12);
     }
 }
