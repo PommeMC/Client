@@ -128,6 +128,23 @@ fn resolve_display(
 mod tests {
     use super::*;
 
+    /// A definition no pack has draws the missing model, untransformed.
+    #[test]
+    fn a_missing_definition_has_no_transform() {
+        let dir = crate::test_util::test_temp_dir("display_missing");
+        std::fs::create_dir_all(dir.join("assets/minecraft")).unwrap();
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let default = DisplayTransform {
+            scale: glam::Vec3::splat(0.5),
+            ..DisplayTransform::IDENTITY
+        };
+        let resolved =
+            DisplayResolver::new(&inputs).resolve("pomme:nothing", false, &["fixed"], default);
+        assert_eq!(resolved, DisplayTransform::IDENTITY);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// A pack's item definition, and its model's parent, resolve in their
     /// own namespace.
     #[test]

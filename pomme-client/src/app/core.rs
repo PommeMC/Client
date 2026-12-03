@@ -3676,8 +3676,7 @@ impl AppCore {
                     stack,
                 } => {
                     if game.non_living_store.contains(id) {
-                        game.non_living_store
-                            .set_item(id, index, Some((item_name, stack)));
+                        game.non_living_store.set_item(id, index, Some(stack));
                         sync_hanging_position(game, id);
                     } else if index == 8 {
                         // `ItemEntity.DATA_ITEM`.

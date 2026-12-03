@@ -161,9 +161,10 @@ impl Inventory {
     }
 }
 
+/// The stack unless vanilla's `ItemStack.isEmpty`: air, or none left.
 fn non_empty(stack: &ItemStack) -> Option<&ItemStackData> {
     match stack {
-        ItemStack::Present(data) if data.count > 0 => Some(data),
+        ItemStack::Present(data) if data.count > 0 && data.kind != ItemKind::Air => Some(data),
         _ => None,
     }
 }
@@ -175,10 +176,7 @@ pub fn can_fit_inside_container_items(kind: ItemKind) -> bool {
 
 /// A stack as an entity holds it for drawing, or `None` for an empty hand.
 pub fn held_stack(stack: &ItemStack) -> Option<ItemStackData> {
-    match stack {
-        ItemStack::Present(data) if data.kind != ItemKind::Air => Some(data.clone()),
-        _ => None,
-    }
+    non_empty(stack).cloned()
 }
 
 pub fn item_resource_name(kind: ItemKind) -> String {

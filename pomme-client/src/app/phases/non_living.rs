@@ -320,7 +320,7 @@ fn push_ground_item(
     light: LightLevels,
     outline_color: Option<u32>,
 ) {
-    let Some((_, stack)) = &e.item else {
+    let Some(stack) = &e.item else {
         return;
     };
     let Some((model, tints, _)) = renderer.item_context_draw(stack, GROUND) else {
@@ -455,7 +455,7 @@ fn item_frame(
         out.items
             .push(frame.submit(pose * corner, light, NO_OVERLAY, outline_color));
     }
-    let Some((_, stack)) = &e.item else {
+    let Some(stack) = &e.item else {
         return;
     };
     let depth = if e.is_invisible() { 0.5 } else { 0.4375 };

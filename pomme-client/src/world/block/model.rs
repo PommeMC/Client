@@ -942,7 +942,8 @@ pub fn bake_item_models(
         serde_json::from_str(MISSING_MODEL_JSON).ok(),
     );
 
-    let mut bake = |name: &str, parts: &[ModelPart]| {
+    // Whether `parts` bake, as vanilla's `ClientItem.CODEC` decoding them.
+    let mut bake = |name: &str, parts: &[ModelPart]| -> bool {
         let mut merged: Option<BakedModel> = None;
         let mut item_tints = Vec::new();
         // Vanilla applies each composite part's own display transforms. Pomme
@@ -982,7 +983,7 @@ pub fn bake_item_models(
                 Ok(tints) => tints,
                 Err(error) => {
                     tracing::error!("Couldn't parse item model '{name}': {error}");
-                    return;
+                    return false;
                 }
             };
             let tint_base = item_tints.len() as u32;
@@ -1049,6 +1050,7 @@ pub fn bake_item_models(
             );
             item_models.insert(name.to_string(), baked);
         }
+        true
     };
 
     for (id, content) in &inputs.items {
@@ -1056,7 +1058,6 @@ pub fn bake_item_models(
         let Some(item_name) = item_definition_key(id) else {
             continue;
         };
-        definitions.insert(item_name.clone());
         let item_name = item_name.as_str();
         let Some(contents) = read_json(bundle, id, || Some(content)) else {
             continue;
@@ -1065,11 +1066,15 @@ pub fn bake_item_models(
             continue;
         };
 
+        // `ClientItemInfoLoader` drops a definition that doesn't decode, which
+        // then draws the missing model.
+        // `minecraft:empty` decodes, and draws nothing.
+        let empty = json.get("model").and_then(node_type) == Some("empty");
         let parts = collect_model_parts(&json);
-        if parts.is_empty() {
+        if !empty && (parts.is_empty() || !bake(item_name, &parts)) {
             continue;
         }
-        bake(item_name, &parts);
+        definitions.insert(item_name.to_owned());
         let variants = select_cases(&json, "charge_type")
             .into_iter()
             .map(|(charge, node)| (charge_model_key(item_name, charge), node))

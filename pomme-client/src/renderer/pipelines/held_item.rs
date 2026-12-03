@@ -12,10 +12,12 @@ use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::rhi;
 use crate::world::block::model::{CardinalLightType, ModelInputs};
 
-/// `ItemDisplayContext.GROUND`'s id.
+// `ItemDisplayContext` ids.
+const HEAD: u8 = 5;
+const GUI: u8 = 6;
 pub const GROUND: u8 = 7;
-/// `ItemDisplayContext.FIXED`'s id.
 pub const FIXED: u8 = 8;
+const ON_SHELF: u8 = 9;
 
 pub struct HeldItemInfo {
     /// The item definition, whose model JSON gives the display transforms.
@@ -165,12 +167,8 @@ impl HeldItemPipeline {
         }
     }
 
-    /// `item_name`'s `display.fixed`; `ItemTransforms` leaves a missing one
-    /// `NO_TRANSFORM`.
-    pub fn fixed_display(&self, item_name: &str) -> DisplayTransform {
-        self.keyed_display(item_name, &["fixed"])
-    }
-
+    /// `item_name`'s display under `keys`; `ItemTransforms` leaves a missing
+    /// one `NO_TRANSFORM`.
     fn keyed_display(&self, item_name: &str, keys: DisplayKeys) -> DisplayTransform {
         self.display
             .resolve(item_name, false, keys, DisplayTransform::IDENTITY)
@@ -186,12 +184,17 @@ impl HeldItemPipeline {
                 let default = default_first_person(item.has_3d_model, right_arm);
                 self.hand_display(FIRST_PERSON_KEYS, item, false, default, right_arm)
             }
-            5 => self.keyed_display(&item.definition, &["head"]),
-            6 => self.keyed_display(&item.definition, &["gui"]),
-            GROUND => self.keyed_display(&item.definition, &["ground"]),
-            FIXED => self.fixed_display(&item.definition),
-            9 => self.keyed_display(&item.definition, &["on_shelf"]),
-            _ => DisplayTransform::IDENTITY,
+            _ => {
+                let keys: DisplayKeys = match context {
+                    HEAD => &["head"],
+                    GUI => &["gui"],
+                    GROUND => &["ground"],
+                    FIXED => &["fixed"],
+                    ON_SHELF => &["on_shelf"],
+                    _ => return DisplayTransform::IDENTITY,
+                };
+                self.keyed_display(&item.definition, keys)
+            }
         }
     }
 

@@ -639,14 +639,7 @@ mod tests {
         assert_eq!(non_living_interact(frame, None), None);
         let painting = store.get(2).unwrap();
         assert_eq!(non_living_interact(painting, Some(&pearl)), None);
-        store.set_item(
-            1,
-            9,
-            Some((
-                "minecraft:diamond".into(),
-                ItemStackData::new(I::Diamond, 1),
-            )),
-        );
+        store.set_item(1, 9, Some(ItemStackData::new(I::Diamond, 1)));
         assert_eq!(non_living_interact(store.get(1).unwrap(), None), SWING);
     }
 

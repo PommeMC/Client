@@ -75,7 +75,7 @@ pub(super) fn push(
                 .push(block.submit(pose, light, NO_OVERLAY, outline));
         }
         EntityKind::ItemDisplay => {
-            let Some((_, stack)) = &e.item else {
+            let Some(stack) = &e.item else {
                 return;
             };
             let Some((item_name, tints, transform)) =

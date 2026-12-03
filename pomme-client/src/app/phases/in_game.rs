@@ -2659,6 +2659,7 @@ fn bundle_slot_hover(
     elements: &mut Vec<MenuElement>,
     game: &mut GameState,
     sender: &crate::net::sender::PacketSender,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
     menu_id: i32,
     hovered: Option<u16>,
     packet_offset: u16,
@@ -2696,7 +2697,16 @@ fn bundle_slot_hover(
         }
     }
     let selected = game.selected_bundle_item(menu_id, slot);
-    bundle::push_selected_icon(elements, &data, selected);
+    // Only a definition with `bundle/has_selected_item` layers composes the
+    // selected stack; any other draws itself.
+    let layered = crate::world::block::render_assets::item_definition(&data).is_some_and(|def| {
+        render_assets.has_item_mesh(&crate::world::block::model::selected_bundle_layer_key(
+            &def, false,
+        ))
+    });
+    if layered {
+        bundle::push_selected_icon(elements, &data, selected);
+    }
     let footer = if tab_names {
         game.creative_state.tab_name_lines(&data)
     } else {
@@ -4817,6 +4827,7 @@ pub fn update_game(
             &mut elements,
             game,
             &connection.packet_tx,
+            gfx.renderer.render_assets(),
             menu_id,
             hovered,
             0,
@@ -4972,6 +4983,7 @@ pub fn update_game(
             &mut elements,
             game,
             &connection.packet_tx,
+            gfx.renderer.render_assets(),
             0,
             game.creative_state.hovered_slot,
             game.creative_state.bundle_packet_offset(),

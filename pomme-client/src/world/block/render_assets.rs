@@ -329,9 +329,7 @@ impl BlockRenderAssets {
             .map(|charge| model::charge_model_key(name, charge))
             .into_iter()
             .chain(state_keys)
-            .find(|key| {
-                self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
-            })
+            .find(|key| self.has_item_mesh(key))
             .unwrap_or_else(|| name.to_string())
     }
 
@@ -341,6 +339,11 @@ impl BlockRenderAssets {
             || Some(name.to_owned()),
             |stack| self.stack_model_key(stack),
         )
+    }
+
+    /// Whether `key` bakes a 3D model or a generated flat sprite.
+    pub fn has_item_mesh(&self, key: &str) -> bool {
+        self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
     }
 
     /// Every item with a baked 3D model or a generated flat sprite.

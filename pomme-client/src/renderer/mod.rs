@@ -2544,7 +2544,7 @@ impl Renderer {
             RenderMode::World { overlay, .. } => overlay.as_mut_slice(),
             RenderMode::MainMenu { elements, .. } => elements.as_mut_slice(),
         };
-        let mut unique_items: HashMap<String, (String, Vec<u32>)> = HashMap::new();
+        let mut unique_items: HashMap<String, pipelines::menu_overlay::ItemIcon> = HashMap::new();
         let mut add_item = |name: &str, tints: &[u32]| {
             unique_items
                 .entry(pipelines::menu_overlay::item_icon_atlas_key(name, tints))

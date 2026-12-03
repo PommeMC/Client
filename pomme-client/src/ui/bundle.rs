@@ -209,8 +209,6 @@ impl Sound {
 /// icon: the definition's back layers, the selected stack, its front layers.
 /// `push_slot` draws the hovered slot's back highlight right before its icon,
 /// and the icon's decorations and front highlight stay drawn after it.
-// TODO: a pack definition without the `has_selected_item` condition keeps the
-// closed icon in vanilla; here its missing layers draw nothing.
 pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData, selected: i32) {
     use crate::player::inventory::item_resource_name;
     use crate::world::block::model::selected_bundle_layer_key;
