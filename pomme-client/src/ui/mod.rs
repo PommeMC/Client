@@ -31,6 +31,7 @@ pub mod server_dialog;
 pub mod server_list;
 pub mod smithing;
 pub mod spectator_menu;
+pub mod stonecutter;
 pub mod subtitles;
 pub mod text;
 pub mod text_edit;

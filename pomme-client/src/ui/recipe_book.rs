@@ -1613,6 +1613,39 @@ impl VanillaDemoRandom {
 /// potion per level, so hostile data would otherwise exhaust memory.
 const MAX_RESOLVED_STACKS: usize = 4096;
 
+/// `StonecutterRecipe` entries whose ingredient takes `input`, in the order
+/// the server lists them.
+fn stonecutter_recipes_for<'a>(
+    book: &'a RecipeBookState,
+    input: &'a ItemStackData,
+) -> impl Iterator<Item = &'a crate::recipe::StonecutterRecipe> + 'a {
+    book.data.stonecutter_recipes.iter().filter(move |recipe| {
+        ingredient_items(&recipe.input, book.item_tags()).any(|id| id == input.kind as u32)
+    })
+}
+
+/// `SelectableRecipe.SingleInputSet.selectByInput`: what each stonecutter
+/// recipe taking `input` shows as its option, in the order the server lists
+/// them, which its recipe indexes count from.
+pub fn stonecutter_options(book: &RecipeBookState, input: &ItemStackData) -> Vec<ItemStack> {
+    stonecutter_recipes_for(book, input)
+        .map(|recipe| {
+            slot_stacks(&recipe.option_display, book)
+                .into_iter()
+                .next()
+                .map_or(ItemStack::Empty, |resolved| {
+                    ItemStack::Present(resolved.stack)
+                })
+        })
+        .collect()
+}
+
+/// `SelectableRecipe.SingleInputSet.acceptsInput`: some stonecutter recipe
+/// takes `input`.
+pub fn stonecutter_accepts(book: &RecipeBookState, input: &ItemStackData) -> bool {
+    stonecutter_recipes_for(book, input).next().is_some()
+}
+
 fn slot_stacks(slot: &SlotDisplay, book: &RecipeBookState) -> Vec<ResolvedSlotStack> {
     let basic = |id: u32| {
         ItemKind::from_u32(id).map(|kind| ResolvedSlotStack::plain(ItemStackData::new(kind, 1)))

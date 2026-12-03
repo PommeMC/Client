@@ -34,6 +34,8 @@ const SMITHING_INPUTS: [&str; 3] = [
 ];
 /// `SmithingMenu.RESULT_SLOT`.
 const SMITHING_RESULT_SLOT: usize = 3;
+/// `StonecutterMenu.RESULT_SLOT`.
+const STONECUTTER_RESULT_SLOT: usize = 1;
 const BREWING_POTION_INPUTS: &str = "minecraft:brewing_potion_inputs";
 const BREWING_FUEL: &str = "minecraft:brewing_fuel";
 
@@ -180,6 +182,9 @@ pub enum ContainerKind<'a> {
     /// The synced recipe property sets its input slots test against, or
     /// `None` in a kind only used for its slot layout.
     Smithing(Option<&'a RecipeBookState>),
+    /// The synced stonecutter recipes its input slot's quick moves test
+    /// against, or `None` in a kind only used for its slot layout.
+    Stonecutter(Option<&'a RecipeBookState>),
 }
 
 impl ContainerKind<'_> {
@@ -194,6 +199,7 @@ impl ContainerKind<'_> {
             Self::Dispenser => 45,
             Self::Crafter { .. } => 46,
             Self::Smithing(_) => 40,
+            Self::Stonecutter(_) => 38,
         }
     }
 
@@ -209,6 +215,7 @@ impl ContainerKind<'_> {
             Self::Hopper | Self::BrewingStand(_) => 5,
             Self::Dispenser | Self::Crafter { .. } => 9,
             Self::Smithing(_) => 4,
+            Self::Stonecutter(_) => 2,
         }
     }
 
@@ -237,6 +244,7 @@ impl ContainerKind<'_> {
             Self::Player | Self::CraftingTable => Some(0),
             Self::Anvil => Some(2),
             Self::Smithing(_) => Some(SMITHING_RESULT_SLOT),
+            Self::Stonecutter(_) => Some(STONECUTTER_RESULT_SLOT),
             Self::Crafter { .. } => Some(45),
             Self::Furnace
             | Self::Chest { .. }
@@ -333,6 +341,7 @@ impl ContainerKind<'_> {
                 smithing_accepts(recipes, s, item)
             }
             (Self::Smithing(_), SMITHING_RESULT_SLOT) => false,
+            (Self::Stonecutter(_), STONECUTTER_RESULT_SLOT) => false,
             (Self::Player, ARMOR_START..ARMOR_END) => {
                 worn_slot(item) == Some(ARMOR_EQUIPMENT[s - ARMOR_START])
             }
@@ -965,6 +974,7 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
                 let into_inputs = smithing_can_move_into_inputs(recipes, menu, s);
                 item_combiner_quick_move(kind, menu, s, into_inputs);
             }
+            ContainerKind::Stonecutter(recipes) => stonecutter_quick_move(kind, recipes, menu, s),
             ContainerKind::Furnace => {
                 move_item_stack_to(kind, menu, s, 3..menu.len(), s == 2);
             }
@@ -1022,6 +1032,35 @@ fn item_combiner_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize, into
         move_item_stack_to(kind, menu, s, player, false);
     } else if into_inputs {
         move_item_stack_to(kind, menu, s, 0..result, false);
+    } else if s < hotbar {
+        move_item_stack_to(kind, menu, s, hotbar..player.end, false);
+    } else {
+        move_item_stack_to(kind, menu, s, player.start..hotbar, false);
+    }
+}
+
+/// Vanilla `StonecutterMenu.quickMoveStack`: the result and the input go to
+/// the player region, a player stack that some recipe takes to the input, and
+/// any other between the main inventory and the hotbar.
+fn stonecutter_quick_move(
+    kind: ContainerKind,
+    recipes: Option<&RecipeBookState>,
+    menu: &mut Menu,
+    s: usize,
+) {
+    let player = kind.inv_start()..kind.inv_end();
+    let hotbar = usize::from(kind.hotbar_menu_slot(0));
+    if s < player.start {
+        move_item_stack_to(kind, menu, s, player, s == STONECUTTER_RESULT_SLOT);
+        return;
+    }
+    let accepted = recipes.zip(menu.get(s)).is_some_and(|(recipes, stack)| {
+        stack
+            .as_present()
+            .is_some_and(|item| crate::ui::recipe_book::stonecutter_accepts(recipes, item))
+    });
+    if accepted {
+        move_item_stack_to(kind, menu, s, 0..1, false);
     } else if s < hotbar {
         move_item_stack_to(kind, menu, s, hotbar..player.end, false);
     } else {
@@ -1780,6 +1819,65 @@ mod quick_move_tests {
         let mut slots = empty;
         slots[SMITHING_RESULT_SLOT] = ItemStack::new(ItemKind::NetheriteSword, 1);
         assert!(shift_click(kind, &slots, result).is_empty());
+    }
+
+    /// A stonecutter that cuts stone into stone bricks.
+    fn stonecutter_recipes() -> RecipeBookState {
+        let mut recipes = RecipeBookState::default();
+        recipes
+            .data
+            .stonecutter_recipes
+            .push(crate::recipe::StonecutterRecipe {
+                input: crate::recipe::Ingredient::Items(vec![ItemKind::Stone as u32]),
+                option_display: crate::recipe::SlotDisplay::Item(ItemKind::StoneBricks as u32),
+            });
+        recipes
+    }
+
+    #[test]
+    fn stonecutter_shift_clicks_fill_the_input_or_cross_the_inventory() {
+        let recipes = stonecutter_recipes();
+        let kind = ContainerKind::Stonecutter(Some(&recipes));
+        let empty = vec![ItemStack::Empty; kind.slot_count()];
+        let hotbar = kind.hotbar_menu_slot(0);
+        let stone = || ItemStack::new(ItemKind::Stone, 4);
+        let dirt = || ItemStack::new(ItemKind::Dirt, 4);
+
+        let mut slots = empty.clone();
+        slots[usize::from(hotbar)] = stone();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(0, stone()), (hotbar, ItemStack::Empty)]
+        );
+
+        // What no recipe takes crosses to the main inventory instead.
+        let mut slots = empty.clone();
+        slots[usize::from(hotbar)] = dirt();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(2, dirt()), (hotbar, ItemStack::Empty)]
+        );
+
+        // The input goes back to the player region, the last slot first.
+        let mut slots = empty.clone();
+        slots[0] = stone();
+        assert_eq!(
+            shift_click(kind, &slots, 0),
+            vec![(0, ItemStack::Empty), (2, stone())]
+        );
+
+        // Taking the result uses up the input, which is left to the server.
+        let mut slots = empty;
+        slots[STONECUTTER_RESULT_SLOT] = ItemStack::new(ItemKind::StoneBricks, 1);
+        assert!(shift_click(kind, &slots, STONECUTTER_RESULT_SLOT as u16).is_empty());
+    }
+
+    #[test]
+    fn the_stonecutter_result_takes_nothing() {
+        let kind = ContainerKind::Stonecutter(None);
+        let stone = ItemStackData::new(ItemKind::Stone, 1);
+        assert!(kind.may_place(0, &stone));
+        assert!(!kind.may_place(STONECUTTER_RESULT_SLOT, &stone));
     }
 
     #[test]

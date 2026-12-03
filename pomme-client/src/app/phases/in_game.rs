@@ -111,6 +111,7 @@ pub enum ContainerScreen {
     BrewingStand,
     Crafter,
     Smithing,
+    Stonecutter,
 }
 
 impl ContainerScreen {
@@ -129,6 +130,7 @@ impl ContainerScreen {
             Self::BrewingStand => ContainerKind::BrewingStand(None),
             Self::Crafter => ContainerKind::Crafter { disabled: 0 },
             Self::Smithing => ContainerKind::Smithing(None),
+            Self::Stonecutter => ContainerKind::Stonecutter(None),
         }
     }
 }
@@ -154,6 +156,8 @@ pub struct OpenContainer {
     pub enchant: Option<crate::ui::enchantment::EnchantState>,
     /// The cycling slot icons; Some only for the smithing screen.
     pub smithing: Option<crate::ui::smithing::SmithingState>,
+    /// The scroll position; Some only for the stonecutter screen.
+    pub stonecutter: Option<crate::ui::stonecutter::StonecutterState>,
     /// This menu's latest server state id, echoed in container clicks.
     pub state_id: u32,
 }
@@ -175,6 +179,7 @@ impl OpenContainer {
             },
             ContainerScreen::BrewingStand => ContainerKind::BrewingStand(Some(recipes)),
             ContainerScreen::Smithing => ContainerKind::Smithing(Some(recipes)),
+            ContainerScreen::Stonecutter => ContainerKind::Stonecutter(Some(recipes)),
             screen => screen.click_kind(),
         }
     }
@@ -4541,7 +4546,7 @@ pub fn update_game(
                 }
             }
             (false, Vec::new(), None, false)
-        } else if let Some(container) = &game.open_container {
+        } else if let Some(container) = &mut game.open_container {
             let result = match container.screen {
                 ContainerScreen::CraftingTable => crate::ui::crafting_table::build_crafting_table(
                     &mut elements,
@@ -4685,6 +4690,29 @@ pub fn update_game(
                     entity_preview = Some(result.armor_stand);
                     result.container
                 }
+                ContainerScreen::Stonecutter => crate::ui::stonecutter::build_stonecutter(
+                    &mut elements,
+                    sw,
+                    sh,
+                    core.input.cursor_pos(),
+                    &input,
+                    menu_scroll.1,
+                    container.click_kind(&game.recipe_book),
+                    &container.slots,
+                    &container.data,
+                    &container.title,
+                    container
+                        .stonecutter
+                        .as_mut()
+                        .expect("stonecutter screen has state"),
+                    &game.recipe_book,
+                    &game.registries,
+                    core.menu.advanced_item_tooltips,
+                    &game.cursor_item,
+                    &mut game.inv_drag,
+                    &mut game.inv_last_click,
+                    gs,
+                ),
                 ContainerScreen::Enchantment => {
                     let result = crate::ui::enchantment::build_enchantment(
                         &mut elements,
