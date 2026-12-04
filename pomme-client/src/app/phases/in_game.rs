@@ -2871,8 +2871,9 @@ pub(crate) fn send_container_clicks(
         // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
         // the click, so the slots a slot's listeners set (the stonecutter's
         // result) go out too.
-        // TODO: the anvil, grindstone, loom and cartography table results,
-        // which their `slotsChanged` sets on the client too.
+        // TODO: the anvil, grindstone, loom and merchant results, which
+        // their `slotsChanged` sets on the client too, and the cartography
+        // table's, which it clears there.
         let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before

@@ -893,7 +893,11 @@ impl InputState {
     pub fn harness_mouse_button(&mut self, button: MouseButton, state: ElementState) {
         self.on_mouse_button(button, state);
         match state {
-            ElementState::Pressed => _ = self.harness_mouse.0.insert(button),
+            // Only a press the binding capture didn't take.
+            ElementState::Pressed if self.mouse_buttons_just_pressed.contains(&button) => {
+                self.harness_mouse.0.insert(button);
+            }
+            ElementState::Pressed => {}
             ElementState::Released => self.harness_mouse.1 = true,
         }
     }
