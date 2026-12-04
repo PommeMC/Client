@@ -158,6 +158,8 @@ enum Select {
     MainHand,
     /// An identifier-valued property, whose `when`s are ids.
     UnsupportedId,
+    /// `component`, whose `when`s are the component's values.
+    UnsupportedComponent,
     Unsupported,
 }
 
@@ -577,7 +579,7 @@ impl Node {
                 ..
             } => vec![on_false],
             Self::Select {
-                property: Select::UnsupportedId | Select::Unsupported,
+                property: Select::UnsupportedId | Select::UnsupportedComponent | Select::Unsupported,
                 fallback,
                 ..
             } => vec![fallback],
@@ -708,7 +710,6 @@ fn unread<T>(node: &serde_json::Value, key: &str, property: T) -> Result<T, Stri
 }
 
 /// A node's `component`.
-// TODO: transient components, which vanilla's codecs refuse.
 fn component(node: &serde_json::Value) -> Result<DataComponentKind, String> {
     let name = string(node, "component")?;
     name.parse()
@@ -809,7 +810,8 @@ impl Select {
             "main_hand" => Self::MainHand,
             "trim_material" | "context_entity_type" | "context_dimension" => Self::UnsupportedId,
             "local_time" => unread(node, "pattern", Self::Unsupported)?,
-            "component" => component(node).map(|_| Self::Unsupported)?,
+            // TODO: transient components, which this codec refuses.
+            "component" => component(node).map(|_| Self::UnsupportedComponent)?,
             _ => Self::Unsupported,
         })
     }
@@ -817,14 +819,12 @@ impl Select {
     /// A case's `when` as the property's values read, or why it doesn't
     /// decode as one.
     fn when(&self, value: &serde_json::Value) -> Result<String, String> {
-        let Some(when) = value.as_str() else {
-            // A `component` select's values take the component's own codec;
-            // unread, they only need to tell cases apart.
-            return match self {
-                Self::Unsupported => Ok(value.to_string()),
-                _ => Err("a non-string `when`".to_owned()),
-            };
-        };
+        if let Self::UnsupportedComponent = self {
+            // TODO: compare the values the component's codec decodes, so
+            // `1` and `1.0` are one case and a list is one value.
+            return Ok(value.to_string());
+        }
+        let when = value.as_str().ok_or("a non-string `when`")?;
         let named = |names: &[&str]| {
             names
                 .contains(&when)
@@ -871,7 +871,7 @@ impl Select {
             Self::MainHand => context
                 .holder
                 .map(|h| if h.right_handed { "right" } else { "left" }.to_owned()),
-            Self::UnsupportedId | Self::Unsupported => None,
+            Self::UnsupportedId | Self::UnsupportedComponent | Self::Unsupported => None,
         }
     }
 }
@@ -1100,6 +1100,8 @@ mod tests {
         };
         assert!(component("minecraft:damage").is_ok());
         assert!(component("nope").is_err());
+        let local_time = json!({"type": "select", "property": "local_time", "pattern": "HH", "cases": [case(json!(5))]});
+        assert!(parse(local_time).is_err());
         let needs =
             json!({"type": "select", "property": "local_time", "cases": [case(json!("x"))]});
         assert!(parse(needs).is_err());
