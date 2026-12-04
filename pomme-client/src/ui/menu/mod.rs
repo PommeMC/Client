@@ -814,6 +814,52 @@ pub struct SkinOptions {
     pub main_hand_right: bool,
 }
 
+impl SkinOptions {
+    /// `PlayerModelPart` mask, by bit: cape, jacket, left sleeve, right
+    /// sleeve, left pants leg, right pants leg, hat.
+    pub fn model_parts(self) -> u8 {
+        [
+            self.cape,
+            self.jacket,
+            self.left_sleeve,
+            self.right_sleeve,
+            self.left_pants,
+            self.right_pants,
+            self.hat,
+        ]
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (bit, &shown)| mask | u8::from(shown) << bit)
+    }
+}
+
+#[cfg(test)]
+mod skin_options_tests {
+    use super::SkinOptions;
+
+    #[test]
+    fn model_parts_set_vanillas_bits() {
+        assert_eq!(SkinOptions::default().model_parts(), 0x7f);
+        let none = SkinOptions {
+            cape: false,
+            jacket: false,
+            left_sleeve: false,
+            right_sleeve: false,
+            left_pants: false,
+            right_pants: false,
+            hat: false,
+            ..SkinOptions::default()
+        };
+        assert_eq!(none.model_parts(), 0);
+        let hat_and_left_sleeve = SkinOptions {
+            left_sleeve: true,
+            hat: true,
+            ..none
+        };
+        assert_eq!(hat_and_left_sleeve.model_parts(), 0b100_0100);
+    }
+}
+
 impl Default for SkinOptions {
     fn default() -> Self {
         Self {

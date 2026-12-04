@@ -545,10 +545,76 @@ pub fn bake_baby_pig_model() -> BakedEntityModel {
 
 /// `slim` is the 3px-wide-arm (Alex) layout; same texture offsets and pivots,
 /// only the arm boxes differ.
+#[cfg(test)]
+mod player_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn each_player_overlay_is_its_own_part_on_its_base() {
+        for slim in [false, true] {
+            let model = bake_player_model(slim);
+            for (name, _) in PLAYER_OVERLAY_PARTS {
+                let overlay = part_index(&model.parts, name);
+                let part = &model.parts[overlay];
+                assert_eq!(part.cubes.len(), 1, "{name}");
+                assert_eq!(part.cubes[0].deformation > 0.0, true, "{name}");
+                let base = part.parent.expect(name);
+                assert!(model.parts[base].cubes.iter().all(|c| c.deformation == 0.0));
+                assert!(model.part_ranges[overlay].1 > 0, "{name}");
+            }
+        }
+    }
+}
+
 pub fn bake_player_model(slim: bool) -> BakedEntityModel {
+    let mut parts = player_parts(slim);
+    split_player_overlays(&mut parts);
+    bake_model(parts, 64, 64)
+}
+
+/// The `PlayerModelPart` overlay parts, by mask bit (cape has none), after
+/// the six base parts.
+pub const PLAYER_OVERLAY_PARTS: [(&str, u8); 6] = [
+    ("jacket", 1),
+    ("left_sleeve", 2),
+    ("right_sleeve", 3),
+    ("left_pants", 4),
+    ("right_pants", 5),
+    ("hat", 6),
+];
+
+/// Vanilla `PlayerModel` hangs the hat, jacket, sleeves and pants off their
+/// base part as children at `PartPose.ZERO`, so each can be hidden alone:
+/// moves each base part's inflated cube into such a child.
+fn split_player_overlays(parts: &mut Vec<EntityPart>) {
+    for (name, base) in [
+        ("hat", "head"),
+        ("jacket", "body"),
+        ("left_sleeve", "left_arm"),
+        ("right_sleeve", "right_arm"),
+        ("left_pants", "left_leg"),
+        ("right_pants", "right_leg"),
+    ] {
+        let parent = part_index(parts, base);
+        let cube = parts[parent]
+            .cubes
+            .pop()
+            .filter(|cube| cube.deformation > 0.0)
+            .expect("a player base part ends in its overlay cube");
+        parts.push(EntityPart {
+            name: name.into(),
+            offset: Vec3::ZERO,
+            default_rotation: Vec3::ZERO,
+            cubes: vec![cube],
+            parent: Some(parent),
+        });
+    }
+}
+
+fn player_parts(slim: bool) -> Vec<EntityPart> {
     let arm_w = if slim { 3.0 } else { 4.0 };
     let right_arm_ox = if slim { -2.0 } else { -3.0 };
-    let parts = vec![
+    vec![
         EntityPart {
             name: "head".into(),
             offset: Vec3::new(0.0, 0.0, 0.0),
@@ -682,9 +748,7 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
             ],
             parent: None,
         },
-    ];
-
-    bake_model(parts, 64, 64)
+    ]
 }
 
 /// Legacy single-arm humanoid layout (head/body/right_arm/left_arm/right_leg/

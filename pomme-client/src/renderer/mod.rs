@@ -321,6 +321,8 @@ pub struct Renderer {
     chunk_pipeline: ChunkPipeline,
     lightmap: Lightmap,
     hand_pipeline: HandPipeline,
+    /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
+    skin_parts: u8,
     block_overlay_pipeline: BlockOverlayPipeline,
     block_outline_pipeline: BlockOutlinePipeline,
     sky_pipeline: SkyPipeline,
@@ -694,6 +696,7 @@ impl Renderer {
             chunk_pipeline,
             lightmap,
             hand_pipeline,
+            skin_parts: 0x7f,
             block_overlay_pipeline,
             block_outline_pipeline,
             sky_pipeline,
@@ -2105,6 +2108,10 @@ impl Renderer {
         );
     }
 
+    pub fn set_skin_parts(&mut self, parts: u8) {
+        self.skin_parts = parts;
+    }
+
     pub fn trigger_skin_swing(&mut self) {
         self.skin_preview.trigger_swing();
     }
@@ -3113,6 +3120,9 @@ impl Renderer {
                             hud_fov,
                             swing_progress[0],
                             *main_hand_right,
+                            // `FirstPersonHandsAndItemsRenderer`: the sleeve of
+                            // the arm drawn.
+                            self.skin_parts >> if *main_hand_right { 3 } else { 2 } & 1 != 0,
                             view_effect,
                             hand_pose,
                             *hand_light,

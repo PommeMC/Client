@@ -5256,6 +5256,7 @@ pub fn update_game(
                         e.on_fire_flag(),
                         e.dark_ticks,
                     ),
+                    skin_parts: e.skin_parts,
                     head_y_rot_deg,
                     head_x_rot_deg: sleeping_head_pitch_deg(is_sleeping, x_rot_deg),
                     body_y_rot_deg: extras.body_y_rot_deg.unwrap_or_else(|| {
@@ -5434,6 +5435,9 @@ pub fn update_game(
             crate::entity::shadow::of_player(&game.player.attributes, game.player.invisible);
         entity_renders.push(EntityRenderInfo {
             position: interp_pos,
+            // The options the server is told about, without waiting for its
+            // echo.
+            skin_parts: core.menu.skin_options().model_parts(),
             head_y_rot_deg: interp_y_rot_deg,
             head_x_rot_deg: sleeping_head_pitch_deg(
                 game.player.is_sleeping(),
@@ -5985,6 +5989,8 @@ pub fn update_game(
             .set_terrain_format(game.mesh_dispatcher.format());
         game.rebuild_meshes();
     }
+    gfx.renderer
+        .set_skin_parts(core.menu.skin_options().model_parts());
     if let Err(e) = gfx.renderer.render_world(
         game.block_registry.render_view(),
         &gfx.window,

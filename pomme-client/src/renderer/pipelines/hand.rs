@@ -113,6 +113,7 @@ impl HandPipeline {
         hud_fov: f32,
         swing_progress: f32,
         right_arm: bool,
+        sleeve: bool,
         bob: Mat4,
         hand_pose: Mat4,
         light: LightLevels,
@@ -136,7 +137,13 @@ impl HandPipeline {
         pass.set_bind_groups(0, &[self.mvp_sets[frame], self.skin_set, self.lightmap_set]);
         pass.set_vertex_buffer(0, self.vertex_buffer.handle());
         let first_vertex = if right_arm { 0 } else { self.vertex_count };
-        pass.draw(self.vertex_count, 1, first_vertex, 0);
+        // The arm's box, then its sleeve's.
+        let drawn = if sleeve {
+            self.vertex_count
+        } else {
+            self.vertex_count / 2
+        };
+        pass.draw(drawn, 1, first_vertex, 0);
     }
 
     pub fn skin_texture(&self) -> rhi::backend::TextureHandle {
@@ -441,6 +448,18 @@ fn create_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arm_draws_its_box_then_its_sleeve() {
+        let verts = build_arm_vertices(64, 64, false, true);
+        assert_eq!(verts.len(), 72);
+        let (arm, sleeve) = verts.split_at(36);
+        let width = |v: &[HandVertex]| {
+            let xs = v.iter().map(|v| v.position[0]);
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        assert!((width(sleeve) - width(arm) - 0.5 / 16.0).abs() < 1e-6);
+    }
 
     #[test]
     fn the_left_arm_mirrors_the_right() {

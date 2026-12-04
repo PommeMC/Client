@@ -837,6 +837,9 @@ pub struct LivingEntity {
     pub uuid: uuid::Uuid,
     /// `uuid` for a remote player, the key into the tab list and skin cache.
     pub player_uuid: Option<uuid::Uuid>,
+    /// `Avatar.DATA_PLAYER_MODE_CUSTOMISATION`: the `PlayerModelPart` mask
+    /// the player's client reported. All shown until the server sends one.
+    pub skin_parts: u8,
     /// A remote player's name from the tab list as it spawned (vanilla
     /// `RemotePlayer`'s `GameProfile`), which outlives its tab list entry: a
     /// server's NPCs leave the list right after they spawn.
@@ -1232,6 +1235,7 @@ impl LivingEntity {
             entity_type,
             uuid,
             player_uuid: (entity_type == EntityKind::Player).then_some(uuid),
+            skin_parts: 0x7f,
             profile_name: None,
             walk_anim_pos: 0.0,
             walk_anim_speed: 0.0,
@@ -2549,6 +2553,7 @@ impl EntityStore {
                 entity.use_item_ticks = (f & 0x01 != 0).then(|| entity.use_item_ticks.unwrap_or(0));
             }
             (_, 9, Float(h)) => entity.health = h,
+            (EntityKind::Player, 16, Byte(parts)) => entity.skin_parts = parts,
             // Mob flags byte: 0x01 no AI, 0x02 left-handed, 0x04 aggressive.
             // Players aren't mobs; their 15 is Avatar's main hand (a byte on
             // 1.21.9-1.21.10).
@@ -4436,6 +4441,16 @@ mod tests {
             store.living[&2].health, 20.0,
             "vanilla event 3 does not set player health client-side"
         );
+    }
+
+    #[test]
+    fn a_players_model_parts_follow_its_mode_customisation() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Player, Position::default());
+        assert_eq!(store.living[&1].skin_parts, 0x7f);
+        // The 26.x slot; `player_index_normalization` covers older ones.
+        store.apply_entity_data(1, 16, MetaValue::Byte(0b0100_0010));
+        assert_eq!(store.living[&1].skin_parts, 0b0100_0010);
     }
 
     #[test]
