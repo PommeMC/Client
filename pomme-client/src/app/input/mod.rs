@@ -71,6 +71,10 @@ pub struct InputState {
     /// the frame's update.
     #[cfg(feature = "test-harness")]
     harness_key_down: Option<KeyCode>,
+    /// A harness `mouse_down` or `mouse_up`, which stays just pressed or
+    /// released into the next frame for the same reason.
+    #[cfg(feature = "test-harness")]
+    harness_mouse: Option<(MouseButton, ElementState)>,
     /// Harness `text` waiting for the next frame.
     #[cfg(feature = "test-harness")]
     harness_text: Option<String>,
@@ -216,6 +220,8 @@ impl InputState {
             harness_key_up: None,
             #[cfg(feature = "test-harness")]
             harness_key_down: None,
+            #[cfg(feature = "test-harness")]
+            harness_mouse: None,
             #[cfg(feature = "test-harness")]
             harness_text: None,
             mouse_delta: (0.0, 0.0),
@@ -811,6 +817,13 @@ impl InputState {
             if let Some(code) = self.harness_key_down.take() {
                 self.just_pressed.insert(code);
             }
+            match self.harness_mouse.take() {
+                Some((button, ElementState::Pressed)) => {
+                    self.mouse_buttons_just_pressed.insert(button);
+                }
+                Some((_, ElementState::Released)) => self.mouse_just_released = true,
+                None => {}
+            }
             if let Some((code, ctrl, _)) = self.harness_press {
                 self.harness_ctrl = ctrl;
                 self.on_key(code, ElementState::Pressed, false);
@@ -877,6 +890,13 @@ impl InputState {
         } else {
             self.harness_key_up = Some(code);
         }
+    }
+
+    /// Presses or releases `button` as a real mouse event would.
+    #[cfg(feature = "test-harness")]
+    pub fn harness_mouse_button(&mut self, button: MouseButton, state: ElementState) {
+        self.on_mouse_button(button, state);
+        self.harness_mouse = Some((button, state));
     }
 
     /// The key a harness `key_up` let go, once.
@@ -1463,6 +1483,18 @@ mod binding_capture_tests {
 
         input.clear_just_pressed_actions();
         assert!(!input.performing_action(Action::Use));
+    }
+
+    /// Any button's release is seen for the rest of the frame.
+    #[test]
+    fn a_mouse_release_lasts_the_frame() {
+        let mut input = InputState::released();
+        input.on_mouse_button(MouseButton::Middle, ElementState::Pressed);
+        assert!(input.mouse_just_pressed() && !input.mouse_just_released());
+        input.on_mouse_button(MouseButton::Middle, ElementState::Released);
+        assert!(input.mouse_just_released());
+        input.end_frame();
+        assert!(!input.mouse_just_pressed() && !input.mouse_just_released());
     }
 
     #[test]

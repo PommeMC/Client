@@ -1,8 +1,8 @@
 # The stonecutter: empty, with stone shift-clicked in listing what it cuts,
 # the first recipe picked, which puts its result in the output, and the
 # result shift-clicked out, using up the stone. Then cobbled deepslate's
-# longer list scrolled down, and stone swapped onto it, listed from the top
-# and picked with a right click.
+# longer list dragged and wheeled, and stone swapped onto it, listed from
+# the top and picked with a right click.
 
 [[step]]
 wait_ms = 2000
@@ -116,6 +116,42 @@ click = { slot = 29, op = "quick_move" }
 
 [[step]]
 expect = { slot = 0, item = "cobbled_deepslate" }
+
+# The scroller, at x 250, dragged to the bottom and let go: the cursor
+# moving back up after leaves the list where it is.
+[[step]]
+cursor = [250, 60]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+cursor = [250, 100]
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+cursor = [250, 50]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "dragged"
+
+# The wheel up to the top, then down again.
+[[step]]
+cursor = [185, 61]
+
+[[step]]
+scroll = 5
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "scrolled_up"
 
 [[step]]
 scroll = -5

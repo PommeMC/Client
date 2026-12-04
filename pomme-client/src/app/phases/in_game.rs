@@ -2799,8 +2799,6 @@ pub(crate) fn send_container_clicks(
     audio: &crate::audio::AudioEngine,
     ops: Vec<crate::player::click::ClickOperation>,
 ) {
-    use pomme_item::ItemStack;
-
     use crate::player::click::{ClickOperation, QuickCraftClick, QuickCraftKind, QuickCraftStatus};
     use crate::player::menu_click;
 
@@ -2820,7 +2818,7 @@ pub(crate) fn send_container_clicks(
             .map_or(ContainerKind::Player, |c| c.click_kind(&game.recipe_book));
         let drops = menu_click::drops_item(game.menu_slots(), &game.cursor_item, op);
         let before = game.menu_slots().to_vec();
-        let (mut changed, carried): (Vec<(u16, ItemStack)>, ItemStack) = match op {
+        let carried = match op {
             ClickOperation::QuickCraft(QuickCraftClick {
                 kind: qc_kind,
                 status,
@@ -2828,11 +2826,11 @@ pub(crate) fn send_container_clicks(
                 QuickCraftStatus::Start => {
                     drag_kind = *qc_kind;
                     drag_slots.clear();
-                    (Vec::new(), game.cursor_item.clone())
+                    game.cursor_item.clone()
                 }
                 QuickCraftStatus::Add { slot } => {
                     drag_slots.push(*slot);
-                    (Vec::new(), game.cursor_item.clone())
+                    game.cursor_item.clone()
                 }
                 QuickCraftStatus::End => {
                     let (changed, remainder) = menu_click::drag_distribution(
@@ -2846,7 +2844,7 @@ pub(crate) fn send_container_clicks(
                         game.set_menu_slot(*s as usize, item.clone());
                     }
                     game.cursor_item = remainder.clone();
-                    (changed, remainder)
+                    remainder
                 }
             },
             other => {
@@ -2865,17 +2863,15 @@ pub(crate) fn send_container_clicks(
                 for (s, item) in &changed {
                     game.set_menu_slot(*s as usize, item.clone());
                 }
-                (changed, game.cursor_item.clone())
+                game.cursor_item.clone()
             }
         };
         // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
         // the click, so the slots a slot's listeners set (the stonecutter's
         // result) go out too.
-        for (s, (old, new)) in before.iter().zip(game.menu_slots()).enumerate() {
-            if old != new && !changed.iter().any(|&(c, _)| usize::from(c) == s) {
-                changed.push((s as u16, new.clone()));
-            }
-        }
+        // TODO: the anvil's result, which `AnvilMenu.createResult` sets on
+        // the client too.
+        let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before
         // sending it.

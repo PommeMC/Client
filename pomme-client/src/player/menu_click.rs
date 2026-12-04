@@ -431,18 +431,20 @@ pub fn apply_click(
         take_crafted_result(&mut menu, grid);
     }
 
-    let mut changed = Vec::new();
-    for (i, before) in slots.iter().enumerate() {
-        // Slots past the menu (the crafter result) are left as they are.
-        let Some(after) = menu.get(i) else {
-            continue;
-        };
-        if after == before {
-            continue;
-        }
-        changed.push((i as u16, after.clone()));
-    }
-    changed
+    changed_slots(slots, &menu)
+}
+
+/// Vanilla `handleContainerInput`'s diff: each slot of `before` whose
+/// stack differs in `after`, with its new stack. Slots past `after` (the
+/// crafter result) are left as they are.
+pub fn changed_slots(before: &[ItemStack], after: &[ItemStack]) -> Vec<(u16, ItemStack)> {
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .filter(|(_, (old, new))| old != new)
+        .map(|(i, (_, new))| (i as u16, new.clone()))
+        .collect()
 }
 
 /// A click's changed slots in the order vanilla writes them: it puts them in
@@ -1834,6 +1836,16 @@ mod quick_move_tests {
                 option_display: crate::recipe::SlotDisplay::Item(ItemKind::StoneBricks as u32),
             });
         recipes
+    }
+
+    /// Only the slots that differ go out, with their new stacks, and slots
+    /// past the shorter list are left out.
+    #[test]
+    fn changed_slots_are_the_ones_that_differ() {
+        let stone = ItemStack::new(ItemKind::Stone, 4);
+        let before = vec![stone.clone(), ItemStack::Empty, stone.clone()];
+        let after = vec![stone.clone(), stone.clone()];
+        assert_eq!(changed_slots(&before, &after), vec![(1, stone)]);
     }
 
     #[test]
