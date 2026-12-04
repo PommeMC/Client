@@ -970,9 +970,7 @@ impl ParticleStore {
     /// Vanilla `ClientExplosionTracker.track`: an explosion whose block
     /// particles [`Self::tick_explosions`] spawns on the next tick.
     pub fn track_explosion(&mut self, explosion: TrackedExplosion) {
-        // A zero radius makes vanilla's velocity NaN; nothing visible comes
-        // of it, so it isn't spawned.
-        if !explosion.particles.is_empty() && explosion.radius > 0.0 {
+        if !explosion.particles.is_empty() {
             self.explosions.push(explosion);
         }
     }
@@ -1255,6 +1253,20 @@ mod tests {
             assert!(matches!(kind, Some(ServerParticleKind::Smoke)));
         }
         assert!(block_particles(&[0, 0]).roll_particle(|_| true).is_none());
+    }
+
+    /// A zero-radius blast gives its particle a NaN velocity, as vanilla's
+    /// does, and ticks through its life without panicking.
+    #[test]
+    fn zero_radius_block_particle_ticks_out() {
+        let mut explosion = block_particles(&[1]);
+        explosion.radius = 0.0;
+        let (_, pos, vel) = explosion.roll_particle(|_| true).unwrap();
+        assert!(vel.is_nan());
+        let sprites = sprites();
+        let mut p = Particle::smoke(pos, vel, &sprites.generic);
+        let chunks = ChunkStore::with_origin_chunk();
+        while p.tick(&chunks, BlockStateTable::native(), &sprites) {}
     }
 
     /// `BaseAshSmokeParticle`'s constructor, as `SmokeParticle` calls it: a
