@@ -336,7 +336,7 @@ impl ItemModelTree {
                 entries.sort_by(|a, b| a.0.total_cmp(&b.0));
                 Node::Range {
                     property,
-                    scale: number(node, "scale")?.unwrap_or(1.0),
+                    scale: number(node, "scale", 1.0)?,
                     entries,
                     fallback: Box::new(self.parse_fallback(node, transform)?),
                 }
@@ -406,9 +406,8 @@ impl ItemModelTree {
         let mut combinations = self.root.combinations();
         if combinations.len() > MAX_COMBINATIONS {
             tracing::warn!(
-                "{}: {} item-model combinations; baking the first {MAX_COMBINATIONS}",
-                self.name,
-                combinations.len()
+                "{}: over {MAX_COMBINATIONS} item-model combinations; baking the first",
+                self.name
             );
             combinations.truncate(MAX_COMBINATIONS);
         }
@@ -674,26 +673,32 @@ const SPECIAL_MODELS: &[&str] = &[
     "end_cube",
 ];
 
-/// A node's optional number `key`.
-fn number(node: &serde_json::Value, key: &str) -> Result<Option<f32>, String> {
-    node.get(key)
-        .map(|value| {
-            value
-                .as_f64()
-                .map(|value| value as f32)
-                .ok_or_else(|| format!("a non-numeric `{key}`"))
-        })
-        .transpose()
+/// A node's optional `key` as `read` decodes it, or `default` for none.
+fn optional<T>(
+    node: &serde_json::Value,
+    key: &str,
+    default: T,
+    read: impl Fn(&serde_json::Value) -> Option<T>,
+) -> Result<T, String> {
+    node.get(key).map_or(Ok(default), |value| {
+        read(value).ok_or_else(|| format!("a malformed `{key}`"))
+    })
 }
 
-/// A `custom_model_data` `index` (`ExtraCodecs.NON_NEGATIVE_INT`), 0 for none.
-fn index(node: &serde_json::Value) -> Result<usize, String> {
-    node.get("index").map_or(Ok(0), |index| {
-        index
-            .as_u64()
-            .map(|index| index as usize)
-            .ok_or_else(|| "a negative or non-integer `index`".to_owned())
+fn number(node: &serde_json::Value, key: &str, default: f32) -> Result<f32, String> {
+    optional(node, key, default, |value| {
+        value.as_f64().map(|value| value as f32)
     })
+}
+
+fn flag(node: &serde_json::Value, key: &str, default: bool) -> Result<bool, String> {
+    optional(node, key, default, serde_json::Value::as_bool)
+}
+
+/// A `custom_model_data` `index` (`ExtraCodecs.NON_NEGATIVE_INT`), 0 for
+/// none. `Codec.INT` reads any number, cut to an int.
+fn index(node: &serde_json::Value) -> Result<usize, String> {
+    usize::try_from(number(node, "index", 0.0)? as i32).map_err(|_| "a negative `index`".to_owned())
 }
 
 /// `property`, which Pomme doesn't read yet, once its codec's required
@@ -702,10 +707,12 @@ fn unread<T>(node: &serde_json::Value, key: &str, property: T) -> Result<T, Stri
     required(node, key).map(|_| property)
 }
 
-fn flag(node: &serde_json::Value, key: &str, default: bool) -> bool {
-    node.get(key)
-        .and_then(serde_json::Value::as_bool)
-        .unwrap_or(default)
+/// A node's `component`.
+// TODO: transient components, which vanilla's codecs refuse.
+fn component(node: &serde_json::Value) -> Result<DataComponentKind, String> {
+    let name = string(node, "component")?;
+    name.parse()
+        .map_err(|()| format!("unknown component `{name}`"))
 }
 
 /// A node's `property`, which must name one of `known`.
@@ -740,15 +747,10 @@ impl Condition {
             "using_item" => Self::UsingItem,
             "broken" => Self::Broken,
             "damaged" => Self::Damaged,
-            "has_component" => {
-                let name = string(node, "component")?;
-                Self::HasComponent {
-                    kind: name
-                        .parse()
-                        .map_err(|()| format!("unknown component `{name}`"))?,
-                    ignore_default: flag(node, "ignore_default", false),
-                }
-            }
+            "has_component" => Self::HasComponent {
+                kind: component(node)?,
+                ignore_default: flag(node, "ignore_default", false)?,
+            },
             "custom_model_data" => Self::CustomModelData(index(node)?),
             "selected" => Self::Selected,
             "bundle/has_selected_item" => Self::BundleHasSelectedItem,
@@ -807,7 +809,7 @@ impl Select {
             "main_hand" => Self::MainHand,
             "trim_material" | "context_entity_type" | "context_dimension" => Self::UnsupportedId,
             "local_time" => unread(node, "pattern", Self::Unsupported)?,
-            "component" => unread(node, "component", Self::Unsupported)?,
+            "component" => component(node).map(|_| Self::Unsupported)?,
             _ => Self::Unsupported,
         })
     }
@@ -815,7 +817,14 @@ impl Select {
     /// A case's `when` as the property's values read, or why it doesn't
     /// decode as one.
     fn when(&self, value: &serde_json::Value) -> Result<String, String> {
-        let when = value.as_str().ok_or("a non-string `when`")?;
+        let Some(when) = value.as_str() else {
+            // A `component` select's values take the component's own codec;
+            // unread, they only need to tell cases apart.
+            return match self {
+                Self::Unsupported => Ok(value.to_string()),
+                _ => Err("a non-string `when`".to_owned()),
+            };
+        };
         let named = |names: &[&str]| {
             names
                 .contains(&when)
@@ -885,17 +894,17 @@ impl Range {
     fn parse(node: &serde_json::Value) -> Result<Self, String> {
         Ok(match property(node, Self::KNOWN)? {
             "use_duration" => Self::UseDuration {
-                remaining: flag(node, "remaining", false),
+                remaining: flag(node, "remaining", false)?,
             },
-            "use_cycle" => match number(node, "period")?.unwrap_or(1.0) {
+            "use_cycle" => match number(node, "period", 1.0)? {
                 period if period > 0.0 => Self::UseCycle(period),
                 _ => return Err("a `period` that isn't positive".to_owned()),
             },
             "damage" => Self::Damage {
-                normalize: flag(node, "normalize", true),
+                normalize: flag(node, "normalize", true)?,
             },
             "count" => Self::Count {
-                normalize: flag(node, "normalize", true),
+                normalize: flag(node, "normalize", true)?,
             },
             "custom_model_data" => Self::CustomModelData(index(node)?),
             "time" => unread(node, "source", Self::Unsupported)?,
@@ -931,7 +940,7 @@ impl Range {
             Self::Damage { normalize } => {
                 let max = stack.component::<MaxDamage>().map_or(0, |m| m.amount);
                 let damage = stack.component::<Damage>().map_or(0, |d| d.amount);
-                let damage = if damage < 0 { 0 } else { damage.min(max) };
+                let damage = damage.max(0).min(max);
                 scaled(damage as f32, max as f32, *normalize)
             }
             Self::Count { normalize } => {
@@ -1081,24 +1090,38 @@ mod tests {
             )
         };
         assert!(data(json!(-1)).is_err());
+        assert!(data(json!(1.0)).is_ok());
+        let normalize = json!({"type": "range_dispatch", "property": "damage", "normalize": "false", "entries": []});
+        assert!(parse(normalize).is_err());
+        let component = |name| {
+            parse(
+                json!({"type": "select", "property": "component", "component": name, "cases": [case(json!(3))]}),
+            )
+        };
+        assert!(component("minecraft:damage").is_ok());
+        assert!(component("nope").is_err());
         let needs =
             json!({"type": "select", "property": "local_time", "cases": [case(json!("x"))]});
         assert!(parse(needs).is_err());
     }
 
-    /// A negative maximum from the server clamps as `Mth.clamp` does, to it,
-    /// rather than panicking.
+    /// Negative damage values from the server clamp as `getDamageValue` and
+    /// `Mth.clamp` do, to 0, rather than panicking.
     #[test]
-    fn a_negative_max_damage_clamps_to_it() {
+    fn negative_damage_values_clamp_to_zero() {
         let worn = tree(json!({
             "type": "range_dispatch",
             "property": "damage",
             "normalize": false,
-            "entries": [{"threshold": -1, "model": model("item/worn")}],
-            "fallback": model("item/new")
+            "entries": [
+                {"threshold": -1, "model": model("item/below")},
+                {"threshold": 0, "model": model("item/zero")}
+            ]
         }));
         let hoe = stack(ItemKind::DiamondHoe).with(&MaxDamage { amount: -1 });
-        assert_eq!(display(&worn, &hoe, &gui()), "item/worn");
+        assert_eq!(display(&worn, &hoe, &gui()), "item/zero");
+        let hoe = hoe.with(&Damage { amount: -5 });
+        assert_eq!(display(&worn, &hoe, &gui()), "item/zero");
     }
 
     /// A property that reads the same for every stack bakes only the branch
