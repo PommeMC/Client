@@ -90,6 +90,35 @@ fn event(packet: ContainerPacket) -> Option<NetworkEvent> {
             value: value as u16,
         },
         ContainerPacket::Close { .. } => NetworkEvent::ContainerClosed,
+        ContainerPacket::MerchantOffers {
+            container_id,
+            offers,
+            level,
+            xp,
+            show_progress,
+            can_restock,
+        } => {
+            let translated = super::translate::active().is_some_and(|t| t.translates_items());
+            let item = |id| {
+                if translated {
+                    Some(id)
+                } else {
+                    native_id(ClientRegistry::Item, id)
+                }
+            };
+            NetworkEvent::MerchantOffers {
+                container_id,
+                // An offer with an item this version lacks is left out.
+                offers: offers
+                    .iter()
+                    .filter_map(|offer| crate::trade::Offer::from_wire(offer, item))
+                    .collect(),
+                level: level as i32,
+                xp: xp as i32,
+                show_progress,
+                can_restock,
+            }
+        }
         ContainerPacket::Cursor { item } => NetworkEvent::CursorItem { item: stack(item) },
         ContainerPacket::PlayerInventory { slot, item } => NetworkEvent::PlayerInventorySlot {
             index: slot,

@@ -1969,8 +1969,6 @@ fn translate_merchant_offers_765() {
     old.extend_from_slice(&[1, 1]); // show progress, can restock
 
     // Items keep their 765 ids, as they do in the container packets.
-    // TODO: nothing reads `merchant_offers` yet; its reader has to remap
-    // them (`remap_item_to_native`) the way `container_wire` does.
     let mut native = vec![1, 1]; // container id, one offer
     native.extend_from_slice(&[SHIFTED_ITEM, 3, 0]); // costA: 3 of it, no component predicates
     native.extend_from_slice(&[1, 4, 0, 0]); // result: one, no components
