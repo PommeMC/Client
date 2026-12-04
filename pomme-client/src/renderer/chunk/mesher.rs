@@ -2347,7 +2347,6 @@ fn emit_cube_faces(
 }
 
 // TODO: biome-based water color
-// TODO: flowing water texture (water_flow) with direction-based rotation
 
 const MAX_FLUID_HEIGHT: f32 = 8.0 / 9.0;
 /// `FluidRenderer`'s `offs` anti-z-fighting inset.
@@ -2552,6 +2551,101 @@ fn fluid_tex_tint(
     }
 }
 
+/// The flowing texture of a `kind` fluid.
+fn fluid_flow_region(kind: MeshKind, uv_map: &AtlasUVMap) -> Option<AtlasRegion> {
+    match kind {
+        MeshKind::Water => Some(uv_map.get_region("water_flow")),
+        MeshKind::Lava => Some(uv_map.get_region("lava_flow")),
+        MeshKind::Air | MeshKind::Solid => None,
+    }
+}
+
+/// Vanilla `FlowingFluid.getFlow`: the horizontal direction the fluid at
+/// the position runs in, normalized, or zero for still fluid.
+fn fluid_flow(
+    snapshot: &ChunkStoreSnapshot,
+    kind: FluidKind,
+    x: i32,
+    y: i32,
+    z: i32,
+) -> glam::DVec3 {
+    use crate::world::block::Fluid;
+    const HORIZONTAL: [Direction; 4] = [
+        Direction::North,
+        Direction::East,
+        Direction::South,
+        Direction::West,
+    ];
+    let table = snapshot.block_state_table;
+    let affects_flow = |fluid: Fluid| fluid.kind == FluidKind::Empty || fluid.kind == kind;
+    let own = table
+        .block_state_data(snapshot.get_block_state(x, y, z))
+        .fluid();
+    let own_height = own.height();
+    let (mut flow_x, mut flow_z) = (0.0_f64, 0.0_f64);
+    for direction in HORIZONTAL {
+        let [dx, _, dz] = direction.offset();
+        let (nx, nz) = (x + dx, z + dz);
+        let neighbor = table.block_state_data(snapshot.get_block_state(nx, y, nz));
+        let neighbor_fluid = neighbor.fluid();
+        if !affects_flow(neighbor_fluid) {
+            continue;
+        }
+        let mut neighbor_height = neighbor_fluid.height();
+        let mut distance = 0.0_f32;
+        if neighbor_height == 0.0 {
+            let below_fluid = table
+                .block_state_data(snapshot.get_block_state(nx, y - 1, nz))
+                .fluid();
+            if !neighbor.blocks_motion() && affects_flow(below_fluid) && {
+                neighbor_height = below_fluid.height();
+                neighbor_height > 0.0
+            } {
+                distance = own_height - (neighbor_height - MAX_FLUID_HEIGHT);
+            }
+        } else if neighbor_height > 0.0 {
+            distance = own_height - neighbor_height;
+        }
+        if distance != 0.0 {
+            flow_x += f64::from(dx as f32 * distance);
+            flow_z += f64::from(dz as f32 * distance);
+        }
+    }
+    let mut flow = glam::dvec3(flow_x, 0.0, flow_z);
+    if own.falling {
+        for direction in HORIZONTAL {
+            let [dx, _, dz] = direction.offset();
+            let (nx, nz) = (x + dx, z + dz);
+            let solid_face = |by| {
+                let data = table.block_state_data(snapshot.get_block_state(nx, by, nz));
+                data.fluid().kind != kind
+                    && !matches!(data.id(), "ice" | "frosted_ice")
+                    && data.is_full_face_sturdy(direction) == Some(true)
+            };
+            if solid_face(y) || solid_face(y + 1) {
+                flow = crate::util::java_normalize(flow) + glam::dvec3(0.0, -6.0, 0.0);
+                break;
+            }
+        }
+    }
+    crate::util::java_normalize(flow)
+}
+
+/// `FluidRenderer`'s top-face UVs for a flowing surface: the flowing
+/// texture's middle, turned to the flow's heading. Vertex order is north-west,
+/// south-west, south-east, north-east.
+fn flowing_top_uvs(flow: glam::DVec3) -> [[f32; 2]; 4] {
+    let angle = flow.z.atan2(flow.x) as f32 - std::f32::consts::FRAC_PI_2;
+    let s = angle.sin() * 0.25;
+    let c = angle.cos() * 0.25;
+    [
+        [0.5 + (-c - s), 0.5 + (-c + s)],
+        [0.5 + (-c + s), 0.5 + (c + s)],
+        [0.5 + (c + s), 0.5 + (c - s)],
+        [0.5 + (c - s), 0.5 + (-c - s)],
+    ]
+}
+
 #[allow(clippy::too_many_arguments)]
 fn block_face_tex_tint(
     state: pomme_block::BlockState,
@@ -2604,6 +2698,7 @@ fn emit_fluid(
     let Some((region, tint)) = fluid_tex_tint(kind, uv_map, snapshot, bx, by, bz) else {
         return;
     };
+    let flowing_region = fluid_flow_region(kind, uv_map).unwrap_or(region);
     // TODO: vanilla `FluidRenderer`'s per-face light positions.
     let fluid_light = block_lighter::light_coords(snapshot, [bx, by, bz])
         .max(block_lighter::light_coords(snapshot, [bx, by + 1, bz]));
@@ -2652,6 +2747,8 @@ fn emit_fluid(
         }
     }
     let [north_west, south_west, south_east, north_east] = heights;
+    let flow = fluid_flow(snapshot, fluid_kind, bx, by, bz);
+    let still = flow.x == 0.0 && flow.z == 0.0;
 
     for dir in &CUBE_FACE_DIRS {
         let offset = dir.offset();
@@ -2661,7 +2758,8 @@ fn emit_fluid(
             continue;
         }
 
-        let (mut positions, uvs) = cube_face_geometry(*dir);
+        let (mut positions, mut uvs) = cube_face_geometry(*dir);
+        let mut region = region;
         let light = [VertexLight::flat(snapshot.cardinal_lighting.by_face(*dir), fluid_light); 4];
         match dir {
             Direction::Up => {
@@ -2672,6 +2770,10 @@ fn emit_fluid(
                 positions[1][1] = south_west;
                 positions[2][1] = south_east;
                 positions[3][1] = north_east;
+                if !still {
+                    region = flowing_region;
+                    uvs = flowing_top_uvs(flow);
+                }
 
                 emit_face_into(
                     vertices,
@@ -2730,6 +2832,10 @@ fn emit_fluid(
                 positions[1][1] = bottom_offset;
                 positions[2][1] = bottom_offset;
                 positions[3][1] = top3;
+                // Sides always use the flowing texture's top-left quarter.
+                region = flowing_region;
+                let v = |top: f32| (1.0 - top) * 0.5;
+                uvs = [[0.0, v(top0)], [0.0, 0.5], [0.5, 0.5], [0.5, v(top3)]];
                 for p in &mut positions {
                     p[axis] = plane;
                 }
@@ -3034,6 +3140,19 @@ mod fluid_height_tests {
 
         assert_eq!(average_fluid_corner_height(low, 1.0, 0.0, unsampled), 1.0);
         assert_eq!(average_fluid_corner_height(low, low, low, || 1.0), 1.0);
+    }
+
+    #[test]
+    fn flowing_top_uvs_turn_with_the_flow() {
+        // Flowing south (+z) is a heading of zero after the quarter turn.
+        let south = super::flowing_top_uvs(glam::dvec3(0.0, 0.0, 1.0));
+        let expected = [[0.25, 0.25], [0.25, 0.75], [0.75, 0.75], [0.75, 0.25]];
+        for (got, want) in south.iter().zip(expected) {
+            assert!((got[0] - want[0]).abs() < 1e-6 && (got[1] - want[1]).abs() < 1e-6);
+        }
+        // Flowing east turns it a quarter: the corners rotate one place.
+        let east = super::flowing_top_uvs(glam::dvec3(1.0, 0.0, 0.0));
+        assert!((east[0][0] - 0.75).abs() < 1e-6 && (east[0][1] - 0.25).abs() < 1e-6);
     }
 
     #[test]
