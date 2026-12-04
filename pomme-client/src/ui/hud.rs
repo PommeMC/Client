@@ -754,7 +754,7 @@ pub fn build_hud(
         let item_size = 16.0 * gs;
         let item_y = (hotbar_y + 3.0 * gs).round();
         // The player owns its hotbar's icons (`Gui.extractSlot`).
-        let owner = |using, selected| {
+        let player = |using, selected| {
             Some(ItemHolder {
                 using,
                 selected,
@@ -766,7 +766,7 @@ pub fn build_hud(
                 let ix = (hotbar_x + 3.0 * gs + i as f32 * SLOT_STRIDE * gs).round();
                 let selected = i == selected_slot as usize;
                 let using = item_uses[0].filter(|_| selected);
-                let owner = owner(using, selected);
+                let owner = player(using, selected);
                 push_item_icon_with_owner(elements, ix, item_y, item_size, gs, data, owner);
             }
         }
@@ -781,7 +781,7 @@ pub fn build_hud(
                 sprite,
                 tint: WHITE,
             });
-            let owner = owner(item_uses[1], false);
+            let owner = player(item_uses[1], false);
             push_item_icon_with_owner(elements, item_x, item_y, item_size, gs, data, owner);
         }
     }

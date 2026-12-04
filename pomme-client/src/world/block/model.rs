@@ -2805,12 +2805,12 @@ mod tests {
         let mut tree = ItemModelTree::parse("shield", &json).unwrap();
         tree.meshes();
         let shield = pomme_item::ItemStackData::new(pomme_registry::builtin::ItemKind::Shield, 1);
-        let held = |using| ItemContext {
-            display: DisplayContext::FirstPersonRightHand,
-            holder: Some(ItemHolder {
+        let held = |using| {
+            let holder = ItemHolder {
                 using,
                 ..ItemHolder::RIGHT_HANDED
-            }),
+            };
+            ItemContext::new(DisplayContext::FirstPersonRightHand, Some(holder))
         };
         let blocking = tree
             .resolve(

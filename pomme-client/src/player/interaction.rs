@@ -106,6 +106,8 @@ pub struct HandItem<'a> {
     pub stack: Option<&'a ItemStackData>,
     pub place_block: Option<BlockState>,
     pub worn: Worn<'a>,
+    /// Vanilla `Player.getProjectile`: whether the hand's weapon finds ammo.
+    pub projectile: bool,
 }
 
 /// What a hand's swappable equippable would swap with, vanilla
@@ -154,17 +156,44 @@ struct ActiveUse {
     remaining: i32,
 }
 
-/// Vanilla `Item.use` for an item that blocks attacks: held up until released
-/// (`getUseDuration`'s 72000 ticks). A swappable `equippable` swaps instead.
+/// `getUseDuration` of an item held in use until released: a shield, a bow.
+const HELD_USE_DURATION: i32 = 72000;
+
+/// Vanilla `Item.use` for an item that blocks attacks: held up until released.
+/// A swappable `equippable` swaps instead.
 fn block_use(hand: InteractionHand, stack: &ItemStackData) -> Option<ActiveUse> {
     if swappable(stack).is_some() {
         return None;
     }
     stack.component::<BlocksAttacks>()?;
-    Some(ActiveUse::new(hand, stack, ItemUseAnimation::Block, 72000))
+    Some(ActiveUse::new(
+        hand,
+        stack,
+        ItemUseAnimation::Block,
+        HELD_USE_DURATION,
+    ))
+}
+
+/// Vanilla `BowItem.use`: drawn until released, given ammo or infinite
+/// materials, or a failed use.
+// TODO: infinite materials are `abilities.instabuild`, which a server can
+// set apart from the game mode.
+fn bow_use(
+    hand: InteractionHand,
+    stack: &ItemStackData,
+    creative: bool,
+    projectile: bool,
+) -> Option<ActiveUse> {
+    (creative || projectile)
+        .then(|| ActiveUse::new(hand, stack, ItemUseAnimation::Bow, HELD_USE_DURATION))
 }
 
 impl ActiveUse {
+    /// Vanilla `getTicksUsingItem`.
+    fn ticks_using(&self) -> i32 {
+        self.duration - self.remaining
+    }
+
     /// A plain use of `stack` lasting `duration` ticks.
     fn new(
         hand: InteractionHand,
@@ -944,8 +973,8 @@ impl InteractionState {
             let result = match (result, held.stack) {
                 (UseResult::Fail, _) => return false,
                 (UseResult::Pass, Some(stack)) if !entity_use.spectator => self.use_item(
-                    sender, audio, player_pos, eye_pos, look, hand, stack, held.worn, food,
-                    creative, effects,
+                    sender, audio, player_pos, eye_pos, look, hand, stack, held, food, creative,
+                    effects,
                 ),
                 (result, _) => result,
             };
@@ -1043,7 +1072,7 @@ impl InteractionState {
         look: LookDirection,
         hand: InteractionHand,
         stack: &ItemStackData,
-        worn: Worn,
+        held: HandItem,
         food: u32,
         creative: bool,
         effects: &mut BreakEffects,
@@ -1057,6 +1086,14 @@ impl InteractionState {
         });
         if self.item_cooldowns.is_on_cooldown(stack) {
             return UseResult::Pass;
+        }
+
+        if stack.kind == ItemKind::Bow {
+            let Some(draw) = bow_use(hand, stack, creative, held.projectile) else {
+                return UseResult::Fail;
+            };
+            self.using_item = Some(draw);
+            return UseResult::Success { swing: false };
         }
 
         // `BundleItem`: a 200-tick use. Its BUNDLE animation is the plain
@@ -1075,7 +1112,7 @@ impl InteractionState {
             if let Some(block) = block_use(hand, stack) {
                 self.using_item = Some(block);
             }
-            return item_use_result(stack, worn);
+            return item_use_result(stack, held.worn);
         };
         // Vanilla `Consumable.canConsume` → `Player.canEat`: food needs
         // hunger unless it can always be eaten; creative players (vanilla
@@ -1247,7 +1284,7 @@ impl InteractionState {
             return;
         };
         // `Consumable.shouldEmitParticlesAndSounds`.
-        let elapsed = active.duration - active.remaining;
+        let elapsed = active.ticks_using();
         let wait = (active.duration as f32 * CONSUME_EFFECTS_START_FRACTION) as i32;
         if let Some(consume) = &active.consume
             && elapsed > wait
@@ -1351,7 +1388,8 @@ impl InteractionState {
     }
 
     /// First-person use-animation state for the held-item renderer: `None`
-    /// unless `hand` is in an eat, drink or block use with ticks remaining.
+    /// unless `hand` is in an eat, drink, block or bow use with ticks
+    /// remaining.
     pub fn use_animation(&self, hand: InteractionHand, partial_tick: f32) -> Option<UseAnim> {
         let active = self.using_item.as_ref()?;
         if active.hand != hand || active.remaining <= 0 {
@@ -1363,8 +1401,19 @@ impl InteractionState {
                 duration: active.duration as f32,
             })),
             ItemUseAnimation::Block => Some(UseAnim::Block),
+            ItemUseAnimation::Bow => Some(UseAnim::Bow {
+                time_held: active.duration as f32 - (active.remaining as f32 - partial_tick + 1.0),
+            }),
             _ => None,
         }
+    }
+
+    /// How long a bow has been drawn, which narrows the FOV.
+    pub fn bow_draw_ticks(&self) -> Option<i32> {
+        self.using_item
+            .as_ref()
+            .filter(|active| active.kind == ItemKind::Bow)
+            .map(ActiveUse::ticks_using)
     }
 
     /// Predicts placement locally for unambiguous single-state blocks,
@@ -1768,9 +1817,7 @@ fn item_use_result(stack: &ItemStackData, worn: Worn) -> UseResult {
         | "writable_book" | "written_book" | "map" | "knowledge_book" => {
             UseResult::Success { swing: true }
         }
-        "bow" | "crossbow" | "trident" | "spyglass" | "goat_horn" => {
-            UseResult::Success { swing: false }
-        }
+        "crossbow" | "trident" | "spyglass" | "goat_horn" => UseResult::Success { swing: false },
         _ => UseResult::Pass,
     }
 }
@@ -2529,6 +2576,7 @@ mod tests {
             stack: Some(&stone),
             place_block: Some(BlockState::AIR),
             worn: Worn::default(),
+            projectile: false,
         };
         assert!(state.placed_block(&held).is_some());
         state.item_cooldowns.set("minecraft:stone".into(), 20);
@@ -2587,7 +2635,6 @@ mod tests {
             result(ItemKind::Shield),
             UseResult::Success { swing: false }
         );
-        assert_eq!(result(ItemKind::Bow), UseResult::Success { swing: false });
         assert_eq!(
             result(ItemKind::DiamondHelmet),
             UseResult::Success { swing: true }
@@ -2642,11 +2689,33 @@ mod tests {
         assert_eq!(use_.anim, ItemUseAnimation::Block);
         assert_eq!(
             (use_.duration, use_.hand),
-            (72000, InteractionHand::OffHand)
+            (HELD_USE_DURATION, InteractionHand::OffHand)
         );
         assert!(use_.consume.is_none());
         let apple = ItemStackData::new(ItemKind::Apple, 1);
         assert!(block_use(InteractionHand::MainHand, &apple).is_none());
+    }
+
+    #[test]
+    fn a_bow_draws_given_ammo_or_creative() {
+        let bow = ItemStackData::new(ItemKind::Bow, 1);
+        assert!(bow_use(InteractionHand::MainHand, &bow, false, false).is_none());
+        assert!(bow_use(InteractionHand::MainHand, &bow, true, false).is_some());
+        let draw = bow_use(InteractionHand::OffHand, &bow, false, true).expect("ammo draws");
+        assert_eq!(draw.anim, ItemUseAnimation::Bow);
+        assert_eq!(
+            (draw.duration, draw.hand),
+            (HELD_USE_DURATION, InteractionHand::OffHand)
+        );
+
+        let mut state = InteractionState::new();
+        assert_eq!(state.bow_draw_ticks(), None);
+        state.using_item = Some(draw);
+        assert_eq!(state.bow_draw_ticks(), Some(0));
+        state.using_item.as_mut().unwrap().remaining -= 5;
+        assert_eq!(state.bow_draw_ticks(), Some(5));
+        state.using_item = Some(eating_apple(InteractionHand::MainHand));
+        assert_eq!(state.bow_draw_ticks(), None);
     }
 
     #[test]

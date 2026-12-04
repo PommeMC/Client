@@ -918,6 +918,51 @@ mod tint_tests {
         assert_eq!(item_definition(&diamond.without::<ItemModel>()), None);
     }
 
+    /// A special Pomme draws as its flat sprite takes the default placement,
+    /// while one it models keeps its `base`'s display.
+    #[test]
+    fn a_flat_special_drops_its_base_display() {
+        use serde_json::json;
+
+        use crate::world::block::item_model::DisplayContext;
+        let special = |base| json!({"model": {"type": "special", "base": base, "model": {"type": "minecraft:shield"}}});
+        let mut assets = BlockRenderAssets {
+            textures: HashMap::new(),
+            baked: HashMap::new(),
+            state_render: std::array::from_fn(|_| OnceLock::new()),
+            item_models: HashMap::new(),
+            flat_item_textures: Default::default(),
+            flat_item_texture_keys: HashMap::new(),
+            item_gui_transforms: HashMap::new(),
+            item_ground_transforms: HashMap::new(),
+            item_tint_sources: HashMap::new(),
+            item_trees: HashMap::new(),
+            item_bundle_selections: Default::default(),
+            default_grass_color: 0,
+        };
+        for (name, base) in [
+            ("trident", "item/trident_in_hand"),
+            ("shield", "item/shield"),
+        ] {
+            let tree = ItemModelTree::parse(name, &special(base)).unwrap();
+            assets.item_trees.insert(name.to_owned(), tree);
+        }
+        assets.item_models.insert(
+            "shield".to_owned(),
+            BakedModel {
+                quads: Vec::new(),
+                is_full_cube: false,
+            },
+        );
+        let context = ItemContext::new(DisplayContext::FirstPersonRightHand, None);
+        let display = |kind| {
+            let stack = ItemStackData::new(kind, 1);
+            assets.resolve_item(&stack, &context).unwrap().display
+        };
+        assert_eq!(display(ItemKind::Trident), None);
+        assert_eq!(display(ItemKind::Shield).as_deref(), Some("item/shield"));
+    }
+
     #[test]
     fn custom_model_data_tint_uses_requested_color_index_and_default() {
         let stack = ItemStack::from(ItemKind::Stone).with(&CustomModelData {

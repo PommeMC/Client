@@ -271,7 +271,11 @@ impl ItemModelTree {
                 Node::Model(self.push_part(path, transform, node, false))
             }
             Some("special") => {
-                node.get("model").ok_or("a special without its `model`")?;
+                // TODO: each renderer's own fields.
+                let special = node_type(required(node, "model")?);
+                if !special.is_some_and(|ty| SPECIAL_MODELS.contains(&ty)) {
+                    return Err("an unknown special model".to_owned());
+                }
                 let base = string(node, "base")?;
                 Node::Special(self.push_part(base, transform, node, true))
             }
@@ -289,17 +293,25 @@ impl ItemModelTree {
             Some("select") => {
                 let property = Select::parse(node)?;
                 let mut cases: Vec<(String, Node)> = Vec::new();
-                for case in array(node, "cases")? {
+                // `SelectItemModelProperty.Type.validateCases`.
+                let listed = array(node, "cases")?;
+                if listed.is_empty() {
+                    return Err("an empty case list".to_owned());
+                }
+                for case in listed {
                     let model = self.parse_node(required(case, "model")?, transform)?;
                     let whens = match required(case, "when")? {
+                        serde_json::Value::Array(whens) if whens.is_empty() => {
+                            return Err("an empty `when`".to_owned());
+                        }
                         serde_json::Value::Array(whens) => whens.iter().collect(),
                         when => vec![when],
                     };
                     for when in whens {
                         let when = property.when(when)?;
-                        // `UnbakedSwitch.bake` puts each case in a map, so a
-                        // later one replaces an earlier.
-                        cases.retain(|(existing, _)| *existing != when);
+                        if cases.iter().any(|(existing, _)| *existing == when) {
+                            return Err(format!("a duplicate case `{when}`"));
+                        }
                         cases.push((when, model.clone()));
                     }
                 }
@@ -324,10 +336,7 @@ impl ItemModelTree {
                 entries.sort_by(|a, b| a.0.total_cmp(&b.0));
                 Node::Range {
                     property,
-                    scale: node
-                        .get("scale")
-                        .and_then(serde_json::Value::as_f64)
-                        .map_or(1.0, |scale| scale as f32),
+                    scale: number(node, "scale")?.unwrap_or(1.0),
                     entries,
                     fallback: Box::new(self.parse_fallback(node, transform)?),
                 }
@@ -526,19 +535,8 @@ impl Node {
                 entries,
                 fallback,
             } => {
-                // `RangeSelectItemModel.lastIndexLessOrEqual`.
                 let value = property.get(stack, context) * scale;
-                let entry = (!value.is_nan())
-                    .then(|| {
-                        entries
-                            .iter()
-                            .rev()
-                            .find(|(threshold, _)| *threshold <= value)
-                    })
-                    .flatten();
-                entry
-                    .map_or(&**fallback, |(_, node)| node)
-                    .collect(stack, context, out);
+                range_branch(entries, fallback, value).collect(stack, context, out);
             }
             Self::SelectedItem | Self::Empty => {}
         }
@@ -570,32 +568,46 @@ impl Node {
         }
     }
 
-    /// Every distinct leaf combination the subtree can reach.
+    /// The children a stack can reach: a property that reads the same for
+    /// every stack reaches one branch.
+    fn reachable(&self) -> Vec<&Node> {
+        match self {
+            Self::Condition {
+                property: Condition::BundleHasSelectedItem | Condition::Unsupported,
+                on_false,
+                ..
+            } => vec![on_false],
+            Self::Select {
+                property: Select::UnsupportedId | Select::Unsupported,
+                fallback,
+                ..
+            } => vec![fallback],
+            Self::Range {
+                property: Range::Unsupported,
+                scale,
+                entries,
+                fallback,
+            } => vec![range_branch(entries, fallback, 0.0 * scale)],
+            _ => self.branches(),
+        }
+    }
+
+    /// Every distinct leaf combination the subtree can reach, at most one
+    /// past `MAX_COMBINATIONS`.
     fn combinations(&self) -> Vec<Vec<usize>> {
-        let out: Vec<Vec<usize>> = match self {
+        match self {
             Self::Model(leaf) | Self::Special(leaf) => vec![vec![*leaf]],
             Self::Composite(children) => children.iter().fold(vec![Vec::new()], |acc, child| {
                 let child = child.combinations();
-                acc.iter()
-                    .flat_map(|prefix| {
-                        child.iter().map(move |suffix| {
-                            prefix.iter().chain(suffix).copied().collect::<Vec<_>>()
-                        })
-                    })
-                    .take(MAX_COMBINATIONS + 1)
-                    .collect()
+                distinct(acc.iter().flat_map(|prefix| {
+                    child
+                        .iter()
+                        .map(move |suffix| prefix.iter().chain(suffix).copied().collect())
+                }))
             }),
             Self::SelectedItem | Self::Empty => vec![Vec::new()],
-            _ => self
-                .branches()
-                .into_iter()
-                .flat_map(Self::combinations)
-                .collect(),
-        };
-        let mut seen = HashSet::new();
-        out.into_iter()
-            .filter(|leaves| seen.insert(leaves.clone()))
-            .collect()
+            _ => distinct(self.reachable().into_iter().flat_map(Self::combinations)),
+        }
     }
 
     /// The `on_true` of the first `bundle/has_selected_item` condition.
@@ -612,10 +624,82 @@ impl Node {
     }
 }
 
-fn index(node: &serde_json::Value) -> usize {
-    node.get("index")
-        .and_then(serde_json::Value::as_u64)
-        .unwrap_or(0) as usize
+/// The first `MAX_COMBINATIONS + 1` distinct combinations of `all`.
+fn distinct(all: impl Iterator<Item = Vec<usize>>) -> Vec<Vec<usize>> {
+    let mut seen = HashSet::new();
+    all.filter(|leaves| seen.insert(leaves.clone()))
+        .take(MAX_COMBINATIONS + 1)
+        .collect()
+}
+
+/// Vanilla `RangeSelectItemModel.lastIndexLessOrEqual`: the last entry at
+/// or below `value`, or the fallback.
+fn range_branch<'a>(entries: &'a [(f32, Node)], fallback: &'a Node, value: f32) -> &'a Node {
+    (!value.is_nan())
+        .then(|| {
+            entries
+                .iter()
+                .rev()
+                .find(|(threshold, _)| *threshold <= value)
+        })
+        .flatten()
+        .map_or(fallback, |(_, node)| node)
+}
+
+/// Vanilla `Mth.clamp(float)`, which never panics.
+fn clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+/// `SpecialModelRenderers`' types.
+const SPECIAL_MODELS: &[&str] = &[
+    "bell",
+    "banner",
+    "book",
+    "conduit",
+    "chest",
+    "copper_golem_statue",
+    "head",
+    "player_head",
+    "shulker_box",
+    "shield",
+    "trident",
+    "decorated_pot",
+    "end_cube",
+];
+
+/// A node's optional number `key`.
+fn number(node: &serde_json::Value, key: &str) -> Result<Option<f32>, String> {
+    node.get(key)
+        .map(|value| {
+            value
+                .as_f64()
+                .map(|value| value as f32)
+                .ok_or_else(|| format!("a non-numeric `{key}`"))
+        })
+        .transpose()
+}
+
+/// A `custom_model_data` `index` (`ExtraCodecs.NON_NEGATIVE_INT`), 0 for none.
+fn index(node: &serde_json::Value) -> Result<usize, String> {
+    node.get("index").map_or(Ok(0), |index| {
+        index
+            .as_u64()
+            .map(|index| index as usize)
+            .ok_or_else(|| "a negative or non-integer `index`".to_owned())
+    })
+}
+
+/// `property`, which Pomme doesn't read yet, once its codec's required
+/// `key` is there.
+fn unread<T>(node: &serde_json::Value, key: &str, property: T) -> Result<T, String> {
+    required(node, key).map(|_| property)
 }
 
 fn flag(node: &serde_json::Value, key: &str, default: bool) -> bool {
@@ -665,9 +749,11 @@ impl Condition {
                     ignore_default: flag(node, "ignore_default", false),
                 }
             }
-            "custom_model_data" => Self::CustomModelData(index(node)),
+            "custom_model_data" => Self::CustomModelData(index(node)?),
             "selected" => Self::Selected,
             "bundle/has_selected_item" => Self::BundleHasSelectedItem,
+            "keybind_down" => unread(node, "keybind", Self::Unsupported)?,
+            "component" => unread(node, "predicate", Self::Unsupported)?,
             _ => Self::Unsupported,
         })
     }
@@ -717,9 +803,11 @@ impl Select {
             "display_context" => Self::DisplayContext,
             "charge_type" => Self::Charge,
             "block_state" => Self::BlockState(string(node, "block_state_property")?.to_owned()),
-            "custom_model_data" => Self::CustomModelData(index(node)),
+            "custom_model_data" => Self::CustomModelData(index(node)?),
             "main_hand" => Self::MainHand,
             "trim_material" | "context_entity_type" | "context_dimension" => Self::UnsupportedId,
+            "local_time" => unread(node, "pattern", Self::Unsupported)?,
+            "component" => unread(node, "component", Self::Unsupported)?,
             _ => Self::Unsupported,
         })
     }
@@ -799,18 +887,19 @@ impl Range {
             "use_duration" => Self::UseDuration {
                 remaining: flag(node, "remaining", false),
             },
-            "use_cycle" => Self::UseCycle(
-                node.get("period")
-                    .and_then(serde_json::Value::as_f64)
-                    .map_or(1.0, |p| p as f32),
-            ),
+            "use_cycle" => match number(node, "period")?.unwrap_or(1.0) {
+                period if period > 0.0 => Self::UseCycle(period),
+                _ => return Err("a `period` that isn't positive".to_owned()),
+            },
             "damage" => Self::Damage {
                 normalize: flag(node, "normalize", true),
             },
             "count" => Self::Count {
                 normalize: flag(node, "normalize", true),
             },
-            "custom_model_data" => Self::CustomModelData(index(node)),
+            "custom_model_data" => Self::CustomModelData(index(node)?),
+            "time" => unread(node, "source", Self::Unsupported)?,
+            "compass" => unread(node, "target", Self::Unsupported)?,
             _ => Self::Unsupported,
         })
     }
@@ -820,12 +909,12 @@ impl Range {
         let Some(stack) = stack else {
             return 0.0;
         };
-        // `Mth.clamp` of `value` to `0..=max`, or of its fraction of `max`.
+        // `value` clamped to `0..=max`, or its fraction of `max` to `0..=1`.
         let scaled = |value: f32, max: f32, normalize: bool| {
             if normalize {
-                (value / max).clamp(0.0, 1.0)
+                clamp(value / max, 0.0, 1.0)
             } else {
-                value.clamp(0.0, max)
+                clamp(value, 0.0, max)
             }
         };
         match self {
@@ -927,7 +1016,7 @@ mod tests {
             "type": "select",
             "property": "display_context",
             "cases": [
-                {"when": ["gui", "fixed"], "model": model("item/flat")},
+                {"when": ["gui", "head"], "model": model("item/flat")},
                 {"when": "fixed", "model": model("item/framed")}
             ]
         }));
@@ -939,6 +1028,7 @@ mod tests {
             )
         };
         assert_eq!(at(DisplayContext::Gui), "item/flat");
+        assert_eq!(at(DisplayContext::Head), "item/flat");
         assert_eq!(at(DisplayContext::Fixed), "item/framed");
         assert_eq!(at(DisplayContext::Ground), MISSING_MODEL);
     }
@@ -968,6 +1058,66 @@ mod tests {
         // A known property Pomme doesn't read yet still decodes.
         let unread = json!({"type": "condition", "property": "carried", "on_true": model("a"), "on_false": model("b")});
         assert!(parse(unread).is_ok());
+        let select =
+            |cases| parse(json!({"type": "select", "property": "display_context", "cases": cases}));
+        let case = |when| json!({"when": when, "model": model("a")});
+        assert!(select(json!([case(json!("gui")), case(json!(["fixed", "gui"]))])).is_err());
+        assert!(select(json!([])).is_err());
+        assert!(select(json!([case(json!([]))])).is_err());
+        let special =
+            |ty| parse(json!({"type": "special", "base": "item/a", "model": {"type": ty}}));
+        assert!(special("minecraft:shield").is_ok());
+        assert!(special("minecraft:nope").is_err());
+        let cycle = |period| {
+            parse(
+                json!({"type": "range_dispatch", "property": "use_cycle", "period": period, "entries": []}),
+            )
+        };
+        assert!(cycle(json!(0.5)).is_ok());
+        assert!(cycle(json!(0)).is_err());
+        let data = |index| {
+            parse(
+                json!({"type": "range_dispatch", "property": "custom_model_data", "index": index, "entries": []}),
+            )
+        };
+        assert!(data(json!(-1)).is_err());
+        let needs =
+            json!({"type": "select", "property": "local_time", "cases": [case(json!("x"))]});
+        assert!(parse(needs).is_err());
+    }
+
+    /// A negative maximum from the server clamps as `Mth.clamp` does, to it,
+    /// rather than panicking.
+    #[test]
+    fn a_negative_max_damage_clamps_to_it() {
+        let worn = tree(json!({
+            "type": "range_dispatch",
+            "property": "damage",
+            "normalize": false,
+            "entries": [{"threshold": -1, "model": model("item/worn")}],
+            "fallback": model("item/new")
+        }));
+        let hoe = stack(ItemKind::DiamondHoe).with(&MaxDamage { amount: -1 });
+        assert_eq!(display(&worn, &hoe, &gui()), "item/worn");
+    }
+
+    /// A property that reads the same for every stack bakes only the branch
+    /// it reads.
+    #[test]
+    fn unreachable_branches_bake_nothing() {
+        let mut trimmed = ItemModelTree::parse(
+            "helmet",
+            &json!({"model": {
+                "type": "select",
+                "property": "trim_material",
+                "cases": [{"when": "minecraft:quartz", "model": model("item/helmet_quartz_trim")}],
+                "fallback": model("item/helmet")
+            }}),
+        )
+        .unwrap();
+        let meshes = trimmed.meshes();
+        assert_eq!(meshes.len(), 1);
+        assert_eq!(meshes[0].1[0].path, "item/helmet");
     }
 
     /// `ignore_default` asks whether the stack's patch names the component,
