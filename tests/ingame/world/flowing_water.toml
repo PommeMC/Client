@@ -1,0 +1,249 @@
+# Flowing water drawn as vanilla's FluidRenderer does: the flow texture
+# turned to the current's direction, the still one on a source or a pool.
+# Five builds cover the cases: a source on flat ground (every level, all eight
+# directions), a source spilling off a pillar (falling water and the landing),
+# a source among pillars (currents bent around corners), a source beside holes
+# (the current drawn toward the nearest drop) and a source on a staircase
+# (cascades, walled in with glass so it runs down the steps).
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 1508.5 -48 0.5 0 90"
+
+[[step]]
+expect = { block = "grass_block", at = [1508, -61, 0] }
+timeout_ms = 30000
+
+[[step]]
+expect = { block = "grass_block", at = [1563, -61, 0] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 1508 -60 0 water"
+
+[[step]]
+chat = "/fill 1525 -60 -2 1529 -58 2 stone"
+
+[[step]]
+chat = "/setblock 1527 -57 0 water"
+
+[[step]]
+chat = "/setblock 1547 -60 0 stone"
+
+[[step]]
+chat = "/setblock 1543 -60 2 stone"
+
+[[step]]
+chat = "/setblock 1543 -60 3 stone"
+
+[[step]]
+chat = "/setblock 1547 -60 -2 stone"
+
+[[step]]
+chat = "/setblock 1547 -60 -3 stone"
+
+[[step]]
+chat = "/setblock 1545 -60 3 stone"
+
+[[step]]
+chat = "/fill 1550 -60 -4 1550 -60 -1 stone"
+
+[[step]]
+chat = "/setblock 1545 -60 0 water"
+
+[[step]]
+chat = "/fill 1560 -60 -2 1561 -57 2 stone"
+
+[[step]]
+chat = "/fill 1562 -60 -2 1563 -58 2 stone"
+
+[[step]]
+chat = "/fill 1564 -60 -2 1565 -59 2 stone"
+
+[[step]]
+chat = "/fill 1566 -60 -2 1567 -60 2 stone"
+
+[[step]]
+chat = "/fill 1559 -60 -3 1568 -56 -3 glass"
+
+[[step]]
+chat = "/fill 1559 -60 3 1568 -56 3 glass"
+
+[[step]]
+chat = "/fill 1559 -60 -2 1559 -56 2 glass"
+
+[[step]]
+chat = "/setblock 1560 -56 0 water"
+
+[[step]]
+chat = "/setblock 1583 -61 0 air"
+
+[[step]]
+chat = "/setblock 1580 -61 -3 air"
+
+[[step]]
+chat = "/setblock 1580 -60 0 water"
+
+[[step]]
+expect = { block = "water", at = [1508, -60, 0] }
+
+[[step]]
+wait_ticks = 200
+
+[[step]]
+chat = "/tp @s 1508.5 -48 0.5 0 90"
+
+[[step]]
+expect = { player = { position = [1508.5, -48, 0.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "radial"
+
+[[step]]
+chat = "/tp @s 1527.5 -47 0.5 0 90"
+
+[[step]]
+expect = { player = { position = [1527.5, -47, 0.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "pillar_above"
+
+[[step]]
+chat = "/tp @s 1527.5 -54 9.5 180 35"
+
+[[step]]
+expect = { player = { position = [1527.5, -54, 9.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "pillar_side"
+
+[[step]]
+chat = "/tp @s 1545.5 -48 0.5 0 90"
+
+[[step]]
+expect = { player = { position = [1545.5, -48, 0.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "obstacles"
+
+[[step]]
+chat = "/tp @s 1545.5 -54 9.5 180 35"
+
+[[step]]
+expect = { player = { position = [1545.5, -54, 9.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "obstacles_side"
+
+[[step]]
+chat = "/tp @s 1563.5 -47 0.5 0 90"
+
+[[step]]
+expect = { player = { position = [1563.5, -47, 0.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "stairs_above"
+
+[[step]]
+chat = "/tp @s 1563.5 -54 9.5 180 35"
+
+[[step]]
+expect = { player = { position = [1563.5, -54, 9.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "stairs_side"
+
+[[step]]
+chat = "/tp @s 1580.5 -48 0.5 0 90"
+
+[[step]]
+expect = { player = { position = [1580.5, -48.0, 0.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "holes"
+
+[[step]]
+chat = "/fill 1495 -60 -10 1595 -50 10 air"
+
+[[step]]
+chat = "/setblock 1583 -61 0 grass_block"
+
+[[step]]
+chat = "/setblock 1580 -61 -3 grass_block"
+
+[[step]]
+expect = { block = "air", at = [1508, -60, 0] }
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/gamerule advance_time true"
+
