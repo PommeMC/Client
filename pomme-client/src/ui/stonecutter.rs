@@ -42,8 +42,8 @@ pub struct StonecutterState {
     start_index: usize,
     /// Whether the scroller is held.
     scrolling: bool,
-    /// The input last seen, to notice it change.
-    input: ItemStack,
+    /// `StonecutterMenu.input`: the item the recipes were listed for.
+    input: Option<pomme_registry::builtin::ItemKind>,
     /// `StonecutterMenu.recipesForInput`: each recipe's output.
     options: Vec<ItemStack>,
 }
@@ -59,29 +59,28 @@ impl StonecutterState {
         recipes > COLUMNS * ROWS
     }
 
-    /// `StonecutterScreen.containerChanged` on any change to the input, and
-    /// `StonecutterMenu.slotsChanged` when its item changes: no recipe
-    /// selected, no result, and the new item's recipes.
-    fn input_changed(
+    /// The input slot just set, as its listeners run: `StonecutterScreen`'s
+    /// `containerChanged` scrolls back to the top, and `StonecutterMenu`'s
+    /// `slotsChanged`, for a new item, selects no recipe, empties the result
+    /// and lists the item's recipes.
+    pub fn input_set(
         &mut self,
         slots: &mut [ItemStack],
         selected: &mut i16,
         book: &RecipeBookState,
     ) {
-        if slots[0] == self.input {
-            return;
-        }
         self.scroll_offs = 0.0;
         self.start_index = 0;
-        let item = |stack: &ItemStack| stack.as_present().map(|stack| stack.kind);
-        if item(&slots[0]) != item(&self.input) {
-            *selected = -1;
-            slots[1] = ItemStack::Empty;
-            self.options = slots[0].as_present().map_or_else(Vec::new, |stack| {
+        let input = slots[0].as_present();
+        let kind = input.map(|stack| stack.kind);
+        if kind != self.input {
+            self.input = kind;
+            self.options = input.map_or_else(Vec::new, |stack| {
                 crate::ui::recipe_book::stonecutter_options(book, stack)
             });
+            *selected = -1;
+            slots[1] = ItemStack::Empty;
         }
-        self.input = slots[0].clone();
     }
 
     /// The scroll position as the first recipe shown, as `mouseDragged` and
@@ -143,7 +142,6 @@ pub fn build_stonecutter(
     data: &mut [i16],
     title: &str,
     state: &mut StonecutterState,
-    book: &RecipeBookState,
     registries: &crate::net::registry_holder::RegistryHolder,
     advanced_tooltips: bool,
     cursor_item: &ItemStack,
@@ -163,18 +161,17 @@ pub fn build_stonecutter(
     panel.label(elements, 8.0, 5.0, title);
     panel.inventory_label(elements, 72.0);
 
-    state.input_changed(slots, &mut data[0], book);
     let recipes = state.options.len();
     // `displayRecipes`: an input with recipes.
     let display = recipes > 0;
     let active = display && StonecutterState::scroll_bar_active(recipes);
 
     // `mouseReleased`, `mouseDragged` and `mouseScrolled`.
-    if !input.left_held {
+    if !input.left_held && !input.right_held {
         state.scrolling = false;
     }
     if active {
-        if state.scrolling && input.left_held && input.cursor_moved {
+        if state.scrolling && input.cursor_moved {
             let top = panel.oy + RECIPES_ORIGIN.1 * panel.scale;
             let height = SCROLLER_FULL_HEIGHT * panel.scale;
             let grip = 7.5 * panel.scale;
@@ -186,10 +183,10 @@ pub fn build_stonecutter(
         }
     }
 
-    // `mouseClicked`, whichever the button: every cell is tried, a picked
+    // `mouseClicked`, for any mouse button: every cell is tried, a picked
     // one consumes the click.
     let mut button = None;
-    if display && (input.left_pressed || input.right_pressed || input.middle_pressed) {
+    if display && (input.left_pressed || input.right_pressed || input.mouse_pressed) {
         button = (0..COLUMNS * ROWS)
             .find(|&pos| {
                 panel.holds(cursor, recipe_cell(pos))
@@ -210,7 +207,7 @@ pub fn build_stonecutter(
             state.scrolling = true;
         }
     }
-    // TODO: the resize and not-allowed cursors over the scroller.
+    // TODO: the hand, resize and not-allowed cursors over the scroller.
     let shown = state
         .options
         .iter()
@@ -321,6 +318,8 @@ pub fn build_stonecutter(
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::ItemKind;
+
     use super::*;
 
     #[test]
@@ -359,7 +358,7 @@ mod tests {
     #[test]
     fn picking_a_recipe_selects_it_unless_it_is_already() {
         let mut selected = -1;
-        let mut result = ItemStack::new(pomme_registry::builtin::ItemKind::StoneBricks, 1);
+        let mut result = ItemStack::new(ItemKind::StoneBricks, 1);
         assert!(click_menu_button(1, 3, &mut selected, &mut result));
         assert_eq!((selected, &result), (1, &ItemStack::Empty));
         assert!(!click_menu_button(1, 3, &mut selected, &mut result));
@@ -367,21 +366,22 @@ mod tests {
         assert_eq!(selected, 1);
     }
 
-    /// A new input item resets the scroll and the selection; a count change
-    /// resets only the scroll.
+    /// A new input item resets the scroll, the selection and the result; a
+    /// count change resets only the scroll.
     #[test]
     fn a_new_input_resets_the_scroll_and_selection() {
         let book = RecipeBookState::default();
-        let stone = |count| ItemStack::new(pomme_registry::builtin::ItemKind::Stone, count);
+        let bricks = || ItemStack::new(ItemKind::StoneBricks, 1);
+        let stone = |count| ItemStack::new(ItemKind::Stone, count);
         let mut state = StonecutterState::default();
-        let mut slots = vec![stone(4), ItemStack::Empty];
+        let mut slots = vec![stone(4), bricks()];
         let mut selected = 2;
-        state.input_changed(&mut slots, &mut selected, &book);
-        assert_eq!(selected, -1);
-        selected = 2;
+        state.input_set(&mut slots, &mut selected, &book);
+        assert_eq!((selected, &slots[1]), (-1, &ItemStack::Empty));
+        (selected, slots[1]) = (2, bricks());
         state.scrolled_to(1.0, 20);
         slots[0] = stone(3);
-        state.input_changed(&mut slots, &mut selected, &book);
-        assert_eq!((state.start_index, selected), (0, 2));
+        state.input_set(&mut slots, &mut selected, &book);
+        assert_eq!((state.start_index, selected, &slots[1]), (0, 2, &bricks()));
     }
 }

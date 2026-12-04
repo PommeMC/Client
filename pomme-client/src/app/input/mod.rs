@@ -1313,6 +1313,11 @@ impl InputState {
         }
     }
 
+    /// Whether any mouse button went down this frame.
+    pub fn mouse_just_pressed(&self) -> bool {
+        !self.mouse_buttons_just_pressed.is_empty()
+    }
+
     pub fn left_just_pressed(&self) -> bool {
         self.left_click.just_pressed
     }

@@ -228,6 +228,7 @@ impl ContainerKind<'_> {
     /// Vanilla `canTakeItemForPickAll` (`InventoryMenu`, `CraftingMenu`,
     /// `StonecutterMenu`): a result is never gathered, so a double click on
     /// it is two plain clicks.
+    // TODO: `SmithingMenu` excludes its result too.
     pub fn can_take_for_pick_all(self, slot: u16) -> bool {
         !(matches!(self, Self::Player | Self::CraftingTable) && slot == 0
             || matches!(self, Self::Stonecutter(_)) && usize::from(slot) == STONECUTTER_RESULT_SLOT)

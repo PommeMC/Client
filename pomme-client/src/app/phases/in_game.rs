@@ -156,7 +156,8 @@ pub struct OpenContainer {
     pub enchant: Option<crate::ui::enchantment::EnchantState>,
     /// The cycling slot icons; Some only for the smithing screen.
     pub smithing: Option<crate::ui::smithing::SmithingState>,
-    /// The scroll position; Some only for the stonecutter screen.
+    /// The scroll and the input's recipes; Some only for the stonecutter
+    /// screen.
     pub stonecutter: Option<crate::ui::stonecutter::StonecutterState>,
     /// This menu's latest server state id, echoed in container clicks.
     pub state_id: u32,
@@ -1256,6 +1257,11 @@ impl GameState {
                     return;
                 };
                 *s = item.clone();
+                if index == 0
+                    && let Some(stonecutter) = &mut c.stonecutter
+                {
+                    stonecutter.input_set(&mut c.slots, &mut c.data[0], &self.recipe_book);
+                }
                 let inv = c.inv_slots();
                 if inv.contains(&index) {
                     self.player.inventory.set_slot(index - inv.start + 9, item);
@@ -2641,7 +2647,6 @@ fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
         .is_some_and(crate::ui::bundle::is_bundle)
 }
 
-/// Vanilla `BundleItem.getNumberOfItemsToShow` for the stack in `slot`.
 /// `AbstractContainerScreen.mouseScrolled`: a hovered bundle with items to
 /// show takes the wheel before the screen does.
 fn bundle_takes_scroll(game: &GameState) -> bool {
@@ -2649,6 +2654,7 @@ fn bundle_takes_scroll(game: &GameState) -> bool {
         .is_some_and(|(_, slot, _)| shown_bundle_items(game, slot) > 0)
 }
 
+/// Vanilla `BundleItem.getNumberOfItemsToShow` for the stack in `slot`.
 fn shown_bundle_items(game: &GameState, slot: u16) -> usize {
     game.menu_slots()
         .get(usize::from(slot))
@@ -4475,6 +4481,7 @@ pub fn update_game(
         let input = crate::ui::container::ContainerInput {
             left_pressed: raw_left && !book_blocks_pointer,
             right_pressed: raw_right && !book_blocks_pointer,
+            mouse_pressed: core.input.mouse_just_pressed() && !book_blocks_pointer,
             left_held: core.input.left_held() && !book_blocks_pointer,
             right_held: core.input.right_held() && !book_blocks_pointer,
             cursor_moved: core.input.cursor_moved_this_frame(),
@@ -4716,7 +4723,6 @@ pub fn update_game(
                             .stonecutter
                             .as_mut()
                             .expect("stonecutter screen has state"),
-                        &game.recipe_book,
                         &game.registries,
                         core.menu.advanced_item_tooltips,
                         &game.cursor_item,
@@ -4724,9 +4730,10 @@ pub fn update_game(
                         &mut game.inv_last_click,
                         gs,
                     );
+                    // `SimpleSoundInstance.forUI`, at its 0.25 volume.
                     if result.button.is_some() {
                         core.audio
-                            .play_ui_sound("ui.stonecutter.select_recipe", 1.0, 1.0);
+                            .play_ui_sound("ui.stonecutter.select_recipe", 0.25, 1.0);
                     }
                     result
                 }
