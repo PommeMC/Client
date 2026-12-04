@@ -112,6 +112,7 @@ pub enum ContainerScreen {
     BrewingStand,
     Crafter,
     Smithing,
+    Stonecutter,
 }
 
 impl ContainerScreen {
@@ -130,6 +131,7 @@ impl ContainerScreen {
             Self::BrewingStand => ContainerKind::BrewingStand(None),
             Self::Crafter => ContainerKind::Crafter { disabled: 0 },
             Self::Smithing => ContainerKind::Smithing(None),
+            Self::Stonecutter => ContainerKind::Stonecutter(None),
         }
     }
 }
@@ -155,6 +157,9 @@ pub struct OpenContainer {
     pub enchant: Option<crate::ui::enchantment::EnchantState>,
     /// The cycling slot icons; Some only for the smithing screen.
     pub smithing: Option<crate::ui::smithing::SmithingState>,
+    /// The scroll and the input's recipes; Some only for the stonecutter
+    /// screen.
+    pub stonecutter: Option<crate::ui::stonecutter::StonecutterState>,
     /// This menu's latest server state id, echoed in container clicks.
     pub state_id: u32,
 }
@@ -176,6 +181,7 @@ impl OpenContainer {
             },
             ContainerScreen::BrewingStand => ContainerKind::BrewingStand(Some(recipes)),
             ContainerScreen::Smithing => ContainerKind::Smithing(Some(recipes)),
+            ContainerScreen::Stonecutter => ContainerKind::Stonecutter(Some(recipes)),
             screen => screen.click_kind(),
         }
     }
@@ -1252,6 +1258,11 @@ impl GameState {
                     return;
                 };
                 *s = item.clone();
+                if index == 0
+                    && let Some(stonecutter) = &mut c.stonecutter
+                {
+                    stonecutter.input_set(&mut c.slots, &mut c.data[0], &self.recipe_book);
+                }
                 let inv = c.inv_slots();
                 if inv.contains(&index) {
                     self.player.inventory.set_slot(index - inv.start + 9, item);
@@ -2637,6 +2648,13 @@ fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
         .is_some_and(crate::ui::bundle::is_bundle)
 }
 
+/// `AbstractContainerScreen.mouseScrolled`: a hovered bundle with items to
+/// show takes the wheel before the screen does.
+fn bundle_takes_scroll(game: &GameState) -> bool {
+    game.bundle_hovered
+        .is_some_and(|(_, slot, _)| shown_bundle_items(game, slot) > 0)
+}
+
 /// Vanilla `BundleItem.getNumberOfItemsToShow` for the stack in `slot`.
 fn shown_bundle_items(game: &GameState, slot: u16) -> usize {
     game.menu_slots()
@@ -2783,8 +2801,6 @@ pub(crate) fn send_container_clicks(
     audio: &crate::audio::AudioEngine,
     ops: Vec<crate::player::click::ClickOperation>,
 ) {
-    use pomme_item::ItemStack;
-
     use crate::player::click::{ClickOperation, QuickCraftClick, QuickCraftKind, QuickCraftStatus};
     use crate::player::menu_click;
 
@@ -2803,7 +2819,8 @@ pub(crate) fn send_container_clicks(
             .as_ref()
             .map_or(ContainerKind::Player, |c| c.click_kind(&game.recipe_book));
         let drops = menu_click::drops_item(game.menu_slots(), &game.cursor_item, op);
-        let (changed, carried): (Vec<(u16, ItemStack)>, ItemStack) = match op {
+        let before = game.menu_slots().to_vec();
+        let carried = match op {
             ClickOperation::QuickCraft(QuickCraftClick {
                 kind: qc_kind,
                 status,
@@ -2811,11 +2828,11 @@ pub(crate) fn send_container_clicks(
                 QuickCraftStatus::Start => {
                     drag_kind = *qc_kind;
                     drag_slots.clear();
-                    (Vec::new(), game.cursor_item.clone())
+                    game.cursor_item.clone()
                 }
                 QuickCraftStatus::Add { slot } => {
                     drag_slots.push(*slot);
-                    (Vec::new(), game.cursor_item.clone())
+                    game.cursor_item.clone()
                 }
                 QuickCraftStatus::End => {
                     let (changed, remainder) = menu_click::drag_distribution(
@@ -2829,7 +2846,7 @@ pub(crate) fn send_container_clicks(
                         game.set_menu_slot(*s as usize, item.clone());
                     }
                     game.cursor_item = remainder.clone();
-                    (changed, remainder)
+                    remainder
                 }
             },
             other => {
@@ -2848,9 +2865,16 @@ pub(crate) fn send_container_clicks(
                 for (s, item) in &changed {
                     game.set_menu_slot(*s as usize, item.clone());
                 }
-                (changed, game.cursor_item.clone())
+                game.cursor_item.clone()
             }
         };
+        // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
+        // the click, so the slots a slot's listeners set (the stonecutter's
+        // result) go out too.
+        // TODO: the anvil, grindstone, loom and merchant results, which
+        // their `slotsChanged` sets on the client too, and the cartography
+        // table's, which it clears there.
+        let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before
         // sending it.
@@ -4462,9 +4486,12 @@ pub fn update_game(
         // search) types.
         let keys_live = !game.wants_text_input();
         let menu_scroll = core.input.consume_menu_scroll_xy();
+        let bundle_scrolls = bundle_takes_scroll(game);
         let input = crate::ui::container::ContainerInput {
             left_pressed: raw_left && !book_blocks_pointer,
             right_pressed: raw_right && !book_blocks_pointer,
+            mouse_pressed: core.input.mouse_just_pressed() && !book_blocks_pointer,
+            mouse_released: core.input.mouse_just_released(),
             left_held: core.input.left_held() && !book_blocks_pointer,
             right_held: core.input.right_held() && !book_blocks_pointer,
             cursor_moved: core.input.cursor_moved_this_frame(),
@@ -4544,7 +4571,7 @@ pub fn update_game(
                 }
             }
             (false, Vec::new(), None, false)
-        } else if let Some(container) = &game.open_container {
+        } else if let Some(container) = &mut game.open_container {
             let result = match container.screen {
                 ContainerScreen::CraftingTable => crate::ui::crafting_table::build_crafting_table(
                     &mut elements,
@@ -4687,6 +4714,38 @@ pub fn update_game(
                     );
                     entity_preview = Some(result.armor_stand);
                     result.container
+                }
+                ContainerScreen::Stonecutter => {
+                    let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
+                    let kind = container.click_kind(&game.recipe_book);
+                    let result = crate::ui::stonecutter::build_stonecutter(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        scroll,
+                        kind,
+                        &mut container.slots,
+                        &mut container.data,
+                        &container.title,
+                        container
+                            .stonecutter
+                            .as_mut()
+                            .expect("stonecutter screen has state"),
+                        &game.registries,
+                        core.menu.advanced_item_tooltips,
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                    );
+                    // `SimpleSoundInstance.forUI`, at its 0.25 volume.
+                    if result.button.is_some() {
+                        core.audio
+                            .play_ui_sound("ui.stonecutter.select_recipe", 0.25, 1.0);
+                    }
+                    result
                 }
                 ContainerScreen::Enchantment => {
                     let result = crate::ui::enchantment::build_enchantment(
@@ -4836,21 +4895,16 @@ pub fn update_game(
                 .get(usize::from(slot))
                 .and_then(pomme_item::ItemStack::as_present)
         {
-            let lines = crate::ui::chat::stack_tooltip_lines(
+            crate::ui::common::push_stack_tooltip(
+                &mut elements,
                 stack,
                 &game.registries,
                 core.menu.advanced_item_tooltips,
+                core.input.cursor_pos(),
+                sw,
+                sh,
+                gs,
             );
-            if !lines.is_empty() {
-                crate::ui::common::push_tooltip_lines(
-                    &mut elements,
-                    core.input.cursor_pos(),
-                    sw,
-                    sh,
-                    gs,
-                    lines,
-                );
-            }
         }
         if let Some(lines) = effect_tooltip {
             crate::ui::common::push_tooltip_lines(&mut elements, cursor, sw, sh, gs, lines);
@@ -4875,12 +4929,7 @@ pub fn update_game(
             });
         let right_clicked = core.input.right_just_pressed();
         let scroll = core.input.consume_menu_scroll_xy();
-        // `AbstractContainerScreen.mouseScrolled`: a hovered bundle with
-        // items to show takes the wheel before the item list does.
-        let bundle_scrolls = game
-            .bundle_hovered
-            .is_some_and(|(_, slot, _)| shown_bundle_items(game, slot) > 0);
-        let (scroll_delta, bundle_scroll) = if bundle_scrolls {
+        let (scroll_delta, bundle_scroll) = if bundle_takes_scroll(game) {
             (0.0, scroll)
         } else {
             (scroll.1, (0.0, 0.0))

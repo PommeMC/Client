@@ -182,6 +182,24 @@ fn push_tooltip_for(
     });
 }
 
+/// `stack`'s tooltip at the cursor, if it has any lines.
+#[allow(clippy::too_many_arguments)]
+pub fn push_stack_tooltip(
+    elements: &mut Vec<MenuElement>,
+    stack: &pomme_item::ItemStackData,
+    registries: &crate::net::registry_holder::RegistryHolder,
+    advanced: bool,
+    cursor: (f32, f32),
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+) {
+    let lines = super::chat::stack_tooltip_lines(stack, registries, advanced);
+    if !lines.is_empty() {
+        push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
+    }
+}
+
 pub fn push_tooltip_lines(
     elements: &mut Vec<MenuElement>,
     cursor: (f32, f32),

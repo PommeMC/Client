@@ -1,0 +1,216 @@
+# The stonecutter: empty, with stone shift-clicked in listing what it cuts,
+# the first recipe picked, which puts its result in the output, and the
+# result shift-clicked out, using up the stone. Then cobbled deepslate's
+# longer list dragged and wheeled, and stone swapped onto it, listed from
+# the top and picked with a right click.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [0, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 0 -60 3 minecraft:stonecutter"
+
+[[step]]
+expect = { block = "stonecutter", at = [0, -60, 3] }
+
+[[step]]
+chat = "/give @s minecraft:stone"
+
+[[step]]
+expect = { slot = 36, item = "stone" }
+
+[[step]]
+look_at = [0.5, -59.5, 3.0]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "stonecutter" }
+timeout_ms = 15000
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "empty"
+
+# The stone is the first hotbar slot, 29 in this menu.
+[[step]]
+click = { slot = 29, op = "quick_move" }
+
+[[step]]
+expect = { slot = 0, item = "stone" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "recipes"
+
+# The first recipe, at the harness's 427x240 GUI.
+[[step]]
+cursor = [185, 61]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "hovered"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { slot = 1, item = "chiseled_stone_bricks" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "picked"
+
+# The result goes to the end of the hotbar, using up the stone.
+[[step]]
+click = { slot = 1, op = "quick_move" }
+
+[[step]]
+expect = { slot = 37, item = "chiseled_stone_bricks" }
+
+[[step]]
+expect = { slot = 0, item = "air" }
+
+[[step]]
+chat = "/give @s minecraft:cobbled_deepslate"
+
+[[step]]
+expect = { slot = 29, item = "cobbled_deepslate" }
+
+[[step]]
+click = { slot = 29, op = "quick_move" }
+
+[[step]]
+expect = { slot = 0, item = "cobbled_deepslate" }
+
+# The scroller, at x 250, dragged to the bottom and let go: the cursor
+# moving back up after leaves the list where it is.
+[[step]]
+cursor = [250, 60]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+cursor = [250, 100]
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+cursor = [250, 50]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "dragged"
+
+# The wheel up to the top, then down again.
+[[step]]
+cursor = [185, 61]
+
+[[step]]
+scroll = 5
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "scrolled_up"
+
+[[step]]
+scroll = -5
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "scrolled"
+
+# Stone swapped straight onto the deepslate, so the input never empties,
+# and the deepslate put down in the first inventory slot, 2.
+[[step]]
+chat = "/give @s minecraft:stone"
+
+[[step]]
+expect = { slot = 29, item = "stone" }
+
+[[step]]
+click = { slot = 29, op = "pickup_left" }
+
+[[step]]
+click = { slot = 0, op = "pickup_left" }
+
+[[step]]
+expect = { slot = 0, item = "stone" }
+
+[[step]]
+click = { slot = 2, op = "pickup_left" }
+
+[[step]]
+expect = { slot = 2, item = "cobbled_deepslate" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "swapped"
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { slot = 1, item = "chiseled_stone_bricks" }
+
+[[step]]
+close_menu = true
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+chat = "/setblock 0 -60 3 minecraft:air"
+
+[[step]]
+chat = "/clear @s"
