@@ -3660,6 +3660,9 @@ impl AppCore {
                         renderer.camera_render_position(),
                     );
                 }
+                NetworkEvent::TrackExplosion(explosion) => {
+                    game.particle_store.track_explosion(explosion);
+                }
                 NetworkEvent::EntitiesRemoved { ids } => {
                     self.remove_entities(renderer, game, &ids);
                 }
