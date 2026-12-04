@@ -8234,6 +8234,7 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
     let world = crate::entity::non_living::TickWorld {
         chunks: &game.chunk_store,
         block_state_table: game.block_registry.block_state_table(),
+        tags: game.block_registry.tags(),
         players: &players,
         owner_of: &owner_of,
         pickup_target_of: &pickup_target_of,

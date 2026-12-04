@@ -22,8 +22,8 @@ use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
 use crate::physics::movement::mth_equal;
 use crate::position::BlockPos;
-use crate::world::block::BlockStateTable;
 pub use crate::world::block::model::Direction;
+use crate::world::block::{BlockStateTable, BlockTags};
 use crate::world::chunk::ChunkStore;
 
 /// A resolved painting variant: its size in blocks and its sprite.
@@ -565,6 +565,7 @@ pub struct OrbTarget {
 pub struct TickWorld<'a> {
     pub chunks: &'a ChunkStore,
     pub block_state_table: BlockStateTable,
+    pub tags: &'a BlockTags,
     /// Every non-spectator player, the local one included, for
     /// `ExperienceOrb.followNearbyPlayer`.
     pub players: &'a [OrbTarget],
@@ -1332,7 +1333,8 @@ fn check_left_owner(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
 // TODO: lava's current.
 fn update_in_water(e: &mut NonLivingEntity, world: &TickWorld<'_>, pushed: bool) {
     let aabb = e.dimensions_box(*e.position);
-    let water = crate::player::water_contact(world.chunks, world.block_state_table, &aabb);
+    let water =
+        crate::player::water_contact(world.chunks, world.block_state_table, world.tags, &aabb);
     e.in_water = water.height > 0.0;
     if pushed && e.in_water {
         e.velocity += water.current_impulse(e.velocity, false);
@@ -1674,6 +1676,7 @@ mod tests {
         TickWorld {
             chunks,
             block_state_table: BlockStateTable::native(),
+            tags: BlockTags::empty(),
             players: &[],
             owner_of: &|_| None,
             pickup_target_of: &|_| None,

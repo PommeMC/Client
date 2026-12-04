@@ -550,6 +550,17 @@ impl GameState {
         }
     }
 
+    /// The server's block tags, for the game and the mesher alike; `None`
+    /// clears them.
+    pub fn set_block_tags(&mut self, tags: Option<Vec<(String, Vec<i32>)>>) {
+        match tags {
+            Some(tags) => self.block_registry.replace_tags(tags),
+            None => self.block_registry.clear_tags(),
+        }
+        self.mesh_dispatcher
+            .set_block_tags(Arc::clone(self.block_registry.tags()));
+    }
+
     pub fn set_biome_climate(
         &mut self,
         colors: HashMap<u32, crate::renderer::chunk::mesher::BiomeClimate>,
@@ -2821,7 +2832,7 @@ impl AppCore {
                     game.placeable_paintings = paintings;
                 }
                 NetworkEvent::BlockTags { tags } => {
-                    game.block_registry.replace_tags(tags);
+                    game.set_block_tags(Some(tags));
                 }
                 NetworkEvent::ContainerSlot {
                     container_id,
@@ -4061,7 +4072,7 @@ impl AppCore {
                 NetworkEvent::ResourcePackPop { id } => self.pop_server_packs(id, game, renderer),
                 NetworkEvent::Reconfiguring => {
                     tracing::info!("Server re-entered configuration");
-                    game.block_registry.clear_tags();
+                    game.set_block_tags(None);
                     self.audio.stop_all_sounds();
                     game.clear_entities();
                     game.action_bar = None;

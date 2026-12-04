@@ -56,7 +56,11 @@ impl Assets {
     /// An overworld dispatcher with no biome climates or resource packs.
     pub fn mesh_dispatcher(&self) -> MeshDispatcher {
         self.mesh.create_mesh_dispatcher(
-            OwnedBlockRenderView::new(self.mesh.render_assets.clone(), self.block_state_table),
+            OwnedBlockRenderView::new(
+                self.mesh.render_assets.clone(),
+                self.block_state_table,
+                Arc::default(),
+            ),
             Arc::new(HashMap::new()),
             &self.resources,
             CardinalLightType::Default,
