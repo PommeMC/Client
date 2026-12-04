@@ -1017,8 +1017,8 @@ mod tests {
         assert_eq!(drawn(400), "item/bow_pulling_2");
     }
 
-    /// `when` lists share a case, a later case replaces an earlier one, and
-    /// a select without a fallback draws the missing model.
+    /// `when` lists share a case, and a select without a fallback draws the
+    /// missing model.
     #[test]
     fn a_select_matches_its_cases_or_draws_the_missing_model() {
         let picker = tree(json!({
