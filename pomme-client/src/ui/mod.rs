@@ -22,6 +22,7 @@ pub mod game_mode_switcher;
 pub mod hud;
 pub mod inventory;
 pub mod menu;
+pub mod merchant;
 pub mod object_glyph;
 pub mod pack_prompt;
 pub mod pause;

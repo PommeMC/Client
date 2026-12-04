@@ -414,12 +414,24 @@ impl<'e> SlotCtx<'e> {
         hotbar_base: u16,
         main_y: f32,
     ) {
+        self.player_rows_at(slots, main_base, hotbar_base, 8.0, main_y);
+    }
+
+    /// [`Self::player_rows`] with its left edge at GUI-unit `x`.
+    pub fn player_rows_at(
+        &mut self,
+        slots: &[ItemStack],
+        main_base: u16,
+        hotbar_base: u16,
+        x: f32,
+        main_y: f32,
+    ) {
         for row in 0..3u16 {
             for col in 0..9u16 {
                 let num = main_base + row * 9 + col;
                 let item = slots.get(num as usize).unwrap_or(&ItemStack::Empty);
                 self.slot(
-                    8.0 + col as f32 * SLOT_STRIDE,
+                    x + col as f32 * SLOT_STRIDE,
                     main_y + row as f32 * SLOT_STRIDE,
                     item,
                     None,
@@ -430,13 +442,7 @@ impl<'e> SlotCtx<'e> {
         for col in 0..9u16 {
             let num = hotbar_base + col;
             let item = slots.get(num as usize).unwrap_or(&ItemStack::Empty);
-            self.slot(
-                8.0 + col as f32 * SLOT_STRIDE,
-                main_y + 58.0,
-                item,
-                None,
-                num,
-            );
+            self.slot(x + col as f32 * SLOT_STRIDE, main_y + 58.0, item, None, num);
         }
     }
 

@@ -2560,6 +2560,16 @@ pub enum SpriteId {
     StonecutterRecipe,
     StonecutterRecipeHighlighted,
     StonecutterRecipeSelected,
+    VillagerBackground,
+    VillagerOutOfStock,
+    VillagerXpBarBackground,
+    VillagerXpBarCurrent,
+    VillagerXpBarResult,
+    VillagerScroller,
+    VillagerScrollerDisabled,
+    VillagerTradeArrow,
+    VillagerTradeArrowOutOfStock,
+    VillagerDiscountStrikethrough,
     EmptySmithingTemplateArmorTrim,
     EmptySmithingTemplateNetheriteUpgrade,
     EmptySword,
@@ -3327,6 +3337,61 @@ fn build_sprite_atlas(
             SpriteId::StonecutterRecipeSelected,
             resource_id!(
                 "minecraft:textures/gui/sprites/container/stonecutter/recipe_selected.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerOutOfStock,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/out_of_stock.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerXpBarBackground,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/experience_bar_background.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerXpBarCurrent,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/experience_bar_current.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerXpBarResult,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/experience_bar_result.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerScrollerDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/scroller_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerTradeArrow,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/trade_arrow.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerTradeArrowOutOfStock,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/trade_arrow_out_of_stock.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerDiscountStrikethrough,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/discount_strikethrough.png"
             ),
             0.0,
         ),
@@ -4445,6 +4510,13 @@ fn build_sprite_atlas(
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
+        ),
+        (
+            SpriteId::VillagerBackground,
+            resource_id!("minecraft:textures/gui/container/villager.png"),
+            (0, 0),
+            276,
+            166,
         ),
         (
             SpriteId::EnchantingTableBackground,
