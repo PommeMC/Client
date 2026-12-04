@@ -398,20 +398,14 @@ struct ExplosionEffects {
 /// explosion particle, the sound, the weighted block particles and whether
 /// to play the sound.
 fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
-    let codec = pomme_protocol::item::ItemCodec::native();
-    let particle_at = r.pos();
-    codec.skip(r, &pomme_protocol::item::PARTICLE)?;
-    let particle = Reader::new(r.since(particle_at)).varint()?;
+    let particle = particle_id(r)?;
     let sound = pomme_protocol::sound::sound_event(r)?;
     // `WeightedList.streamCodec` over `ExplosionParticleInfo`: the particle,
     // its scaling and speed, then the weight.
     let mut block_particles = Vec::new();
     for _ in 0..r.varint()? {
-        let at = r.pos();
-        codec.skip(r, &pomme_protocol::item::PARTICLE)?;
-        let id = Reader::new(r.since(at)).varint()?;
         block_particles.push(ExplosionBlockParticle {
-            kind: ServerParticleKind::from_id(id),
+            kind: ServerParticleKind::from_id(particle_id(r)?),
             scaling: r.f32()?,
             speed: r.f32()?,
             weight: r.varint()? as i32,
@@ -437,7 +431,7 @@ fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> Decode
     // A tail that doesn't decode must not cost the knockback.
     if let Ok(effects) = parse_explosion_effects(r) {
         if effects.play_sound
-            && let Some(sound) = super::sound_wire::sound_ref(effects.sound)
+            && let Some(sound) = super::sound_wire::native_sound_ref(effects.sound)
         {
             send_ordered(
                 event_tx,
@@ -456,7 +450,7 @@ fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> Decode
                 event_tx,
                 NetworkEvent::LevelParticles {
                     kind,
-                    override_limiter: true,
+                    override_limiter: false,
                     pos: center,
                     x_dist: 1.0,
                     y_dist: 0.0,
@@ -497,15 +491,20 @@ fn explode_packet_id() -> u32 {
     })
 }
 
+/// A `ParticleTypes.STREAM_CODEC` value's type id, its options skipped.
+fn particle_id(r: &mut Reader) -> DecodeResult<u32> {
+    let at = r.pos();
+    pomme_protocol::item::ItemCodec::native().skip(r, &pomme_protocol::item::PARTICLE)?;
+    Reader::new(r.since(at)).varint()
+}
+
 /// `ClientboundLevelParticlesPacket.STREAM_CODEC` (:24): the particle with
 /// its options, the two flags, the position, the spread, a speed per axis,
 /// the count and how the client randomizes them.
 // TODO: only the x speed is used and the randomization type is read past;
 // 26.3 gives each axis its own speed and has two other randomizations.
 fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
-    let particle_at = r.pos();
-    pomme_protocol::item::ItemCodec::native().skip(r, &pomme_protocol::item::PARTICLE)?;
-    let type_id = Reader::new(r.since(particle_at)).varint()?;
+    let type_id = particle_id(r)?;
     let override_limiter = r.bool()?;
     let _always_show = r.bool()?;
     let pos = r.vec3()?;
@@ -785,111 +784,6 @@ mod tests {
             rx.recv().unwrap(),
             NetworkEvent::PlayerKnockback { delta } if delta == expected
         ));
-    }
-
-    /// The tail after the knockback: particle id, sound holder (registry id
-    /// 5), no block particles and `play_sound`.
-    fn explosion_tail(particle: u32, play_sound: bool) -> Vec<u8> {
-        let mut tail = Vec::new();
-        wire::write_varint(&mut tail, particle);
-        wire::write_varint(&mut tail, 5 + 1);
-        wire::write_varint(&mut tail, 0);
-        tail.push(play_sound as u8);
-        tail
-    }
-
-    #[test]
-    fn raw_native_explosion_plays_its_sound_and_spawns_its_particle_then_knocks_back() {
-        let expected = glam::DVec3::new(0.25, 0.5, -0.125);
-        let mut raw = explosion_prefix(Some(expected));
-        raw.extend(explosion_tail(29, true));
-
-        let (tx, rx) = crossbeam_channel::bounded(8);
-        assert!(handle_raw(&raw, &tx));
-        match rx.try_recv().unwrap() {
-            NetworkEvent::PlaySound {
-                category,
-                pos,
-                volume,
-                pitch,
-                ..
-            } => {
-                assert_eq!(category, CATEGORY_BLOCKS);
-                assert_eq!((pos.x, pos.y, pos.z), (12.5, 64.0, -3.25));
-                assert_eq!(volume, 4.0);
-                // (1 + (-1..1) * 0.2) * 0.7
-                assert!((0.56..=0.84).contains(&pitch), "{pitch}");
-            }
-            _ => panic!("expected the sound first"),
-        }
-        match rx.try_recv().unwrap() {
-            NetworkEvent::LevelParticles {
-                kind: ServerParticleKind::ExplosionEmitter,
-                override_limiter: true,
-                pos,
-                x_dist,
-                max_speed,
-                count: 0,
-                ..
-            } => {
-                assert_eq!(pos, glam::DVec3::new(12.5, 64.0, -3.25));
-                assert_eq!((x_dist, max_speed), (1.0, 1.0));
-            }
-            _ => panic!("expected the particle second"),
-        }
-        // The block particles are tracked once the sound and particle went.
-        match rx.try_recv().unwrap() {
-            NetworkEvent::TrackExplosion(explosion) => {
-                assert_eq!(explosion.center, glam::DVec3::new(12.5, 64.0, -3.25));
-                assert_eq!((explosion.radius, explosion.block_count), (4.0, 7));
-                assert!(explosion.particles.is_empty());
-            }
-            _ => panic!("expected the block particles third"),
-        }
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            NetworkEvent::PlayerKnockback { delta } if delta == expected
-        ));
-    }
-
-    #[test]
-    fn raw_native_explosion_tracks_its_block_particles_and_honors_play_sound() {
-        let mut raw = explosion_prefix(None);
-        let mut tail = Vec::new();
-        wire::write_varint(&mut tail, 30);
-        wire::write_varint(&mut tail, 5 + 1);
-        // Two block particles: the particle (a bare `smoke`, 72), its
-        // scaling and speed, then the weight.
-        wire::write_varint(&mut tail, 2);
-        for weight in [1, 3] {
-            wire::write_varint(&mut tail, 72);
-            tail.extend_from_slice(&1.0_f32.to_be_bytes());
-            tail.extend_from_slice(&0.5_f32.to_be_bytes());
-            wire::write_varint(&mut tail, weight);
-        }
-        tail.push(0);
-        raw.extend(tail);
-
-        let (tx, rx) = crossbeam_channel::bounded(8);
-        assert!(handle_raw(&raw, &tx));
-        // No sound, since the packet says not to play it.
-        assert!(matches!(
-            rx.try_recv().unwrap(),
-            NetworkEvent::LevelParticles {
-                kind: ServerParticleKind::Explosion,
-                ..
-            }
-        ));
-        let NetworkEvent::TrackExplosion(explosion) = rx.try_recv().unwrap() else {
-            panic!("expected the block particles");
-        };
-        let [first, second] = &explosion.particles[..] else {
-            panic!("two block particles");
-        };
-        assert!(matches!(first.kind, Some(ServerParticleKind::Smoke)));
-        assert_eq!((first.scaling, first.speed, first.weight), (1.0, 0.5, 1));
-        assert_eq!(second.weight, 3);
-        assert!(rx.try_recv().is_err());
     }
 
     #[test]

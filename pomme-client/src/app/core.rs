@@ -352,14 +352,6 @@ fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     ))
 }
 
-/// `PrimedTnt.tick`'s `SMOKE` particle for each lit TNT that ticked.
-fn tnt_smoke(game: &mut GameState, camera_pos: glam::DVec3) {
-    for pos in game.non_living_store.take_smoke() {
-        game.particle_store
-            .add_smoke(pos, glam::DVec3::ZERO, camera_pos);
-    }
-}
-
 /// The client half of `Panda.addEatingParticles`, flagged by the entity tick
 /// (the sound is the server's broadcast).
 fn panda_eating_particles(game: &mut GameState, camera_pos: glam::DVec3) {
@@ -4294,12 +4286,6 @@ impl AppCore {
         super::warden::tick(&self.audio, game);
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
-        tnt_smoke(game, renderer.camera_render_position());
-        game.particle_store.tick_explosions(
-            &game.chunk_store,
-            game.block_registry.block_state_table(),
-            renderer.camera_render_position(),
-        );
     }
 
     /// The creaking's and warden's entity `event`, and the sound the creaking

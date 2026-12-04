@@ -18,6 +18,8 @@ use pomme_registry::identifier::Identifier;
 
 use super::RawRead;
 use crate::chat_component::ComponentText;
+use crate::net::NetworkEvent;
+use crate::particle::ServerParticleKind;
 
 fn table_id(phase: Phase, dir: Direction, name: &str) -> u32 {
     PacketTable::native().id(phase, dir, name).unwrap()
@@ -162,12 +164,12 @@ fn game_frame(direction: Direction, name: &str, case: &str) -> Vec<u8> {
 }
 
 /// The event pomme's raw handler sends for fixture `case` of packet `name`.
-fn fixture_event(name: &str, case: &str) -> crate::net::NetworkEvent {
+fn fixture_event(name: &str, case: &str) -> NetworkEvent {
     fixture_events(name, case).next().expect("an event")
 }
 
 /// Every event the raw handler sends for the fixture, which it must take.
-fn fixture_events(name: &str, case: &str) -> impl Iterator<Item = crate::net::NetworkEvent> {
+fn fixture_events(name: &str, case: &str) -> impl Iterator<Item = NetworkEvent> {
     let (tx, rx) = crossbeam_channel::unbounded();
     let (took, _) = crate::net::handler::handle_raw_for_test(
         &fixture_frame(name, case),
@@ -1073,6 +1075,144 @@ fn translate_explode_772() {
     expected.push(0); // no block particles
     expected.push(1); // plays its sound
     assert_eq!(&translated[..], &expected[..]);
+}
+
+/// `handleExplosion` on a TNT's explosion as the game encodes it: the sound,
+/// the particle at the center with a speed of `(1, 0, 0)`, the block
+/// particles to track, then the knockback.
+#[test]
+fn explode_plays_spawns_tracks_then_knocks_back() {
+    let center = DVec3::new(1.5, 64.0, -2.25);
+    let mut events = fixture_events("explode", "explode/tnt");
+    let Some(NetworkEvent::PlaySound {
+        sound,
+        category,
+        pos,
+        volume,
+        pitch,
+        ..
+    }) = events.next()
+    else {
+        panic!("expected the sound first");
+    };
+    assert_eq!(sound.event_name(), "entity.generic.explode");
+    assert_eq!(category, crate::audio::CATEGORY_BLOCKS);
+    assert_eq!(DVec3::new(pos.x, pos.y, pos.z), center);
+    assert_eq!(volume, 4.0);
+    // (1 + (-1..1) * 0.2) * 0.7
+    assert!((0.56..=0.84).contains(&pitch), "{pitch}");
+    let Some(NetworkEvent::LevelParticles {
+        kind: ServerParticleKind::ExplosionEmitter,
+        override_limiter: false,
+        pos,
+        x_dist,
+        y_dist,
+        z_dist,
+        max_speed,
+        count: 0,
+    }) = events.next()
+    else {
+        panic!("expected the particle second");
+    };
+    assert_eq!(pos, center);
+    assert_eq!((x_dist, y_dist, z_dist, max_speed), (1.0, 0.0, 0.0, 1.0));
+    let Some(NetworkEvent::TrackExplosion(explosion)) = events.next() else {
+        panic!("expected the block particles third");
+    };
+    assert_eq!(explosion.center, center);
+    assert_eq!((explosion.radius, explosion.block_count), (4.0, 7));
+    let [poof, smoke] = &explosion.particles[..] else {
+        panic!("two block particles");
+    };
+    assert!(matches!(poof.kind, Some(ServerParticleKind::Poof)));
+    assert_eq!((poof.scaling, poof.speed, poof.weight), (0.5, 1.0, 2));
+    assert!(matches!(smoke.kind, Some(ServerParticleKind::Smoke)));
+    assert_eq!((smoke.scaling, smoke.speed, smoke.weight), (1.0, 0.75, 3));
+    assert!(matches!(
+        events.next(),
+        Some(NetworkEvent::PlayerKnockback { delta }) if delta == DVec3::new(0.25, 0.5, -0.125)
+    ));
+    assert!(events.next().is_none());
+}
+
+/// A silent explosion plays nothing, and a block particle with options is
+/// read past and kept as one pomme doesn't draw.
+#[test]
+fn silent_explode_skips_its_sound() {
+    let events: Vec<_> = fixture_events("explode", "explode/silent").collect();
+    let [
+        NetworkEvent::LevelParticles {
+            kind: ServerParticleKind::Explosion,
+            ..
+        },
+        NetworkEvent::TrackExplosion(explosion),
+    ] = &events[..]
+    else {
+        panic!("expected the particle and the block particles alone");
+    };
+    let [dust] = &explosion.particles[..] else {
+        panic!("one block particle");
+    };
+    assert!(dust.kind.is_none());
+}
+
+/// Every version on 26.2's `explode` layout reaches the handler with its
+/// particle and sound ids in native numbering, which it reads as they are.
+#[test]
+fn translated_explode_plays_the_explosion_sound() {
+    use pomme_protocol::{ClientRegistry, RegistryTable};
+
+    for protocol in 773..=776 {
+        let table = RegistryTable::for_protocol(protocol).unwrap();
+        let particle = |name| registry_id(table, ClientRegistry::ParticleType, name);
+        let mut old = Vec::new();
+        wire::write_varint(
+            &mut old,
+            old_id(protocol, Direction::Clientbound, "explode"),
+        );
+        for c in [1.0f64, 65.0, -2.0] {
+            old.extend_from_slice(&c.to_be_bytes());
+        }
+        old.extend_from_slice(&4f32.to_be_bytes()); // radius
+        old.extend_from_slice(&3i32.to_be_bytes()); // block count
+        old.push(0); // no knockback
+        wire::write_varint(&mut old, particle("explosion_emitter"));
+        let sound = registry_id(table, ClientRegistry::SoundEvent, "entity.generic.explode");
+        wire::write_varint(&mut old, sound + 1);
+        wire::write_varint(&mut old, 1); // one block particle
+        wire::write_varint(&mut old, particle("smoke"));
+        old.extend_from_slice(&1f32.to_be_bytes()); // scaling
+        old.extend_from_slice(&1f32.to_be_bytes()); // speed
+        wire::write_varint(&mut old, 1); // weight
+
+        let translated = translation_for(protocol)
+            .translate_game_frame(old.into_boxed_slice())
+            .unwrap();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        let (took, _) = crate::net::handler::handle_raw_for_test(
+            &translated,
+            crate::world::block::BlockStateTable::native(),
+            &tx,
+        );
+        assert!(took, "{protocol}");
+        let events: Vec<_> = rx.try_iter().collect();
+        let [
+            NetworkEvent::PlaySound { sound, .. },
+            NetworkEvent::LevelParticles {
+                kind: ServerParticleKind::ExplosionEmitter,
+                ..
+            },
+            NetworkEvent::TrackExplosion(explosion),
+        ] = &events[..]
+        else {
+            panic!("{protocol}: the sound, particle and block particles");
+        };
+        assert_eq!(sound.event_name(), "entity.generic.explode", "{protocol}");
+        assert!(
+            matches!(explosion.particles[..], [ref smoke] if matches!(smoke.kind, Some(ServerParticleKind::Smoke))),
+            "{protocol}"
+        );
+    }
 }
 
 /// 1.21.5's `player_command` action enum still opens with PRESS/RELEASE_
@@ -3954,8 +4094,6 @@ fn reconnect_resets_translation_dimensions() {
 /// through pomme's raw handlers.
 #[test]
 fn player_and_world_fixtures_land_as_events() {
-    use crate::net::NetworkEvent;
-
     let read = fixture_event;
 
     let id = uuid::Uuid::from_u128(pomme_protocol::vanilla_fixtures::ORACLE_ID);
@@ -4026,8 +4164,6 @@ fn player_and_world_fixtures_land_as_events() {
 /// without an event.
 #[test]
 fn level_particles_fixtures_read() {
-    use crate::net::NetworkEvent;
-
     let NetworkEvent::LevelParticles {
         kind: crate::particle::ServerParticleKind::EndRod,
         override_limiter: true,
