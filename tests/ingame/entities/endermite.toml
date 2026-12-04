@@ -1,7 +1,5 @@
-# An endermite from the front and from above, standing on an invisible
-# barrier so nobody falls. The mob is frozen with /tick instead of NoAI, and
-# the commands avoid selectors and NBT, so the same lines can be typed into a
-# vanilla client.
+# An endermite from close in front, then from above with the player on a
+# barrier, the crosshair just off it. The mob is frozen with /tick.
 
 [[step]]
 wait_ms = 2000
@@ -19,10 +17,10 @@ chat = "/time set 6000"
 chat = "/tick freeze"
 
 [[step]]
-chat = "/tp @s 0.5 -60 4.0 180 35"
+chat = "/tp @s 0.5 -60 3.3 180 60"
 
 [[step]]
-expect = { player = { position = [0.5, -60.0, 4.0] } }
+expect = { player = { position = [0.5, -60.0, 3.3] } }
 
 [[step]]
 chat = "/summon endermite 0.5 -60 2.5"
@@ -30,7 +28,8 @@ chat = "/summon endermite 0.5 -60 2.5"
 [[step]]
 expect = { entity = "endermite" }
 
-# Chat fades after 10 seconds.
+# The vignette eases toward the light level by 1% a frame, so it takes
+# a few seconds to settle.
 [[step]]
 wait_ms = 11000
 
@@ -38,13 +37,13 @@ wait_ms = 11000
 screenshot = "front"
 
 [[step]]
-chat = "/setblock 0 -58 2 barrier"
+chat = "/setblock 0 -59 2 barrier"
 
 [[step]]
-chat = "/tp @s 0.5 -57 2.7 0 90"
+chat = "/tp @s 0.5 -58 2.9 0 90"
 
 [[step]]
-expect = { player = { position = [0.5, -57.0, 2.7] } }
+expect = { player = { position = [0.5, -58.0, 2.9] } }
 
 [[step]]
 wait_ms = 500
@@ -53,7 +52,7 @@ wait_ms = 500
 screenshot = "above"
 
 [[step]]
-chat = "/setblock 0 -58 2 air"
+chat = "/setblock 0 -59 2 air"
 
 [[step]]
 chat = "/kill @e[type=!player]"

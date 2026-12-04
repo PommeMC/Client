@@ -2014,6 +2014,9 @@ impl LivingEntity {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
                 self.golem_offer_flower_ticks = self.golem_offer_flower_ticks.saturating_sub(1);
             }
+            // TODO: `Endermite.aiStep`'s two PORTAL particles a tick (no
+            // PORTAL particle in `ServerParticleKind` yet; the Enderman needs
+            // it too).
             // `Hoglin.aiStep`, `Zoglin.aiStep`.
             EntityKind::Hoglin | EntityKind::Zoglin => {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
@@ -2042,8 +2045,6 @@ impl LivingEntity {
         }
         // `Endermite.tick`: the body is set to the yaw before the control
         // runs, so it never lags behind.
-        // TODO: `Endermite.aiStep`'s two PORTAL particles a tick (no PORTAL
-        // particle in `ServerParticleKind` yet; the Enderman needs it too).
         if self.entity_type == EntityKind::Endermite {
             self.body_y_rot_deg = y_rot;
         }

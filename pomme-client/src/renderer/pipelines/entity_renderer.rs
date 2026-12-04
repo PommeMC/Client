@@ -4758,7 +4758,6 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
         EntityKind::Creeper => (0.6, 1.7),
         EntityKind::Spider => (1.4, 0.9),
         EntityKind::Silverfish => (0.4, 0.3),
-        EntityKind::Endermite => (0.4, 0.3),
         EntityKind::Enderman => (0.6, 2.9),
         EntityKind::Slime => (0.52, 0.52),
         EntityKind::Wolf => (0.6, 0.85),
