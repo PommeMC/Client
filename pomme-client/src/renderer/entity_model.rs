@@ -6690,9 +6690,8 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 mod tests {
     use super::*;
 
-    /// `ModelLayers.CAVE_SPIDER` is the spider mesh under
-    /// `MeshTransformer.scaling(0.7)`: one scaled root over the same parts,
-    /// shifted down so the feet stay on the ground.
+    /// One scaled root over the spider's parts, shifted down so the feet
+    /// stay on the ground.
     #[test]
     fn the_cave_spider_is_the_spider_under_a_scaled_root() {
         let spider = bake_spider_model();
@@ -6702,7 +6701,7 @@ mod tests {
         assert!(cave.part_scales[1..].iter().all(|&s| s == 1.0));
         assert_eq!(
             cave.parts[0].offset,
-            Vec3::new(0.0, 24.016 * (1.0 - 0.7), 0.0)
+            Vec3::new(0.0, MODEL_REBASE_Y * (1.0 - 0.7), 0.0)
         );
         let spider_names = spider.parts.iter().map(|p| p.name.as_str());
         let cave_names = cave

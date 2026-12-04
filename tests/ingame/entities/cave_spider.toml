@@ -1,7 +1,6 @@
 # A cave spider next to a spider: the same model at 0.7 scale with its own
-# texture, from the front and from above, standing on an invisible barrier so nobody falls. The mobs are frozen with /tick
-# instead of NoAI, and the commands avoid selectors and NBT, so the same
-# lines can be typed into a vanilla client.
+# texture, from the front, then from above with the player on a barrier.
+# The mobs are frozen with /tick.
 
 [[step]]
 wait_ms = 2000
@@ -39,7 +38,8 @@ chat = "/summon spider 1.5 -60 3"
 [[step]]
 expect = { entity = "spider" }
 
-# Chat fades after 10 seconds.
+# The vignette eases toward the light level by 1% a frame, so it takes
+# a few seconds to settle.
 [[step]]
 wait_ms = 11000
 
