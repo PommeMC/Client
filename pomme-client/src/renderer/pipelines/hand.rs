@@ -289,7 +289,20 @@ fn create_arm_vertex_buffer(
     (buffer, arm_vertex_count)
 }
 
+/// The arm, then its sleeve overlay (vanilla's `sleeve` cube, inflated by 0.25).
 fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<HandVertex> {
+    let mut verts = build_arm_box(skin_w, skin_h, slim, right, false);
+    verts.extend(build_arm_box(skin_w, skin_h, slim, right, true));
+    verts
+}
+
+fn build_arm_box(
+    skin_w: u32,
+    skin_h: u32,
+    slim: bool,
+    right: bool,
+    sleeve: bool,
+) -> Vec<HandVertex> {
     let sw = skin_w as f32;
     let sh = skin_h as f32;
 
@@ -304,13 +317,20 @@ fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<
         (true, false) => -3.0,
     } / 16.0;
     let x1: f32 = x0 + w / 16.0;
-    let y0: f32 = -2.0 / 16.0;
-    let y1: f32 = 10.0 / 16.0;
-    let z0: f32 = -2.0 / 16.0;
-    let z1: f32 = 2.0 / 16.0;
+    let e: f32 = if sleeve { 0.25 / 16.0 } else { 0.0 };
+    let (x0, x1) = (x0 - e, x1 + e);
+    let y0: f32 = -2.0 / 16.0 - e;
+    let y1: f32 = 10.0 / 16.0 + e;
+    let z0: f32 = -2.0 / 16.0 - e;
+    let z1: f32 = 2.0 / 16.0 + e;
 
     // texOffs(40, 16) on the right, (32, 48) on the left; h=12 d=4
-    let (u0, v0) = if right { (40.0, 16.0) } else { (32.0, 48.0) };
+    let (u0, v0) = match (right, sleeve) {
+        (true, false) => (40.0, 16.0),
+        (true, true) => (40.0, 32.0),
+        (false, false) => (32.0, 48.0),
+        (false, true) => (48.0, 48.0),
+    };
     let h = 12.0;
     let d = 4.0;
 

@@ -545,7 +545,6 @@ pub fn bake_baby_pig_model() -> BakedEntityModel {
 
 /// `slim` is the 3px-wide-arm (Alex) layout; same texture offsets and pivots,
 /// only the arm boxes differ.
-// TODO: jacket/sleeve/pants overlay layers (only the hat is modeled here).
 pub fn bake_player_model(slim: bool) -> BakedEntityModel {
     let arm_w = if slim { 3.0 } else { 4.0 };
     let right_arm_ox = if slim { -2.0 } else { -3.0 };
@@ -577,65 +576,110 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
             name: "body".into(),
             offset: Vec3::new(0.0, 0.0, 0.0),
             default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
+            cubes: vec![
+                ModelCube {
                 origin: Vec3::new(-4.0, 0.0, -2.0),
                 size: Vec3::new(8.0, 12.0, 4.0),
                 tex_offset: (16, 16),
                 deformation: 0.0,
                 mirror: false,
-            }],
+            },
+                ModelCube {
+                    origin: Vec3::new(-4.0, 0.0, -2.0),
+                    size: Vec3::new(8.0, 12.0, 4.0),
+                    tex_offset: (16, 32),
+                    deformation: 0.25,
+                    mirror: false,
+                },
+            ],
             parent: None,
         },
         EntityPart {
             name: "right_arm".into(),
             offset: Vec3::new(-5.0, 2.0, 0.0),
             default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
+            cubes: vec![
+                ModelCube {
                 origin: Vec3::new(right_arm_ox, -2.0, -2.0),
                 size: Vec3::new(arm_w, 12.0, 4.0),
                 tex_offset: (40, 16),
                 deformation: 0.0,
                 mirror: false,
-            }],
+            },
+                ModelCube {
+                    origin: Vec3::new(right_arm_ox, -2.0, -2.0),
+                    size: Vec3::new(arm_w, 12.0, 4.0),
+                    tex_offset: (40, 32),
+                    deformation: 0.25,
+                    mirror: false,
+                },
+            ],
             parent: None,
         },
         EntityPart {
             name: "left_arm".into(),
             offset: Vec3::new(5.0, 2.0, 0.0),
             default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
+            cubes: vec![
+                ModelCube {
                 origin: Vec3::new(-1.0, -2.0, -2.0),
                 size: Vec3::new(arm_w, 12.0, 4.0),
                 tex_offset: (32, 48),
                 deformation: 0.0,
                 mirror: false,
-            }],
+            },
+                ModelCube {
+                    origin: Vec3::new(-1.0, -2.0, -2.0),
+                    size: Vec3::new(arm_w, 12.0, 4.0),
+                    tex_offset: (48, 48),
+                    deformation: 0.25,
+                    mirror: false,
+                },
+            ],
             parent: None,
         },
         EntityPart {
             name: "right_leg".into(),
             offset: Vec3::new(-1.9, 12.0, 0.0),
             default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
+            cubes: vec![
+                ModelCube {
                 origin: Vec3::new(-2.0, 0.0, -2.0),
                 size: Vec3::new(4.0, 12.0, 4.0),
                 tex_offset: (0, 16),
                 deformation: 0.0,
                 mirror: false,
-            }],
+            },
+                ModelCube {
+                    origin: Vec3::new(-2.0, 0.0, -2.0),
+                    size: Vec3::new(4.0, 12.0, 4.0),
+                    tex_offset: (0, 32),
+                    deformation: 0.25,
+                    mirror: false,
+                },
+            ],
             parent: None,
         },
         EntityPart {
             name: "left_leg".into(),
             offset: Vec3::new(1.9, 12.0, 0.0),
             default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
+            cubes: vec![
+                ModelCube {
                 origin: Vec3::new(-2.0, 0.0, -2.0),
                 size: Vec3::new(4.0, 12.0, 4.0),
                 tex_offset: (16, 48),
                 deformation: 0.0,
                 mirror: false,
-            }],
+            },
+                ModelCube {
+                    origin: Vec3::new(-2.0, 0.0, -2.0),
+                    size: Vec3::new(4.0, 12.0, 4.0),
+                    tex_offset: (0, 48),
+                    deformation: 0.25,
+                    mirror: false,
+                },
+            ],
             parent: None,
         },
     ];
