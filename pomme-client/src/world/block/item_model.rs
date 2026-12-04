@@ -918,7 +918,6 @@ impl Range {
         let Some(stack) = stack else {
             return 0.0;
         };
-        // `value` clamped to `0..=max`, or its fraction of `max` to `0..=1`.
         let scaled = |value: f32, max: f32, normalize: bool| {
             if normalize {
                 clamp(value / max, 0.0, 1.0)
