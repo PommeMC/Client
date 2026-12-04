@@ -97,7 +97,7 @@ pub fn tick(
     // `Player.tick` snapshots `wasUnderwater` before `Entity.baseTick`
     // refreshes fluid contact (and applies its current).
     player.under_water = player.eyes_in_water;
-    player.update_water_state(world.chunks, world.block_state_table, is_passenger);
+    player.update_water_state(world.chunks, world.block_state_table, tags, is_passenger);
     player.movement_sounds.first_tick = false;
 
     if player.flying {
@@ -450,7 +450,7 @@ pub fn tick_dead(
     let neutral = InputState::released();
     let vehicle = is_passenger.then_some(Vehicle { jumpable: false });
     update_sprint_state(player, &neutral, false, false, vehicle);
-    player.update_water_state(world.chunks, world.block_state_table, is_passenger);
+    player.update_water_state(world.chunks, world.block_state_table, tags, is_passenger);
     player.tick_eye_height();
 
     let (sin_y_rot, cos_y_rot) = vanilla_yaw_sin_cos(player.look_dir.y_rot_deg());
@@ -1080,7 +1080,7 @@ fn settle_after_move(
     // (adding any current) before collided axes are zeroed; the fall distance
     // narrows the movement Y to float.
     if !player.in_water {
-        player.refresh_water_interaction(world.chunks, world.block_state_table);
+        player.refresh_water_interaction(world.chunks, world.block_state_table, tags);
     }
     if !player.in_water && resolved.y < 0.0 {
         player.fall_distance -= f64::from(resolved.y as f32);
@@ -2744,7 +2744,7 @@ mod tests {
 
         let mut player = LocalPlayer::new();
         player.position = dvec3(8.5, 64.0, 8.5).into();
-        player.refresh_water_interaction(&chunks, BlockStateTable::native());
+        player.refresh_water_interaction(&chunks, BlockStateTable::native(), BlockTags::empty());
 
         let expected_horizontal = 0.014_f64 / 37.0_f64.sqrt();
         assert!(

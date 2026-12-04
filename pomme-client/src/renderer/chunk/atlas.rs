@@ -5,6 +5,7 @@ use crate::assets::AssetId;
 use crate::renderer::{packing, rhi, util};
 use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId};
+use crate::world::block::FluidModel;
 use crate::world::block::model::TextureId;
 use crate::world::block::render_assets::{BlockRenderAssets, LoadProgress, LoadStage};
 
@@ -675,6 +676,7 @@ pub(crate) fn atlas_texture_names(
         .texture_names()
         .chain(generated_item_textures.iter().copied())
         .chain(crate::particle::END_ROD_SPRITES)
+        .chain(FluidModel::sprites())
         .collect();
     (texture_names, generated_item_textures)
 }

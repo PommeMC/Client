@@ -14,12 +14,12 @@ use serde::{Deserialize, Serialize};
 
 use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
 
-const BLOCK_CACHE_FILE: &str = "block_cache_v5.json";
+const BLOCK_CACHE_FILE: &str = "block_cache_v4.json";
 
 use super::block_state_table::BlockStateTable;
 use super::json_bundle::JsonBundle;
-use super::model;
 use super::model::{BakedModel, WeightedModels};
+use super::{BlockTags, model};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tint {
@@ -127,6 +127,8 @@ pub(crate) struct BlockRenderView<'a> {
 pub(crate) struct OwnedBlockRenderView {
     assets: Arc<BlockRenderAssets>,
     block_state_table: BlockStateTable,
+    /// The server's block tags, for the few the renderer reads.
+    tags: Arc<BlockTags>,
 }
 
 impl OwnedBlockRenderView {
@@ -134,11 +136,24 @@ impl OwnedBlockRenderView {
         self.block_state_table
     }
 
-    pub(crate) fn new(assets: Arc<BlockRenderAssets>, block_state_table: BlockStateTable) -> Self {
+    pub(crate) fn new(
+        assets: Arc<BlockRenderAssets>,
+        block_state_table: BlockStateTable,
+        tags: Arc<BlockTags>,
+    ) -> Self {
         Self {
             assets,
             block_state_table,
+            tags,
         }
+    }
+
+    pub(crate) fn tags(&self) -> &Arc<BlockTags> {
+        &self.tags
+    }
+
+    pub(crate) fn set_tags(&mut self, tags: Arc<BlockTags>) {
+        self.tags = tags;
     }
 
     pub(crate) fn as_view(&self) -> BlockRenderView<'_> {
@@ -239,14 +254,6 @@ impl BlockRenderAssets {
             textures
                 .entry("lava".into())
                 .or_insert_with(|| FaceTextures::uniform("lava_still", Tint::None));
-            // The fluid renderer samples the flowing sprites by name, so
-            // they need atlas entries of their own.
-            textures
-                .entry("water_flow".into())
-                .or_insert_with(|| FaceTextures::uniform("water_flow", Tint::None));
-            textures
-                .entry("lava_flow".into())
-                .or_insert_with(|| FaceTextures::uniform("lava_flow", Tint::None));
 
             if let Some(path) = &cache_path {
                 save_cache(path, &textures);
