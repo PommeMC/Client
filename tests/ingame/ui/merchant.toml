@@ -1,0 +1,367 @@
+# The villager's trade screen: ten custom trades (a scroller), two costs,
+# a discounted price, 64-stacks, an out-of-stock trade, a component payment
+# and result, picked, scrolled and dragged; then a few trades at level 5.
+# Item components in commands arrived in 1.20.5.
+min_version = "1.20.5"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [0, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/kill @e[type=minecraft:villager]"
+
+[[step]]
+chat = "/summon minecraft:villager 0.5 -60 3.5 {NoAI:1b,Silent:1b,Invulnerable:1b,Xp:15,VillagerData:{profession:\"minecraft:librarian\",level:3,type:\"minecraft:plains\"},Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:bread\",count:3},maxUses:12,xp:2},{buy:{id:\"minecraft:emerald\",count:24},buyB:{id:\"minecraft:paper\",count:5},sell:{id:\"minecraft:diamond_sword\",count:1,components:{\"minecraft:enchantments\":{\"minecraft:sharpness\":5}}},maxUses:3,xp:30},{buy:{id:\"minecraft:emerald\",count:5},sell:{id:\"minecraft:iron_axe\",count:1},maxUses:8,xp:5,specialPrice:-3,demand:20,priceMultiplier:0.05f},{buy:{id:\"minecraft:stick\",count:64},sell:{id:\"minecraft:emerald\",count:64},maxUses:5,xp:1},{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:apple\",count:1},uses:4,maxUses:4,xp:1},{buy:{id:\"minecraft:stick\",count:2,components:{\"minecraft:custom_name\":\"Special\"}},sell:{id:\"minecraft:diamond\",count:1},maxUses:6,xp:10},{buy:{id:\"minecraft:emerald\",count:2},buyB:{id:\"minecraft:stick\",count:3},sell:{id:\"minecraft:golden_apple\",count:1},maxUses:6,xp:8},{buy:{id:\"minecraft:gold_ingot\",count:3},sell:{id:\"minecraft:emerald\",count:2},maxUses:9,xp:3,demand:40,priceMultiplier:0.2f},{buy:{id:\"minecraft:coal\",count:15},sell:{id:\"minecraft:emerald\",count:1},maxUses:16,xp:2},{buy:{id:\"minecraft:paper\",count:24},sell:{id:\"minecraft:book\",count:1},maxUses:16,xp:2}]}}"
+
+[[step]]
+expect = { entity = "villager" }
+timeout_ms = 15000
+
+[[step]]
+chat = "/give @s minecraft:emerald 64"
+
+[[step]]
+chat = "/give @s minecraft:paper 64"
+
+[[step]]
+chat = "/give @s minecraft:stick 64"
+
+[[step]]
+chat = "/give @s minecraft:bread"
+
+[[step]]
+chat = "/give @s minecraft:gold_ingot 9"
+
+[[step]]
+chat = "/give @s minecraft:coal 32"
+
+[[step]]
+chat = "/give @s minecraft:minecraft:stick[custom_name=\"Special\"] 4"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+wait_ms = 600
+
+[[step]]
+screenshot = "opened"
+
+[[step]]
+cursor = [190, 117]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "tooltip_cost_a"
+
+[[step]]
+cursor = [222, 177]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "tooltip_result"
+
+[[step]]
+cursor = [231, 117]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+expect = { slot = 0, item = "emerald" }
+
+[[step]]
+expect = { slot = 2, item = "bread", count = 3 }
+
+[[step]]
+screenshot = "trade_0"
+
+[[step]]
+cursor = [231, 137]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "trade_1"
+
+[[step]]
+cursor = [231, 157]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "trade_2_discount"
+
+[[step]]
+cursor = [231, 177]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "trade_3_stacks"
+
+[[step]]
+cursor = [231, 197]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "trade_4_out_of_stock"
+
+[[step]]
+cursor = [372, 124]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "out_of_stock_tooltip"
+
+[[step]]
+cursor = [231, 217]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "trade_5_components"
+
+[[step]]
+cursor = [231, 237]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "trade_6_two_costs"
+
+[[step]]
+cursor = [231, 177]
+
+[[step]]
+scroll = -2
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+screenshot = "scrolled_2"
+
+[[step]]
+scroll = -5
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+screenshot = "scrolled_end"
+
+[[step]]
+scroll = 5
+
+[[step]]
+wait_ms = 400
+
+[[step]]
+screenshot = "scrolled_back"
+
+[[step]]
+cursor = [278, 120]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 200
+
+[[step]]
+cursor = [278, 160]
+
+[[step]]
+wait_ms = 200
+
+[[step]]
+cursor = [278, 220]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "scroller_dragged"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+cursor = [231, 117]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "trade_after_scroll"
+
+[[step]]
+click = { slot = 2, op = "quick_move" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "taken"
+
+[[step]]
+close_menu = true
+
+[[step]]
+chat = "/kill @e[type=minecraft:villager]"
+
+[[step]]
+chat = "/summon minecraft:villager 0.5 -60 3.5 {NoAI:1b,Silent:1b,Invulnerable:1b,Xp:0,VillagerData:{profession:\"minecraft:farmer\",level:5,type:\"minecraft:plains\"},Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:bread\",count:3},maxUses:12,xp:2},{buy:{id:\"minecraft:emerald\",count:24},buyB:{id:\"minecraft:paper\",count:5},sell:{id:\"minecraft:diamond_sword\",count:1,components:{\"minecraft:enchantments\":{\"minecraft:sharpness\":5}}},maxUses:3,xp:30},{buy:{id:\"minecraft:emerald\",count:5},sell:{id:\"minecraft:iron_axe\",count:1},maxUses:8,xp:5,specialPrice:-3,demand:20,priceMultiplier:0.05f}]}}"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { entity = "villager", profession = "farmer" }
+timeout_ms = 15000
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+wait_ms = 600
+
+[[step]]
+screenshot = "few_offers_level5"
+
+[[step]]
+close_menu = true
+
+[[step]]
+chat = "/kill @e[type=minecraft:villager]"
+
+[[step]]
+chat = "/clear @s"
