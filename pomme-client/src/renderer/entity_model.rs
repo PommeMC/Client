@@ -557,7 +557,7 @@ mod player_overlay_tests {
                 let overlay = part_index(&model.parts, name);
                 let part = &model.parts[overlay];
                 assert_eq!(part.cubes.len(), 1, "{name}");
-                assert_eq!(part.cubes[0].deformation > 0.0, true, "{name}");
+                assert!(part.cubes[0].deformation > 0.0, "{name}");
                 let base = part.parent.expect(name);
                 assert!(model.parts[base].cubes.iter().all(|c| c.deformation == 0.0));
                 assert!(model.part_ranges[overlay].1 > 0, "{name}");
