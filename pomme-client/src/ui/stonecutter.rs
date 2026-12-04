@@ -17,6 +17,7 @@ use crate::player::inventory::item_resource_name;
 use crate::player::menu_click::ContainerKind;
 use crate::recipe::RecipeBookState;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
+use crate::world::block::item_model::ItemHolder;
 
 /// `StonecutterScreen.RECIPES_X` and `RECIPES_Y`.
 const RECIPES_ORIGIN: (f32, f32) = (52.0, 14.0);
@@ -257,7 +258,7 @@ pub fn build_stonecutter(
                 panel.rect([rect[0], rect[1], SLOT_SIZE, SLOT_SIZE]),
                 item_resource_name(stack.kind),
                 Some(stack),
-                true,
+                Some(ItemHolder::RIGHT_HANDED),
             );
             if hovering {
                 hovered_option = Some(stack);
