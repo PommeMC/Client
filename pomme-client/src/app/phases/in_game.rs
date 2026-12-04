@@ -6745,10 +6745,12 @@ fn entity_extras(
             ..Default::default()
         },
         // Always-visible slot-0 overlay (spider eyes, drowned/stray clothing).
-        EntityKind::Spider | EntityKind::Drowned | EntityKind::Stray => EntityExtras {
-            overlay_tints: SLOT0_TINTS,
-            ..Default::default()
-        },
+        EntityKind::Spider | EntityKind::CaveSpider | EntityKind::Drowned | EntityKind::Stray => {
+            EntityExtras {
+                overlay_tints: SLOT0_TINTS,
+                ..Default::default()
+            }
+        }
         EntityKind::Enderman => EntityExtras {
             overlay_tints: SLOT0_TINTS,
             // Vanilla `EndermanRenderer.getRenderOffset`: per-frame gaussian
