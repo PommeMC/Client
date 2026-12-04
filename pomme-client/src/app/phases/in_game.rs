@@ -4763,6 +4763,20 @@ pub fn update_game(
                         .merchant
                         .as_mut()
                         .expect("merchant screen has state");
+                    let keys = {
+                        use winit::keyboard::KeyCode as Key;
+                        crate::ui::merchant::Keys {
+                            tab: core.input.key_just_pressed(Key::Tab),
+                            shift: core.input.shift_held(),
+                            up: core.input.key_just_pressed(Key::ArrowUp),
+                            down: core.input.key_just_pressed(Key::ArrowDown),
+                            left: core.input.key_just_pressed(Key::ArrowLeft),
+                            right: core.input.key_just_pressed(Key::ArrowRight),
+                            select: [Key::Enter, Key::Space, Key::NumpadEnter]
+                                .into_iter()
+                                .any(|key| core.input.key_just_pressed(key)),
+                        }
+                    };
                     let frame = crate::ui::merchant::build_merchant(
                         &mut elements,
                         sw,
@@ -4770,6 +4784,7 @@ pub fn update_game(
                         core.input.cursor_pos(),
                         &input,
                         scroll,
+                        keys,
                         kind,
                         &container.slots,
                         &container.title,

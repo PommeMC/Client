@@ -1,0 +1,488 @@
+# The trade buttons from the keyboard, as a vanilla screen steers its
+# widgets: Tab and Shift+Tab cycle focus, the arrows move it, Enter, Space and
+# the keypad Enter press the focused trade.
+# Item components in commands arrived in 1.20.5.
+min_version = "1.20.5"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [0, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/kill @e[type=minecraft:villager]"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = "/summon minecraft:villager 0.5 -60 3.5 {NoAI:1b,Silent:1b,Invulnerable:1b,VillagerData:{profession:\"minecraft:librarian\",level:2,type:\"minecraft:plains\"},Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:bread\",count:3},maxUses:12,xp:2},{buy:{id:\"minecraft:emerald\",count:24},buyB:{id:\"minecraft:paper\",count:5},sell:{id:\"minecraft:diamond_sword\",count:1},maxUses:3,xp:30},{buy:{id:\"minecraft:emerald\",count:5},sell:{id:\"minecraft:iron_axe\",count:1},maxUses:8,xp:5},{buy:{id:\"minecraft:stick\",count:64},sell:{id:\"minecraft:emerald\",count:64},maxUses:5,xp:1},{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:apple\",count:1},uses:4,maxUses:4,xp:1},{buy:{id:\"minecraft:paper\",count:2},sell:{id:\"minecraft:diamond\",count:1},maxUses:6,xp:10},{buy:{id:\"minecraft:emerald\",count:2},buyB:{id:\"minecraft:stick\",count:3},sell:{id:\"minecraft:golden_apple\",count:1},maxUses:6,xp:8},{buy:{id:\"minecraft:coal\",count:15},sell:{id:\"minecraft:emerald\",count:1},maxUses:16,xp:2},{buy:{id:\"minecraft:paper\",count:24},sell:{id:\"minecraft:book\",count:1},maxUses:16,xp:2}]}}"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { entity = "villager" }
+timeout_ms = 15000
+
+[[step]]
+chat = "/give @s minecraft:emerald 64"
+
+[[step]]
+chat = "/give @s minecraft:paper 64"
+
+[[step]]
+chat = "/give @s minecraft:stick 64"
+
+[[step]]
+chat = "/give @s minecraft:coal 32"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+cursor = [5, 5]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "none"
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "tab_1"
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "tab_2"
+
+[[step]]
+press = { key = "key.keyboard.down" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "down"
+
+[[step]]
+press = { key = "key.keyboard.up" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "up"
+
+[[step]]
+press = { key = "key.keyboard.up" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "up_at_top"
+
+[[step]]
+modifiers = { shift = true }
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+modifiers = {}
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "shift_tab"
+
+[[step]]
+modifiers = { shift = true }
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+modifiers = {}
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "shift_tab_wrap"
+
+[[step]]
+press = { key = "key.keyboard.left" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "left"
+
+[[step]]
+press = { key = "key.keyboard.right" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "right"
+
+[[step]]
+press = { key = "key.keyboard.enter" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "enter"
+
+[[step]]
+press = { key = "key.keyboard.down" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.space" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "space"
+
+[[step]]
+press = { key = "key.keyboard.down" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.keypad.enter" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "kp_enter"
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "tab_to_end"
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "tab_wrap"
+
+[[step]]
+close_menu = true
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+cursor = [5, 5]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+press = { key = "key.keyboard.down" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "fresh_down"
+
+[[step]]
+close_menu = true
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+cursor = [5, 5]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+press = { key = "key.keyboard.up" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "fresh_up"
+
+[[step]]
+close_menu = true
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+cursor = [5, 5]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+press = { key = "key.keyboard.left" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "fresh_left"
+
+[[step]]
+close_menu = true
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+cursor = [5, 5]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+press = { key = "key.keyboard.right" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "fresh_right"
+
+[[step]]
+close_menu = true
+
+[[step]]
+chat = "/kill @e[type=minecraft:villager]"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = "/summon minecraft:villager 0.5 -60 3.5 {NoAI:1b,Silent:1b,Invulnerable:1b,VillagerData:{profession:\"minecraft:librarian\",level:2,type:\"minecraft:plains\"},Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:bread\",count:3},maxUses:12,xp:2},{buy:{id:\"minecraft:emerald\",count:24},buyB:{id:\"minecraft:paper\",count:5},sell:{id:\"minecraft:diamond_sword\",count:1},maxUses:3,xp:30},{buy:{id:\"minecraft:emerald\",count:5},sell:{id:\"minecraft:iron_axe\",count:1},maxUses:8,xp:5}]}}"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { entity = "villager" }
+timeout_ms = 15000
+
+[[step]]
+look_at = [0.5, -59.2, 3.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "merchant" }
+timeout_ms = 15000
+
+[[step]]
+cursor = [5, 5]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "few_tab_3"
+
+[[step]]
+press = { key = "key.keyboard.tab" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "few_tab_wrap"
+
+[[step]]
+press = { key = "key.keyboard.down" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.down" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+press = { key = "key.keyboard.down" }
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "few_down_end"
+
+[[step]]
+close_menu = true
+
+[[step]]
+chat = "/kill @e[type=minecraft:villager]"
+
+[[step]]
+chat = "/clear @s"

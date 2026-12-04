@@ -24,10 +24,16 @@ timeout_ms = 30000
 chat = "/kill @e[type=minecraft:villager]"
 
 [[step]]
+wait_ticks = 20
+
+[[step]]
 chat = "/summon minecraft:villager 0.5 -60 3.5 {NoAI:1b,Silent:1b,Invulnerable:1b,Xp:15,VillagerData:{profession:\"minecraft:librarian\",level:3,type:\"minecraft:plains\"},Offers:{Recipes:[{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:bread\",count:3},maxUses:12,xp:2},{buy:{id:\"minecraft:emerald\",count:24},buyB:{id:\"minecraft:paper\",count:5},sell:{id:\"minecraft:diamond_sword\",count:1,components:{\"minecraft:enchantments\":{\"minecraft:sharpness\":5}}},maxUses:3,xp:30},{buy:{id:\"minecraft:emerald\",count:5},sell:{id:\"minecraft:iron_axe\",count:1},maxUses:8,xp:5,specialPrice:-3,demand:20,priceMultiplier:0.05f},{buy:{id:\"minecraft:stick\",count:64},sell:{id:\"minecraft:emerald\",count:64},maxUses:5,xp:1},{buy:{id:\"minecraft:emerald\",count:1},sell:{id:\"minecraft:apple\",count:1},uses:4,maxUses:4,xp:1},{buy:{id:\"minecraft:stick\",count:2,components:{\"minecraft:custom_name\":\"Special\"}},sell:{id:\"minecraft:diamond\",count:1},maxUses:6,xp:10},{buy:{id:\"minecraft:emerald\",count:2},buyB:{id:\"minecraft:stick\",count:3},sell:{id:\"minecraft:golden_apple\",count:1},maxUses:6,xp:8},{buy:{id:\"minecraft:gold_ingot\",count:3},sell:{id:\"minecraft:emerald\",count:2},maxUses:9,xp:3,demand:40,priceMultiplier:0.2f},{buy:{id:\"minecraft:coal\",count:15},sell:{id:\"minecraft:emerald\",count:1},maxUses:16,xp:2},{buy:{id:\"minecraft:paper\",count:24},sell:{id:\"minecraft:book\",count:1},maxUses:16,xp:2}]}}"
 
 [[step]]
-expect = { entity = "villager" }
+wait_ticks = 20
+
+[[step]]
+expect = { entity = "villager", profession = "librarian" }
 timeout_ms = 15000
 
 [[step]]

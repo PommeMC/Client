@@ -170,6 +170,44 @@ fn can_level_up(level: i32) -> bool {
     (1..5).contains(&level)
 }
 
+/// The keys `Screen.keyPressed` takes for the trade buttons this frame.
+#[derive(Clone, Copy, Default)]
+pub struct Keys {
+    pub tab: bool,
+    /// Shift is held: Tab goes backwards.
+    pub shift: bool,
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    /// Enter, Space or the keypad's Enter: `AbstractButton.keyPressed`'s
+    /// selection keys.
+    pub select: bool,
+}
+
+/// Where `Screen.keyPressed`'s focus navigation leaves the focus among
+/// `visible` buttons. Tab wraps (the screen clears the focus and goes again);
+/// an arrow stops at the ends; with nothing focused, Tab and Down take the
+/// first button, Shift+Tab and Up the last, and Left and Right the first.
+fn navigate(focused: Option<usize>, visible: usize, keys: Keys) -> Option<usize> {
+    let last = visible.checked_sub(1)?;
+    if keys.tab {
+        return Some(match (focused, keys.shift) {
+            (None, false) => 0,
+            (None, true) => last,
+            (Some(at), false) => (at + 1) % visible,
+            (Some(at), true) => at.checked_sub(1).unwrap_or(last),
+        });
+    }
+    match focused {
+        None if keys.up => Some(last),
+        None if keys.down || keys.left || keys.right => Some(0),
+        Some(at) if keys.up => Some(at.saturating_sub(1)),
+        Some(at) if keys.down => Some((at + 1).min(last)),
+        focused => focused,
+    }
+}
+
 /// The screen's frame: the container interactions, and the trade a button
 /// picked.
 pub struct MerchantFrame {
@@ -188,6 +226,7 @@ pub fn build_merchant(
     cursor: (f32, f32),
     input: &ContainerInput,
     scroll: f32,
+    keys: Keys,
     kind: ContainerKind,
     slots: &[ItemStack],
     title: &str,
@@ -263,6 +302,7 @@ pub fn build_merchant(
 
     // The trade buttons, drawn plain; a press picks the trade.
     let mut select_trade = None;
+    state.focused_button = navigate(state.focused_button, BUTTONS.min(size), keys);
     let mut hovered_button = None;
     for index in 0..BUTTONS.min(size) {
         let [x, y, w, h] = panel.rect([
@@ -297,6 +337,9 @@ pub fn build_merchant(
                 select_trade = Some(index as i32 + state.scroll_off);
                 state.focused_button = Some(index);
             }
+        }
+        if keys.select && state.focused_button == Some(index) {
+            select_trade = Some(index as i32 + state.scroll_off);
         }
     }
     if let Some(index) = select_trade {
@@ -691,6 +734,47 @@ mod tests {
         assert_eq!((min_xp(4), max_xp(4)), (150, 250));
         assert!(!can_level_up(5));
         assert_eq!((min_xp(5), max_xp(5)), (0, 0));
+    }
+
+    fn keys(f: impl FnOnce(&mut Keys)) -> Keys {
+        let mut keys = Keys::default();
+        f(&mut keys);
+        keys
+    }
+
+    #[test]
+    fn tab_cycles_the_buttons_and_wraps_both_ways() {
+        let tab = keys(|k| k.tab = true);
+        let back = keys(|k| (k.tab, k.shift) = (true, true));
+        assert_eq!(navigate(None, 7, tab), Some(0));
+        assert_eq!(navigate(Some(3), 7, tab), Some(4));
+        assert_eq!(navigate(Some(6), 7, tab), Some(0));
+        assert_eq!(navigate(None, 7, back), Some(6));
+        assert_eq!(navigate(Some(0), 7, back), Some(6));
+        assert_eq!(navigate(Some(5), 7, back), Some(4));
+        // Only the buttons that show count.
+        assert_eq!(navigate(Some(2), 3, tab), Some(0));
+    }
+
+    #[test]
+    fn arrows_stop_at_the_ends_and_start_from_the_nearer_end() {
+        let up = keys(|k| k.up = true);
+        let down = keys(|k| k.down = true);
+        let side = keys(|k| k.left = true);
+        assert_eq!(navigate(None, 7, down), Some(0));
+        assert_eq!(navigate(None, 7, up), Some(6));
+        assert_eq!(navigate(None, 7, side), Some(0));
+        assert_eq!(navigate(Some(6), 7, down), Some(6));
+        assert_eq!(navigate(Some(0), 7, up), Some(0));
+        assert_eq!(navigate(Some(2), 7, down), Some(3));
+        assert_eq!(navigate(Some(2), 7, up), Some(1));
+        // Left and Right move nothing once a button has the focus.
+        assert_eq!(navigate(Some(4), 7, side), Some(4));
+    }
+
+    #[test]
+    fn nothing_to_focus_without_offers() {
+        assert_eq!(navigate(None, 0, keys(|k| k.tab = true)), None);
     }
 
     #[test]
