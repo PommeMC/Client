@@ -5,8 +5,11 @@ use pomme_registry::builtin::EntityKind;
 use super::NetworkEvent;
 use super::commands::SharedCommandTree;
 use super::sender::PacketSender;
+use crate::audio::CATEGORY_BLOCKS;
+use crate::entity::components::Position;
 use crate::net::chunk_batch::ChunkBatchSizeCalculator;
 use crate::net::registry_holder::RegistryHolder;
+use crate::particle::{ExplosionBlockParticle, ServerParticleKind, TrackedExplosion};
 use crate::renderer::pipelines::entity_renderer::{
     CAT_VARIANT_ORDER, CHICKEN_VARIANT_ORDER, COW_VARIANT_ORDER, WOLF_VARIANT_ORDER,
 };
@@ -387,7 +390,7 @@ struct ExplosionEffects {
     /// A `particle_type` registry id.
     particle: u32,
     sound: pomme_protocol::sound::SoundEvent,
-    block_particles: Vec<crate::particle::ExplosionBlockParticle>,
+    block_particles: Vec<ExplosionBlockParticle>,
     play_sound: bool,
 }
 
@@ -407,8 +410,8 @@ fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
         let at = r.pos();
         codec.skip(r, &pomme_protocol::item::PARTICLE)?;
         let id = Reader::new(r.since(at)).varint()?;
-        block_particles.push(crate::particle::ExplosionBlockParticle {
-            kind: crate::particle::ServerParticleKind::from_id(id),
+        block_particles.push(ExplosionBlockParticle {
+            kind: ServerParticleKind::from_id(id),
             scaling: r.f32()?,
             speed: r.f32()?,
             weight: r.varint()? as i32,
@@ -440,15 +443,15 @@ fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> Decode
                 event_tx,
                 NetworkEvent::PlaySound {
                     sound,
-                    category: crate::audio::CATEGORY_BLOCKS,
-                    pos: crate::entity::components::Position::new(center.x, center.y, center.z),
+                    category: CATEGORY_BLOCKS,
+                    pos: Position::new(center.x, center.y, center.z),
                     volume: 4.0,
                     pitch: (1.0 + (fastrand::f32() - fastrand::f32()) * 0.2) * 0.7,
                     seed: fastrand::u64(..),
                 },
             );
         }
-        if let Some(kind) = crate::particle::ServerParticleKind::from_id(effects.particle) {
+        if let Some(kind) = ServerParticleKind::from_id(effects.particle) {
             send_ordered(
                 event_tx,
                 NetworkEvent::LevelParticles {
@@ -465,7 +468,7 @@ fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> Decode
         }
         send_ordered(
             event_tx,
-            NetworkEvent::TrackExplosion(crate::particle::TrackedExplosion {
+            NetworkEvent::TrackExplosion(TrackedExplosion {
                 center,
                 radius,
                 block_count,
@@ -514,7 +517,7 @@ fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
     let _z_max_speed = r.f32()?;
     let count = r.varint()?;
     let _randomization = r.varint()?;
-    let Some(kind) = crate::particle::ServerParticleKind::from_id(type_id) else {
+    let Some(kind) = ServerParticleKind::from_id(type_id) else {
         return Ok(None);
     };
     Ok(Some(NetworkEvent::LevelParticles {
@@ -811,7 +814,7 @@ mod tests {
                 pitch,
                 ..
             } => {
-                assert_eq!(category, crate::audio::CATEGORY_BLOCKS);
+                assert_eq!(category, CATEGORY_BLOCKS);
                 assert_eq!((pos.x, pos.y, pos.z), (12.5, 64.0, -3.25));
                 assert_eq!(volume, 4.0);
                 // (1 + (-1..1) * 0.2) * 0.7
@@ -821,7 +824,7 @@ mod tests {
         }
         match rx.try_recv().unwrap() {
             NetworkEvent::LevelParticles {
-                kind: crate::particle::ServerParticleKind::ExplosionEmitter,
+                kind: ServerParticleKind::ExplosionEmitter,
                 override_limiter: true,
                 pos,
                 x_dist,
@@ -873,7 +876,7 @@ mod tests {
         assert!(matches!(
             rx.try_recv().unwrap(),
             NetworkEvent::LevelParticles {
-                kind: crate::particle::ServerParticleKind::Explosion,
+                kind: ServerParticleKind::Explosion,
                 ..
             }
         ));
@@ -883,10 +886,7 @@ mod tests {
         let [first, second] = &explosion.particles[..] else {
             panic!("two block particles");
         };
-        assert!(matches!(
-            first.kind,
-            Some(crate::particle::ServerParticleKind::Smoke)
-        ));
+        assert!(matches!(first.kind, Some(ServerParticleKind::Smoke)));
         assert_eq!((first.scaling, first.speed, first.weight), (1.0, 0.5, 1));
         assert_eq!(second.weight, 3);
         assert!(rx.try_recv().is_err());
