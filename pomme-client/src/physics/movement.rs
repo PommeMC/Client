@@ -14,6 +14,7 @@ use super::movement_sound;
 use crate::app::input::{self, InputState};
 use crate::attribute::AttributeKind;
 use crate::entity::components::Velocity;
+use crate::mob_effect::JUMP_BOOST;
 use crate::player::{CROUCH_HEIGHT, LocalPlayer, PLAYER_HALF_WIDTH, STANDING_HEIGHT, is_spectator};
 use crate::position::BlockPos;
 use crate::world::block::model::Direction;
@@ -545,7 +546,7 @@ fn jump_from_ground(
 fn jump_boost_power(player: &LocalPlayer) -> f32 {
     player
         .effects
-        .amplifier(crate::mob_effect::JUMP_BOOST)
+        .amplifier(JUMP_BOOST)
         .map_or(0.0, |amplifier| 0.1 * (amplifier as f32 + 1.0))
 }
 
@@ -978,7 +979,7 @@ fn update_auto_jump(
     }
 
     let mut jump_height = 1.2_f32;
-    if let Some(amplifier) = player.effects.amplifier(crate::mob_effect::JUMP_BOOST) {
+    if let Some(amplifier) = player.effects.amplifier(JUMP_BOOST) {
         jump_height += (amplifier + 1) as f32 * 0.75;
     }
     let look_ahead_dist = (current_speed * 7.0).max(1.0 / move_dist_inverted);
@@ -3626,7 +3627,7 @@ mod tests {
         let mut player = LocalPlayer::new();
         if let Some(amplifier) = amplifier {
             player.effects.update(crate::mob_effect::MobEffectInstance {
-                effect_id: crate::mob_effect::JUMP_BOOST,
+                effect_id: JUMP_BOOST,
                 amplifier,
                 duration: 600,
                 ambient: false,
