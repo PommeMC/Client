@@ -71,10 +71,10 @@ pub struct InputState {
     /// the frame's update.
     #[cfg(feature = "test-harness")]
     harness_key_down: Option<KeyCode>,
-    /// A harness `mouse_down` or `mouse_up`, which stays just pressed or
-    /// released into the next frame for the same reason.
+    /// Harness `mouse_down` buttons and whether a `mouse_up` came, kept
+    /// into the next frame for the same reason.
     #[cfg(feature = "test-harness")]
-    harness_mouse: Option<(MouseButton, ElementState)>,
+    harness_mouse: (HashSet<MouseButton>, bool),
     /// Harness `text` waiting for the next frame.
     #[cfg(feature = "test-harness")]
     harness_text: Option<String>,
@@ -221,7 +221,7 @@ impl InputState {
             #[cfg(feature = "test-harness")]
             harness_key_down: None,
             #[cfg(feature = "test-harness")]
-            harness_mouse: None,
+            harness_mouse: Default::default(),
             #[cfg(feature = "test-harness")]
             harness_text: None,
             mouse_delta: (0.0, 0.0),
@@ -817,13 +817,9 @@ impl InputState {
             if let Some(code) = self.harness_key_down.take() {
                 self.just_pressed.insert(code);
             }
-            match self.harness_mouse.take() {
-                Some((button, ElementState::Pressed)) => {
-                    self.mouse_buttons_just_pressed.insert(button);
-                }
-                Some((_, ElementState::Released)) => self.mouse_just_released = true,
-                None => {}
-            }
+            let (pressed, released) = std::mem::take(&mut self.harness_mouse);
+            self.mouse_buttons_just_pressed = pressed;
+            self.mouse_just_released = released;
             if let Some((code, ctrl, _)) = self.harness_press {
                 self.harness_ctrl = ctrl;
                 self.on_key(code, ElementState::Pressed, false);
@@ -896,7 +892,10 @@ impl InputState {
     #[cfg(feature = "test-harness")]
     pub fn harness_mouse_button(&mut self, button: MouseButton, state: ElementState) {
         self.on_mouse_button(button, state);
-        self.harness_mouse = Some((button, state));
+        match state {
+            ElementState::Pressed => _ = self.harness_mouse.0.insert(button),
+            ElementState::Released => self.harness_mouse.1 = true,
+        }
     }
 
     /// The key a harness `key_up` let go, once.
@@ -1493,6 +1492,20 @@ mod binding_capture_tests {
         assert!(input.mouse_just_pressed() && !input.mouse_just_released());
         input.on_mouse_button(MouseButton::Middle, ElementState::Released);
         assert!(input.mouse_just_released());
+        input.end_frame();
+        assert!(!input.mouse_just_pressed() && !input.mouse_just_released());
+    }
+
+    /// A harness press and release, both sent after a frame's update, are
+    /// both seen in the next frame and gone the one after.
+    #[cfg(feature = "test-harness")]
+    #[test]
+    fn harness_mouse_edges_last_into_the_next_frame() {
+        let mut input = InputState::released();
+        input.harness_mouse_button(MouseButton::Middle, ElementState::Pressed);
+        input.harness_mouse_button(MouseButton::Middle, ElementState::Released);
+        input.end_frame();
+        assert!(input.mouse_just_pressed() && input.mouse_just_released());
         input.end_frame();
         assert!(!input.mouse_just_pressed() && !input.mouse_just_released());
     }
