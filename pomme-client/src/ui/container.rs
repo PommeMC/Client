@@ -73,6 +73,17 @@ impl Panel {
         hit_test(cursor, [self.ox, self.oy, self.w, self.h])
     }
 
+    /// A GUI-unit `[x, y, w, h]` in screen pixels.
+    pub fn rect(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let s = self.scale;
+        [self.ox + x * s, self.oy + y * s, w * s, h * s]
+    }
+
+    /// Whether the GUI-unit `rect` holds `cursor`.
+    pub fn holds(&self, cursor: (f32, f32), rect: [f32; 4]) -> bool {
+        hit_test(cursor, self.rect(rect))
+    }
+
     /// The player inventory's label (vanilla `playerInventoryTitle`) at
     /// GUI-unit height `y`.
     pub fn inventory_label(&self, elements: &mut Vec<MenuElement>, y: f32) {

@@ -2642,6 +2642,13 @@ fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
 }
 
 /// Vanilla `BundleItem.getNumberOfItemsToShow` for the stack in `slot`.
+/// `AbstractContainerScreen.mouseScrolled`: a hovered bundle with items to
+/// show takes the wheel before the screen does.
+fn bundle_takes_scroll(game: &GameState) -> bool {
+    game.bundle_hovered
+        .is_some_and(|(_, slot, _)| shown_bundle_items(game, slot) > 0)
+}
+
 fn shown_bundle_items(game: &GameState, slot: u16) -> usize {
     game.menu_slots()
         .get(usize::from(slot))
@@ -4464,6 +4471,7 @@ pub fn update_game(
         // search) types.
         let keys_live = !game.wants_text_input();
         let menu_scroll = core.input.consume_menu_scroll_xy();
+        let bundle_scrolls = bundle_takes_scroll(game);
         let input = crate::ui::container::ContainerInput {
             left_pressed: raw_left && !book_blocks_pointer,
             right_pressed: raw_right && !book_blocks_pointer,
@@ -4690,29 +4698,38 @@ pub fn update_game(
                     entity_preview = Some(result.armor_stand);
                     result.container
                 }
-                ContainerScreen::Stonecutter => crate::ui::stonecutter::build_stonecutter(
-                    &mut elements,
-                    sw,
-                    sh,
-                    core.input.cursor_pos(),
-                    &input,
-                    menu_scroll.1,
-                    container.click_kind(&game.recipe_book),
-                    &container.slots,
-                    &container.data,
-                    &container.title,
-                    container
-                        .stonecutter
-                        .as_mut()
-                        .expect("stonecutter screen has state"),
-                    &game.recipe_book,
-                    &game.registries,
-                    core.menu.advanced_item_tooltips,
-                    &game.cursor_item,
-                    &mut game.inv_drag,
-                    &mut game.inv_last_click,
-                    gs,
-                ),
+                ContainerScreen::Stonecutter => {
+                    let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
+                    let kind = container.click_kind(&game.recipe_book);
+                    let result = crate::ui::stonecutter::build_stonecutter(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        scroll,
+                        kind,
+                        &mut container.slots,
+                        &mut container.data,
+                        &container.title,
+                        container
+                            .stonecutter
+                            .as_mut()
+                            .expect("stonecutter screen has state"),
+                        &game.recipe_book,
+                        &game.registries,
+                        core.menu.advanced_item_tooltips,
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                    );
+                    if result.button.is_some() {
+                        core.audio
+                            .play_ui_sound("ui.stonecutter.select_recipe", 1.0, 1.0);
+                    }
+                    result
+                }
                 ContainerScreen::Enchantment => {
                     let result = crate::ui::enchantment::build_enchantment(
                         &mut elements,
@@ -4860,21 +4877,16 @@ pub fn update_game(
                 .get(usize::from(slot))
                 .and_then(pomme_item::ItemStack::as_present)
         {
-            let lines = crate::ui::chat::stack_tooltip_lines(
+            crate::ui::common::push_stack_tooltip(
+                &mut elements,
                 stack,
                 &game.registries,
                 core.menu.advanced_item_tooltips,
+                core.input.cursor_pos(),
+                sw,
+                sh,
+                gs,
             );
-            if !lines.is_empty() {
-                crate::ui::common::push_tooltip_lines(
-                    &mut elements,
-                    core.input.cursor_pos(),
-                    sw,
-                    sh,
-                    gs,
-                    lines,
-                );
-            }
         }
         if let Some(lines) = effect_tooltip {
             crate::ui::common::push_tooltip_lines(&mut elements, cursor, sw, sh, gs, lines);
@@ -4899,12 +4911,7 @@ pub fn update_game(
             });
         let right_clicked = core.input.right_just_pressed();
         let scroll = core.input.consume_menu_scroll_xy();
-        // `AbstractContainerScreen.mouseScrolled`: a hovered bundle with
-        // items to show takes the wheel before the item list does.
-        let bundle_scrolls = game
-            .bundle_hovered
-            .is_some_and(|(_, slot, _)| shown_bundle_items(game, slot) > 0);
-        let (scroll_delta, bundle_scroll) = if bundle_scrolls {
+        let (scroll_delta, bundle_scroll) = if bundle_takes_scroll(game) {
             (0.0, scroll)
         } else {
             (scroll.1, (0.0, 0.0))

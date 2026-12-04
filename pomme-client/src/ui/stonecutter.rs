@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use pomme_item::ItemStack;
 
-use super::common::{SLOT_SIZE, hit_test, push_item_glyph, push_tooltip_lines};
+use super::common::{SLOT_SIZE, push_item_glyph, push_stack_tooltip};
 use super::container::{
-    ContainerInput, ContainerResult, DragState, Panel, SlotCtx, gesture_result, push_cursor_stack,
+    ContainerInput, ContainerResult, DragState, SlotCtx, gesture_result, push_cursor_stack,
     push_panel,
 };
 use crate::player::inventory::item_resource_name;
@@ -33,7 +33,7 @@ const SCROLLER_FULL_HEIGHT: f32 = 54.0;
 /// The slots' positions (`StonecutterMenu`'s input and result).
 const SLOTS: [(f32, f32); 2] = [(20.0, 33.0), (143.0, 33.0)];
 
-/// The scrolling the screen keeps between frames.
+/// What the screen keeps between frames.
 #[derive(Default)]
 pub struct StonecutterState {
     /// `StonecutterScreen.scrollOffs`.
@@ -42,6 +42,10 @@ pub struct StonecutterState {
     start_index: usize,
     /// Whether the scroller is held.
     scrolling: bool,
+    /// The input last seen, to notice it change.
+    input: ItemStack,
+    /// `StonecutterMenu.recipesForInput`: each recipe's output.
+    options: Vec<ItemStack>,
 }
 
 impl StonecutterState {
@@ -55,10 +59,29 @@ impl StonecutterState {
         recipes > COLUMNS * ROWS
     }
 
-    /// `containerChanged` with no recipes to list: back to the top.
-    fn reset(&mut self) {
+    /// `StonecutterScreen.containerChanged` on any change to the input, and
+    /// `StonecutterMenu.slotsChanged` when its item changes: no recipe
+    /// selected, no result, and the new item's recipes.
+    fn input_changed(
+        &mut self,
+        slots: &mut [ItemStack],
+        selected: &mut i16,
+        book: &RecipeBookState,
+    ) {
+        if slots[0] == self.input {
+            return;
+        }
         self.scroll_offs = 0.0;
         self.start_index = 0;
+        let item = |stack: &ItemStack| stack.as_present().map(|stack| stack.kind);
+        if item(&slots[0]) != item(&self.input) {
+            *selected = -1;
+            slots[1] = ItemStack::Empty;
+            self.options = slots[0].as_present().map_or_else(Vec::new, |stack| {
+                crate::ui::recipe_book::stonecutter_options(book, stack)
+            });
+        }
+        self.input = slots[0].clone();
     }
 
     /// The scroll position as the first recipe shown, as `mouseDragged` and
@@ -70,20 +93,41 @@ impl StonecutterState {
     }
 }
 
-/// A recipe button's GUI-unit `[x, y, w, h]` at `pos` places from the first
-/// shown, over the item's 16x16 at `y + 1`.
-fn recipe_button(pos: usize) -> [f32; 4] {
+/// The GUI-unit `[x, y, w, h]` `mouseClicked` tests for the recipe `pos`
+/// places from the first shown.
+fn recipe_cell(pos: usize) -> [f32; 4] {
     [
         RECIPES_ORIGIN.0 + (pos % COLUMNS) as f32 * RECIPE_SIZE.0,
-        RECIPES_ORIGIN.1 + (pos / COLUMNS) as f32 * RECIPE_SIZE.1 + 2.0,
+        RECIPES_ORIGIN.1 + (pos / COLUMNS) as f32 * RECIPE_SIZE.1,
         RECIPE_SIZE.0,
         RECIPE_SIZE.1,
     ]
 }
 
-fn in_panel(panel: &Panel, cursor: (f32, f32), [x, y, w, h]: [f32; 4]) -> bool {
-    let s = panel.scale;
-    hit_test(cursor, [panel.ox + x * s, panel.oy + y * s, w * s, h * s])
+/// The recipe button `extractButtons` hovers, its item drawn at its top:
+/// the cell two units down.
+fn recipe_button(pos: usize) -> [f32; 4] {
+    let [x, y, w, h] = recipe_cell(pos);
+    [x, y + 2.0, w, h]
+}
+
+/// `StonecutterMenu.clickMenuButton` on the client, which holds no recipe to
+/// assemble: picking one selects it and empties the result. False for the
+/// recipe already selected, which sends nothing.
+fn click_menu_button(
+    index: usize,
+    recipes: usize,
+    selected: &mut i16,
+    result: &mut ItemStack,
+) -> bool {
+    if usize::try_from(*selected).ok() == Some(index) {
+        return false;
+    }
+    if index < recipes {
+        *selected = index as i16;
+        *result = ItemStack::Empty;
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -95,8 +139,8 @@ pub fn build_stonecutter(
     input: &ContainerInput,
     scroll: f32,
     kind: ContainerKind,
-    slots: &[ItemStack],
-    data: &[i16],
+    slots: &mut [ItemStack],
+    data: &mut [i16],
     title: &str,
     state: &mut StonecutterState,
     book: &RecipeBookState,
@@ -115,17 +159,15 @@ pub fn build_stonecutter(
         166.0,
         SpriteId::StonecutterBackground,
     );
-    panel.label(elements, 8.0, 6.0, title);
+    // `titleLabelY`, a unit above the other screens'.
+    panel.label(elements, 8.0, 5.0, title);
     panel.inventory_label(elements, 72.0);
 
-    let item = |num: usize| slots.get(num).unwrap_or(&ItemStack::Empty);
-    let options = item(0).as_present().map_or_else(Vec::new, |stack| {
-        crate::ui::recipe_book::stonecutter_options(book, stack)
-    });
-    if options.is_empty() {
-        state.reset();
-    }
-    let active = StonecutterState::scroll_bar_active(options.len());
+    state.input_changed(slots, &mut data[0], book);
+    let recipes = state.options.len();
+    // `displayRecipes`: an input with recipes.
+    let display = recipes > 0;
+    let active = display && StonecutterState::scroll_bar_active(recipes);
 
     // `mouseReleased`, `mouseDragged` and `mouseScrolled`.
     if !input.left_held {
@@ -136,33 +178,31 @@ pub fn build_stonecutter(
             let top = panel.oy + RECIPES_ORIGIN.1 * panel.scale;
             let height = SCROLLER_FULL_HEIGHT * panel.scale;
             let grip = 7.5 * panel.scale;
-            state.scrolled_to(
-                (cursor.1 - top - grip) / (height - 2.0 * grip),
-                options.len(),
-            );
+            state.scrolled_to((cursor.1 - top - grip) / (height - 2.0 * grip), recipes);
         }
         if scroll != 0.0 {
-            let rows = StonecutterState::offscreen_rows(options.len()) as f32;
-            state.scrolled_to(state.scroll_offs - scroll / rows, options.len());
+            let rows = StonecutterState::offscreen_rows(recipes) as f32;
+            state.scrolled_to(state.scroll_offs - scroll / rows, recipes);
         }
     }
 
+    // `mouseClicked`, whichever the button: every cell is tried, a picked
+    // one consumes the click.
     let mut button = None;
-    let shown = options
-        .iter()
-        .enumerate()
-        .skip(state.start_index)
-        .take(COLUMNS * ROWS)
-        .map(|(index, option)| (index, index - state.start_index, option))
-        .collect::<Vec<_>>();
-    if input.left_pressed {
-        button = shown
-            .iter()
-            .find(|&&(_, pos, _)| in_panel(&panel, cursor, recipe_button(pos)))
-            .map(|&(index, _, _)| index as u32);
+    if display && (input.left_pressed || input.right_pressed || input.middle_pressed) {
+        button = (0..COLUMNS * ROWS)
+            .find(|&pos| {
+                panel.holds(cursor, recipe_cell(pos))
+                    && click_menu_button(
+                        state.start_index + pos,
+                        recipes,
+                        &mut data[0],
+                        &mut slots[1],
+                    )
+            })
+            .map(|pos| (state.start_index + pos) as u32);
         if button.is_none()
-            && in_panel(
-                &panel,
+            && panel.holds(
                 cursor,
                 [SCROLLER[0], 9.0, SCROLLER[2], SCROLLER_FULL_HEIGHT],
             )
@@ -170,6 +210,15 @@ pub fn build_stonecutter(
             state.scrolling = true;
         }
     }
+    // TODO: the resize and not-allowed cursors over the scroller.
+    let shown = state
+        .options
+        .iter()
+        .enumerate()
+        .skip(state.start_index)
+        .take(if display { COLUMNS * ROWS } else { 0 })
+        .map(|(index, option)| (index, index - state.start_index, option))
+        .collect::<Vec<_>>();
 
     let [scroller_x, scroller_y, scroller_w, scroller_h] = SCROLLER;
     panel.image(
@@ -187,9 +236,13 @@ pub fn build_stonecutter(
 
     let selected = usize::try_from(data[0]).ok();
     let mut hovered_option = None;
+    let mut pointer = false;
     for &(index, pos, option) in &shown {
         let rect = recipe_button(pos);
-        let hovering = in_panel(&panel, cursor, rect);
+        let hovering = panel.holds(cursor, rect);
+        let texture = [rect[0], rect[1] - 1.0, rect[2], rect[3]];
+        // `extractButtons` asks for the hand over each drawn button.
+        pointer |= panel.holds(cursor, texture);
         let sprite = if selected == Some(index) {
             SpriteId::StonecutterRecipeSelected
         } else if hovering {
@@ -197,18 +250,13 @@ pub fn build_stonecutter(
         } else {
             SpriteId::StonecutterRecipe
         };
-        panel.image(elements, sprite, rect[0], rect[1] - 1.0, rect[2], rect[3]);
+        let [x, y, w, h] = texture;
+        panel.image(elements, sprite, x, y, w, h);
         if let ItemStack::Present(stack) = option {
-            // `GuiGraphics.fakeItem`: no count, though a slab makes two.
-            let size = SLOT_SIZE * panel.scale;
+            // `graphics.item`: no count, though a slab makes two.
             push_item_glyph(
                 elements,
-                [
-                    panel.ox + rect[0] * panel.scale,
-                    panel.oy + rect[1] * panel.scale,
-                    size,
-                    size,
-                ],
+                panel.rect([rect[0], rect[1], SLOT_SIZE, SLOT_SIZE]),
                 item_resource_name(stack.kind),
                 Some(stack),
                 true,
@@ -219,42 +267,55 @@ pub fn build_stonecutter(
         }
     }
 
+    let slots = &*slots;
     let mut ctx = SlotCtx::new(elements, &panel, cursor, kind, slots, cursor_item, drag);
     ctx.player_rows(slots, 2, 29, 84.0);
     for (num, &(x, y)) in SLOTS.iter().enumerate() {
-        ctx.slot(x, y, item(num), None, num as u16);
+        ctx.slot(x, y, &slots[num], None, num as u16);
     }
     let (hovered, shown_cursor) = ctx.finish(cursor_item);
 
     push_cursor_stack(elements, cursor, panel.scale, &shown_cursor);
 
-    // `extractTooltip`: the option under the cursor, unless a slot is.
+    // `extractTooltip`: the option under the cursor, carried stack or not.
     if hovered.is_none()
-        && cursor_item.is_empty()
         && let Some(stack) = hovered_option
     {
-        let lines = crate::ui::chat::stack_tooltip_lines(stack, registries, advanced_tooltips);
-        if !lines.is_empty() {
-            push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
-        }
+        push_stack_tooltip(
+            elements,
+            stack,
+            registries,
+            advanced_tooltips,
+            cursor,
+            screen_w,
+            screen_h,
+            gs,
+        );
     }
 
-    let mut result = gesture_result(
-        input,
-        hovered,
-        &panel,
-        cursor,
-        kind,
-        slots,
-        cursor_item,
-        drag,
-        last_click,
-    );
+    let mut result = if button.is_some() {
+        ContainerResult {
+            clicked_outside: false,
+            ops: Vec::new(),
+            button: None,
+            hovered,
+            pointer: false,
+        }
+    } else {
+        gesture_result(
+            input,
+            hovered,
+            &panel,
+            cursor,
+            kind,
+            slots,
+            cursor_item,
+            drag,
+            last_click,
+        )
+    };
     result.button = button;
-    result.pointer = button.is_some()
-        || shown
-            .iter()
-            .any(|&(_, pos, _)| in_panel(&panel, cursor, recipe_button(pos)));
+    result.pointer = pointer;
     result
 }
 
@@ -286,9 +347,41 @@ mod tests {
     }
 
     #[test]
-    fn recipe_buttons_lay_out_four_across() {
-        assert_eq!(recipe_button(0), [52.0, 16.0, 16.0, 18.0]);
+    fn recipe_cells_lay_out_four_across_above_their_buttons() {
+        assert_eq!(recipe_cell(0), [52.0, 14.0, 16.0, 18.0]);
+        assert_eq!(recipe_cell(5), [68.0, 32.0, 16.0, 18.0]);
+        assert_eq!(recipe_cell(11), [100.0, 50.0, 16.0, 18.0]);
         assert_eq!(recipe_button(5), [68.0, 34.0, 16.0, 18.0]);
-        assert_eq!(recipe_button(11), [100.0, 52.0, 16.0, 18.0]);
+    }
+
+    /// Picking selects a listed recipe and empties the result; an empty cell
+    /// still sends, the selected recipe doesn't.
+    #[test]
+    fn picking_a_recipe_selects_it_unless_it_is_already() {
+        let mut selected = -1;
+        let mut result = ItemStack::new(pomme_registry::builtin::ItemKind::StoneBricks, 1);
+        assert!(click_menu_button(1, 3, &mut selected, &mut result));
+        assert_eq!((selected, &result), (1, &ItemStack::Empty));
+        assert!(!click_menu_button(1, 3, &mut selected, &mut result));
+        assert!(click_menu_button(7, 3, &mut selected, &mut result));
+        assert_eq!(selected, 1);
+    }
+
+    /// A new input item resets the scroll and the selection; a count change
+    /// resets only the scroll.
+    #[test]
+    fn a_new_input_resets_the_scroll_and_selection() {
+        let book = RecipeBookState::default();
+        let stone = |count| ItemStack::new(pomme_registry::builtin::ItemKind::Stone, count);
+        let mut state = StonecutterState::default();
+        let mut slots = vec![stone(4), ItemStack::Empty];
+        let mut selected = 2;
+        state.input_changed(&mut slots, &mut selected, &book);
+        assert_eq!(selected, -1);
+        selected = 2;
+        state.scrolled_to(1.0, 20);
+        slots[0] = stone(3);
+        state.input_changed(&mut slots, &mut selected, &book);
+        assert_eq!((state.start_index, selected), (0, 2));
     }
 }

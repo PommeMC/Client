@@ -1,6 +1,8 @@
 # The stonecutter: empty, with stone shift-clicked in listing what it cuts,
 # the first recipe picked, which puts its result in the output, and the
-# result shift-clicked out, using up the stone.
+# result shift-clicked out, using up the stone. Then cobbled deepslate's
+# longer list scrolled down, and stone swapped onto it, listed from the top
+# and picked with a right click.
 
 [[step]]
 wait_ms = 2000
@@ -65,10 +67,9 @@ wait_ms = 500
 [[step]]
 screenshot = "recipes"
 
-# The first recipe button, at the harness's 640x360 GUI. The y is one the
-# button holds at any window height the title bar leaves (342 to 360).
+# The first recipe, at the harness's 427x240 GUI.
 [[step]]
-cursor = [292, 117]
+cursor = [185, 61]
 
 [[step]]
 wait_ms = 300
@@ -103,6 +104,68 @@ expect = { slot = 37, item = "chiseled_stone_bricks" }
 
 [[step]]
 expect = { slot = 0, item = "air" }
+
+[[step]]
+chat = "/give @s minecraft:cobbled_deepslate"
+
+[[step]]
+expect = { slot = 29, item = "cobbled_deepslate" }
+
+[[step]]
+click = { slot = 29, op = "quick_move" }
+
+[[step]]
+expect = { slot = 0, item = "cobbled_deepslate" }
+
+[[step]]
+scroll = -5
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "scrolled"
+
+# Stone swapped straight onto the deepslate, so the input never empties,
+# and the deepslate put down in the first inventory slot, 2.
+[[step]]
+chat = "/give @s minecraft:stone"
+
+[[step]]
+expect = { slot = 29, item = "stone" }
+
+[[step]]
+click = { slot = 29, op = "pickup_left" }
+
+[[step]]
+click = { slot = 0, op = "pickup_left" }
+
+[[step]]
+expect = { slot = 0, item = "stone" }
+
+[[step]]
+click = { slot = 2, op = "pickup_left" }
+
+[[step]]
+expect = { slot = 2, item = "cobbled_deepslate" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "swapped"
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { slot = 1, item = "chiseled_stone_bricks" }
 
 [[step]]
 close_menu = true

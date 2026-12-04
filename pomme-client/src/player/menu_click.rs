@@ -225,11 +225,12 @@ impl ContainerKind<'_> {
         self.inv_start() + 36
     }
 
-    /// Vanilla `canTakeItemForPickAll` (`InventoryMenu`, `CraftingMenu`): a
-    /// crafting result is never gathered, so a double click on it is two
-    /// plain clicks.
+    /// Vanilla `canTakeItemForPickAll` (`InventoryMenu`, `CraftingMenu`,
+    /// `StonecutterMenu`): a result is never gathered, so a double click on
+    /// it is two plain clicks.
     pub fn can_take_for_pick_all(self, slot: u16) -> bool {
-        !(matches!(self, Self::Player | Self::CraftingTable) && slot == 0)
+        !(matches!(self, Self::Player | Self::CraftingTable) && slot == 0
+            || matches!(self, Self::Stonecutter(_)) && usize::from(slot) == STONECUTTER_RESULT_SLOT)
     }
 
     /// The result slot a double click never gathers from, if this menu has
@@ -1835,6 +1836,13 @@ mod quick_move_tests {
     }
 
     #[test]
+    fn a_double_click_never_gathers_from_the_stonecutter_result() {
+        let kind = ContainerKind::Stonecutter(None);
+        assert!(!kind.can_take_for_pick_all(1));
+        assert!(kind.can_take_for_pick_all(0));
+    }
+
+    #[test]
     fn stonecutter_shift_clicks_fill_the_input_or_cross_the_inventory() {
         let recipes = stonecutter_recipes();
         let kind = ContainerKind::Stonecutter(Some(&recipes));
@@ -1858,7 +1866,7 @@ mod quick_move_tests {
             vec![(2, dirt()), (hotbar, ItemStack::Empty)]
         );
 
-        // The input goes back to the player region, the last slot first.
+        // The input goes back to the player region, the first slot first.
         let mut slots = empty.clone();
         slots[0] = stone();
         assert_eq!(
