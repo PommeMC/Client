@@ -13,6 +13,7 @@
 pub(crate) mod block_registry;
 mod block_state_table;
 mod condition;
+pub mod item_model;
 pub mod json_bundle;
 pub mod model;
 pub mod render_assets;

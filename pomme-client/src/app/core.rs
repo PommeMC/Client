@@ -340,6 +340,8 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
 }
 
 /// The texture of what `e` holds in its main hand, for its eating crumbs.
+// TODO: vanilla picks the sprite from the stack's item model
+// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     let pomme_item::ItemStack::Present(held) =
         e.equipment(pomme_item::components::EquipmentSlot::Mainhand)?
@@ -3511,11 +3513,6 @@ impl AppCore {
                             game.non_living_store.set_painting(id, shape);
                         }
                         sync_hanging_position(game, id);
-                        if let Some((name, _)) =
-                            game.non_living_store.get(id).and_then(|e| e.item.as_ref())
-                        {
-                            renderer.ensure_item_mesh(name);
-                        }
                     }
                 }
                 NetworkEvent::EntityMoved {
@@ -3681,10 +3678,8 @@ impl AppCore {
                     count,
                     stack,
                 } => {
-                    renderer.ensure_item_mesh(&item_name);
                     if game.non_living_store.contains(id) {
-                        game.non_living_store
-                            .set_item(id, index, Some((item_name, stack)));
+                        game.non_living_store.set_item(id, index, Some(stack));
                         sync_hanging_position(game, id);
                     } else if index == 8 {
                         // `ItemEntity.DATA_ITEM`.
@@ -4350,6 +4345,20 @@ impl AppCore {
         });
     }
 
+    /// Vanilla `GameRenderer.tickFov`'s target.
+    fn update_fov_modifier(
+        renderer: &mut Renderer,
+        player: &LocalPlayer,
+        interaction: &crate::player::interaction::InteractionState,
+        effect_scale: f32,
+    ) {
+        renderer.update_fov_mod(compute_fov_modifier(
+            player,
+            interaction.bow_draw_ticks(),
+            effect_scale,
+        ));
+    }
+
     fn tick_local_player(
         &mut self,
         renderer: &mut Renderer,
@@ -4367,7 +4376,11 @@ impl AppCore {
         // Vanilla ticks the camera FOV interpolation even while dead.
         renderer.set_base_fov(self.menu.fov as f32);
         let fov_effect_scale = self.menu.fov_effect();
-        renderer.update_fov_mod(compute_fov_modifier(&game.player, fov_effect_scale));
+        // A live player's follows its use actions: `handleKeybinds` runs
+        // first and can end a draw.
+        if !game.client_loaded || game.dead {
+            Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
+        }
         // TODO: lava camera fluid (no eyes_in_lava).
         renderer.set_fluid_fov_factor(if game.player.eyes_in_water {
             1.0_f32.lerp(0.857_142_87, fov_effect_scale)
@@ -4619,8 +4632,18 @@ impl AppCore {
                 .filter_map(|stack| stack.as_present()),
             game.block_registry.protocol(),
         );
+        // Only a bow searches for ammo.
+        let arrows = hand_stacks
+            .iter()
+            .flatten()
+            .any(|s| s.kind == pomme_registry::builtin::ItemKind::Bow)
+            && game
+                .player
+                .inventory
+                .has_arrows(game.recipe_book.item_tags());
         let hands = hand_stacks.map(|stack| crate::player::interaction::HandItem {
             stack,
+            projectile: arrows,
             place_block: stack.and_then(|s| {
                 game.block_registry
                     .placeable_block_for_item(&crate::player::inventory::item_resource_name(s.kind))
@@ -4669,6 +4692,7 @@ impl AppCore {
             },
             &mut effects,
         );
+        Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
         game.interaction.tick_using_item(
             hand_stacks,
             &connection.packet_tx,
@@ -5118,9 +5142,14 @@ fn worn_for<'a>(
     }
 }
 
-/// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`. `effect_scale` is the
-/// `fovEffectScale` accessibility value (1.0 = full effect).
-fn compute_fov_modifier(player: &LocalPlayer, effect_scale: f32) -> f32 {
+/// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`, narrowed over the
+/// first second of `bow_draw_ticks`. `effect_scale` is the `fovEffectScale`
+/// accessibility value (1.0 = full effect).
+fn compute_fov_modifier(
+    player: &LocalPlayer,
+    bow_draw_ticks: Option<i32>,
+    effect_scale: f32,
+) -> f32 {
     let mut modifier = 1.0;
     if player.flying {
         modifier *= 1.1;
@@ -5130,7 +5159,11 @@ fn compute_fov_modifier(player: &LocalPlayer, effect_scale: f32) -> f32 {
             player.attribute(AttributeKind::MovementSpeed) as f32 / player.walk_speed;
         modifier *= (speed_factor + 1.0) / 2.0;
     }
-    // TODO: bow-draw narrowing and spyglass scoping (need item-use-duration state).
+    if let Some(ticks) = bow_draw_ticks {
+        let scale = (ticks as f32 / 20.0).min(1.0);
+        modifier *= 1.0 - scale * scale * 0.15;
+    }
+    // TODO: spyglass scoping.
     1.0_f32.lerp(modifier, effect_scale)
 }
 
@@ -5239,9 +5272,9 @@ mod tests {
     #[test]
     fn the_fov_follows_the_movement_speed_attribute() {
         let mut player = LocalPlayer::new();
-        assert_eq!(super::compute_fov_modifier(&player, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
         player.set_sprinting(true);
-        assert!((super::compute_fov_modifier(&player, 1.0) - 1.15).abs() < 1.0e-6);
+        assert!((super::compute_fov_modifier(&player, None, 1.0) - 1.15).abs() < 1.0e-6);
         // A server that raises the walking speed with the attribute's base
         // leaves the ratio, and the FOV, where it was.
         player.set_sprinting(false);
@@ -5253,10 +5286,20 @@ mod tests {
                 base: f64::from(0.2_f32),
                 modifiers: Vec::new(),
             });
-        assert_eq!(super::compute_fov_modifier(&player, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
         // `walkingSpeed` 0 skips the term rather than dividing by it.
         player.walk_speed = 0.0;
-        assert_eq!(super::compute_fov_modifier(&player, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+    }
+
+    /// A drawn bow narrows the FOV by up to 15% over its first second.
+    #[test]
+    fn drawing_a_bow_narrows_the_fov() {
+        let player = LocalPlayer::new();
+        let fov = |ticks| super::compute_fov_modifier(&player, Some(ticks), 1.0);
+        assert!((fov(10) - (1.0 - 0.25 * 0.15)).abs() < 1.0e-6);
+        assert!((fov(40) - 0.85).abs() < 1.0e-6);
+        assert!((super::compute_fov_modifier(&player, Some(40), 0.0) - 1.0).abs() < 1.0e-6);
     }
 
     #[test]

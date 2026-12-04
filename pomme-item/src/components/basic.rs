@@ -6,8 +6,8 @@ use pomme_registry::builtin::DataComponentKind;
 
 use super::Component;
 use super::codec::{
-    Nbt, Text, compound_value, entry_value, id_enum, registry, string, write_bool, write_f32,
-    write_i32, write_list, write_registry, write_var_i32,
+    Nbt, Text, compound_value, entry_value, id_enum, identifier, registry, string, write_bool,
+    write_f32, write_i32, write_identifier, write_list, write_registry, write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
 
@@ -303,6 +303,29 @@ impl Component for TooltipDisplay {
                 })
                 .build(),
         )
+    }
+}
+
+/// Vanilla `DataComponents.ITEM_MODEL`: the id of the item definition
+/// (`assets/<namespace>/items/<path>.json`) the stack draws with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ItemModel {
+    pub id: pomme_registry::Identifier,
+}
+
+impl Component for ItemModel {
+    const KIND: DataComponentKind = DataComponentKind::ItemModel;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        Ok(Self { id: identifier(r)? })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        write_identifier(buf, &self.id);
+    }
+
+    fn value(&self, _: &dyn Names) -> Option<Value> {
+        Some(Value::identifier(&self.id))
     }
 }
 

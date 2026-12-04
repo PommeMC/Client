@@ -208,7 +208,7 @@ pub struct EntityRenderInfo {
     /// Indexed like [`ARMOR_SLOTS`].
     pub armor: [Option<ArmorRenderInfo>; 4],
     /// Vanilla `ArmedEntityRenderState`'s right then left hand items.
-    pub held_items: [Option<(String, pomme_item::ItemStackData)>; 2],
+    pub held_items: [Option<pomme_item::ItemStackData>; 2],
     /// The block its block layer draws.
     pub layer_block: Option<pomme_block::BlockState>,
     pub variant_index: u32,

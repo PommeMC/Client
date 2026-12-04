@@ -9,6 +9,7 @@ use crate::resources::pack_resources::{POMME_ICON, POMME_ICONS_FONT, POMME_UI_FO
 use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
 use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphAtlasPixels, GlyphInfo, GlyphMap};
 use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
+use crate::world::block::item_model::ItemHolder;
 
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
@@ -989,7 +990,7 @@ impl MenuGeometry {
                 y,
                 title,
                 items,
-                item_tints,
+                item_icons,
                 selected,
                 weight,
                 footer,
@@ -1015,7 +1016,7 @@ impl MenuGeometry {
                     BundleImage {
                         title,
                         items,
-                        item_tints,
+                        item_icons,
                         selected: *selected,
                         weight: *weight,
                         footer,
@@ -1388,7 +1389,7 @@ impl MenuGeometry {
                             obfuscation_rng,
                             item_atlas_uvs,
                             data,
-                            image.item_tints.get(visual).map_or(&[], Vec::as_slice),
+                            image.item_icons.get(visual),
                             (x + 4.0 * px, y + 4.0 * px),
                             scale,
                             px,
@@ -1508,13 +1509,14 @@ impl MenuGeometry {
         obfuscation_rng: &mut ObfuscationRng,
         item_atlas_uvs: &HashMap<String, [f32; 4]>,
         data: &pomme_item::ItemStackData,
-        item_tints: &[u32],
+        icon: Option<&ItemIcon>,
         (x, y): (f32, f32),
         scale: f32,
         px: f32,
     ) {
-        let name = crate::player::inventory::item_resource_name(data.kind);
-        if let Some(uv) = item_atlas_uvs.get(&item_icon_atlas_key(&name, item_tints)) {
+        if let Some(uv) =
+            icon.and_then(|(model, tints)| item_atlas_uvs.get(&item_icon_atlas_key(model, tints)))
+        {
             push_quad(
                 vertices,
                 x,
@@ -2194,6 +2196,9 @@ impl TooltipLine {
     }
 }
 
+/// An item's model key and tint palette, which together pick its GUI icon.
+pub type ItemIcon = (String, Vec<u32>);
+
 pub fn item_icon_atlas_key(item_name: &str, item_tints: &[u32]) -> String {
     use std::fmt::Write as _;
 
@@ -2294,9 +2299,10 @@ pub enum MenuElement {
         h: f32,
         item_name: String,
         item_stack: Option<pomme_item::ItemStackData>,
-        /// Vanilla GUI `item(...)` supplies the local LivingEntity owner;
-        /// `fakeItem(...)` supplies none. Team tint evaluation depends on this.
-        use_player_team: bool,
+        /// Vanilla GUI `item(...)` supplies the local player as owner;
+        /// `fakeItem(...)` supplies none. Its team tints and item model read
+        /// it.
+        owner: Option<ItemHolder>,
         item_tints: Vec<u32>,
         tint: [f32; 4],
     },
@@ -2363,8 +2369,8 @@ pub enum MenuElement {
         y: f32,
         title: Vec<TextSpan>,
         items: Vec<pomme_item::ItemStack>,
-        /// Per-item tint palettes, parallel to `items`; filled by the renderer.
-        item_tints: Vec<Vec<u32>>,
+        /// Per-item icons, parallel to `items`; filled by the renderer.
+        item_icons: Vec<ItemIcon>,
         selected: i32,
         weight: crate::ui::bundle::Frac,
         /// The tooltip's lines after its name, which follow the image.
@@ -5340,7 +5346,7 @@ struct TooltipBox {
 struct BundleImage<'a> {
     title: &'a [TextSpan],
     items: &'a [pomme_item::ItemStack],
-    item_tints: &'a [Vec<u32>],
+    item_icons: &'a [ItemIcon],
     selected: i32,
     weight: crate::ui::bundle::Frac,
     footer: &'a [TooltipLine],

@@ -380,8 +380,8 @@ mod tests {
         let held = armor_stand_preview(&panel(), &stack(ItemKind::NetheriteSword));
         assert!(held.info.armor.iter().all(Option::is_none));
         assert_eq!(
-            held.info.held_items[1].as_ref().unwrap().0,
-            "netherite_sword"
+            held.info.held_items[1].as_ref().unwrap().kind,
+            ItemKind::NetheriteSword
         );
         // The box, at the panel's scale.
         assert_eq!(held.rect, [342.0, 90.0, 80.0, 120.0]);

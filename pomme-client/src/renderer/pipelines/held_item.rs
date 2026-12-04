@@ -10,17 +10,20 @@ use crate::renderer::pipelines::item_entity::{
 };
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::rhi;
+use crate::world::block::item_model::DisplayContext;
 use crate::world::block::model::{CardinalLightType, ModelInputs};
 
 pub struct HeldItemInfo {
-    /// The item, whose model JSON gives the display transforms.
-    pub name: String,
+    /// The item model whose `display` places it.
+    pub display: Option<String>,
     /// The baked mesh this stack draws with
-    /// (`BlockRenderAssets::stack_model_key`).
+    /// (`BlockRenderAssets::resolve_item`).
     pub model: String,
     pub item_tints: Vec<u32>,
     pub has_3d_model: bool,
     pub charged_crossbow: bool,
+    /// A `ShieldItem`, which raises without the block pose's turn.
+    pub shield: bool,
 }
 
 /// One first-person hand holding an item (vanilla `submitArmWithItem` for a
@@ -38,7 +41,6 @@ pub struct HeldHand<'a> {
 pub struct PreviewHand<'a> {
     pub item: &'a HeldItemInfo,
     pub right_arm: bool,
-    pub in_use: bool,
     /// The hand's transform, up to the item's display transform.
     pub hand: Mat4,
 }
@@ -51,6 +53,8 @@ pub enum UseAnim {
     Eat(EatAnim),
     /// A shield held up: its blocking display, without the swing.
     Block,
+    /// A bow drawn for `time_held` ticks, partial ones included.
+    Bow { time_held: f32 },
 }
 
 /// The inputs to vanilla `applyEatTransform`.
@@ -144,58 +148,51 @@ impl HeldItemPipeline {
         &self,
         keys: HandKeys,
         item: &HeldItemInfo,
-        in_use: bool,
         default: DisplayTransform,
         right_arm: bool,
     ) -> DisplayTransform {
         if right_arm {
-            self.display.resolve(&item.name, in_use, keys[0], default)
+            self.display
+                .resolve(item.display.as_deref(), keys[0], default)
         } else {
             self.display
-                .resolve(&item.name, in_use, keys[1], default)
+                .resolve(item.display.as_deref(), keys[1], default)
                 .mirrored()
         }
     }
 
-    /// `item_name`'s `display.fixed`; `ItemTransforms` leaves a missing one
-    /// `NO_TRANSFORM`.
-    pub fn fixed_display(&self, item_name: &str) -> DisplayTransform {
-        self.keyed_display(item_name, &["fixed"])
-    }
-
-    fn keyed_display(&self, item_name: &str, keys: DisplayKeys) -> DisplayTransform {
-        self.display
-            .resolve(item_name, false, keys, DisplayTransform::IDENTITY)
-    }
-
-    /// `item`'s display under `ItemDisplayContext` id `context`; `NONE`, and
-    /// any id past the last (`BY_ID`'s `ZERO` strategy), has none.
-    pub fn context_display(&self, item: &HeldItemInfo, context: u8) -> DisplayTransform {
-        match context {
-            1 | 2 => self.third_person_display(item, false, context == 2),
-            3 | 4 => {
-                let right_arm = context == 4;
-                let default = default_first_person(item.has_3d_model, right_arm);
-                self.hand_display(FIRST_PERSON_KEYS, item, false, default, right_arm)
+    /// `item`'s display in `context`; `NONE` has none, and `ItemTransforms`
+    /// leaves a missing one `NO_TRANSFORM`.
+    pub fn context_display(
+        &self,
+        item: &HeldItemInfo,
+        context: DisplayContext,
+    ) -> DisplayTransform {
+        use DisplayContext as C;
+        let keys: DisplayKeys = match context {
+            C::ThirdPersonLeftHand | C::ThirdPersonRightHand => {
+                return self.third_person_display(item, context == C::ThirdPersonRightHand);
             }
-            5 => self.keyed_display(&item.name, &["head"]),
-            6 => self.keyed_display(&item.name, &["gui"]),
-            7 => self.keyed_display(&item.name, &["ground"]),
-            8 => self.fixed_display(&item.name),
-            9 => self.keyed_display(&item.name, &["on_shelf"]),
-            _ => DisplayTransform::IDENTITY,
-        }
+            C::FirstPersonLeftHand | C::FirstPersonRightHand => {
+                let right_arm = context == C::FirstPersonRightHand;
+                let default = default_first_person(item.has_3d_model, right_arm);
+                return self.hand_display(FIRST_PERSON_KEYS, item, default, right_arm);
+            }
+            C::None => return DisplayTransform::IDENTITY,
+            C::Head => &["head"],
+            C::Gui => &["gui"],
+            C::Ground => &["ground"],
+            C::Fixed => &["fixed"],
+            C::OnShelf => &["on_shelf"],
+        };
+        self.display
+            .resolve(item.display.as_deref(), keys, DisplayTransform::IDENTITY)
     }
 
     /// `item`'s `thirdperson_*hand` display, as an arm holds it.
-    pub fn third_person_display(
-        &self,
-        item: &HeldItemInfo,
-        in_use: bool,
-        right_arm: bool,
-    ) -> DisplayTransform {
+    pub fn third_person_display(&self, item: &HeldItemInfo, right_arm: bool) -> DisplayTransform {
         let default = default_third_person(item.has_3d_model);
-        self.hand_display(THIRD_PERSON_KEYS, item, in_use, default, right_arm)
+        self.hand_display(THIRD_PERSON_KEYS, item, default, right_arm)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -227,18 +224,15 @@ impl HeldItemPipeline {
                 continue;
             };
             let default = default_first_person(item.has_3d_model, hand.right_arm);
-            let display = self.hand_display(
-                FIRST_PERSON_KEYS,
-                item,
-                hand.use_anim.is_some(),
-                default,
-                hand.right_arm,
-            );
+            let display = self.hand_display(FIRST_PERSON_KEYS, item, default, hand.right_arm);
             let invert = hand::arm_invert(hand.right_arm);
             let mut arm = match hand.use_anim {
                 Some(UseAnim::Eat(anim)) => eat_item_matrix(anim, invert),
-                Some(UseAnim::Block) if item.name == "shield" => item_arm_matrix(invert),
+                Some(UseAnim::Block) if item.shield => item_arm_matrix(invert),
                 Some(UseAnim::Block) => item_arm_matrix(invert) * block_matrix(invert),
+                Some(UseAnim::Bow { time_held }) => {
+                    item_arm_matrix(invert) * bow_matrix(time_held, invert)
+                }
                 None => first_person_item_matrix(hand.swing_progress, invert),
             };
             // Vanilla `submitArmWithItem`'s crossbow branch: a charged one
@@ -285,7 +279,7 @@ impl HeldItemPipeline {
             let Some((buffer, vertex_count)) = meshes.mesh_handle(&item.model) else {
                 continue;
             };
-            let display = self.third_person_display(item, hand.in_use, hand.right_arm);
+            let display = self.third_person_display(item, hand.right_arm);
             let instance = self.preview.push_item(
                 frame,
                 &(hand.hand * display.to_matrix()),
@@ -375,6 +369,25 @@ fn default_first_person(has_3d_model: bool, right_arm: bool) -> DisplayTransform
             scale: Vec3::splat(0.68),
         }
     }
+}
+
+/// Vanilla `case BOW`: the bow turned to draw, shaking past a tenth of full
+/// power, then pulled in and stretched with its power.
+fn bow_matrix(time_held: f32, invert: f32) -> Mat4 {
+    let pull = time_held / 20.0;
+    let power = ((pull * pull + pull * 2.0) / 3.0).min(1.0);
+    let shake = if power > 0.1 {
+        ((time_held - 0.1) * 1.3).sin() * (power - 0.1)
+    } else {
+        0.0
+    };
+    Mat4::from_translation(Vec3::new(invert * -0.2785682, 0.18344387, 0.15731531))
+        * Mat4::from_rotation_x((-13.935f32).to_radians())
+        * Mat4::from_rotation_y((invert * 35.3f32).to_radians())
+        * Mat4::from_rotation_z((invert * -9.785f32).to_radians())
+        * Mat4::from_translation(Vec3::new(0.0, shake * 0.004, power * 0.04))
+        * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + power * 0.2))
+        * Mat4::from_rotation_y((invert * -45.0f32).to_radians())
 }
 
 /// Vanilla `FirstPersonHandsAndItemsRenderer`'s `BLOCK` pose for an item

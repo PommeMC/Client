@@ -129,9 +129,7 @@ fn read(kind: DataComponentKind, r: &mut Reader, names: &dyn Names) -> DecodeRes
 
     let template = |r: &mut Reader| Ok(super::template_value(&super::read_template(r)?, names));
     Ok(Some(match kind {
-        Kind::ItemModel | Kind::TooltipStyle | Kind::NoteBlockSound => {
-            Value::identifier(&identifier(r)?)
-        }
+        Kind::TooltipStyle | Kind::NoteBlockSound => Value::identifier(&identifier(r)?),
         Kind::RepairCost | Kind::MapId | Kind::OminousBottleAmplifier => Value::Int(r.var_i32()?),
         Kind::Enchantable => Record::new()
             .field("value", Value::Int(r.var_i32()?))
