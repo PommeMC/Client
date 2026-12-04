@@ -608,6 +608,9 @@ pub struct TridentOwner {
 pub struct NonLivingStore {
     entities: HashMap<i32, NonLivingEntity>,
     pickups: Vec<NonLivingPickup>,
+    /// Where lit TNT asked for a `SMOKE` particle this tick, until
+    /// [`Self::take_smoke`] drains them.
+    smoke: Vec<DVec3>,
 }
 
 impl NonLivingStore {
@@ -625,6 +628,11 @@ impl NonLivingStore {
             .values()
             .filter(|e| e.attached_to == Some(id))
             .count()
+    }
+
+    /// The `SMOKE` particles lit TNT asked for since the last call.
+    pub fn take_smoke(&mut self) -> Vec<DVec3> {
+        std::mem::take(&mut self.smoke)
     }
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
@@ -912,6 +920,7 @@ impl NonLivingStore {
     /// spent TNT, a falling block of air).
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
+        let smoke = &mut self.smoke;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -929,7 +938,7 @@ impl NonLivingStore {
             e.tick_count += 1;
             let alive = match e.kind {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
-                EntityKind::Tnt => tick_tnt(e, world),
+                EntityKind::Tnt => tick_tnt(e, world, smoke),
                 EntityKind::FallingBlock => tick_falling_block(e, world),
                 kind if thrown_item_style(kind).is_some() => {
                     tick_thrown(e, id, world);
@@ -1498,9 +1507,9 @@ fn tick_falling_block(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
 }
 
 /// `PrimedTnt.tick` as the client runs it; false once the fuse is spent,
-/// when the client discards it.
-// TODO: its SMOKE particle each tick.
-fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
+/// when the client discards it. A TNT that lives on asks for a `SMOKE`
+/// particle half a block above it, pushed to `smoke`.
+fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec3>) -> bool {
     fall(e, world);
     if e.on_ground {
         e.velocity *= DVec3::new(0.7, -0.5, 0.7);
@@ -1510,6 +1519,7 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
         return false;
     }
     update_in_water(e, world, true);
+    smoke.push(DVec3::new(e.position.x, e.position.y + 0.5, e.position.z));
     true
 }
 
@@ -1634,6 +1644,23 @@ mod tests {
         assert_eq!(store.get(1).unwrap().fuse, 1);
         assert_eq!(store.tick(&world), [1]);
         assert!(!store.contains(1));
+    }
+
+    /// `PrimedTnt.tick`: a smoke particle half a block above it each tick
+    /// the fuse lasts, none on the tick it is spent.
+    #[test]
+    fn lit_tnt_smokes_half_a_block_above_itself_until_its_last_tick() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::Tnt, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.apply_entity_data(1, 8, MetaValue::Int(3));
+        for _ in 0..2 {
+            store.tick(&world);
+            let at = store.get(1).unwrap().position;
+            assert_eq!(store.take_smoke(), [DVec3::new(at.x, at.y + 0.5, at.z)]);
+        }
+        assert_eq!(store.tick(&world), [1]);
+        assert!(store.take_smoke().is_empty());
     }
 
     /// The origin chunk with one stone block.

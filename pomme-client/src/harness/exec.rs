@@ -192,7 +192,7 @@ fn run_anywhere(command: &Command, core: &mut AppCore, phase: &mut AppPhase) -> 
             } else {
                 winit::event::ElementState::Released
             };
-            core.input.on_mouse_button((*button).into(), state);
+            core.input.harness_mouse_button((*button).into(), state);
             Ok(Value::Null)
         }
         Command::Screenshot { path, keep_chat } => {

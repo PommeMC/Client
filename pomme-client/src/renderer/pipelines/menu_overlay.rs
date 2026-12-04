@@ -2554,6 +2554,12 @@ pub enum SpriteId {
     AnvilError,
     SmithingBackground,
     SmithingError,
+    StonecutterBackground,
+    StonecutterScroller,
+    StonecutterScrollerDisabled,
+    StonecutterRecipe,
+    StonecutterRecipeHighlighted,
+    StonecutterRecipeSelected,
     EmptySmithingTemplateArmorTrim,
     EmptySmithingTemplateNetheriteUpgrade,
     EmptySword,
@@ -3291,6 +3297,37 @@ fn build_sprite_atlas(
         (
             SpriteId::SmithingError,
             resource_id!("minecraft:textures/gui/sprites/container/smithing/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/stonecutter/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterScrollerDisabled,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/scroller_disabled.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipe,
+            resource_id!("minecraft:textures/gui/sprites/container/stonecutter/recipe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipeHighlighted,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/recipe_highlighted.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipeSelected,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/recipe_selected.png"
+            ),
             0.0,
         ),
         (
@@ -4398,6 +4435,13 @@ fn build_sprite_atlas(
         (
             SpriteId::SmithingBackground,
             resource_id!("minecraft:textures/gui/container/smithing.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::StonecutterBackground,
+            resource_id!("minecraft:textures/gui/container/stonecutter.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,

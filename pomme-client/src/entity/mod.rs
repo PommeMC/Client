@@ -2014,6 +2014,9 @@ impl LivingEntity {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
                 self.golem_offer_flower_ticks = self.golem_offer_flower_ticks.saturating_sub(1);
             }
+            // TODO: `Endermite.aiStep`'s two PORTAL particles a tick (no
+            // PORTAL particle in `ServerParticleKind` yet; the Enderman needs
+            // it too).
             // `Hoglin.aiStep`, `Zoglin.aiStep`.
             EntityKind::Hoglin | EntityKind::Zoglin => {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
@@ -2039,6 +2042,11 @@ impl LivingEntity {
         // A scared armadillo's control skips its client tick.
         if self.entity_type == EntityKind::Armadillo && self.armadillo.is_scared() {
             return;
+        }
+        // `Endermite.tick`: the body is set to the yaw before the control
+        // runs, so it never lags behind.
+        if self.entity_type == EntityKind::Endermite {
+            self.body_y_rot_deg = y_rot;
         }
         // `CreakingBodyRotationControl.clientTick` runs only while it can move.
         if self.entity_type == EntityKind::Creaking && !self.creaking.can_move() {
@@ -3333,7 +3341,9 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Skeleton
                 | EntityKind::Creeper
                 | EntityKind::Spider
+                | EntityKind::CaveSpider
                 | EntityKind::Silverfish
+                | EntityKind::Endermite
                 | EntityKind::Villager
                 | EntityKind::Enderman
                 | EntityKind::Slime
@@ -4090,6 +4100,19 @@ mod tests {
         e.look_dir = LookDirection::new(120.0, 0.0);
         e.tick_body_rotation(0.0, 0.0);
         assert_eq!((e.body_y_rot_deg, e.head_y_rot_deg), (120.0, 30.0));
+    }
+
+    /// `Endermite.tick` sets `yBodyRot` to the yaw before the body control
+    /// runs, so a still endermite's body is already on its yaw.
+    #[test]
+    fn an_endermites_body_follows_its_yaw() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Endermite, Position::default());
+        let e = store.living.get_mut(&1).unwrap();
+        e.body_y_rot_deg = 30.0;
+        e.look_dir = LookDirection::new(120.0, 0.0);
+        e.tick_body_rotation(0.0, 0.0);
+        assert_eq!(e.body_y_rot_deg, 120.0);
     }
 
     /// `Strider.DATA_SUFFOCATING` (19), past `AgeableMob`'s baby and

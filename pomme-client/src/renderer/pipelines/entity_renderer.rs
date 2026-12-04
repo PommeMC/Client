@@ -1138,6 +1138,7 @@ enum AnimationType {
     Skeleton,
     Spider,
     Silverfish,
+    Endermite,
     EndCrystal,
     Villager,
     Illager,
@@ -1533,7 +1534,9 @@ fn mob_definitions() -> Vec<MobDef> {
     const WITHER_ARMOR_TEX: &[&[ResourceId]] = tex_table!("wither" => "wither_armor");
     const SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider");
     const SPIDER_EYES_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider_eyes");
+    const CAVE_SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "cave_spider");
     const SILVERFISH_TEX: &[&[ResourceId]] = tex_table!("silverfish" => "silverfish");
+    const ENDERMITE_TEX: &[&[ResourceId]] = tex_table!("endermite" => "endermite");
     const DRAGON_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon");
     const DRAGON_EYES_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon_eyes");
     const ENDERMAN_TEX: &[&[ResourceId]] = tex_table!("enderman" => "enderman");
@@ -2205,6 +2208,24 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![eyes(entity_model::bake_spider_model(), SPIDER_EYES_TEX, 64)],
             baby_overlays: vec![],
         },
+        // Vanilla `CaveSpiderRenderer`: the spider's renderer with the 0.7-scaled
+        // model, its own texture and the same eyes layer.
+        MobDef {
+            kind: EntityKind::CaveSpider,
+            anim: AnimationType::Spider,
+            adult: vec![opaque(
+                entity_model::bake_cave_spider_model(),
+                CAVE_SPIDER_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![eyes(
+                entity_model::bake_cave_spider_model(),
+                SPIDER_EYES_TEX,
+                64,
+            )],
+            baby_overlays: vec![],
+        },
         // Vanilla `SilverfishRenderer`.
         MobDef {
             kind: EntityKind::Silverfish,
@@ -2212,6 +2233,19 @@ fn mob_definitions() -> Vec<MobDef> {
             adult: vec![opaque(
                 entity_model::bake_silverfish_model(),
                 SILVERFISH_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        // Vanilla `EndermiteRenderer`: no layers.
+        MobDef {
+            kind: EntityKind::Endermite,
+            anim: AnimationType::Endermite,
+            adult: vec![opaque(
+                entity_model::bake_endermite_model(),
+                ENDERMITE_TEX,
                 64,
             )],
             baby: None,
@@ -3402,6 +3436,9 @@ impl EntityRenderer {
                 info.age_in_ticks,
                 info.crystal_shows_bottom,
             ),
+            AnimationType::Endermite => {
+                entity_model::compute_endermite_anim(model, info.age_in_ticks)
+            }
             AnimationType::Silverfish => {
                 entity_model::compute_silverfish_anim(model, info.age_in_ticks)
             }

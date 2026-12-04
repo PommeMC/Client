@@ -44,6 +44,10 @@ pub struct ContainerInput {
     pub left_pressed: bool,
     pub right_pressed: bool,
     pub middle_pressed: bool,
+    /// Any mouse button pressed this frame.
+    pub mouse_pressed: bool,
+    /// Any mouse button released this frame.
+    pub mouse_released: bool,
     pub left_held: bool,
     pub right_held: bool,
     /// The cursor moved this frame, which is when vanilla `mouseDragged`
@@ -74,6 +78,17 @@ impl Panel {
         hit_test(cursor, [self.ox, self.oy, self.w, self.h])
     }
 
+    /// A GUI-unit `[x, y, w, h]` in screen pixels.
+    pub fn rect(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let s = self.scale;
+        [self.ox + x * s, self.oy + y * s, w * s, h * s]
+    }
+
+    /// Whether the GUI-unit `rect` holds `cursor`.
+    pub fn holds(&self, cursor: (f32, f32), rect: [f32; 4]) -> bool {
+        hit_test(cursor, self.rect(rect))
+    }
+
     /// The player inventory's label (vanilla `playerInventoryTitle`) at
     /// GUI-unit height `y`.
     pub fn inventory_label(&self, elements: &mut Vec<MenuElement>, y: f32) {
@@ -83,9 +98,10 @@ impl Panel {
 
     /// A dark, unshadowed menu label at GUI-unit position.
     pub fn label(&self, elements: &mut Vec<MenuElement>, x: f32, y: f32, text: &str) {
+        let [x, y, _, _] = self.rect([x, y, 0.0, 0.0]);
         elements.push(MenuElement::TextFlat {
-            x: self.ox + x * self.scale,
-            y: self.oy + y * self.scale,
+            x,
+            y,
             text: text.into(),
             scale: FONT_SIZE * self.scale,
             color: SLOT_LABEL_COLOR,
@@ -110,14 +126,15 @@ impl Panel {
         &self,
         elements: &mut Vec<MenuElement>,
         sprite: SpriteId,
-        [x, y, w, h]: [f32; 4],
+        rect: [f32; 4],
         alpha: f32,
     ) {
+        let [x, y, w, h] = self.rect(rect);
         elements.push(MenuElement::Image {
-            x: self.ox + x * self.scale,
-            y: self.oy + y * self.scale,
-            w: w * self.scale,
-            h: h * self.scale,
+            x,
+            y,
+            w,
+            h,
             sprite,
             tint: [1.0, 1.0, 1.0, alpha],
         });
@@ -711,6 +728,8 @@ mod tests {
             left_pressed: pressed,
             right_pressed: false,
             middle_pressed: false,
+            mouse_pressed: pressed,
+            mouse_released: false,
             left_held: held,
             right_held: false,
             cursor_moved,
