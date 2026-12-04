@@ -781,8 +781,11 @@ pub struct BakedItemModels {
     pub(crate) gui_transforms: HashMap<String, DisplayTransform>,
     pub ground_transforms: HashMap<String, Mat4>,
     pub tint_sources: HashMap<String, Vec<ItemTintSource>>,
-    /// Every decoded item definition's key.
-    pub definitions: HashSet<String>,
+    /// Each decoded item definition's model tree, by its key.
+    pub trees: HashMap<String, super::item_model::ItemModelTree>,
+    /// The definitions whose `bundle/has_selected_item` composes the selected
+    /// stack, with layers baked under `selected_bundle_layer_key`.
+    pub bundle_selections: HashSet<String>,
     /// Vanilla `GrassColor.getDefaultColor`, as ARGB.
     pub default_grass_color: u32,
 }
@@ -934,7 +937,8 @@ pub fn bake_item_models(
     let mut gui_transforms: HashMap<String, DisplayTransform> = HashMap::new();
     let mut ground_transforms: HashMap<String, Mat4> = HashMap::new();
     let mut tint_sources: HashMap<String, Vec<ItemTintSource>> = HashMap::new();
-    let mut definitions = HashSet::new();
+    let mut trees = HashMap::new();
+    let mut bundle_selections = HashSet::new();
     let grass_colormap = Colormap::from_content(inputs.grass_colormap.as_ref());
     let mut model_cache = ModelLoader::new(bundle);
     model_cache.models.insert(
@@ -942,10 +946,9 @@ pub fn bake_item_models(
         serde_json::from_str(MISSING_MODEL_JSON).ok(),
     );
 
-    // Whether `parts` bake, as vanilla's `ClientItem.CODEC` decoding them.
     // TODO: a part whose model no pack has bakes nothing; vanilla swaps in
     // the missing model (`ModelDiscovery.getReferencedModel`).
-    let mut bake = |name: &str, parts: &[ModelPart]| -> bool {
+    let mut bake = |name: &str, parts: &[ModelPart]| {
         let mut merged: Option<BakedModel> = None;
         let mut item_tints = Vec::new();
         // Vanilla applies each composite part's own display transforms. Pomme
@@ -981,13 +984,9 @@ pub fn bake_item_models(
                     part.path
                 ),
             }
-            let part_tints = match parse_item_tint_sources(&part.tints, &grass_colormap) {
-                Ok(tints) => tints,
-                Err(error) => {
-                    tracing::error!("Couldn't parse item model '{name}': {error}");
-                    return false;
-                }
-            };
+            // Checked when the definition decoded.
+            let part_tints =
+                parse_item_tint_sources(&part.tints, &grass_colormap).unwrap_or_default();
             let tint_base = item_tints.len() as u32;
             // A generated flat item may have several layers. Vanilla assigns
             // tint index N to layerN, so keep every layer in order instead of
@@ -1052,7 +1051,6 @@ pub fn bake_item_models(
             );
             item_models.insert(name.to_string(), baked);
         }
-        true
     };
 
     for (id, content) in &inputs.items {
@@ -1070,33 +1068,39 @@ pub fn bake_item_models(
 
         // `ClientItemInfoLoader` drops a definition that doesn't decode, which
         // then draws the missing model.
-        // `minecraft:empty` decodes, and draws nothing.
-        // TODO: so does a tree whose every leaf, fallbacks included, is
-        // `empty`; it draws the missing model here.
-        let empty = json.get("model").and_then(node_type) == Some("empty");
-        let parts = collect_model_parts(&json);
-        if !empty && (parts.is_empty() || !bake(item_name, &parts)) {
-            continue;
-        }
-        definitions.insert(item_name.to_owned());
-        let variants = select_cases(&json, "charge_type")
-            .into_iter()
-            .map(|(charge, node)| (charge_model_key(item_name, charge), node))
-            .chain(block_state_cases(&json).map(|(property, value, node)| {
-                (block_state_model_key(item_name, property, value), node)
-            }));
-        for (key, node) in variants {
-            let mut parts = Vec::new();
-            collect_parts_from_node(node, None, &mut parts);
-            bake(&key, &parts);
+        // TODO: its `ClientItem.Properties` (`hand_animation_on_swap`,
+        // `swap_animation_scale`, `oversized_in_gui`).
+        let tree = super::item_model::ItemModelTree::parse(item_name, &json).and_then(|tree| {
+            tree.parts()
+                .iter()
+                .try_for_each(|part| {
+                    parse_item_tint_sources(&part.tints, &grass_colormap).map(drop)
+                })
+                .map(|()| tree)
+        });
+        let mut tree = match tree {
+            Ok(tree) => tree,
+            Err(error) => {
+                tracing::error!("Couldn't parse item definition '{item_name}': {error}");
+                continue;
+            }
+        };
+        for (key, parts) in tree.meshes() {
+            if !parts.is_empty() {
+                bake(&key, &parts);
+            }
         }
         // The bundle's selected-item model composes these around the
         // selected stack at draw time.
-        if let Some(layers) = selected_bundle_layers(&json) {
+        if let Some(layers) = tree.selected_bundle_layers() {
             for (front, parts) in [false, true].into_iter().zip(&layers) {
-                bake(&selected_bundle_layer_key(item_name, front), parts);
+                if !parts.is_empty() {
+                    bake(&selected_bundle_layer_key(item_name, front), parts);
+                }
             }
+            bundle_selections.insert(item_name.to_owned());
         }
+        trees.insert(item_name.to_string(), tree);
     }
 
     bake(
@@ -1185,7 +1189,8 @@ pub fn bake_item_models(
         gui_transforms,
         ground_transforms,
         tint_sources,
-        definitions,
+        trees,
+        bundle_selections,
         default_grass_color: opaque(grass_colormap.rgb(0.5, 1.0)),
     }
 }
@@ -1482,186 +1487,22 @@ struct FaceSpec {
     shade: f32,
 }
 
-struct ModelPart {
-    path: String,
-    transform: Option<Mat4>,
-    tints: Vec<serde_json::Value>,
-}
-
-/// Model references to bake for one item. `minecraft:composite` contributes
-/// every child, with the children's `transformation`s composed parent-to-child
-/// (vanilla `CompositeModel.Unbaked.bake`); anything else keeps the old
-/// first-model-string heuristic, which for select/condition trees picks one
-/// representative state.
-fn collect_model_parts(json: &serde_json::Value) -> Vec<ModelPart> {
-    let mut parts = Vec::new();
-    let Some(root) = json.get("model").map(default_stack_branch) else {
-        return parts;
-    };
-    collect_parts_from_node(root, None, &mut parts);
-    if !parts.is_empty() {
-        return parts;
-    }
-    if let Some(node) = find_first_item_model_node(root)
-        && let Some(path) = node.get("model").and_then(|value| value.as_str())
-    {
-        parts.push(ModelPart {
-            path: strip_mc_prefix(path).to_string(),
-            transform: None,
-            tints: node
-                .get("tints")
-                .and_then(|value| value.as_array())
-                .cloned()
-                .unwrap_or_default(),
-        });
-    } else if let Some(path) = first_model_ref(root) {
-        // A special renderer's `base` carries its transforms but no tints.
-        parts.push(ModelPart {
-            path,
-            transform: None,
-            tints: Vec::new(),
-        });
-    }
-    parts
-}
-
-fn find_first_item_model_node(json: &serde_json::Value) -> Option<&serde_json::Value> {
-    match json {
-        serde_json::Value::Object(map) => {
-            if map
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .map(strip_mc_prefix)
-                == Some("model")
-                && map
-                    .get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some()
-            {
-                return Some(json);
-            }
-            map.values().find_map(find_first_item_model_node)
-        }
-        serde_json::Value::Array(values) => values.iter().find_map(find_first_item_model_node),
-        _ => None,
-    }
-}
-
-/// The branch of an item definition's `model` node that a stack without
-/// the components its `select`s read resolves to. Vanilla `SelectItemModel`
-/// takes the `fallback` when no case matches, and `TrimMaterialProperty`
-/// (no `trim`), `Charge` (no `charged_projectiles`, `NONE`) and
-/// `ItemBlockState` (no `block_state`) never match for a plain stack.
-///
-/// A loaded crossbow's `charge_type` cases bake separately (see
-/// [`charge_model_key`]).
-///
-/// TODO: this branch still draws for loaded crossbows outside first person
-/// and GUI icons (dropped items, third person, the bundle tooltip, chat
-/// hovers), and for trimmed armor, which also needs the
-/// `paletted_permutations` atlas source for its trim textures.
-fn default_stack_branch(mut node: &serde_json::Value) -> &serde_json::Value {
-    const COMPONENT_PROPERTIES: [&str; 3] = ["trim_material", "charge_type", "block_state"];
-    while node_type(node) == Some("select")
-        && node_property(node).is_some_and(|property| COMPONENT_PROPERTIES.contains(&property))
-        && let Some(fallback) = node.get("fallback")
-    {
-        node = fallback;
-    }
-    node
-}
-
-/// First `model` reference in an item definition, falling back to a special
-/// renderer's `base`.
-pub fn first_item_model_ref(json: &serde_json::Value) -> Option<String> {
-    first_model_ref(json.get("model").map_or(json, default_stack_branch))
-}
-
-/// The model an item definition's root `minecraft:using_item` condition picks
-/// while the item is in use, e.g. `item/shield_blocking`.
-pub fn using_item_model_ref(json: &serde_json::Value) -> Option<String> {
-    let node = json.get("model")?;
-    if node_type(node) != Some("condition") || node_property(node) != Some("using_item") {
-        return None;
-    }
-    first_model_ref(node.get("on_true")?)
-}
-
-fn first_model_ref(node: &serde_json::Value) -> Option<String> {
-    find_first_model_string(node)
-        .or_else(|| find_first_string_for_key(node, "base"))
-        .map(|path| strip_mc_prefix(&path).to_string())
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ModelPart {
+    pub(super) path: String,
+    pub(super) transform: Option<Mat4>,
+    pub(super) tints: Vec<serde_json::Value>,
 }
 
 /// An item-model node's `type`, without the `minecraft:` prefix.
-fn node_type(node: &serde_json::Value) -> Option<&str> {
+pub(super) fn node_type(node: &serde_json::Value) -> Option<&str> {
     node.get("type")
         .and_then(|t| t.as_str())
         .map(strip_mc_prefix)
 }
 
-/// The item-model key a root `minecraft:charge_type` select's case bakes
-/// under, for a stack loaded with `charge` (vanilla `Charge`: `arrow` or
-/// `rocket`).
-pub fn charge_model_key(item_name: &str, charge: &str) -> String {
-    format!("__pomme_{item_name}_charge_{charge}")
-}
-
-/// The item-model key a root `minecraft:block_state` select's case bakes
-/// under, for a stack whose `block_state` component sets `property` to
-/// `value` (vanilla `ItemBlockState`).
-pub fn block_state_model_key(item_name: &str, property: &str, value: &str) -> String {
-    format!("__pomme_{item_name}_block_state_{property}_{value}")
-}
-
-/// Each case of an item definition's root `minecraft:block_state` select: the
-/// block state property it reads, the value, and the model node.
-fn block_state_cases(
-    json: &serde_json::Value,
-) -> impl Iterator<Item = (&str, &str, &serde_json::Value)> {
-    let property = json
-        .get("model")
-        .and_then(|root| root.get("block_state_property"))
-        .and_then(serde_json::Value::as_str);
-    property.into_iter().flat_map(move |property| {
-        select_cases(json, "block_state")
-            .into_iter()
-            .map(move |(value, node)| (property, value, node))
-    })
-}
-
-/// Each `when` of an item definition's root select on `property`, with its
-/// model node.
-fn select_cases<'a>(
-    json: &'a serde_json::Value,
-    property: &str,
-) -> Vec<(&'a str, &'a serde_json::Value)> {
-    let Some(root) = json
-        .get("model")
-        .filter(|root| node_type(root) == Some("select") && node_property(root) == Some(property))
-    else {
-        return Vec::new();
-    };
-    let cases = root.get("cases").and_then(serde_json::Value::as_array);
-    cases
-        .into_iter()
-        .flatten()
-        .filter_map(|case| Some((case.get("when")?, case.get("model")?)))
-        .flat_map(|(when, model)| {
-            let whens = match when {
-                serde_json::Value::Array(whens) => whens.iter().collect(),
-                when => vec![when],
-            };
-            whens
-                .into_iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(move |when| (when, model))
-        })
-        .collect()
-}
-
 /// A select or condition node's `property`, without the `minecraft:` prefix.
-fn node_property(node: &serde_json::Value) -> Option<&str> {
+pub(super) fn node_property(node: &serde_json::Value) -> Option<&str> {
     node.get("property")
         .and_then(serde_json::Value::as_str)
         .map(strip_mc_prefix)
@@ -1669,11 +1510,11 @@ fn node_property(node: &serde_json::Value) -> Option<&str> {
 
 /// The key the missing item model bakes under, drawn for an `item_model`
 /// no pack defines (`ModelManager.getItemModel`); no item definition's id
-/// holds a `#`.
+/// starts with a `#`.
 pub const MISSING_ITEM: &str = "#missing";
 
 /// Vanilla `MissingCuboidModel.LOCATION`.
-const MISSING_MODEL: &str = "builtin/missing";
+pub const MISSING_MODEL: &str = "builtin/missing";
 
 /// Vanilla `MissingCuboidModel.missingModel`: a full cube with the missing
 /// texture on every face, and no display transforms.
@@ -1713,93 +1554,11 @@ pub fn selected_bundle_layer_key(item_name: &str, front: bool) -> String {
     format!("__pomme_{item_name}_selected_{side}")
 }
 
-/// The `on_true` of a `minecraft:bundle/has_selected_item` condition in an
-/// item definition, split around its `minecraft:bundle/selected_item`
-/// placeholder into the layers drawn behind and in front of the selected
-/// stack (vanilla `BundleSelectedItemSpecialRenderer`).
-fn selected_bundle_layers(json: &serde_json::Value) -> Option<[Vec<ModelPart>; 2]> {
-    fn find_condition(node: &serde_json::Value) -> Option<&serde_json::Value> {
-        let is_condition = node_type(node) == Some("condition")
-            && node_property(node) == Some("bundle/has_selected_item");
-        if is_condition {
-            return Some(node);
-        }
-        match node {
-            serde_json::Value::Object(map) => map.values().find_map(find_condition),
-            serde_json::Value::Array(items) => items.iter().find_map(find_condition),
-            _ => None,
-        }
-    }
-    let on_true = find_condition(json.get("model")?)?.get("on_true")?;
-    let children: Vec<&serde_json::Value> = match node_type(on_true) {
-        Some("composite") => on_true.get("models")?.as_array()?.iter().collect(),
-        _ => vec![on_true],
-    };
-    let split = children
-        .iter()
-        .position(|child| node_type(child) == Some("bundle/selected_item"))?;
-    let transform = on_true
-        .get("transformation")
-        .and_then(parse_item_transformation);
-    let mut layers = [Vec::new(), Vec::new()];
-    for (i, child) in children.iter().enumerate() {
-        if i != split {
-            collect_parts_from_node(child, transform, &mut layers[usize::from(i > split)]);
-        }
-    }
-    Some(layers)
-}
-
-fn collect_parts_from_node(
-    node: &serde_json::Value,
-    parent_transform: Option<Mat4>,
-    parts: &mut Vec<ModelPart>,
-) {
-    let own_transform = match node.get("transformation") {
-        Some(value) => match parse_item_transformation(value) {
-            Some(transform) => Some(transform),
-            None => {
-                tracing::warn!("Skipping item-model part with unsupported transformation encoding");
-                return;
-            }
-        },
-        None => None,
-    };
-    let transform = match (parent_transform, own_transform) {
-        (Some(parent), Some(own)) => Some(parent * own),
-        (parent, own) => parent.or(own),
-    };
-    match node_type(node) {
-        Some("composite") => {
-            if let Some(models) = node.get("models").and_then(|m| m.as_array()) {
-                for child in models {
-                    collect_parts_from_node(child, transform, parts);
-                }
-            }
-        }
-        Some("model") => {
-            if let Some(path) = node.get("model").and_then(|m| m.as_str()) {
-                parts.push(ModelPart {
-                    path: strip_mc_prefix(path).to_string(),
-                    transform,
-                    tints: node
-                        .get("tints")
-                        .and_then(|value| value.as_array())
-                        .cloned()
-                        .unwrap_or_default(),
-                });
-            }
-        }
-        // Other node types are left for the caller's whole-file fallback.
-        _ => {}
-    }
-}
-
 /// Vanilla `Transformation.compose` (Transformation.java:103): `translation ·
 /// leftRotation · scale · rightRotation`, translation in block units. Pomme
 /// currently supports the stock quaternion-array encoding. Other valid codec
 /// forms are rejected by the caller instead of silently becoming identity.
-fn parse_item_transformation(json: &serde_json::Value) -> Option<Mat4> {
+pub(super) fn parse_item_transformation(json: &serde_json::Value) -> Option<Mat4> {
     let object = json.as_object()?;
     let quat = |key: &str| -> Option<Quat> {
         let Some(value) = object.get(key) else {
@@ -1848,28 +1607,6 @@ pub fn parse_vec3(value: &serde_json::Value, default: Vec3) -> Vec3 {
 
 pub fn strip_mc_prefix(s: &str) -> &str {
     s.strip_prefix("minecraft:").unwrap_or(s)
-}
-
-pub fn find_first_model_string(json: &serde_json::Value) -> Option<String> {
-    find_first_string_for_key(json, "model")
-}
-
-pub fn find_first_string_for_key(json: &serde_json::Value, key: &str) -> Option<String> {
-    match json {
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::String(s)) = map.get(key) {
-                return Some(s.clone());
-            }
-            for v in map.values() {
-                if let Some(r) = find_first_string_for_key(v, key) {
-                    return Some(r);
-                }
-            }
-            None
-        }
-        serde_json::Value::Array(arr) => arr.iter().find_map(|v| find_first_string_for_key(v, key)),
-        _ => None,
-    }
 }
 
 fn for_each_blockstate(
@@ -3040,7 +2777,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].path, "block/red_bed_head");
         assert!(parts[0].transform.is_none());
@@ -3049,8 +2786,13 @@ mod tests {
         assert!((moved - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-6);
     }
 
+    /// A special renderer draws as the item's own mesh, placed by its
+    /// branch's `base`: a shield in use by `item/shield_blocking`.
     #[test]
     fn an_item_in_use_takes_its_using_item_model() {
+        use super::super::item_model::{
+            DisplayContext, ItemContext, ItemHolder, ItemModelTree, ItemUse,
+        };
         let json: serde_json::Value = serde_json::from_str(
             r#"{"model":{
                 "type":"minecraft:condition",
@@ -3060,11 +2802,29 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        assert_eq!(
-            using_item_model_ref(&json).as_deref(),
-            Some("item/shield_blocking")
-        );
-        assert_eq!(first_item_model_ref(&json).as_deref(), Some("item/shield"));
+        let mut tree = ItemModelTree::parse("shield", &json).unwrap();
+        tree.meshes();
+        let shield = pomme_item::ItemStackData::new(pomme_registry::builtin::ItemKind::Shield, 1);
+        let held = |using| {
+            let holder = ItemHolder {
+                using,
+                ..ItemHolder::RIGHT_HANDED
+            };
+            ItemContext::new(DisplayContext::FirstPersonRightHand, Some(holder))
+        };
+        let blocking = tree
+            .resolve(
+                &shield,
+                &held(Some(ItemUse {
+                    duration: 72000,
+                    remaining: 71990,
+                })),
+            )
+            .unwrap();
+        assert_eq!(blocking.model, "shield");
+        assert_eq!(blocking.display.as_deref(), Some("item/shield_blocking"));
+        let lowered = tree.resolve(&shield, &held(None)).unwrap();
+        assert_eq!(lowered.display.as_deref(), Some("item/shield"));
     }
 
     #[test]
@@ -3077,7 +2837,7 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "item/template_shulker_box");
         assert!(parts[0].tints.is_empty());
@@ -3156,7 +2916,7 @@ mod tests {
                 ]
             }
         });
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "item/tinted");
         let tints = parse_tints(&parts[0].tints).unwrap();
@@ -3212,7 +2972,7 @@ mod tests {
                 }
             }
         });
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "item/plain");
         assert_eq!(
@@ -3282,35 +3042,29 @@ mod tests {
         assert!(parse_item_transformation(&axis_angle).is_none());
     }
 
-    /// Non-composite trees (bundles' select/condition) keep the old
-    /// first-model-string behavior.
-    #[test]
-    fn select_item_falls_back_to_first_model() {
-        let json: serde_json::Value = serde_json::from_str(
-            r#"{
-                "model": {
-                    "type": "minecraft:select",
-                    "cases": [
-                        {"model": {"type": "minecraft:model", "model": "minecraft:item/bundle_open"}}
-                    ],
-                    "fallback": {"type": "minecraft:model", "model": "minecraft:item/bundle"}
-                }
-            }"#,
-        )
-        .unwrap();
-        let parts = collect_model_parts(&json);
-        assert_eq!(parts.len(), 1);
-        assert!(parts[0].transform.is_none());
-        let legacy = find_first_model_string(&json).unwrap();
-        assert_eq!(parts[0].path, strip_mc_prefix(&legacy));
-    }
-
-    /// Both resolvers pick `path` for an item definition.
+    /// The mesh an item definition bakes by default is `path`.
     fn assert_resolves_to(json: &serde_json::Value, path: &str) {
-        let parts = collect_model_parts(json);
+        let parts = default_parts(json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, path);
-        assert_eq!(first_item_model_ref(json).as_deref(), Some(path));
+    }
+
+    /// The leaf model `json` resolves `stack` to, unheld in the GUI.
+    fn resolved_model(json: &serde_json::Value, stack: &pomme_item::ItemStackData) -> String {
+        use super::super::item_model::{DisplayContext, ItemContext, ItemModelTree};
+        let mut tree = ItemModelTree::parse("item", json).unwrap();
+        tree.meshes();
+        let context = ItemContext::new(DisplayContext::Gui, None);
+        tree.resolve(stack, &context).unwrap().display.unwrap()
+    }
+
+    /// Parts of the combination a stack with no context reaches.
+    fn default_parts(json: &serde_json::Value) -> Vec<ModelPart> {
+        let mut tree = super::super::item_model::ItemModelTree::parse("item", json).unwrap();
+        tree.meshes()
+            .into_iter()
+            .find_map(|(key, parts)| (key == "item").then_some(parts))
+            .unwrap_or_default()
     }
 
     #[test]
@@ -3352,35 +3106,39 @@ mod tests {
         assert_resolves_to(&json, "item/crossbow");
     }
 
+    /// A crossbow's `charge_type` select reads its loaded projectiles.
     #[test]
-    fn charge_type_cases_list_each_loaded_model() {
+    fn charge_type_selects_the_loaded_model() {
+        use pomme_item::components::ChargedProjectiles;
+        use pomme_registry::builtin::ItemKind;
         let json = serde_json::json!({"model": {
             "type": "minecraft:select",
             "property": "minecraft:charge_type",
             "cases": [
                 {"when": "arrow", "model": {"type": "minecraft:model", "model": "item/a"}},
-                {"when": ["rocket", "other"], "model": {"type": "minecraft:model", "model": "item/r"}}
+                {"when": ["rocket"], "model": {"type": "minecraft:model", "model": "item/r"}}
             ],
             "fallback": {"type": "minecraft:model", "model": "item/x"}
         }});
-        let cases: Vec<_> = select_cases(&json, "charge_type")
-            .into_iter()
-            .map(|(when, node)| (when, node["model"].as_str().unwrap()))
-            .collect();
+        let crossbow = pomme_item::ItemStackData::new(ItemKind::Crossbow, 1);
+        assert_eq!(resolved_model(&json, &crossbow), "item/x");
+        let loaded = |item| {
+            crossbow.clone().with(&ChargedProjectiles {
+                items: vec![pomme_item::ItemStack::from(item)],
+            })
+        };
+        assert_eq!(resolved_model(&json, &loaded(ItemKind::Arrow)), "item/a");
         assert_eq!(
-            cases,
-            [
-                ("arrow", "item/a"),
-                ("rocket", "item/r"),
-                ("other", "item/r")
-            ]
+            resolved_model(&json, &loaded(ItemKind::FireworkRocket)),
+            "item/r"
         );
-        let trim = serde_json::json!({"model": {"type": "minecraft:select", "property": "minecraft:trim_material", "cases": []}});
-        assert!(select_cases(&trim, "charge_type").is_empty());
     }
 
+    /// A `block_state` select reads the property its definition names.
     #[test]
-    fn block_state_cases_name_the_property_they_read() {
+    fn block_state_selects_by_the_property_it_reads() {
+        use pomme_item::components::BlockItemStateProperties;
+        use pomme_registry::builtin::ItemKind;
         let json = serde_json::json!({"model": {
             "type": "minecraft:select",
             "property": "minecraft:block_state",
@@ -3389,15 +3147,15 @@ mod tests {
                 {"when": "0", "model": {"type": "minecraft:model", "model": "item/light_00"}},
                 {"when": "15", "model": {"type": "minecraft:model", "model": "item/light_15"}},
             ],
+            "fallback": {"type": "minecraft:model", "model": "item/light"}
         }});
-        let cases: Vec<_> = block_state_cases(&json)
-            .map(|(property, value, _)| (property, value))
-            .collect();
-        assert_eq!(cases, [("level", "0"), ("level", "15")]);
-        assert_eq!(
-            block_state_model_key("light", "level", "15"),
-            "__pomme_light_block_state_level_15"
-        );
+        // The item's default `block_state` sets level 15.
+        let light = pomme_item::ItemStackData::new(ItemKind::Light, 1);
+        assert_eq!(resolved_model(&json, &light), "item/light_15");
+        let level = light.with(&BlockItemStateProperties {
+            properties: vec![("level".into(), "0".into())],
+        });
+        assert_eq!(resolved_model(&json, &level), "item/light_00");
     }
 
     #[test]
@@ -3418,11 +3176,13 @@ mod tests {
             }}],
             "fallback": {"type": "minecraft:model", "model": "minecraft:item/bundle"}
         }});
-        let [back, front] = selected_bundle_layers(&json).unwrap();
+        let tree = |json| super::super::item_model::ItemModelTree::parse("bundle", json).unwrap();
+        let [back, front] = tree(&json).selected_bundle_layers().unwrap();
         let paths = |parts: &[ModelPart]| parts.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&back), ["item/bundle_open_back"]);
         assert_eq!(paths(&front), ["item/bundle_open_front"]);
-        assert!(selected_bundle_layers(&serde_json::json!({"model": {}})).is_none());
+        let plain = serde_json::json!({"model": {"type": "model", "model": "item/bundle"}});
+        assert!(tree(&plain).selected_bundle_layers().is_none());
     }
 
     use crate::test_util::test_temp_dir;
@@ -3456,9 +3216,9 @@ mod tests {
         let resources = crate::test_util::test_resources(&[root.join("jar")]);
         let inputs = ModelInputs::prepare(&resources).unwrap();
         let baked = bake_item_models(&inputs, None, None);
-        assert!(baked.definitions.contains("pack:good"));
-        assert!(baked.definitions.contains("pack:nothing"));
-        assert!(!baked.definitions.contains("pack:bad_tint"));
+        assert!(baked.trees.contains_key("pack:good"));
+        assert!(baked.trees.contains_key("pack:nothing"));
+        assert!(!baked.trees.contains_key("pack:bad_tint"));
     }
 
     /// The missing model bakes as a full cube.
@@ -3740,7 +3500,7 @@ mod tests {
             r#"{"model": {"type": "minecraft:model", "model": "minecraft:block/oak_stairs"}}"#,
         )
         .unwrap();
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "block/oak_stairs");
         assert!(parts[0].transform.is_none());

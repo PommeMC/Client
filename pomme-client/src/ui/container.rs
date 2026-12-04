@@ -16,6 +16,7 @@ use crate::player::click::{
 };
 use crate::player::menu_click::{self, ContainerKind};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
+use crate::world::block::item_model::ItemHolder;
 
 const DOUBLE_CLICK_MS: u128 = 250;
 
@@ -291,7 +292,7 @@ impl<'e> SlotCtx<'e> {
     /// Draws a slot at GUI-unit position (x, y), recording it as hovered when
     /// the cursor is over it.
     pub fn slot(&mut self, x: f32, y: f32, item: &ItemStack, empty: Option<SpriteId>, num: u16) {
-        self.slot_with_owner(x, y, item, empty, num, true);
+        self.slot_with_owner(x, y, item, empty, num, Some(ItemHolder::RIGHT_HANDED));
     }
 
     /// Vanilla's `fakeItem` path: the icon has no LivingEntity owner, so
@@ -304,7 +305,7 @@ impl<'e> SlotCtx<'e> {
         empty: Option<SpriteId>,
         num: u16,
     ) {
-        self.slot_with_owner(x, y, item, empty, num, false);
+        self.slot_with_owner(x, y, item, empty, num, None);
     }
 
     fn slot_with_owner(
@@ -314,7 +315,7 @@ impl<'e> SlotCtx<'e> {
         item: &ItemStack,
         empty: Option<SpriteId>,
         num: u16,
-        use_player_team: bool,
+        owner: Option<ItemHolder>,
     ) {
         let (px, py, hovered) = self.place(x, y, num);
         let (shown, empty) = if self.hidden == Some(num) {
@@ -336,7 +337,7 @@ impl<'e> SlotCtx<'e> {
             hovered,
             shown,
             empty,
-            use_player_team,
+            owner,
         );
     }
 
@@ -369,7 +370,7 @@ impl<'e> SlotCtx<'e> {
                 SLOT_SIZE * self.scale,
                 self.scale,
                 data,
-                false,
+                None,
             );
         }
     }

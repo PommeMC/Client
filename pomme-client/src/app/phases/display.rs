@@ -78,9 +78,10 @@ pub(super) fn push(
             let Some(stack) = &e.item else {
                 return;
             };
-            let Some((item_name, tints, transform)) =
-                renderer.item_context_draw(stack, display.item_context)
-            else {
+            let Some((item_name, tints, transform)) = renderer.item_context_draw(
+                stack,
+                crate::world::block::item_model::DisplayContext::from_id(display.item_context),
+            ) else {
                 return;
             };
             out.items.push(ItemRenderInfo {

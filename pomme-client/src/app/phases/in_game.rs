@@ -59,6 +59,7 @@ use crate::ui::pause::{self, PauseAction, PauseScreen};
 use crate::ui::{common, hud};
 use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
+use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
@@ -3940,6 +3941,7 @@ pub fn update_game(
             spectator_crosshair(game),
             game.player.inventory.hotbar_slots(),
             game.player.inventory.offhand(),
+            HANDS.map(|hand| game.interaction.item_use(hand)),
             core.menu.main_hand_right(),
             game.tool_highlight_timer,
             game.shown_action_bar(),
@@ -5942,6 +5944,7 @@ pub fn update_game(
         swing_progress,
         use_anim,
         held_items,
+        HANDS.map(|hand| game.interaction.item_use(hand)),
         core.menu.main_hand_right(),
         player_light,
         shown_hands,
@@ -6256,6 +6259,9 @@ mod dropped_item_tests {
     }
 }
 
+/// A dropped item, which no living entity holds.
+const DROPPED_ITEM: ItemContext = ItemContext::new(DisplayContext::Ground, None);
+
 /// A stack's item name and data, for drawing it in a hand; `None` when empty.
 pub(super) fn dropped_item_geometry(
     renderer: &Renderer,
@@ -6457,7 +6463,9 @@ fn dropped_item_model(
     name: &str,
     stack: Option<&pomme_item::ItemStackData>,
 ) -> Option<String> {
-    let model = renderer.render_assets().model_key(name, stack)?;
+    let model = renderer
+        .render_assets()
+        .model_key(name, stack, &DROPPED_ITEM)?;
     renderer.ensure_item_mesh(&model);
     Some(model)
 }

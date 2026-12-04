@@ -9,6 +9,7 @@ use crate::resources::pack_resources::{POMME_ICON, POMME_ICONS_FONT, POMME_UI_FO
 use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
 use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphAtlasPixels, GlyphInfo, GlyphMap};
 use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
+use crate::world::block::item_model::ItemHolder;
 
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
@@ -2298,9 +2299,10 @@ pub enum MenuElement {
         h: f32,
         item_name: String,
         item_stack: Option<pomme_item::ItemStackData>,
-        /// Vanilla GUI `item(...)` supplies the local LivingEntity owner;
-        /// `fakeItem(...)` supplies none. Team tint evaluation depends on this.
-        use_player_team: bool,
+        /// Vanilla GUI `item(...)` supplies the local player as owner;
+        /// `fakeItem(...)` supplies none. Its team tints and item model read
+        /// it.
+        owner: Option<ItemHolder>,
         item_tints: Vec<u32>,
         tint: [f32; 4],
     },

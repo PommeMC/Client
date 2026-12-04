@@ -1372,6 +1372,21 @@ impl InteractionState {
         hand_render_selection(main, off, using)
     }
 
+    /// The use of `hand`'s stack, as its item model reads it.
+    pub fn item_use(
+        &self,
+        hand: InteractionHand,
+    ) -> Option<crate::world::block::item_model::ItemUse> {
+        let active = self
+            .using_item
+            .as_ref()
+            .filter(|active| active.hand == hand)?;
+        Some(crate::world::block::item_model::ItemUse {
+            duration: active.duration,
+            remaining: active.remaining,
+        })
+    }
+
     /// First-person use-animation state for the held-item renderer: `None`
     /// unless `hand` is in an eat, drink, block or bow use with ticks
     /// remaining.

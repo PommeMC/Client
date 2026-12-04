@@ -73,6 +73,7 @@ use crate::renderer::pipelines::held_item::{HandRenderSelection, HeldHand, Previ
 use crate::renderer::pipelines::item_entity::ItemEntityPipeline;
 use crate::resources::ResourceManager;
 use crate::ui::font::{FontOptions, FontSources};
+use crate::world::block::item_model::{DisplayContext, ItemContext, ItemHolder, ItemUse};
 use crate::world::block::render_assets::{
     BlockRenderAssets, BlockRenderView, LoadProgress, LoadStage,
 };
@@ -233,6 +234,8 @@ enum RenderMode<'a> {
         use_anim: [Option<UseAnim>; 2],
         /// The main hand's then the offhand's item.
         held_items: [Option<pipelines::held_item::HeldItemInfo>; 2],
+        /// The same items as the inventory's player preview holds them.
+        preview_items: Option<[Option<pipelines::held_item::HeldItemInfo>; 2]>,
         /// Whether each hand holds a stack, which shows no arm even when it
         /// draws nothing.
         hands_held: [bool; 2],
@@ -429,6 +432,21 @@ impl RendererBoot {
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RendererError> {
         self.screen.resize(width, height)
     }
+}
+
+/// The local player's held stacks and what their item models read.
+struct PlayerHands<'a> {
+    stacks: &'a [Option<pomme_item::ItemStackData>; 2],
+    uses: [Option<ItemUse>; 2],
+    main_hand_right: bool,
+    team_color: Option<u32>,
+}
+
+/// A stack in a living entity's hand, seen in third person.
+// TODO: the holder's use.
+fn third_person_context(right_arm: bool) -> ItemContext {
+    let holder = Some(ItemHolder::RIGHT_HANDED);
+    ItemContext::new(DisplayContext::hand(false, right_arm), holder)
 }
 
 impl Renderer {
@@ -1790,6 +1808,7 @@ impl Renderer {
         swing_progress: [f32; 2],
         use_anim: [Option<UseAnim>; 2],
         held_items: [Option<pomme_item::ItemStackData>; 2],
+        item_uses: [Option<ItemUse>; 2],
         main_hand_right: bool,
         hand_light: LightLevels,
         shown_hands: HandRenderSelection,
@@ -1820,8 +1839,16 @@ impl Renderer {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
         let hands_held = held_items.each_ref().map(Option::is_some);
-        let held_items =
-            held_items.map(|held| held.and_then(|stack| self.held_item(&stack, player_team_color)));
+        let hands = PlayerHands {
+            stacks: &held_items,
+            uses: item_uses,
+            main_hand_right,
+            team_color: player_team_color,
+        };
+        let preview_items = player_preview
+            .is_some()
+            .then(|| self.player_hand_items(&hands, false));
+        let held_items = self.player_hand_items(&hands, true);
         let item_entities = &*self.with_mob_layers(block_render, item_entities, entities);
         let entity_preview = entity_preview.map(|preview| self.with_preview_hands(preview));
         sky.fog_color = fog::fog_color(&sky, self.camera.forward(), render_distance);
@@ -1842,6 +1869,7 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                preview_items,
                 hands_held,
                 main_hand_right,
                 hand_light,
@@ -1884,7 +1912,12 @@ impl Renderer {
             .flat_map(|poses| poses.into_iter().zip(preview.info.held_items.iter()))
             .enumerate()
             .filter_map(|(arm, (hand, held))| {
-                Some((self.held_item(held.as_ref()?, None)?, arm == 0, hand))
+                let context = third_person_context(arm == 0);
+                Some((
+                    self.held_item(held.as_ref()?, &context, None)?,
+                    arm == 0,
+                    hand,
+                ))
             })
             .collect();
         EntityPreviewDraw { preview, hands }
@@ -2210,21 +2243,42 @@ impl Renderer {
         self.menu_pipeline.geometry.text_width(text, scale)
     }
 
-    /// A stack to draw in a hand, its mesh loaded, or none for a stack that
-    /// draws nothing; `team_color` is its holder's, for `team` tints.
+    /// The local player's main and offhand stacks, drawn in first or third
+    /// person.
+    fn player_hand_items(
+        &mut self,
+        hands: &PlayerHands<'_>,
+        first_person: bool,
+    ) -> [Option<pipelines::held_item::HeldItemInfo>; 2] {
+        [0, 1].map(|hand| {
+            let main = hand == 0;
+            let holder = ItemHolder {
+                using: hands.uses[hand],
+                selected: main,
+                right_handed: hands.main_hand_right,
+            };
+            let display = DisplayContext::hand(first_person, hands.main_hand_right == main);
+            let context = ItemContext::new(display, Some(holder));
+            self.held_item(hands.stacks[hand].as_ref()?, &context, hands.team_color)
+        })
+    }
+
+    /// A stack to draw in `context`, its mesh loaded, or none for a stack
+    /// that draws nothing; `team_color` is its holder's, for `team` tints.
     fn held_item(
         &mut self,
         stack: &pomme_item::ItemStackData,
+        context: &ItemContext,
         team_color: Option<u32>,
     ) -> Option<pipelines::held_item::HeldItemInfo> {
-        let resolved = self.render_assets.resolve_item(stack)?;
+        let resolved = self.render_assets.resolve_item(stack, context)?;
         let model = resolved.model;
         let item_tints = self
             .render_assets
             .item_tint_palette(&model, Some(stack), team_color);
         let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
         Some(pipelines::held_item::HeldItemInfo {
-            definition: resolved.definition,
+            display: resolved.display,
             model,
             item_tints,
             has_3d_model,
@@ -2269,12 +2323,13 @@ impl Renderer {
                 let Some(stack) = held else {
                     continue;
                 };
-                let Some(item) = self.held_item(stack, None) else {
+                let Some(item) = self.held_item(stack, &third_person_context(arm == 0), None)
+                else {
                     continue;
                 };
                 let display = self
                     .held_item_pipeline
-                    .third_person_display(&item, false, arm == 0);
+                    .third_person_display(&item, arm == 0);
                 items.to_mut().push(pipelines::item_entity::ItemRenderInfo {
                     item_name: item.model.into(),
                     outline_color: info.outline_color,
@@ -2319,14 +2374,14 @@ impl Renderer {
         self.custom_geometry_pipeline.has_texture(texture)
     }
 
-    /// `stack`'s mesh key, tints and display transform under
-    /// `ItemDisplayContext` id `context`; none when it draws nothing.
+    /// `stack`'s mesh key, tints and display transform in `context`; none
+    /// when it draws nothing.
     pub fn item_context_draw(
         &mut self,
         stack: &pomme_item::ItemStackData,
-        context: u8,
+        context: DisplayContext,
     ) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>, glam::Mat4)> {
-        let item = self.held_item(stack, None)?;
+        let item = self.held_item(stack, &ItemContext::new(context, None), None)?;
         let display = self.held_item_pipeline.context_display(&item, context);
         Some((
             item.model.into(),
@@ -2555,17 +2610,16 @@ impl Renderer {
                 MenuElement::ItemIcon {
                     item_name,
                     item_stack,
-                    use_player_team,
+                    owner,
                     item_tints,
                     ..
                 } => {
-                    let owner_team_color = if *use_player_team {
-                        player_team_color
-                    } else {
-                        None
-                    };
-                    let Some(model) = self.render_assets.model_key(item_name, item_stack.as_ref())
-                    else {
+                    let owner_team_color = owner.and(player_team_color);
+                    let Some(model) = self.render_assets.model_key(
+                        item_name,
+                        item_stack.as_ref(),
+                        &ItemContext::new(DisplayContext::Gui, *owner),
+                    ) else {
                         item_name.clear();
                         continue;
                     };
@@ -2599,7 +2653,13 @@ impl Renderer {
                             let pomme_item::ItemStack::Present(data) = item else {
                                 return (String::new(), Vec::new());
                             };
-                            let Some(model) = self.render_assets.stack_model_key(data) else {
+                            let Some(model) = self.render_assets.stack_model_key(
+                                data,
+                                &ItemContext::new(
+                                    DisplayContext::Gui,
+                                    Some(ItemHolder::RIGHT_HANDED),
+                                ),
+                            ) else {
                                 return (String::new(), Vec::new());
                             };
                             let tints = self.render_assets.item_tint_palette(
@@ -2786,6 +2846,7 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                preview_items,
                 hands_held,
                 main_hand_right,
                 hand_light,
@@ -3175,9 +3236,8 @@ impl Renderer {
                         .filter_map(|arm| {
                             let hand = arm_hand(arm);
                             Some(PreviewHand {
-                                item: held_items[hand].as_ref()?,
+                                item: preview_items.as_ref()?[hand].as_ref()?,
                                 right_arm: arm == 0,
-                                in_use: use_anim[hand].is_some(),
                                 hand: preview.hands[arm],
                             })
                         })
@@ -3223,7 +3283,6 @@ impl Renderer {
                         .map(|(item, right_arm, hand)| PreviewHand {
                             item,
                             right_arm: *right_arm,
-                            in_use: false,
                             hand: *hand,
                         })
                         .collect();

@@ -4,8 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use crate::resources::{ResourceContent, ResourceId};
 pub(crate) use crate::world::block::model::DisplayTransform;
 use crate::world::block::model::{
-    ModelInputs, first_item_model_ref, parse_display_transform, read_model_json, strip_mc_prefix,
-    using_item_model_ref,
+    MISSING_MODEL, ModelInputs, parse_display_transform, read_model_json, strip_mc_prefix,
 };
 
 const MODEL_PARENT_LIMIT: u32 = 16;
@@ -14,15 +13,10 @@ const MODEL_PARENT_LIMIT: u32 = 16;
 /// missing left-hand entry to the same model's right-hand one.
 pub type DisplayKeys = &'static [&'static str];
 
-/// An item's resolved `(in_use, keys)` lookups; `None` when no model has
-/// the keys.
-type ItemDisplays = HashMap<(bool, DisplayKeys), Option<DisplayTransform>>;
-
-/// Per-item cache of display transforms, each resolved from the item's model
-/// JSON parent chain: the first model with any of the lookup's keys.
+/// Per-model cache of display transforms, each resolved from the model JSON
+/// parent chain: the first model with any of the lookup's keys.
 pub struct DisplayResolver {
-    cache: RefCell<HashMap<String, ItemDisplays>>,
-    items: BTreeMap<ResourceId, ResourceContent>,
+    cache: RefCell<HashMap<String, HashMap<DisplayKeys, Option<DisplayTransform>>>>,
     models: BTreeMap<ResourceId, ResourceContent>,
 }
 
@@ -30,43 +24,34 @@ impl DisplayResolver {
     pub fn new(inputs: &ModelInputs) -> Self {
         Self {
             cache: RefCell::new(HashMap::new()),
-            items: inputs.items.clone(),
             models: inputs.models.clone(),
         }
     }
 
-    /// The transform for `item_name` under `keys`, from its `using_item`
-    /// model while it's `in_use`.
+    /// The transform the item model `model` sets under `keys`: `default` for
+    /// no model, and none for the missing model
+    /// (`ItemTransforms.NO_TRANSFORMS`).
     pub fn resolve(
         &self,
-        item_name: &str,
-        in_use: bool,
+        model: Option<&str>,
         keys: DisplayKeys,
         default: DisplayTransform,
     ) -> DisplayTransform {
-        let lookup = (in_use, keys);
-        if let Some(t) = self
-            .cache
-            .borrow()
-            .get(item_name)
-            .and_then(|c| c.get(&lookup))
-        {
+        let Some(model) = model else {
+            return default;
+        };
+        if model == MISSING_MODEL {
+            return DisplayTransform::IDENTITY;
+        }
+        if let Some(t) = self.cache.borrow().get(model).and_then(|m| m.get(keys)) {
             return t.unwrap_or(default);
         }
-        let resolved = match definition_json(item_name, &self.items) {
-            // The missing model's `ItemTransforms.NO_TRANSFORMS`.
-            None => Some(DisplayTransform::IDENTITY),
-            Some(json) => in_use
-                .then(|| using_item_model_ref(&json))
-                .flatten()
-                .or_else(|| first_item_model_ref(&json))
-                .and_then(|path| resolve_display(&path, &self.models, keys)),
-        };
+        let resolved = resolve_display(model, &self.models, keys);
         self.cache
             .borrow_mut()
-            .entry(item_name.to_owned())
+            .entry(model.to_owned())
             .or_default()
-            .insert(lookup, resolved);
+            .insert(keys, resolved);
         resolved.unwrap_or(default)
     }
 }
@@ -76,19 +61,9 @@ fn read_json(content: &ResourceContent) -> Option<serde_json::Value> {
     serde_json::from_str(&s).ok()
 }
 
-/// The item definition `name`'s JSON, none when no pack has it.
-fn definition_json(
-    name: &str,
-    items: &BTreeMap<ResourceId, ResourceContent>,
-) -> Option<serde_json::Value> {
-    let id = crate::assets::AssetId::parse(name)
-        .resource_id("items", ".json")
-        .ok()?;
-    read_json(items.get(&id)?)
-}
-
 /// The first model up the parent chain with any of `keys` in its `display`,
-/// and its transform for the first of them it has.
+/// and its transform for the first of them it has; `None` when a model in
+/// the chain is missing.
 fn resolve_display(
     start_path: &str,
     models: &BTreeMap<ResourceId, ResourceContent>,
@@ -121,16 +96,17 @@ fn resolve_display(
             .map(|p| strip_mc_prefix(p).to_string());
     }
 
-    None
+    // `ItemTransform.NO_TRANSFORM`: a chain that sets none draws untransformed.
+    Some(DisplayTransform::IDENTITY)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A definition no pack has draws the missing model, untransformed.
+    /// The missing model is drawn untransformed.
     #[test]
-    fn a_missing_definition_has_no_transform() {
+    fn the_missing_model_has_no_transform() {
         let dir = crate::test_util::test_temp_dir("display_missing");
         std::fs::create_dir_all(dir.join("assets/minecraft")).unwrap();
         let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
@@ -140,24 +116,18 @@ mod tests {
             ..DisplayTransform::IDENTITY
         };
         let resolved =
-            DisplayResolver::new(&inputs).resolve("pomme:nothing", false, &["fixed"], default);
+            DisplayResolver::new(&inputs).resolve(Some(MISSING_MODEL), &["fixed"], default);
         assert_eq!(resolved, DisplayTransform::IDENTITY);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
-    /// A pack's item definition, and its model's parent, resolve in their
-    /// own namespace.
+    /// A pack's model, and its parent, resolve in their own namespace.
     #[test]
-    fn a_namespaced_definition_resolves_its_display() {
+    fn a_namespaced_model_resolves_its_display() {
         let dir = crate::test_util::test_temp_dir("display_namespaced");
         let pack = dir.join("assets/pack");
-        std::fs::create_dir_all(pack.join("items/gems")).unwrap();
         std::fs::create_dir_all(pack.join("models/item")).unwrap();
         let write = |path: &str, json: &str| std::fs::write(pack.join(path), json).unwrap();
-        write(
-            "items/gems/ruby.json",
-            r#"{"model": {"type": "minecraft:model", "model": "pack:item/ruby"}}"#,
-        );
         write("models/item/ruby.json", r#"{"parent": "pack:item/base"}"#);
         write(
             "models/item/base.json",
@@ -166,8 +136,7 @@ mod tests {
         let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
         let inputs = ModelInputs::prepare(&resources).unwrap();
         let resolved = DisplayResolver::new(&inputs).resolve(
-            "pack:gems/ruby",
-            false,
+            Some("pack:item/ruby"),
             &["fixed"],
             DisplayTransform::IDENTITY,
         );
@@ -197,8 +166,7 @@ mod tests {
         let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
         let inputs = ModelInputs::prepare(&resources).unwrap();
         let resolved = DisplayResolver::new(&inputs).resolve(
-            "thing",
-            false,
+            Some("item/thing"),
             &["firstperson_lefthand", "firstperson_righthand"],
             DisplayTransform::IDENTITY,
         );
