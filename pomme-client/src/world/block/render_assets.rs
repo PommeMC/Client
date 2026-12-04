@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
 
-const BLOCK_CACHE_FILE: &str = "block_cache_v4.json";
+const BLOCK_CACHE_FILE: &str = "block_cache_v5.json";
 
 use super::block_state_table::BlockStateTable;
 use super::json_bundle::JsonBundle;
@@ -239,6 +239,14 @@ impl BlockRenderAssets {
             textures
                 .entry("lava".into())
                 .or_insert_with(|| FaceTextures::uniform("lava_still", Tint::None));
+            // The fluid renderer samples the flowing sprites by name, so
+            // they need atlas entries of their own.
+            textures
+                .entry("water_flow".into())
+                .or_insert_with(|| FaceTextures::uniform("water_flow", Tint::None));
+            textures
+                .entry("lava_flow".into())
+                .or_insert_with(|| FaceTextures::uniform("lava_flow", Tint::None));
 
             if let Some(path) = &cache_path {
                 save_cache(path, &textures);
