@@ -289,7 +289,8 @@ fn create_arm_vertex_buffer(
     (buffer, arm_vertex_count)
 }
 
-/// The arm, then its sleeve overlay (vanilla's `sleeve` cube, inflated by 0.25).
+/// The arm, then its sleeve overlay (vanilla's `sleeve` cube, inflated by
+/// 0.25).
 fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<HandVertex> {
     let mut verts = build_arm_box(skin_w, skin_h, slim, right, false);
     verts.extend(build_arm_box(skin_w, skin_h, slim, right, true));

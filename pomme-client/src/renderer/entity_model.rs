@@ -578,12 +578,12 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
             default_rotation: Vec3::ZERO,
             cubes: vec![
                 ModelCube {
-                origin: Vec3::new(-4.0, 0.0, -2.0),
-                size: Vec3::new(8.0, 12.0, 4.0),
-                tex_offset: (16, 16),
-                deformation: 0.0,
-                mirror: false,
-            },
+                    origin: Vec3::new(-4.0, 0.0, -2.0),
+                    size: Vec3::new(8.0, 12.0, 4.0),
+                    tex_offset: (16, 16),
+                    deformation: 0.0,
+                    mirror: false,
+                },
                 ModelCube {
                     origin: Vec3::new(-4.0, 0.0, -2.0),
                     size: Vec3::new(8.0, 12.0, 4.0),
@@ -600,12 +600,12 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
             default_rotation: Vec3::ZERO,
             cubes: vec![
                 ModelCube {
-                origin: Vec3::new(right_arm_ox, -2.0, -2.0),
-                size: Vec3::new(arm_w, 12.0, 4.0),
-                tex_offset: (40, 16),
-                deformation: 0.0,
-                mirror: false,
-            },
+                    origin: Vec3::new(right_arm_ox, -2.0, -2.0),
+                    size: Vec3::new(arm_w, 12.0, 4.0),
+                    tex_offset: (40, 16),
+                    deformation: 0.0,
+                    mirror: false,
+                },
                 ModelCube {
                     origin: Vec3::new(right_arm_ox, -2.0, -2.0),
                     size: Vec3::new(arm_w, 12.0, 4.0),
@@ -622,12 +622,12 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
             default_rotation: Vec3::ZERO,
             cubes: vec![
                 ModelCube {
-                origin: Vec3::new(-1.0, -2.0, -2.0),
-                size: Vec3::new(arm_w, 12.0, 4.0),
-                tex_offset: (32, 48),
-                deformation: 0.0,
-                mirror: false,
-            },
+                    origin: Vec3::new(-1.0, -2.0, -2.0),
+                    size: Vec3::new(arm_w, 12.0, 4.0),
+                    tex_offset: (32, 48),
+                    deformation: 0.0,
+                    mirror: false,
+                },
                 ModelCube {
                     origin: Vec3::new(-1.0, -2.0, -2.0),
                     size: Vec3::new(arm_w, 12.0, 4.0),
@@ -644,12 +644,12 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
             default_rotation: Vec3::ZERO,
             cubes: vec![
                 ModelCube {
-                origin: Vec3::new(-2.0, 0.0, -2.0),
-                size: Vec3::new(4.0, 12.0, 4.0),
-                tex_offset: (0, 16),
-                deformation: 0.0,
-                mirror: false,
-            },
+                    origin: Vec3::new(-2.0, 0.0, -2.0),
+                    size: Vec3::new(4.0, 12.0, 4.0),
+                    tex_offset: (0, 16),
+                    deformation: 0.0,
+                    mirror: false,
+                },
                 ModelCube {
                     origin: Vec3::new(-2.0, 0.0, -2.0),
                     size: Vec3::new(4.0, 12.0, 4.0),
@@ -666,12 +666,12 @@ pub fn bake_player_model(slim: bool) -> BakedEntityModel {
             default_rotation: Vec3::ZERO,
             cubes: vec![
                 ModelCube {
-                origin: Vec3::new(-2.0, 0.0, -2.0),
-                size: Vec3::new(4.0, 12.0, 4.0),
-                tex_offset: (16, 48),
-                deformation: 0.0,
-                mirror: false,
-            },
+                    origin: Vec3::new(-2.0, 0.0, -2.0),
+                    size: Vec3::new(4.0, 12.0, 4.0),
+                    tex_offset: (16, 48),
+                    deformation: 0.0,
+                    mirror: false,
+                },
                 ModelCube {
                     origin: Vec3::new(-2.0, 0.0, -2.0),
                     size: Vec3::new(4.0, 12.0, 4.0),
