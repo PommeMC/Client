@@ -166,10 +166,7 @@ pub fn build_stonecutter(
     let display = recipes > 0;
     let active = display && StonecutterState::scroll_bar_active(recipes);
 
-    // `mouseReleased`, `mouseDragged` and `mouseScrolled`.
-    if !input.left_held && !input.right_held {
-        state.scrolling = false;
-    }
+    // `mouseDragged` and `mouseScrolled`.
     if active {
         if state.scrolling && input.cursor_moved {
             let top = panel.oy + RECIPES_ORIGIN.1 * panel.scale;
@@ -206,6 +203,10 @@ pub fn build_stonecutter(
         {
             state.scrolling = true;
         }
+    }
+    // `mouseReleased`, after the press so a click within a frame ends too.
+    if input.mouse_released {
+        state.scrolling = false;
     }
     // TODO: the hand, resize and not-allowed cursors over the scroller.
     let shown = state

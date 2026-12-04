@@ -2819,7 +2819,8 @@ pub(crate) fn send_container_clicks(
             .as_ref()
             .map_or(ContainerKind::Player, |c| c.click_kind(&game.recipe_book));
         let drops = menu_click::drops_item(game.menu_slots(), &game.cursor_item, op);
-        let (changed, carried): (Vec<(u16, ItemStack)>, ItemStack) = match op {
+        let before = game.menu_slots().to_vec();
+        let (mut changed, carried): (Vec<(u16, ItemStack)>, ItemStack) = match op {
             ClickOperation::QuickCraft(QuickCraftClick {
                 kind: qc_kind,
                 status,
@@ -2867,6 +2868,14 @@ pub(crate) fn send_container_clicks(
                 (changed, game.cursor_item.clone())
             }
         };
+        // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
+        // the click, so the slots a slot's listeners set (the stonecutter's
+        // result) go out too.
+        for (s, (old, new)) in before.iter().zip(game.menu_slots()).enumerate() {
+            if old != new && !changed.iter().any(|&(c, _)| usize::from(c) == s) {
+                changed.push((s as u16, new.clone()));
+            }
+        }
 
         // Vanilla runs the click locally, where the drop swings, before
         // sending it.
@@ -4482,6 +4491,7 @@ pub fn update_game(
             left_pressed: raw_left && !book_blocks_pointer,
             right_pressed: raw_right && !book_blocks_pointer,
             mouse_pressed: core.input.mouse_just_pressed() && !book_blocks_pointer,
+            mouse_released: core.input.mouse_just_released(),
             left_held: core.input.left_held() && !book_blocks_pointer,
             right_held: core.input.right_held() && !book_blocks_pointer,
             cursor_moved: core.input.cursor_moved_this_frame(),

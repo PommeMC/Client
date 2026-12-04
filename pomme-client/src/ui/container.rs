@@ -45,6 +45,8 @@ pub struct ContainerInput {
     pub middle_pressed: bool,
     /// Any mouse button pressed this frame.
     pub mouse_pressed: bool,
+    /// Any mouse button released this frame.
+    pub mouse_released: bool,
     pub left_held: bool,
     pub right_held: bool,
     /// The cursor moved this frame, which is when vanilla `mouseDragged`
@@ -726,6 +728,7 @@ mod tests {
             right_pressed: false,
             middle_pressed: false,
             mouse_pressed: pressed,
+            mouse_released: false,
             left_held: held,
             right_held: false,
             cursor_moved,

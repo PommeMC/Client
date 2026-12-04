@@ -105,6 +105,8 @@ pub struct InputState {
     /// is the buttons themselves.
     mouse_keys_down: HashSet<MouseButton>,
     mouse_buttons_just_pressed: HashSet<MouseButton>,
+    /// A mouse button went up since the last `end_frame`.
+    mouse_just_released: bool,
     gamepad_buttons_just_pressed: HashSet<(GamepadId, Button)>,
     /// Per-action press counters mirroring vanilla `KeyMapping.click`, so a
     /// key repeating faster than the tick rate still fires once per press.
@@ -234,6 +236,7 @@ impl InputState {
             mouse_buttons_down: HashSet::new(),
             mouse_keys_down: HashSet::new(),
             mouse_buttons_just_pressed: HashSet::new(),
+            mouse_just_released: false,
             gamepad_buttons_just_pressed: HashSet::new(),
             click_counts: HashMap::new(),
             text_events: Vec::new(),
@@ -799,6 +802,7 @@ impl InputState {
     pub fn end_frame(&mut self) {
         self.just_pressed.clear();
         self.mouse_buttons_just_pressed.clear();
+        self.mouse_just_released = false;
         self.gamepad_buttons_just_pressed.clear();
         #[cfg(feature = "test-harness")]
         {
@@ -1298,6 +1302,7 @@ impl InputState {
         } else {
             self.mouse_buttons_down.remove(&button);
             self.mouse_keys_down.remove(&button);
+            self.mouse_just_released = true;
         }
         match button {
             MouseButton::Left => self.left_click.set(was_pressed),
@@ -1316,6 +1321,11 @@ impl InputState {
     /// Whether any mouse button went down this frame.
     pub fn mouse_just_pressed(&self) -> bool {
         !self.mouse_buttons_just_pressed.is_empty()
+    }
+
+    /// Whether any mouse button went up this frame.
+    pub fn mouse_just_released(&self) -> bool {
+        self.mouse_just_released
     }
 
     pub fn left_just_pressed(&self) -> bool {
