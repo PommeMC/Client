@@ -8,13 +8,14 @@ use std::time::Instant;
 use pomme_item::ItemStack;
 
 use super::common::{
-    FONT_SIZE, SLOT_SIZE, push_button, push_item_count, push_item_glyph, push_item_icon_with_owner,
-    push_stack_tooltip, push_tooltip,
+    FONT_SIZE, SLOT_SIZE, hit_test, push_button, push_item_count, push_item_decorations,
+    push_item_glyph, push_item_icon_with_owner, push_stack_tooltip, push_tooltip,
 };
 use super::container::{
     ContainerInput, ContainerResult, DragState, Panel, SlotCtx, gesture_result, push_backdrop,
     push_cursor_stack,
 };
+use super::menu::helpers::{focus_cursor, step_ring};
 use crate::player::inventory::item_resource_name;
 use crate::player::menu_click::ContainerKind;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
@@ -68,6 +69,8 @@ pub struct MerchantState {
     dragging: bool,
     /// `MerchantContainer.selectionHint`.
     selection_hint: i32,
+    /// `MerchantContainer.activeOffer`.
+    active_offer: Option<usize>,
     /// `MerchantContainer.futureXp`.
     future_xp: i32,
     /// The trade button last clicked: a widget keeps the focus, and with it
@@ -100,6 +103,7 @@ impl MerchantState {
         } else {
             (slots[0].clone(), slots[1].clone())
         };
+        self.active_offer = None;
         if a.is_empty() {
             slots[2] = ItemStack::Empty;
             self.future_xp = 0;
@@ -111,18 +115,48 @@ impl MerchantState {
         let hint = self.selection_hint;
         let mut offer = trade::recipe_for(&self.offers, &a, &b, hint);
         if offer.is_none_or(|offer| self.offers[offer].is_out_of_stock()) {
+            // An out-of-stock offer stays active when the swap finds none.
+            self.active_offer = offer;
             offer = trade::recipe_for(&self.offers, &b, &a, hint);
         }
-        match offer.map(|offer| &self.offers[offer]) {
-            Some(offer) if !offer.is_out_of_stock() => {
-                slots[2] = offer.result.clone();
-                self.future_xp = offer.xp;
+        match offer {
+            Some(index) if !self.offers[index].is_out_of_stock() => {
+                self.active_offer = Some(index);
+                slots[2] = self.offers[index].result.clone();
+                self.future_xp = self.offers[index].xp;
             }
             _ => {
                 slots[2] = ItemStack::Empty;
                 self.future_xp = 0;
             }
         }
+    }
+
+    /// `MerchantResultSlot.mayPickup`: the active offer is paid for, in
+    /// either order.
+    pub fn may_pickup(&self, slots: &[ItemStack]) -> bool {
+        self.active_offer.is_some_and(|index| {
+            let offer = &self.offers[index];
+            offer.satisfied_by(&slots[0], &slots[1]) || offer.satisfied_by(&slots[1], &slots[0])
+        })
+    }
+
+    /// `MerchantResultSlot.onTake`: the active offer takes its payments and
+    /// counts a use (`ClientSideMerchant.notifyTrade`), and the trader gains
+    /// its xp.
+    pub fn on_take(&mut self, slots: &mut [ItemStack]) {
+        let Some(index) = self.active_offer else {
+            return;
+        };
+        let (mut a, mut b) = (slots[0].clone(), slots[1].clone());
+        let offer = &mut self.offers[index];
+        if offer.take(&mut a, &mut b) || offer.take(&mut b, &mut a) {
+            offer.uses += 1;
+            slots[0] = a;
+            slots[1] = b;
+            self.update_sell_item(slots);
+        }
+        self.xp += self.offers[index].xp;
     }
 
     /// `MerchantScreen.postButtonClick`'s local half: the hint, then the
@@ -192,12 +226,7 @@ pub struct Keys {
 fn navigate(focused: Option<usize>, visible: usize, keys: Keys) -> Option<usize> {
     let last = visible.checked_sub(1)?;
     if keys.tab {
-        return Some(match (focused, keys.shift) {
-            (None, false) => 0,
-            (None, true) => last,
-            (Some(at), false) => (at + 1) % visible,
-            (Some(at), true) => at.checked_sub(1).unwrap_or(last),
-        });
+        return Some(step_ring(focused, visible, keys.shift));
     }
     match focused {
         None if keys.up => Some(last),
@@ -212,10 +241,8 @@ fn navigate(focused: Option<usize>, visible: usize, keys: Keys) -> Option<usize>
 /// picked.
 pub struct MerchantFrame {
     pub container: ContainerResult,
-    /// The offer index for a `select_trade` packet.
+    /// The trade a button pressed, as an index into the offers shown.
     pub select_trade: Option<i32>,
-    /// A trade button was pressed: its UI click sound.
-    pub clicked: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -253,13 +280,12 @@ pub fn build_merchant(
     // The cursor in GUI units, as the mouse events give it.
     let (gx, gy) = ((cursor.0 - panel.ox) / scale, (cursor.1 - panel.oy) / scale);
 
+    let selected_out_of_stock = usize::try_from(state.shop_item)
+        .ok()
+        .and_then(|index| state.offers.get(index))
+        .is_some_and(Offer::is_out_of_stock);
     // `extractBackground`'s out-of-stock cross over the selected trade.
-    if size > 0
-        && usize::try_from(state.shop_item)
-            .ok()
-            .and_then(|index| state.offers.get(index))
-            .is_some_and(Offer::is_out_of_stock)
-    {
+    if size > 0 && selected_out_of_stock {
         panel.image(
             elements,
             SpriteId::VillagerOutOfStock,
@@ -311,17 +337,11 @@ pub fn build_merchant(
             BUTTON_SIZE.0,
             BUTTON_SIZE.1,
         ]);
-        let hovered = (x..x + w).contains(&cursor.0) && (y..y + h).contains(&cursor.1);
-        // A focused button is drawn as the hovered one is: aim the draw at
-        // its middle.
-        let look = if state.focused_button == Some(index) {
-            (x + w / 2.0, y + h / 2.0)
-        } else {
-            cursor
-        };
+        let hovered = hit_test(cursor, [x, y, w, h]);
+        let focused = state.focused_button == Some(index);
         push_button(
             elements,
-            look,
+            focus_cursor(focused, hovered, x, y, w, h, cursor),
             x,
             y,
             w,
@@ -342,9 +362,6 @@ pub fn build_merchant(
             select_trade = Some(index as i32 + state.scroll_off);
         }
     }
-    if let Some(index) = select_trade {
-        state.shop_item = index;
-    }
 
     let mut slot_ctx = SlotCtx::new(elements, &panel, cursor, kind, slots, cursor_item, drag);
     slot_ctx.player_rows_at(slots, 3, 30, INVENTORY_ORIGIN.0, INVENTORY_ORIGIN.1);
@@ -353,16 +370,20 @@ pub fn build_merchant(
     }
     let (hovered, shown_cursor) = slot_ctx.finish(cursor_item);
 
+    let mut pointer = hovered_button.is_some();
     if size > 0 {
-        draw_offers(elements, &panel, state);
+        pointer |= draw_offers(elements, &panel, state, (gx, gy));
         if state.show_progress {
             progress_bar(elements, &panel, state);
         }
+    }
+
+    // The carried stack, then the tooltips above it.
+    push_cursor_stack(elements, cursor, scale, &shown_cursor);
+
+    if size > 0 {
         // The out-of-stock cross says how to restock when it is hovered.
-        if usize::try_from(state.shop_item)
-            .ok()
-            .and_then(|index| state.offers.get(index))
-            .is_some_and(Offer::is_out_of_stock)
+        if selected_out_of_stock
             && panel.is_hovering(cursor, [186.0, 35.0, 22.0, 21.0])
             && state.can_restock
         {
@@ -382,7 +403,7 @@ pub fn build_merchant(
             button_tooltip(
                 elements,
                 offer,
-                gx - BUTTON_X,
+                gx.floor() - BUTTON_X,
                 registries,
                 advanced_tooltips,
                 cursor,
@@ -391,8 +412,6 @@ pub fn build_merchant(
             );
         }
     }
-
-    push_cursor_stack(elements, cursor, scale, &shown_cursor);
 
     let mut container = if select_trade.is_some() {
         ContainerResult {
@@ -415,11 +434,10 @@ pub fn build_merchant(
             last_click,
         )
     };
-    container.pointer = hovered_button.is_some();
+    container.pointer = pointer;
     MerchantFrame {
         container,
         select_trade,
-        clicked: select_trade.is_some(),
     }
 }
 
@@ -449,8 +467,7 @@ fn labels(
         LABEL_Y,
         &shown,
     );
-    let inventory = crate::lang::translate("container.inventory").unwrap_or("Inventory");
-    panel.label(elements, INVENTORY_LABEL_X, 72.0, inventory);
+    panel.inventory_label_at(elements, INVENTORY_LABEL_X, 72.0);
     let trades = crate::lang::translate("merchant.trades").unwrap_or("Trades");
     let width = text_width(trades, FONT_SIZE).floor();
     panel.label(
@@ -462,9 +479,15 @@ fn labels(
 }
 
 /// `extractContents`'s offers: the scroller, then each shown offer's costs,
-/// arrow and result.
-fn draw_offers(elements: &mut Vec<MenuElement>, panel: &Panel, state: &MerchantState) {
-    scroller(elements, panel, state);
+/// arrow and result. Whether the cursor, at GUI units `mouse`, asks for the
+/// hand over the scroller.
+fn draw_offers(
+    elements: &mut Vec<MenuElement>,
+    panel: &Panel,
+    state: &MerchantState,
+    mouse: (f32, f32),
+) -> bool {
+    let pointer = scroller(elements, panel, state, mouse);
     let first = if MerchantState::can_scroll(state.offers.len()) {
         state.scroll_off as usize
     } else {
@@ -487,6 +510,7 @@ fn draw_offers(elements: &mut Vec<MenuElement>, panel: &Panel, state: &MerchantS
         panel.image(elements, arrow, 5.0 + 35.0 + 20.0, y + 3.0, 10.0, 9.0);
         fake_item(elements, panel, &offer.result, 5.0 + 68.0, y);
     }
+    pointer
 }
 
 /// `GuiGraphicsExtractor.fakeItem` and `itemDecorations` at GUI units.
@@ -530,17 +554,17 @@ fn cost_a_decorated(
         Some(data),
         None,
     );
-    // Each count is drawn, one included, base first.
-    for (count, x) in [(base.count(), x), (cost.count(), x + 14.0)] {
+    // Each stack's decorations, base first, with a count of one spelled out.
+    for (stack, x) in [(base, x), (cost, x + 14.0)] {
+        let ItemStack::Present(data) = stack else {
+            continue;
+        };
         let [px, py, ..] = panel.rect([x, y, 0.0, 0.0]);
-        push_item_count(
-            elements,
-            px,
-            py,
-            SLOT_SIZE * panel.scale,
-            panel.scale,
-            count,
-        );
+        let size = SLOT_SIZE * panel.scale;
+        push_item_decorations(elements, px, py, size, panel.scale, data);
+        if data.count == 1 {
+            push_item_count(elements, px, py, size, panel.scale, 1);
+        }
     }
     panel.image(
         elements,
@@ -552,8 +576,15 @@ fn cost_a_decorated(
     );
 }
 
-/// `extractScroller`.
-fn scroller(elements: &mut Vec<MenuElement>, panel: &Panel, state: &MerchantState) {
+/// `extractScroller`, and whether the cursor, at GUI units `mouse`, is over
+/// an enabled scroller.
+// TODO: vanilla's resize cursor while dragging it.
+fn scroller(
+    elements: &mut Vec<MenuElement>,
+    panel: &Panel,
+    state: &MerchantState,
+    mouse: (f32, f32),
+) -> bool {
     let steps = state.offers.len() as i32 + 1 - BUTTONS as i32;
     let (sprite, y) = if steps > 1 {
         let overflow = SCROLL_BAR_HEIGHT - (27 + (steps - 1) * SCROLL_BAR_HEIGHT / steps);
@@ -574,6 +605,11 @@ fn scroller(elements: &mut Vec<MenuElement>, panel: &Panel, state: &MerchantStat
         SCROLLER_SIZE.0,
         SCROLLER_SIZE.1,
     );
+    let (mx, my) = (mouse.0.floor(), mouse.1.floor());
+    steps > 1
+        && !state.dragging
+        && (SCROLL_X..SCROLL_X + SCROLLER_SIZE.0).contains(&mx)
+        && (y..=y + SCROLLER_SIZE.1).contains(&my)
 }
 
 /// `extractProgressBar`: the villager's experience towards its next level,
@@ -781,5 +817,111 @@ mod tests {
     fn only_more_than_seven_offers_scroll() {
         assert!(!MerchantState::can_scroll(7));
         assert!(MerchantState::can_scroll(8));
+    }
+
+    /// A click on the result as `MerchantResultSlot` takes it: the changed
+    /// slots applied, the cursor after.
+    fn click(
+        state: &mut MerchantState,
+        menu: &mut [ItemStack],
+        cursor: &mut ItemStack,
+        op: &crate::player::click::ClickOperation,
+    ) {
+        let changed =
+            crate::player::menu_click::merchant_result_click(state, menu, cursor, op).unwrap();
+        for (slot, stack) in changed {
+            menu[usize::from(slot)] = stack;
+        }
+    }
+
+    /// Two trades' worth of emeralds paid in for an offer with `uses_left`
+    /// uses left.
+    fn paid_for(uses_left: i32) -> (MerchantState, Vec<ItemStack>) {
+        let mut bread = offer((ItemKind::Emerald, 2), (ItemKind::Bread, 3));
+        bread.uses = bread.max_uses - uses_left;
+        let mut state = state(vec![bread]);
+        let mut menu = menu();
+        menu[0] = ItemStack::new(ItemKind::Emerald, 4);
+        state.update_sell_item(&mut menu);
+        (state, menu)
+    }
+
+    #[test]
+    fn taking_the_result_pays_counts_a_use_and_offers_it_again() {
+        use crate::player::click::{ClickOperation, PickupClick};
+
+        let (mut state, mut menu) = paid_for(2);
+        let mut cursor = ItemStack::Empty;
+        // A right click takes the whole result too.
+        let take = ClickOperation::Pickup(PickupClick::Right { slot: Some(2) });
+        click(&mut state, &mut menu, &mut cursor, &take);
+        assert_eq!(cursor, ItemStack::new(ItemKind::Bread, 3));
+        assert_eq!(menu[0], ItemStack::new(ItemKind::Emerald, 2));
+        assert_eq!(menu[2], ItemStack::new(ItemKind::Bread, 3));
+        assert_eq!((state.offers[0].uses, state.xp), (11, 2));
+        // The same item on the cursor merges, and the last use empties it.
+        click(&mut state, &mut menu, &mut cursor, &take);
+        assert_eq!(cursor, ItemStack::new(ItemKind::Bread, 6));
+        assert!(menu[0].is_empty() && menu[2].is_empty());
+        assert!(state.offers[0].is_out_of_stock());
+        assert_eq!(state.xp, 4);
+    }
+
+    #[test]
+    fn a_shift_click_trades_until_the_offer_runs_out() {
+        use crate::player::click::{ClickOperation, QuickMoveClick};
+
+        let (mut state, mut menu) = paid_for(1);
+        let mut cursor = ItemStack::Empty;
+        let shift = ClickOperation::QuickMove(QuickMoveClick::Left { slot: 2 });
+        click(&mut state, &mut menu, &mut cursor, &shift);
+        // One use left: one trade, the second payment stays.
+        assert_eq!(menu[38], ItemStack::new(ItemKind::Bread, 3));
+        assert_eq!(menu[0], ItemStack::new(ItemKind::Emerald, 2));
+        assert!(menu[2].is_empty());
+
+        let (mut state, mut menu) = paid_for(5);
+        click(&mut state, &mut menu, &mut cursor, &shift);
+        assert_eq!(menu[38], ItemStack::new(ItemKind::Bread, 6));
+        assert!(menu[0].is_empty() && menu[2].is_empty());
+    }
+
+    #[test]
+    fn throwing_the_result_trades_once_or_for_the_stack_until_it_stops() {
+        use crate::player::click::{ClickOperation, ThrowClick};
+
+        let (mut state, mut menu) = paid_for(5);
+        let mut cursor = ItemStack::Empty;
+        click(
+            &mut state,
+            &mut menu,
+            &mut cursor,
+            &ClickOperation::Throw(ThrowClick::Single { slot: 2 }),
+        );
+        assert_eq!(menu[0], ItemStack::new(ItemKind::Emerald, 2));
+        click(
+            &mut state,
+            &mut menu,
+            &mut cursor,
+            &ClickOperation::Throw(ThrowClick::All { slot: 2 }),
+        );
+        assert!(menu[0].is_empty() && menu[2].is_empty());
+        assert_eq!(state.offers[0].uses, state.offers[0].max_uses - 3);
+    }
+
+    #[test]
+    fn an_unpaid_result_is_not_taken() {
+        use crate::player::click::{ClickOperation, PickupClick};
+
+        let mut state = state(vec![offer((ItemKind::Emerald, 2), (ItemKind::Bread, 3))]);
+        let mut menu = menu();
+        menu[0] = ItemStack::new(ItemKind::Emerald, 1);
+        // A result the server set, which no offer's payment covers.
+        menu[2] = ItemStack::new(ItemKind::Bread, 3);
+        let mut cursor = ItemStack::Empty;
+        let take = ClickOperation::Pickup(PickupClick::Left { slot: Some(2) });
+        click(&mut state, &mut menu, &mut cursor, &take);
+        assert!(cursor.is_empty());
+        assert_eq!(state.offers[0].uses, 0);
     }
 }

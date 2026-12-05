@@ -2861,14 +2861,20 @@ pub(crate) fn send_container_clicks(
             other => {
                 let mut cursor = std::mem::take(&mut game.cursor_item);
                 let mut bundle = game.bundle_click(container_id);
-                let changed = menu_click::apply_click(
-                    kind,
-                    game.menu_slots(),
-                    &mut cursor,
-                    other,
-                    crate::player::is_creative(game.player.game_mode),
-                    &mut bundle,
-                );
+                let merchant_take = game.open_container.as_mut().and_then(|c| {
+                    let trade = c.merchant.as_mut()?;
+                    menu_click::merchant_result_click(trade, &c.slots, &mut cursor, other)
+                });
+                let changed = merchant_take.unwrap_or_else(|| {
+                    menu_click::apply_click(
+                        kind,
+                        game.menu_slots(),
+                        &mut cursor,
+                        other,
+                        crate::player::is_creative(game.player.game_mode),
+                        &mut bundle,
+                    )
+                });
                 game.finish_bundle_click(container_id, bundle, audio);
                 game.cursor_item = cursor;
                 for (s, item) in &changed {
@@ -2880,9 +2886,9 @@ pub(crate) fn send_container_clicks(
         // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
         // the click, so the slots a slot's listeners set (the stonecutter's
         // result) go out too.
-        // TODO: the anvil, grindstone, loom and merchant results, which
-        // their `slotsChanged` sets on the client too, and the cartography
-        // table's, which it clears there.
+        // TODO: the anvil, grindstone and loom results, which their
+        // `slotsChanged` sets on the client too, and the cartography table's,
+        // which it clears there.
         let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before
@@ -4801,13 +4807,16 @@ pub fn update_game(
                         // `MerchantScreen.postButtonClick`: the payments move
                         // locally, then the server is told the trade.
                         merchant.select_trade(&mut container.slots, index);
+                        let server_index = merchant.offers[index as usize].index;
                         let inv = container.inv_slots();
                         for (slot, stack) in container.slots[inv].iter().enumerate() {
                             game.player.inventory.set_slot(slot + 9, stack.clone());
                         }
-                        connection.packet_tx.send(GamePacket::SelectTrade { index });
+                        connection.packet_tx.send(GamePacket::SelectTrade {
+                            index: server_index,
+                        });
                     }
-                    if frame.clicked {
+                    if frame.select_trade.is_some() {
                         core.audio.play_ui_sound("ui.button.click", 1.0, 1.0);
                     }
                     frame.container

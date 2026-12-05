@@ -247,16 +247,17 @@ impl ContainerKind<'_> {
     /// (XP and materials) aren't modeled here, which leaves its clicks
     /// unpredicted. The crafter's result (`NonInteractiveResultSlot`) ignores
     /// every click, so nothing changes there either. The furnace result slot
-    /// is none of these: taking from it is a plain pickup.
+    /// is none of these: taking from it is a plain pickup. Nor is the
+    /// merchant's, which `merchant_result_click` predicts.
     fn crafting_result_slot(self) -> Option<usize> {
         match self {
             Self::Player | Self::CraftingTable => Some(0),
             Self::Anvil => Some(2),
             Self::Smithing(_) => Some(SMITHING_RESULT_SLOT),
             Self::Stonecutter(_) => Some(STONECUTTER_RESULT_SLOT),
-            Self::Merchant => Some(MERCHANT_RESULT_SLOT),
             Self::Crafter { .. } => Some(45),
             Self::Furnace
+            | Self::Merchant
             | Self::Chest { .. }
             | Self::ShulkerBox
             | Self::Enchantment
@@ -1038,7 +1039,6 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
 /// the main inventory and the hotbar.
 fn item_combiner_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize, into_inputs: bool) {
     let result = kind.inv_start() - 1;
-    let hotbar = usize::from(kind.hotbar_menu_slot(0));
     let player = result + 1..kind.inv_end();
     if s == result {
         move_item_stack_to(kind, menu, s, player, true);
@@ -1046,10 +1046,19 @@ fn item_combiner_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize, into
         move_item_stack_to(kind, menu, s, player, false);
     } else if into_inputs {
         move_item_stack_to(kind, menu, s, 0..result, false);
-    } else if s < hotbar {
-        move_item_stack_to(kind, menu, s, hotbar..player.end, false);
     } else {
-        move_item_stack_to(kind, menu, s, player.start..hotbar, false);
+        move_within_player(kind, menu, s);
+    }
+}
+
+/// A player-region stack to the hotbar from the main inventory, or back:
+/// the last branch of most `quickMoveStack`s.
+fn move_within_player(kind: ContainerKind, menu: &mut Menu, s: usize) {
+    let hotbar = usize::from(kind.hotbar_menu_slot(0));
+    if s < hotbar {
+        move_item_stack_to(kind, menu, s, hotbar..kind.inv_end(), false);
+    } else {
+        move_item_stack_to(kind, menu, s, kind.inv_start()..hotbar, false);
     }
 }
 
@@ -1063,7 +1072,6 @@ fn stonecutter_quick_move(
     s: usize,
 ) {
     let player = kind.inv_start()..kind.inv_end();
-    let hotbar = usize::from(kind.hotbar_menu_slot(0));
     if s < player.start {
         move_item_stack_to(kind, menu, s, player, s == STONECUTTER_RESULT_SLOT);
         return;
@@ -1075,25 +1083,106 @@ fn stonecutter_quick_move(
     });
     if accepted {
         move_item_stack_to(kind, menu, s, 0..1, false);
-    } else if s < hotbar {
-        move_item_stack_to(kind, menu, s, hotbar..player.end, false);
     } else {
-        move_item_stack_to(kind, menu, s, player.start..hotbar, false);
+        move_within_player(kind, menu, s);
     }
 }
 
-/// Vanilla `MerchantMenu.quickMoveStack`: the payments and the result go to
-/// the player region, a main-inventory stack to the hotbar and a hotbar
-/// stack to the main inventory. Nothing goes into the payments.
+/// Vanilla `MerchantResultSlot` under a click, which the generic paths
+/// don't cover: `mayPickup` wants the active offer paid for, the container
+/// hands over the whole result whatever the amount
+/// (`MerchantContainer.removeItem`), and every take ends in `onTake`, which
+/// pays and re-fills the result. `None` for a click elsewhere or one the
+/// generic paths predict (a creative clone).
+// TODO: a bundle's click behaviour on the result isn't predicted.
+pub fn merchant_result_click(
+    trade: &mut crate::ui::merchant::MerchantState,
+    slots: &[ItemStack],
+    cursor: &mut ItemStack,
+    op: &ClickOperation,
+) -> Option<Vec<(u16, ItemStack)>> {
+    let kind = ContainerKind::Merchant;
+    let s = MERCHANT_RESULT_SLOT;
+    if op.slot_num().map(usize::from) != Some(s) {
+        return None;
+    }
+    let mut menu = kind.build_menu(slots);
+    // The result slot's `setChanged` re-fills it, then `onTake`.
+    let taken = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
+        trade.update_sell_item(menu);
+        trade.on_take(menu);
+    };
+    // `Slot.tryRemove`: the whole result.
+    let take = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
+        let stack = take_slot(menu, s);
+        taken(trade, menu);
+        stack
+    };
+    match op {
+        ClickOperation::Pickup(_) => {
+            if bundle_contents(cursor).is_some() || bundle_contents(&menu[s]).is_some() {
+                return Some(Vec::new());
+            }
+            if menu[s].is_present() && trade.may_pickup(&menu) {
+                if cursor.is_empty() {
+                    *cursor = take(trade, &mut menu);
+                } else if same_item(cursor, &menu[s])
+                    && cursor.count() + menu[s].count() <= cursor.kind().max_stack_size()
+                {
+                    let mut taken = take(trade, &mut menu);
+                    merge_into(cursor, &mut taken);
+                }
+            }
+            // `slot.setChanged`.
+            trade.update_sell_item(&mut menu);
+        }
+        // `doClick` QUICK_MOVE: `quickMoveStack` again while the result is
+        // the same item.
+        ClickOperation::QuickMove(_) if trade.may_pickup(&menu) => {
+            let player = kind.inv_start()..kind.inv_end();
+            while let Some(clicked) = menu[s].as_present().map(|stack| stack.kind)
+                && move_item_stack_to(kind, &mut menu, s, player.clone(), true)
+            {
+                taken(trade, &mut menu);
+                if menu[s].kind() != clicked {
+                    break;
+                }
+            }
+        }
+        ClickOperation::QuickMove(_) => {}
+        // `doClick` THROW: one take, or for a stack throw again while the
+        // result is the same item.
+        ClickOperation::Throw(throw) if cursor.is_empty() => {
+            while menu[s].is_present() && trade.may_pickup(&menu) {
+                let thrown = take(trade, &mut menu);
+                if matches!(throw, ThrowClick::Single { .. }) || menu[s].kind() != thrown.kind() {
+                    break;
+                }
+            }
+        }
+        ClickOperation::Throw(_) => {}
+        // `doClick` SWAP: only into an empty hotbar slot.
+        ClickOperation::Swap(swap) => {
+            let target = usize::from(kind.swap_target_slot(swap.target_slot)?);
+            if menu[target].is_empty() && menu[s].is_present() && trade.may_pickup(&menu) {
+                let taken = take(trade, &mut menu);
+                put_slot(&mut menu, target, taken);
+            }
+        }
+        _ => return None,
+    }
+    Some(changed_slots(slots, &menu))
+}
+
+/// Vanilla `MerchantMenu.quickMoveStack` for every slot but the result
+/// (`merchant_result_click`): the payments go to the player region, a
+/// main-inventory stack to the hotbar and a hotbar stack to the main
+/// inventory. Nothing goes into the payments.
 fn merchant_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
-    let player = kind.inv_start()..kind.inv_end();
-    let hotbar = usize::from(kind.hotbar_menu_slot(0));
-    if s < player.start {
-        move_item_stack_to(kind, menu, s, player, s == MERCHANT_RESULT_SLOT);
-    } else if s < hotbar {
-        move_item_stack_to(kind, menu, s, hotbar..player.end, false);
+    if s < kind.inv_start() {
+        move_item_stack_to(kind, menu, s, kind.inv_start()..kind.inv_end(), false);
     } else {
-        move_item_stack_to(kind, menu, s, player.start..hotbar, false);
+        move_within_player(kind, menu, s);
     }
 }
 

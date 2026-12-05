@@ -246,17 +246,19 @@ pub(super) fn translate_set_equipment(
 
 /// `merchant_offers`: per offer a base cost, the result, an optional second
 /// cost and a numeric tail. An offer with an item the native version lacks
-/// is left out, rather than shown cheaper or as a different trade.
-/// TODO: leaving an offer out renumbers the ones after it; map the indices
-/// once pomme sends trade selections (`select_trade`).
+/// becomes air for air, which the client leaves out, rather than shown
+/// cheaper or as a different trade; it keeps its place, so the indices
+/// `select_trade` sends still name the server's offers.
 pub(super) fn translate_merchant_offers(
     id: u32,
     payload: &[u8],
     items: Items<'_>,
 ) -> Option<Vec<u8>> {
+    /// One air as a cost, then as the result's count, item and empty patch.
+    const STAND_IN: [u8; 8] = [0, 1, 0, 1, 0, 0, 0, 0];
     item_frame(id, payload, varint_run_len(payload, 1)?, |cur, out| {
         let offers = var_u32(cur)?;
-        let (mut kept, mut body) = (0, Vec::new());
+        wire::write_varint(out, offers);
         for _ in 0..offers {
             let mut offer = Vec::new();
             let base = items.cost(cur, &mut offer)?;
@@ -264,16 +266,15 @@ pub(super) fn translate_merchant_offers(
             let has_second = read_u8(cur)? != 0;
             offer.push(u8::from(has_second));
             let second = !has_second || items.cost(cur, &mut offer)?;
+            if base && result && second {
+                out.extend_from_slice(&offer);
+            } else {
+                out.extend_from_slice(&STAND_IN);
+            }
             let tail_at = cur.position() as usize;
             advance(cur, 25)?; // outOfStock, 4 ints, multiplier, demand
-            offer.extend_from_slice(&cur.get_ref()[tail_at..cur.position() as usize]);
-            if base && result && second {
-                kept += 1;
-                body.extend_from_slice(&offer);
-            }
+            out.extend_from_slice(&cur.get_ref()[tail_at..cur.position() as usize]);
         }
-        wire::write_varint(out, kept);
-        out.extend_from_slice(&body);
         Some(())
     })
 }

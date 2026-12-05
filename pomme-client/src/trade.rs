@@ -31,6 +31,8 @@ impl ItemCost {
 /// `MerchantOffer`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
+    /// The offer's place in the server's list, which `select_trade` names.
+    pub index: i32,
     pub cost_a: ItemCost,
     pub cost_b: Option<ItemCost>,
     pub result: ItemStack,
@@ -43,9 +45,13 @@ pub struct Offer {
 }
 
 impl Offer {
-    /// The offer a packet carried; `None` when its items are not this
-    /// version's.
-    pub fn from_wire(offer: &TradeOffer, item: impl Fn(u32) -> Option<u32>) -> Option<Self> {
+    /// The offer a packet carried at `index`; `None` when its items are not
+    /// this version's (the translation layer's stand-ins are air).
+    pub fn from_wire(
+        offer: &TradeOffer,
+        index: usize,
+        item: impl Fn(u32) -> Option<u32>,
+    ) -> Option<Self> {
         let cost = |cost: &TradeCost| {
             let wire = pomme_protocol::item::ItemStack {
                 item: item(cost.item)?,
@@ -58,13 +64,18 @@ impl Offer {
         };
         let mut result = offer.result.clone();
         result.item = item(result.item)?;
+        let result = ItemStack::from_wire(&result);
+        if result.is_empty() {
+            return None;
+        }
         Some(Self {
+            index: index as i32,
             cost_a: cost(&offer.cost_a)?,
             cost_b: match &offer.cost_b {
                 Some(offer_cost) => Some(cost(offer_cost)?),
                 None => None,
             },
-            result: ItemStack::from_wire(&result),
+            result,
             uses: offer.uses,
             max_uses: offer.max_uses,
             xp: offer.xp,
@@ -118,6 +129,16 @@ impl Offer {
             None => b.is_empty(),
         }
     }
+
+    /// `MerchantOffer.take`: the payments shrink by the costs, if they pay.
+    pub fn take(&self, a: &mut ItemStack, b: &mut ItemStack) -> bool {
+        if !self.satisfied_by(a, b) {
+            return false;
+        }
+        a.split(self.cost_a().count() as u32);
+        b.split(self.cost_b().count() as u32);
+        true
+    }
 }
 
 /// `MerchantOffers.getRecipeFor`: the offer at `hint` when it takes the
@@ -134,6 +155,7 @@ pub fn recipe_for(offers: &[Offer], a: &ItemStack, b: &ItemStack, hint: i32) -> 
 #[cfg(test)]
 pub fn offer(cost: (ItemKind, i32), result: (ItemKind, i32)) -> Offer {
     Offer {
+        index: 0,
         cost_a: ItemCost {
             stack: ItemStackData::new(cost.0, cost.1),
         },

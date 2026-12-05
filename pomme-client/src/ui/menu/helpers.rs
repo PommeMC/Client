@@ -148,7 +148,7 @@ pub(crate) fn step_ring(cur: Option<usize>, n: usize, reverse: bool) -> usize {
 
 /// Feed a keyboard-focused but unmoused widget its own center as the cursor,
 /// so the hover sprite paints (vanilla treats focused == hovered).
-pub(super) fn focus_cursor(
+pub(crate) fn focus_cursor(
     focused: bool,
     hovered: bool,
     x: f32,

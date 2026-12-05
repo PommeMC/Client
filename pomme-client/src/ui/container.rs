@@ -92,8 +92,13 @@ impl Panel {
     /// The player inventory's label (vanilla `playerInventoryTitle`) at
     /// GUI-unit height `y`.
     pub fn inventory_label(&self, elements: &mut Vec<MenuElement>, y: f32) {
+        self.inventory_label_at(elements, 8.0, y);
+    }
+
+    /// The same at a screen's own `inventoryLabelX`.
+    pub fn inventory_label_at(&self, elements: &mut Vec<MenuElement>, x: f32, y: f32) {
         let title = crate::lang::translate("container.inventory").unwrap_or("Inventory");
-        self.label(elements, 8.0, y, title);
+        self.label(elements, x, y, title);
     }
 
     /// A dark, unshadowed menu label at GUI-unit position.
