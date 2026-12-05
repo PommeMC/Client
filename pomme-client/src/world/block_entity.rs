@@ -2,11 +2,12 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 use pomme_registry::builtin::BlockEntityKind;
-use simdnbt::owned::NbtCompound;
+use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
-use crate::world::block::BlockStateData;
+use crate::world::block::{BlockStateData, PropMap};
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -18,6 +19,8 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    /// A decorated pot's last wobble.
+    pub pot_wobble: Option<PotWobble>,
 }
 
 impl StoredBlockEntity {
@@ -30,6 +33,7 @@ impl StoredBlockEntity {
             nbt,
             sign,
             gateway,
+            pot_wobble: None,
         }
     }
 
@@ -39,7 +43,43 @@ impl StoredBlockEntity {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
         }
+        self.pot_wobble = old.and_then(|old| old.pot_wobble);
         self
+    }
+}
+
+/// `DecoratedPotBlockEntity.wobbleStartedAtTick` and `lastWobbleStyle`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PotWobble {
+    started_at: i64,
+    duration: u8,
+}
+
+impl PotWobble {
+    /// `DecoratedPotBlockEntity.triggerEvent`: block event 1, its data a
+    /// `WobbleStyle` ordinal (`POSITIVE` lasts 7 ticks, `NEGATIVE` 10).
+    pub fn from_event(action_id: u8, data: u8, game_time: i64) -> Option<Self> {
+        let duration = match data {
+            0 => 7,
+            1 => 10,
+            _ => return None,
+        };
+        (action_id == 1).then_some(Self {
+            started_at: game_time,
+            duration,
+        })
+    }
+
+    /// `DecoratedPotRenderer.extractRenderState`'s `wobbleProgress`, then
+    /// `submit`'s turn about the block's vertical axis. The render state
+    /// never gets the wobble style, so both styles turn this way.
+    pub fn angle(self, game_time: i64, partial_tick: f32) -> Option<f32> {
+        let progress =
+            ((game_time - self.started_at) as f32 + partial_tick) / f32::from(self.duration);
+        (0.0..=1.0).contains(&progress).then(|| {
+            let turn = mth_sin(-progress * 3.0 * std::f32::consts::PI) * 0.125;
+            turn * (1.0 - progress)
+        })
     }
 }
 
@@ -110,6 +150,7 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         s if s.ends_with("copper_chest") => Some(BlockEntityKind::Chest),
         s if s == "shulker_box" || s.ends_with("_shulker_box") => Some(BlockEntityKind::ShulkerBox),
         s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
+        "decorated_pot" => Some(BlockEntityKind::DecoratedPot),
         "end_portal" => Some(BlockEntityKind::EndPortal),
         "end_gateway" => Some(BlockEntityKind::EndGateway),
         _ => None,
@@ -151,6 +192,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::EnderChest
             | BlockEntityKind::ShulkerBox
             | BlockEntityKind::Banner
+            | BlockEntityKind::DecoratedPot
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
     )
@@ -527,6 +569,59 @@ pub fn banner_layers(
 
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
 
+/// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
+/// about the block's center to face `facing`.
+pub fn decorated_pot_transformation(props: &PropMap, wobble: Option<f32>) -> Option<Mat4> {
+    let to_y_rot = match props.get("facing")? {
+        "south" => 0.0,
+        "west" => 90.0,
+        "north" => 180.0,
+        "east" => 270.0,
+        _ => return None,
+    };
+    let center = Vec3::splat(0.5);
+    let about = |rotation: Mat4, pivot: Vec3| {
+        Mat4::from_translation(pivot) * rotation * Mat4::from_translation(-pivot)
+    };
+    let facing = about(
+        Mat4::from_rotation_y((180.0f32 - to_y_rot).to_radians()),
+        center,
+    );
+    Some(match wobble {
+        Some(angle) => facing * about(Mat4::from_rotation_y(angle), Vec3::new(0.5, 0.0, 0.5)),
+        None => facing,
+    })
+}
+
+/// `DecoratedPotBlockEntity.loadAdditional`'s `sherds`, as the
+/// `asset_id` of each side's pattern (`DecoratedPotRenderer.getSideSprite`)
+/// in back, left, right, front order. A side whose item gives no pattern, as
+/// a brick doesn't, is `None`. Before 26.3 the sides are a list of item ids
+/// in that order; from it, a compound with a field per side.
+pub fn decorated_pot_patterns(nbt: &NbtCompound) -> [Option<String>; 4] {
+    const SIDES: [&str; 4] = ["back", "left", "right", "front"];
+    let item_id = |tag: &NbtTag| match tag {
+        NbtTag::String(id) => Some(id.to_string()),
+        NbtTag::Compound(stack) => stack.string("id").map(|id| id.to_string()),
+        _ => None,
+    };
+    let items: [Option<String>; 4] = match nbt.get("sherds") {
+        Some(NbtTag::List(list)) => {
+            let ids = list_elements(list);
+            std::array::from_fn(|i| ids.get(i).and_then(item_id))
+        }
+        Some(NbtTag::Compound(sides)) => {
+            std::array::from_fn(|i| sides.get(SIDES[i]).and_then(item_id))
+        }
+        _ => Default::default(),
+    };
+    items.map(|item| {
+        let item = pomme_registry::Identifier::new(&item?);
+        let pattern = item.path().strip_suffix("_pottery_sherd")?;
+        Some(format!("{}:{pattern}_pottery_pattern", item.namespace()))
+    })
+}
+
 /// A sign's two faces, vanilla `SignBlockEntity.frontText` and `backText`.
 #[derive(Clone, Debug, Default)]
 pub struct SignTexts {
@@ -821,6 +916,79 @@ mod tests {
             [named("minecraft:creeper", 15), named("custom:wave", 5)]
         );
         assert!(banner_layers(&NbtCompound::new(), &registries).is_empty());
+    }
+
+    #[test]
+    fn a_decorated_pot_turns_about_its_center_to_face_away() {
+        let props = |facing| crate::world::block::PropMap::from_pairs(vec![("facing", facing)]);
+        let turn = |facing| decorated_pot_transformation(&props(facing), None).unwrap();
+        let center = Vec3::splat(0.5);
+        for facing in ["north", "east", "south", "west"] {
+            assert!(
+                turn(facing)
+                    .transform_point3(center)
+                    .abs_diff_eq(center, 1e-6)
+            );
+        }
+        assert_eq!(
+            turn("south").transform_point3(Vec3::ZERO).round(),
+            Vec3::new(1.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            turn("north").transform_point3(Vec3::ZERO).round(),
+            Vec3::ZERO
+        );
+        assert!(decorated_pot_transformation(&props("up"), None).is_none());
+    }
+
+    #[test]
+    fn a_pot_wobbles_for_its_style_s_ticks_and_settles() {
+        let wobble = PotWobble::from_event(1, 1, 100).unwrap();
+        assert_eq!(wobble.angle(100, 0.0), Some(0.0));
+        assert!(wobble.angle(103, 0.0).is_some_and(|angle| angle != 0.0));
+        assert_eq!(wobble.angle(111, 0.0), None);
+        assert_eq!(PotWobble::from_event(1, 0, 0).unwrap().angle(8, 0.0), None);
+        assert!(PotWobble::from_event(1, 2, 0).is_none());
+        assert!(PotWobble::from_event(0, 0, 0).is_none());
+    }
+
+    #[test]
+    fn decorated_pot_sherds_name_their_pattern_textures() {
+        let string = |s: &str| NbtTag::String(s.into());
+        let expected = [
+            Some("minecraft:angler_pottery_pattern".to_owned()),
+            None,
+            Some("custom:wave_pottery_pattern".to_owned()),
+            None,
+        ];
+        let mut list = NbtCompound::new();
+        list.insert(
+            "sherds",
+            NbtTag::List(NbtList::from(
+                [
+                    "minecraft:angler_pottery_sherd",
+                    "minecraft:brick",
+                    "custom:wave_pottery_sherd",
+                    "minecraft:brick",
+                ]
+                .map(simdnbt::Mutf8String::from)
+                .to_vec(),
+            )),
+        );
+        assert_eq!(decorated_pot_patterns(&list), expected);
+
+        let mut sides = NbtCompound::new();
+        sides.insert("back", string("minecraft:angler_pottery_sherd"));
+        let mut right = NbtCompound::new();
+        right.insert("id", string("custom:wave_pottery_sherd"));
+        sides.insert("right", NbtTag::Compound(right));
+        let mut nbt = NbtCompound::new();
+        nbt.insert("sherds", NbtTag::Compound(sides));
+        assert_eq!(decorated_pot_patterns(&nbt), expected);
+        assert_eq!(
+            decorated_pot_patterns(&NbtCompound::new()),
+            [None, None, None, None]
+        );
     }
 
     #[test]

@@ -1,15 +1,17 @@
 //! Fireworks, beehives and player heads.
 
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_protocol::item::write_template;
 use pomme_protocol::wire::write_utf;
 use pomme_registry::Identifier;
 use pomme_registry::builtin::{DataComponentKind, EntityKind};
 
-use super::Component;
 use super::codec::{
     Nbt, compound_value, entry_value, id_enum, identifier, registry, write_bool, write_i32,
     write_identifier, write_list, write_optional, write_registry, write_var_i32,
 };
+use super::{Component, read_template, template_value};
+use crate::ItemStack;
 use crate::hash::{Names, Record, Value};
 
 id_enum!(
@@ -315,5 +317,69 @@ impl Component for Profile {
                 .optional("model", model)
                 .build(),
         )
+    }
+}
+
+#[cfg(test)]
+mod pot_decorations_tests {
+    use pomme_registry::builtin::ItemKind;
+
+    use super::*;
+    use crate::ItemStackData;
+
+    #[test]
+    fn sides_round_trip_through_the_wire() {
+        let side = |kind| ItemStack::from(ItemStackData::new(kind, 1));
+        let decorations = PotDecorations {
+            sides: [
+                side(ItemKind::AnglerPotterySherd),
+                ItemStack::Empty,
+                side(ItemKind::Brick),
+                side(ItemKind::HeartPotterySherd),
+            ],
+        };
+        let stack = ItemStackData::new(ItemKind::DecoratedPot, 1).with(&decorations);
+        assert_eq!(stack.component::<PotDecorations>(), Some(decorations));
+    }
+}
+
+/// Vanilla `PotDecorations`: the item on each side of a decorated pot, a
+/// side without one empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PotDecorations {
+    /// Back, left, right, front.
+    pub sides: [ItemStack; 4],
+}
+
+impl Component for PotDecorations {
+    const KIND: DataComponentKind = DataComponentKind::PotDecorations;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        let mut sides = [const { ItemStack::Empty }; 4];
+        for side in &mut sides {
+            *side = r.optional(read_template)?.unwrap_or(ItemStack::Empty);
+        }
+        Ok(Self { sides })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        for side in &self.sides {
+            write_optional(buf, &side.to_wire(), |buf, template| {
+                write_template(buf, template);
+            });
+        }
+    }
+
+    fn value(&self, names: &dyn Names) -> Option<Value> {
+        let mut record = Record::new();
+        for (name, side) in ["back", "left", "right", "front"]
+            .into_iter()
+            .zip(&self.sides)
+        {
+            if side.is_present() {
+                record = record.field(name, template_value(side, names)?);
+            }
+        }
+        Some(record.build())
     }
 }

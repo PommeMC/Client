@@ -1,0 +1,85 @@
+# Decorated pots draw as their model, not a cube: plain ones facing each way,
+# and one with a different sherd on every side, one of them a plain brick; then
+# the item in hand and in the hotbar.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set noon"
+
+[[step]]
+chat = "/tp @s 1551 -60 6.5 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1551, -61, 0] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/fill 1546 -60 -2 1556 -57 -2 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1547 -60 1 minecraft:decorated_pot[facing=north]"
+
+[[step]]
+chat = "/setblock 1549 -60 1 minecraft:decorated_pot[facing=east]"
+
+[[step]]
+chat = "/setblock 1551 -60 1 minecraft:decorated_pot[facing=south]"
+
+[[step]]
+chat = "/setblock 1553 -60 1 minecraft:decorated_pot[facing=west]"
+
+[[step]]
+chat = '/setblock 1555 -60 1 minecraft:decorated_pot[facing=south]{sherds:{front:"minecraft:heart_pottery_sherd",back:"minecraft:skull_pottery_sherd",left:"minecraft:brick",right:"minecraft:blade_pottery_sherd"}}'
+
+[[step]]
+expect = { block = "decorated_pot", at = [1555, -60, 1] }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "decorated_pots"
+
+[[step]]
+chat = "/clear"
+
+[[step]]
+chat = "/give @s minecraft:decorated_pot"
+
+[[step]]
+expect = { slot = 36, item = "decorated_pot" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "decorated_pot_item"
+
+[[step]]
+chat = "/clear"
+
+[[step]]
+chat = '/give @s minecraft:decorated_pot[minecraft:pot_decorations={front:{id:"minecraft:heart_pottery_sherd"},back:{id:"minecraft:skull_pottery_sherd"},left:{id:"minecraft:brick"},right:{id:"minecraft:blade_pottery_sherd"}}]'
+
+[[step]]
+expect = { slot = 36, item = "decorated_pot" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "decorated_pot_item_sherds"
+
+[[step]]
+chat = "/clear"
+
+[[step]]
+chat = "/fill 1546 -60 -2 1556 -57 1 minecraft:air"

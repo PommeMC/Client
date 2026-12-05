@@ -4,12 +4,16 @@ use std::io::{self, Read};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
+use pomme_item::components::PotDecorations;
+use pomme_registry::builtin::ItemKind;
 use serde::Deserialize;
 
 use super::json_bundle::JsonBundle;
 use super::render_assets::{FaceTextures, LoadProgress, Tint};
 use crate::assets::AssetId;
-use crate::renderer::block_entity_model::{SkullKind, bake_shield_model, bake_skull_model};
+use crate::renderer::block_entity_model::{
+    POT_BASE_PARTS, SkullKind, bake_decorated_pot_model, bake_shield_model, bake_skull_model,
+};
 use crate::renderer::chunk::mesher::Colormap;
 use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
 use crate::resources::managers::ResourceManager;
@@ -1166,6 +1170,15 @@ pub fn bake_item_models(
     );
     register_special("shield", &shield, model);
 
+    // `DecoratedPotSpecialRenderer` with the blank sides; `pot_item_variant`
+    // gives the stacks with sherds theirs.
+    let pot = resolve_model("item/decorated_pot", inputs, &mut model_cache);
+    register_special(
+        "decorated_pot",
+        &pot,
+        bake_decorated_pot_item_model(pot.gui_transform, pot.gui_light),
+    );
+
     // `BlockStateDefinitions.getItemFrameFakeState`'s models, which
     // `ItemFrameRenderer` draws the frame with.
     for glow in [false, true] {
@@ -1242,6 +1255,129 @@ fn bake_entity_item_model(
                     ambient_occlusion: true,
                 });
             }
+        }
+    }
+    BakedModel {
+        quads,
+        is_full_cube: false,
+    }
+}
+
+/// The mesh key of a decorated pot item with sherds: each side's pattern
+/// name, back, left, right then front, or none. A pot with none is the
+/// plain item's.
+const POT_ITEM_VARIANT: &str = "decorated_pot#";
+
+const POT_SIDE_TEXTURE: &str = "entity/decorated_pot/decorated_pot_side";
+
+fn sherd_name(kind: ItemKind) -> Option<&'static str> {
+    kind.to_str()
+        .trim_start_matches("minecraft:")
+        .strip_suffix("_pottery_sherd")
+}
+
+fn sherd_pattern(item: &pomme_item::ItemStack) -> &'static str {
+    item.as_present()
+        .and_then(|stack| sherd_name(stack.kind))
+        .unwrap_or_default()
+}
+
+/// `DecoratedPotSpecialRenderer`'s mesh for `decorations`, if it isn't the
+/// plain pot's.
+pub fn pot_item_key(decorations: &PotDecorations) -> Option<String> {
+    let patterns = decorations.sides.each_ref().map(sherd_pattern);
+    patterns
+        .iter()
+        .any(|pattern| !pattern.is_empty())
+        .then(|| format!("{POT_ITEM_VARIANT}{}", patterns.join(",")))
+}
+
+/// The pot item the mesh `name` is of, for what it shares with the plain
+/// pot's.
+pub fn pot_item_base(name: &str) -> &str {
+    if name.starts_with(POT_ITEM_VARIANT) {
+        "decorated_pot"
+    } else {
+        name
+    }
+}
+
+/// Every pattern texture a pot item's sides may take.
+pub static POT_PATTERN_TEXTURES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    ItemKind::ALL
+        .iter()
+        .filter_map(|kind| sherd_name(*kind))
+        .map(|pattern| format!("entity/decorated_pot/{pattern}_pottery_pattern"))
+        .collect()
+});
+
+/// The plain pot mesh with the sides of the variant `key`: its last four
+/// quads are the front, back, left and right sides.
+pub fn pot_item_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
+    let patterns: Vec<_> = key.strip_prefix(POT_ITEM_VARIANT)?.split(',').collect();
+    let [back, left, right, front] = patterns[..] else {
+        return None;
+    };
+    let mut model = plain.clone();
+    let sides = model.quads.len().checked_sub(4)?;
+    for (quad, pattern) in model.quads[sides..]
+        .iter_mut()
+        .zip([front, back, left, right])
+    {
+        quad.texture = TextureId::intern(&if pattern.is_empty() {
+            POT_SIDE_TEXTURE.to_owned()
+        } else {
+            format!("entity/decorated_pot/{pattern}_pottery_pattern")
+        });
+    }
+    Some(model)
+}
+
+/// `DecoratedPotRenderer`'s model as an item mesh, untransformed: the base
+/// parts in the base texture, the sides in the blank side's.
+fn bake_decorated_pot_item_model(gui: DisplayTransform, gui_light: GuiLight) -> BakedModel {
+    const BASE: &str = "entity/decorated_pot/decorated_pot_base";
+    const SIDE: &str = POT_SIDE_TEXTURE;
+    let (l0, l1) = gui_lights(gui_light);
+    let model = bake_decorated_pot_model();
+    let transforms = model.compute_part_transforms(&PartAnim::default());
+    let mut quads = Vec::new();
+    for (part, (&(start, count), transform)) in
+        model.part_ranges.iter().zip(&transforms).enumerate()
+    {
+        let texture = TextureId::intern(if part < POT_BASE_PARTS { BASE } else { SIDE });
+        let vertices = &model.vertices[start as usize..(start + count) as usize];
+        for face in vertices.as_chunks::<6>().0 {
+            // A face's triangles are corners 0, 1, 2 and 0, 2, 3.
+            let corners = [face[0], face[1], face[2], face[5]];
+            let mut positions =
+                corners.map(|vertex| transform.transform_point3(Vec3::from(vertex.position)));
+            let mut uvs = corners.map(|vertex| vertex.tex_coords.map(|uv| f32::from(uv) / 65535.0));
+            let outward = transform.transform_vector3(Vec3::new(
+                f32::from(face[0].normal[0]),
+                f32::from(face[0].normal[1]),
+                f32::from(face[0].normal[2]),
+            ));
+            let mut normal = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
+            // Item meshes cull back faces, so wind each face outward.
+            if normal.dot(outward) < 0.0 {
+                positions.reverse();
+                uvs.reverse();
+                normal = -normal;
+            }
+            let n_gui = transform_gui_normal(normal.normalize_or_zero().to_array(), gui);
+            quads.push(BakedQuad {
+                positions: positions.map(|p| p.to_array()),
+                uvs,
+                texture,
+                cullface: None,
+                tint: super::render_assets::Tint::None,
+                tint_index: None,
+                shade_light: lambert_shade(n_gui, l0, l1),
+                shade_face: None,
+                emission: 0,
+                ambient_occlusion: true,
+            });
         }
     }
     BakedModel {
@@ -3504,5 +3640,41 @@ mod tests {
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "block/oak_stairs");
         assert!(parts[0].transform.is_none());
+    }
+
+    #[test]
+    fn a_pot_item_with_sherds_takes_their_patterns_on_its_sides() {
+        use pomme_item::{ItemStack, ItemStackData};
+
+        let side = |kind| ItemStack::from(ItemStackData::new(kind, 1));
+        let decorations = PotDecorations {
+            sides: [
+                side(ItemKind::AnglerPotterySherd),
+                ItemStack::Empty,
+                side(ItemKind::Brick),
+                side(ItemKind::HeartPotterySherd),
+            ],
+        };
+        assert_eq!(pot_item_key(&PotDecorations::default()), None);
+        let key = pot_item_key(&decorations).unwrap();
+        assert_eq!(key, "decorated_pot#angler,,,heart");
+        assert_eq!(pot_item_base(&key), "decorated_pot");
+
+        let plain = bake_decorated_pot_item_model(DisplayTransform::IDENTITY, GuiLight::Front);
+        let variant = pot_item_variant(&plain, &key).unwrap();
+        let sides: Vec<_> = variant.quads[variant.quads.len() - 4..]
+            .iter()
+            .map(|quad| quad.texture.name())
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                "entity/decorated_pot/heart_pottery_pattern",
+                "entity/decorated_pot/angler_pottery_pattern",
+                POT_SIDE_TEXTURE,
+                POT_SIDE_TEXTURE,
+            ]
+        );
+        assert_eq!(variant.quads.len(), plain.quads.len());
     }
 }
