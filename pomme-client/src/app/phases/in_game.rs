@@ -5,8 +5,9 @@ use std::time::Instant;
 
 use glam::{DVec3, FloatExt as _, Mat4, dvec3};
 use pomme_item::components::EquipmentSlot;
+use pomme_item::{ItemStack, ItemStackData};
 use pomme_protocol::serverbound::{ContainerClick, GamePacket};
-use pomme_registry::builtin::{BlockEntityKind, EntityKind};
+use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
 use uuid::Uuid;
 
 use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
@@ -26,6 +27,7 @@ use crate::entity::{
     EntityStore, ItemEntityStore, LivingEntity, is_living_mob, lerp_angle, living_entity_dimensions,
 };
 use crate::net::connection::ConnectionHandle;
+use crate::net::item_codec::SessionNames;
 use crate::particle::ServerParticleKind;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
@@ -5405,11 +5407,8 @@ pub fn update_game(
                     is_converting: e.is_converting
                         || e.is_suffocating
                         || e.is_zombifying(game.environment.piglins_zombify),
-                    main_hand: e
-                        .equipment(EquipmentSlot::Mainhand)
-                        .map(pomme_item::ItemStack::kind),
-                    held_items: [true, false]
-                        .map(|right| e.item_held_by_arm(right).and_then(held_stack)),
+                    main_hand: main_hand_kind(e),
+                    held_items: held_items(e),
                     nose_wobble_speed: extras.nose_wobble_speed,
                     is_sitting: e.is_sitting,
                     is_passenger: passengers.contains(&entity_id),
@@ -6843,7 +6842,10 @@ fn spawner_renders(
                 LookDirection::new(0.0, 0.0),
                 Uuid::nil(),
             );
-            entity.apply_spawn_data(&spawner.display_data);
+            entity.apply_spawn_data(
+                &spawner.display_data,
+                &SessionNames(&game.registries).item_nbt(),
+            );
             let extras = entity_extras(
                 0,
                 &entity,
@@ -6858,6 +6860,10 @@ fn spawner_renders(
             Some(EntityRenderInfo {
                 position: (pos.corner() + spawner::ENTITY_OFFSET).into(),
                 entity_kind: kind,
+                is_baby: entity.is_baby,
+                armor: entity.armor.clone(),
+                main_hand: main_hand_kind(&entity),
+                held_items: held_items(&entity),
                 body_y_rot_deg: 0.0,
                 body_transform: Some(pose * extras.body_transform.unwrap_or(Mat4::IDENTITY)),
                 variant_index: extras.variant_index,
@@ -6869,6 +6875,17 @@ fn spawner_renders(
             })
         })
         .collect()
+}
+
+fn main_hand_kind(entity: &LivingEntity) -> Option<ItemKind> {
+    entity
+        .equipment(EquipmentSlot::Mainhand)
+        .map(ItemStack::kind)
+}
+
+/// `ArmedEntityRenderState`'s right then left hand items.
+fn held_items(entity: &LivingEntity) -> [Option<ItemStackData>; 2] {
+    [true, false].map(|right| entity.item_held_by_arm(right).and_then(held_stack))
 }
 
 fn tick_spawners(game: &mut GameState, camera_pos: DVec3) {

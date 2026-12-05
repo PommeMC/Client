@@ -20,9 +20,10 @@ use std::collections::HashMap;
 
 use dimensions::EntityDimensions;
 use glam::DVec3;
-use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
+use pomme_item::{ItemNbtContext, ItemNbtFormat, ItemStack};
 use pomme_registry::builtin::{EntityKind, ItemKind};
+use simdnbt::owned::NbtCompound;
 
 use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
@@ -1124,11 +1125,59 @@ impl CreeperSwell {
     }
 }
 
+/// `EquipmentFormatFix`: the lists before 1.21.5 in slot order.
+const LEGACY_ARMOR_SLOTS: [EquipmentSlot; 4] = [
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+];
+const LEGACY_HAND_SLOTS: [EquipmentSlot; 2] = [EquipmentSlot::Mainhand, EquipmentSlot::Offhand];
+
+/// `LivingEntity.readAdditionalSaveData`'s equipment: the `equipment`
+/// compound, or what `EquipmentFormatFix` made it from. An invalid stack
+/// in the compound leaves the whole of it out, as its codec fails whole.
+fn saved_equipment(data: &NbtCompound, items: &ItemNbtContext) -> Vec<(EquipmentSlot, ItemStack)> {
+    let present =
+        |compound: &NbtCompound| ItemStack::from_nbt(compound, items).filter(ItemStack::is_present);
+    if items.format == ItemNbtFormat::Current {
+        let Some(equipment) = data.compound("equipment") else {
+            return Vec::new();
+        };
+        return equipment
+            .iter()
+            .map(|(key, tag)| {
+                let slot = EquipmentSlot::from_name(&key.to_str())?;
+                Some((slot, present(tag.compound()?)?))
+            })
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+    }
+    let listed = |key: &str, slots: &[EquipmentSlot]| {
+        let stacks = data.list(key).and_then(|list| list.compounds());
+        stacks
+            .into_iter()
+            .flatten()
+            .zip(slots)
+            .filter_map(|(stack, &slot)| Some((slot, present(stack)?)))
+            .collect::<Vec<_>>()
+    };
+    let single = |key: &str, slot| Some((slot, present(data.compound(key)?)?));
+    let mut equipment = listed("ArmorItems", &LEGACY_ARMOR_SLOTS);
+    equipment.extend(listed("HandItems", &LEGACY_HAND_SLOTS));
+    equipment.extend(single("body_armor_item", EquipmentSlot::Body));
+    equipment.extend(single("saddle", EquipmentSlot::Saddle));
+    equipment
+}
+
 impl LivingEntity {
-    // TODO: `Mob.readAdditionalSaveData` and each type's own: variants,
-    // equipment, and every other field pomme draws from but the age, the cube
+    // TODO: `Mob.readAdditionalSaveData` and each type's own: variants, and
+    // every other field pomme draws from but the equipment, the age, the cube
     // mob and phantom size, the sheep's wool and the creeper's charge.
-    pub(crate) fn apply_spawn_data(&mut self, data: &simdnbt::owned::NbtCompound) {
+    pub(crate) fn apply_spawn_data(&mut self, data: &NbtCompound, items: &ItemNbtContext) {
+        for (slot, stack) in saved_equipment(data, items) {
+            self.set_equipment(slot, stack);
+        }
         let flag = |key: &str| data.byte(key).is_some_and(|b| b != 0);
         let kind = self.entity_type;
         if is_ageable_mob(kind) {
@@ -3460,24 +3509,48 @@ fn probes_water(kind: &EntityKind) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use pomme_item::hash::Unnamed;
     use pomme_registry::builtin::ItemKind;
-    use simdnbt::owned::{NbtCompound, NbtTag};
+    use simdnbt::owned::{NbtList, NbtTag};
 
     use super::*;
 
-    fn mob_with(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> LivingEntity {
-        let mut data = NbtCompound::new();
+    fn compound(fields: Vec<(&str, NbtTag)>) -> NbtCompound {
+        let mut compound = NbtCompound::new();
         for (key, tag) in fields {
-            data.insert(key, tag);
+            compound.insert(key, tag);
         }
+        compound
+    }
+
+    fn mob_in(
+        format: ItemNbtFormat,
+        kind: EntityKind,
+        fields: Vec<(&str, NbtTag)>,
+    ) -> LivingEntity {
         let mut entity = LivingEntity::new(
             kind,
             Position::new(0.0, 0.0, 0.0),
             LookDirection::new(0.0, 0.0),
             uuid::Uuid::nil(),
         );
-        entity.apply_spawn_data(&data);
+        let items = ItemNbtContext {
+            format,
+            names: &Unnamed,
+        };
+        entity.apply_spawn_data(&compound(fields), &items);
         entity
+    }
+
+    fn mob_with(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> LivingEntity {
+        mob_in(ItemNbtFormat::Current, kind, fields)
+    }
+
+    fn saved_item(name: &str) -> NbtTag {
+        NbtTag::Compound(compound(vec![
+            ("id", NbtTag::String(name.into())),
+            ("count", NbtTag::Int(1)),
+        ]))
     }
 
     #[test]
@@ -3502,6 +3575,77 @@ mod tests {
         assert_eq!((sheep.wool_color, sheep.is_sheared), (Some(6), true));
         assert_eq!(mob_with(EntityKind::Sheep, vec![]).wool_color, Some(0));
         assert!(mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Byte(1))]).powered);
+    }
+
+    #[test]
+    fn spawn_data_equips_the_mob_from_the_equipment_compound() {
+        let worn = |fields| NbtTag::Compound(compound(fields));
+        let equipped = mob_with(
+            EntityKind::Zombie,
+            vec![(
+                "equipment",
+                worn(vec![
+                    ("mainhand", saved_item("minecraft:iron_sword")),
+                    ("head", saved_item("minecraft:iron_helmet")),
+                ]),
+            )],
+        );
+        let kind = |slot| equipped.equipment(slot).map(ItemStack::kind);
+        assert_eq!(kind(EquipmentSlot::Mainhand), Some(ItemKind::IronSword));
+        assert_eq!(kind(EquipmentSlot::Head), Some(ItemKind::IronHelmet));
+        assert!(equipped.armor[0].is_some());
+
+        let spoiled = mob_with(
+            EntityKind::Zombie,
+            vec![(
+                "equipment",
+                worn(vec![
+                    ("mainhand", saved_item("minecraft:iron_sword")),
+                    ("legs", worn(vec![])),
+                ]),
+            )],
+        );
+        assert!(spoiled.equipment(EquipmentSlot::Mainhand).is_none());
+    }
+
+    #[test]
+    fn spawn_data_equips_the_mob_from_the_lists_before_1_21_5() {
+        let held = |name: &str| {
+            NbtTag::Compound(compound(vec![
+                ("id", NbtTag::String(name.into())),
+                ("Count", NbtTag::Byte(1)),
+            ]))
+        };
+        let list = |stacks: Vec<NbtTag>| {
+            NbtTag::List(NbtList::Compound(
+                stacks
+                    .into_iter()
+                    .map(|stack| stack.compound().cloned().unwrap_or_default())
+                    .collect(),
+            ))
+        };
+        let empty = NbtTag::Compound(NbtCompound::new());
+        let zombie = mob_in(
+            ItemNbtFormat::Legacy,
+            EntityKind::Zombie,
+            vec![
+                (
+                    "ArmorItems",
+                    list(vec![
+                        empty.clone(),
+                        empty.clone(),
+                        empty.clone(),
+                        held("minecraft:iron_helmet"),
+                    ]),
+                ),
+                ("HandItems", list(vec![held("minecraft:iron_sword"), empty])),
+            ],
+        );
+        let kind = |slot| zombie.equipment(slot).map(ItemStack::kind);
+        assert_eq!(kind(EquipmentSlot::Head), Some(ItemKind::IronHelmet));
+        assert_eq!(kind(EquipmentSlot::Mainhand), Some(ItemKind::IronSword));
+        assert_eq!(kind(EquipmentSlot::Feet), None);
+        assert_eq!(kind(EquipmentSlot::Offhand), None);
     }
 
     #[test]

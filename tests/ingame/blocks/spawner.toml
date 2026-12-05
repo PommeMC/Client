@@ -1,6 +1,6 @@
 # Spawners with a player in range, seen from above: the mob in each cage turns
-# tilted and shrunk to a block. Their spawn data makes a baby pink sheep and a
-# size 3 slime.
+# tilted and shrunk to a block. Their spawn data makes a baby pink sheep, an armed zombie
+# and a size 3 slime.
 
 [[step]]
 wait_ms = 2000
@@ -27,7 +27,7 @@ expect = { player = { position = [0.5, -58.0, 0.5] } }
 chat = "/setblock -4 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:sheep\",Age:-1,Color:6}}}"
 
 [[step]]
-chat = "/setblock -2 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:zombie\"}}}"
+chat = "/setblock -2 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:zombie\",equipment:{head:{id:\"minecraft:iron_helmet\",count:1},mainhand:{id:\"minecraft:iron_sword\",count:1}}}}}"
 
 [[step]]
 chat = "/setblock 0 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:pig\"}}}"
