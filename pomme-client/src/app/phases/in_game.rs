@@ -3313,6 +3313,16 @@ fn run_ticks(
                 camera_pos,
             );
         }
+        // `ShulkerBullet.tick`'s `END_ROD`.
+        for pos in game.non_living_store.take_end_rod() {
+            game.particle_store.add_server_particle(
+                ServerParticleKind::EndRod,
+                false,
+                pos,
+                glam::DVec3::ZERO,
+                camera_pos,
+            );
+        }
         // `ClientLevel.tick`'s explosion tracker, after the entities.
         game.particle_store.tick_explosions(
             &game.chunk_store,

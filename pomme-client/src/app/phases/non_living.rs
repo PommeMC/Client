@@ -20,7 +20,9 @@ use crate::renderer::chunk::moving_blocks::MovingBlockRender;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
-use crate::renderer::pipelines::entity_renderer::{EntityRenderInfo, NO_OVERLAY, white_overlay};
+use crate::renderer::pipelines::entity_renderer::{
+    EntityRenderInfo, MAX_OVERLAYS, NO_OVERLAY, white_overlay,
+};
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
 use crate::world::block::item_model::DisplayContext;
@@ -199,6 +201,30 @@ fn push_entity(
                 ..super::end_crystal::render_info(e, *position, partial)
             });
             push_shadow(out, e, position, BLOCK_SHADOW);
+        }
+        EntityKind::ShulkerBullet => {
+            let age_in_ticks = e.tick_count as f32 + partial;
+            let mut overlay_tints = [None; MAX_OVERLAYS];
+            // `ShulkerBulletRenderer`'s glow colour, 0x26FFFFFF.
+            overlay_tints[0] = Some([1.0, 1.0, 1.0, f32::from(0x26u8) / 255.0]);
+            out.entities.push(EntityRenderInfo {
+                position: (*position).into(),
+                entity_kind: e.kind,
+                // `entity_matrix` turns by 180 minus this: no turn.
+                body_y_rot_deg: 180.0,
+                body_transform: Some(
+                    crate::renderer::entity_model::shulker_bullet_body_transform(
+                        age_in_ticks,
+                        e.lerped_y_rot(partial),
+                        e.lerped_x_rot(partial),
+                    ),
+                ),
+                age_in_ticks,
+                overlay_tints,
+                outline_color: outline,
+                light: light(),
+                ..Default::default()
+            });
         }
         EntityKind::ExperienceOrb => {
             out.quads
