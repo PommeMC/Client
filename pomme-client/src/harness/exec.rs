@@ -331,6 +331,9 @@ fn set_options(core: &mut AppCore, options: &protocol::OptionSet) -> Result<Valu
     if let Some(limit) = options.inactivity_fps_limit {
         core.menu.inactivity_fps_limit = limit;
     }
+    if let Some(scale) = options.gui_scale {
+        core.menu.gui_scale_setting = scale;
+    }
     core.menu.save_options(&core.input.key_bindings);
     Ok(Value::Null)
 }

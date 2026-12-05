@@ -7,6 +7,10 @@ min_version = "1.20.5"
 [[step]]
 wait_ms = 2000
 
+# The cursor steps are GUI px at scale 2.
+[[step]]
+option = { gui_scale = 2 }
+
 [[step]]
 chat = "/gamemode creative"
 
@@ -371,3 +375,6 @@ chat = "/kill @e[type=minecraft:villager]"
 
 [[step]]
 chat = "/clear @s"
+
+[[step]]
+option = { gui_scale = 0 }
