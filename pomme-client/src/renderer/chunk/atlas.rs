@@ -2,9 +2,11 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::assets::AssetId;
+use crate::particle;
 use crate::renderer::{packing, rhi, util};
 use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId};
+use crate::world::block::FluidModel;
 use crate::world::block::model::TextureId;
 use crate::world::block::render_assets::{BlockRenderAssets, LoadProgress, LoadStage};
 
@@ -674,7 +676,8 @@ pub(crate) fn atlas_texture_names(
     let texture_names = render_assets
         .texture_names()
         .chain(generated_item_textures.iter().copied())
-        .chain(crate::particle::END_ROD_SPRITES)
+        .chain(particle::atlas_sprites())
+        .chain(FluidModel::sprites())
         .collect();
     (texture_names, generated_item_textures)
 }

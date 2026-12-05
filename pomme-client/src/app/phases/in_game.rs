@@ -23,6 +23,7 @@ use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
 use crate::entity::{EntityStore, ItemEntityStore, lerp_angle};
 use crate::net::connection::ConnectionHandle;
+use crate::particle::ServerParticleKind;
 use crate::player::LocalPlayer;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
@@ -3286,6 +3287,23 @@ fn run_ticks(
         let discarded = tick_non_living(game, core.user.uuid);
         core.remove_entities(&mut gfx.renderer, game, &discarded);
         game.position_non_living_riders();
+        let camera_pos = gfx.renderer.camera_render_position();
+        // `PrimedTnt.tick`'s `SMOKE`, added during `tickEntities`.
+        for pos in game.non_living_store.take_smoke() {
+            game.particle_store.add_server_particle(
+                ServerParticleKind::Smoke,
+                false,
+                pos,
+                glam::DVec3::ZERO,
+                camera_pos,
+            );
+        }
+        // `ClientLevel.tick`'s explosion tracker, after the entities.
+        game.particle_store.tick_explosions(
+            &game.chunk_store,
+            game.block_registry.block_state_table(),
+            camera_pos,
+        );
         if !game.deterministic {
             game.level_runtime.animate_tick(
                 &game.block_registry,
@@ -6748,10 +6766,12 @@ fn entity_extras(
             ..Default::default()
         },
         // Always-visible slot-0 overlay (spider eyes, drowned/stray clothing).
-        EntityKind::Spider | EntityKind::Drowned | EntityKind::Stray => EntityExtras {
-            overlay_tints: SLOT0_TINTS,
-            ..Default::default()
-        },
+        EntityKind::Spider | EntityKind::CaveSpider | EntityKind::Drowned | EntityKind::Stray => {
+            EntityExtras {
+                overlay_tints: SLOT0_TINTS,
+                ..Default::default()
+            }
+        }
         EntityKind::Enderman => EntityExtras {
             overlay_tints: SLOT0_TINTS,
             // Vanilla `EndermanRenderer.getRenderOffset`: per-frame gaussian
@@ -8217,6 +8237,7 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
     let world = crate::entity::non_living::TickWorld {
         chunks: &game.chunk_store,
         block_state_table: game.block_registry.block_state_table(),
+        tags: game.block_registry.tags(),
         players: &players,
         owner_of: &owner_of,
         pickup_target_of: &pickup_target_of,

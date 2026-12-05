@@ -1,0 +1,90 @@
+# TNT exploding three blocks in front of the player: the explosion sound
+# and the explosion emitter's particles from `ClientboundExplodePacket`.
+# Particles are random and the harness draws none while deterministic, so
+# this script turns that off. The fuse is 80 ticks, four seconds, and the
+# shots straddle the blast: the emitter lasts 8 ticks, each of its particles
+# 6 to 9 more.
+
+deterministic = false
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/gamerule send_command_feedback false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 6.5 180 10"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 6.5] } }
+
+[[step]]
+chat = "/summon tnt 0.5 -60 2.5"
+
+[[step]]
+expect = { entity = "tnt" }
+
+[[step]]
+wait_ms = 3700
+
+[[step]]
+screenshot = "blast_0"
+[[step]]
+wait_ms = 60
+
+[[step]]
+screenshot = "blast_1"
+[[step]]
+wait_ms = 60
+
+[[step]]
+screenshot = "blast_2"
+[[step]]
+wait_ms = 60
+
+[[step]]
+screenshot = "blast_3"
+[[step]]
+wait_ms = 60
+
+[[step]]
+screenshot = "blast_4"
+[[step]]
+wait_ms = 60
+
+[[step]]
+screenshot = "blast_5"
+[[step]]
+wait_ms = 60
+
+[[step]]
+screenshot = "blast_6"
+[[step]]
+wait_ms = 60
+
+[[step]]
+screenshot = "blast_7"
+[[step]]
+wait_ms = 60
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/gamerule send_command_feedback true"
+
+[[step]]
+chat = "/gamerule advance_time true"

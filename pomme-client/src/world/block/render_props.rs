@@ -123,22 +123,7 @@ fn shades(data: &BlockStateData) -> bool {
 fn culls_same(data: &BlockStateData, direction: Direction) -> bool {
     match data.id() {
         "mangrove_roots" => matches!(direction, Direction::Up | Direction::Down),
-        id => {
-            data.is_fluid_block()
-                || matches!(
-                    id,
-                    "glass"
-                        | "tinted_glass"
-                        | "ice"
-                        | "frosted_ice"
-                        | "blue_ice"
-                        | "slime_block"
-                        | "honey_block"
-                        | "powder_snow"
-                )
-                || id.ends_with("_stained_glass")
-                || id.ends_with("copper_grate")
-        }
+        id => data.is_fluid_block() || data.is_half_transparent() || id == "powder_snow",
     }
 }
 

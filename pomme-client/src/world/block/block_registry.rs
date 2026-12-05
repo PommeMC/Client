@@ -87,7 +87,7 @@ pub(crate) struct BlockRegistry {
     protocol: i32,
     block_state_table: BlockStateTable,
     bindings: BlockBindings,
-    tags: BlockTags,
+    tags: Arc<BlockTags>,
 }
 
 impl BlockRegistry {
@@ -104,7 +104,7 @@ impl BlockRegistry {
             protocol,
             block_state_table,
             bindings,
-            tags: BlockTags::default(),
+            tags: Arc::default(),
         }
     }
 
@@ -145,7 +145,11 @@ impl BlockRegistry {
     }
 
     pub(crate) fn owned_render_view(&self) -> OwnedBlockRenderView {
-        OwnedBlockRenderView::new(self.render_assets.clone(), self.block_state_table)
+        OwnedBlockRenderView::new(
+            self.render_assets.clone(),
+            self.block_state_table,
+            Arc::clone(&self.tags),
+        )
     }
 
     pub(crate) fn replace_render_assets(&mut self, render_assets: Arc<BlockRenderAssets>) {
@@ -158,14 +162,14 @@ impl BlockRegistry {
 
     pub(crate) fn replace_tags(&mut self, raw_tags: Vec<(String, Vec<i32>)>) {
         let names: Vec<_> = registry_names(self.block_state_table.table()).collect();
-        self.tags = resolve_block_tags(raw_tags, &names);
+        self.tags = Arc::new(resolve_block_tags(raw_tags, &names));
     }
 
     pub(crate) fn clear_tags(&mut self) {
-        self.tags = BlockTags::default();
+        self.tags = Arc::default();
     }
 
-    pub(crate) fn tags(&self) -> &BlockTags {
+    pub(crate) fn tags(&self) -> &Arc<BlockTags> {
         &self.tags
     }
 

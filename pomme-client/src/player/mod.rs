@@ -16,7 +16,7 @@ use crate::entity::HURT_DURATION;
 use crate::entity::components::{LookDirection, Position, Velocity};
 use crate::physics::aabb::Aabb;
 use crate::world::block::model::Direction;
-use crate::world::block::{BlockStateTable, Fluid, FluidKind};
+use crate::world::block::{BlockStateTable, BlockTags, Fluid, FluidKind, fluid_flow};
 
 pub const MAX_AIR_SUPPLY: i32 = 300;
 // Vanilla stores player dimensions/eye heights as floats and only widens them
@@ -120,6 +120,7 @@ fn water_height(
 pub(crate) fn water_contact(
     chunks: &crate::world::chunk::ChunkStore,
     block_state_table: BlockStateTable,
+    tags: &BlockTags,
     bounds: &crate::physics::aabb::Aabb,
 ) -> WaterContact {
     const MARGIN: f64 = 0.001;
@@ -148,7 +149,13 @@ pub(crate) fn water_contact(
                 }
 
                 contact.height = contact.height.max(fluid_top - feet_y);
-                let mut flow = water_flow_at(chunks, block_state_table, bx, by, bz, f);
+                let mut flow = fluid_flow(
+                    |x, y, z| chunks.get_block_state(x, y, z),
+                    block_state_table,
+                    tags,
+                    f,
+                    [bx, by, bz],
+                );
                 // Shallow contact scales the flow by the height so far.
                 if contact.height < 0.4 {
                     flow *= contact.height;
@@ -190,87 +197,6 @@ impl WaterContact {
         }
         impulse
     }
-}
-
-/// `Direction.Plane.HORIZONTAL` order.
-const HORIZONTAL: [Direction; 4] = [
-    Direction::North,
-    Direction::East,
-    Direction::South,
-    Direction::West,
-];
-
-#[inline]
-fn affects_water_flow(f: Fluid) -> bool {
-    matches!(f.kind, FluidKind::Empty | FluidKind::Water)
-}
-
-fn water_flow_at(
-    chunks: &crate::world::chunk::ChunkStore,
-    block_state_table: BlockStateTable,
-    x: i32,
-    y: i32,
-    z: i32,
-    state_fluid: Fluid,
-) -> glam::DVec3 {
-    debug_assert_eq!(state_fluid.kind, FluidKind::Water);
-    let own_height = state_fluid.height();
-    let mut flow_x = 0.0_f64;
-    let mut flow_z = 0.0_f64;
-
-    for direction in HORIZONTAL {
-        let [dx, _, dz] = direction.offset();
-        let nx = x + dx;
-        let nz = z + dz;
-        let neighbor_state = chunks.get_block_state(nx, y, nz);
-        let neighbor_block_state_data = block_state_table.block_state_data(neighbor_state);
-        let neighbor_fluid = neighbor_block_state_data.fluid();
-        if !affects_water_flow(neighbor_fluid) {
-            continue;
-        }
-
-        let mut neighbor_height = neighbor_fluid.height();
-        let mut distance = 0.0_f32;
-        if neighbor_height == 0.0 {
-            let below_fluid = block_state_table
-                .block_state_data(chunks.get_block_state(nx, y - 1, nz))
-                .fluid();
-            if !neighbor_block_state_data.blocks_motion() && affects_water_flow(below_fluid) && {
-                neighbor_height = below_fluid.height();
-                neighbor_height > 0.0
-            } {
-                distance = own_height - (neighbor_height - 0.888_888_9_f32);
-            }
-        } else if neighbor_height > 0.0 {
-            distance = own_height - neighbor_height;
-        }
-        if distance != 0.0 {
-            flow_x += f64::from((dx as f32) * distance);
-            flow_z += f64::from((dz as f32) * distance);
-        }
-    }
-
-    let mut flow = dvec3(flow_x, 0.0, flow_z);
-    if state_fluid.falling {
-        for direction in HORIZONTAL {
-            let [dx, _, dz] = direction.offset();
-            let nx = x + dx;
-            let nz = z + dz;
-            let solid_face = |by| {
-                let state = chunks.get_block_state(nx, by, nz);
-                let block_state_data = block_state_table.block_state_data(state);
-                let same_water = block_state_data.fluid().kind == FluidKind::Water;
-                !same_water
-                    && !matches!(block_state_data.id(), "ice" | "frosted_ice")
-                    && block_state_data.is_full_face_sturdy(direction) == Some(true)
-            };
-            if solid_face(y) || solid_face(y + 1) {
-                flow = crate::util::java_normalize(flow) + dvec3(0.0, -6.0, 0.0);
-                break;
-            }
-        }
-    }
-    crate::util::java_normalize(flow)
 }
 
 /// Vanilla `PlayerModelPart`, in mask-bit order.
@@ -881,9 +807,10 @@ impl LocalPlayer {
         &mut self,
         chunks: &crate::world::chunk::ChunkStore,
         block_state_table: BlockStateTable,
+        tags: &BlockTags,
         is_passenger: bool,
     ) {
-        self.refresh_water_interaction(chunks, block_state_table);
+        self.refresh_water_interaction(chunks, block_state_table, tags);
         self.update_swimming_state(chunks, block_state_table, is_passenger);
     }
 
@@ -893,6 +820,7 @@ impl LocalPlayer {
         &mut self,
         chunks: &crate::world::chunk::ChunkStore,
         block_state_table: BlockStateTable,
+        tags: &BlockTags,
     ) {
         let half_w = PLAYER_HALF_WIDTH;
         let height = self.height();
@@ -907,7 +835,7 @@ impl LocalPlayer {
                 self.position.z + half_w,
             ),
         );
-        let water = water_contact(chunks, block_state_table, &bounds);
+        let water = water_contact(chunks, block_state_table, tags, &bounds);
         if !self.flying {
             let impulse = water.current_impulse(*self.velocity, true);
             *self.velocity += impulse;
@@ -1380,14 +1308,24 @@ mod tests {
 
         let mut player = LocalPlayer::new();
         player.position = Position::new(8.5, 64.2, 8.5);
-        player.update_water_state(&chunks, BlockStateTable::native(), false);
+        player.update_water_state(
+            &chunks,
+            BlockStateTable::native(),
+            BlockTags::empty(),
+            false,
+        );
         assert!(
             !player.in_water,
             "level-7 water is only 1/9 block high; feet above its surface are not in water"
         );
 
         player.position = Position::new(8.5, 64.05, 8.5);
-        player.update_water_state(&chunks, BlockStateTable::native(), false);
+        player.update_water_state(
+            &chunks,
+            BlockStateTable::native(),
+            BlockTags::empty(),
+            false,
+        );
         assert!(
             player.in_water,
             "feet below the level-7 surface must still register water contact"
@@ -1406,59 +1344,23 @@ mod tests {
         unmounted.position = Position::new(8.5, 64.0, 8.5);
         unmounted.sprinting = true;
         unmounted.swimming = true;
-        unmounted.update_water_state(&chunks, BlockStateTable::native(), false);
+        unmounted.update_water_state(
+            &chunks,
+            BlockStateTable::native(),
+            BlockTags::empty(),
+            false,
+        );
         assert!(unmounted.swimming);
 
         let mut mounted = LocalPlayer::new();
         mounted.position = Position::new(8.5, 64.0, 8.5);
         mounted.sprinting = true;
         mounted.swimming = true;
-        mounted.update_water_state(&chunks, BlockStateTable::native(), true);
+        mounted.update_water_state(&chunks, BlockStateTable::native(), BlockTags::empty(), true);
         assert!(
             !mounted.swimming,
             "Entity.updateSwimming clears the shared swimming flag while passenger"
         );
-    }
-
-    #[test]
-    fn water_flow_is_zero_across_equal_source_levels() {
-        let chunks = crate::world::chunk::ChunkStore::with_origin_chunk();
-        let source = BlockStateTable::native().find_state("water", &[("level", "0")]);
-        for (x, z) in [(8, 8), (8, 7), (9, 8), (8, 9), (7, 8)] {
-            chunks.set_block_state(x, 64, z, source, BlockStateTable::native());
-        }
-
-        let flow = water_flow_at(
-            &chunks,
-            BlockStateTable::native(),
-            8,
-            64,
-            8,
-            BlockStateTable::native().block_state_data(source).fluid(),
-        );
-        assert_eq!(flow, glam::DVec3::ZERO);
-    }
-
-    #[test]
-    fn water_flow_points_toward_lower_neighbor() {
-        let chunks = crate::world::chunk::ChunkStore::with_origin_chunk();
-        let source = BlockStateTable::native().find_state("water", &[("level", "0")]);
-        let lower = BlockStateTable::native().find_state("water", &[("level", "1")]);
-        chunks.set_block_state(8, 64, 8, source, BlockStateTable::native());
-        chunks.set_block_state(8, 64, 7, source, BlockStateTable::native());
-        chunks.set_block_state(9, 64, 8, lower, BlockStateTable::native());
-        chunks.set_block_state(8, 64, 9, source, BlockStateTable::native());
-        chunks.set_block_state(7, 64, 8, source, BlockStateTable::native());
-
-        let flow = water_flow_at(
-            &chunks,
-            BlockStateTable::native(),
-            8,
-            64,
-            8,
-            BlockStateTable::native().block_state_data(source).fluid(),
-        );
-        assert_eq!(flow, glam::DVec3::X);
     }
 
     /// The eye counts up to `getHeightForCamera`: the water's height, or the
@@ -1479,25 +1381,6 @@ mod tests {
         assert!(!eye_in_water(&chunks, table, glam::dvec3(9.5, 64.95, 8.5)));
         chunks.set_block_state(9, 65, 8, stone, table);
         assert!(eye_in_water(&chunks, table, glam::dvec3(9.5, 64.95, 8.5)));
-    }
-
-    #[test]
-    fn falling_water_next_to_sturdy_wall_pulls_downward() {
-        let chunks = crate::world::chunk::ChunkStore::with_origin_chunk();
-        let falling = BlockStateTable::native().find_state("water", &[("level", "8")]);
-        let stone = BlockStateTable::native().find_state("stone", &[]);
-        chunks.set_block_state(8, 64, 8, falling, BlockStateTable::native());
-        chunks.set_block_state(9, 64, 8, stone, BlockStateTable::native());
-
-        let flow = water_flow_at(
-            &chunks,
-            BlockStateTable::native(),
-            8,
-            64,
-            8,
-            BlockStateTable::native().block_state_data(falling).fluid(),
-        );
-        assert_eq!(flow, glam::DVec3::NEG_Y);
     }
 
     #[test]

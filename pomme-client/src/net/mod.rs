@@ -549,6 +549,9 @@ pub enum NetworkEvent {
         pos: BlockPos,
         data: u32,
     },
+    /// `ClientLevel.trackExplosionEffects`: the block particles of an
+    /// explosion, spawned over the next tick.
+    TrackExplosion(crate::particle::TrackedExplosion),
     /// `ClientboundLevelParticles`. The handler drops unimplemented particle
     /// kinds and the `always_show` flag (it only matters below
     /// `ParticleStatus::All`, and pomme has no particles setting).

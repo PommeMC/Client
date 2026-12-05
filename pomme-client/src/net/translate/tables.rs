@@ -106,7 +106,7 @@ impl Translation {
             if ids.v772.as_ref().is_some_and(|v| id == v.explode_id) {
                 slot.get_or_insert(Rewrite::Context(Self::rewrite_explode_772));
             }
-            if ids.remaps_explode && ids.v776.as_ref().is_some_and(|v| id == v.explode_id) {
+            if ids.v776.as_ref().is_some_and(|v| id == v.explode_id) {
                 slot.get_or_insert(Rewrite::Context(Self::rewrite_explode_776));
             }
             if id == ids.update_advancements_id {
@@ -224,7 +224,6 @@ impl GameIds {
                 sign_update_old_id: old_id("sign_update"),
             }),
             sized_particle_payloads: protocol >= 776,
-            remaps_explode: protocol == 776,
             items: ItemCodec::for_protocol(protocol).map(|codec| ItemIds {
                 codec,
                 container_set_content_id: id(Clientbound, "container_set_content"),
