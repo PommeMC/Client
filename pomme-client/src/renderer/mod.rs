@@ -1787,6 +1787,12 @@ impl Renderer {
             .is_some_and(|distant| distant.buffers.has_column(x, z))
     }
 
+    /// Pages in the grayscale glyph atlas.
+    #[cfg(feature = "test-harness")]
+    pub fn font_atlas_layers(&self) -> u32 {
+        self.menu_pipeline.font_atlas_layers()
+    }
+
     /// Whether the vanilla terrain path draws, not a shader pack's: distant
     /// terrain's GPU state is only worth holding while it does.
     pub fn distant_terrain_path(&self) -> bool {

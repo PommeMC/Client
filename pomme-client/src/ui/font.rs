@@ -115,6 +115,20 @@ pub(crate) struct GlyphUpload {
     pub offset: usize,
 }
 
+impl GlyphUpload {
+    /// The pixels' size in bytes, rows tightly packed.
+    fn len(&self) -> usize {
+        let bytes_per_pixel = if self.colored { 4 } else { 1 };
+        self.width as usize * self.height as usize * bytes_per_pixel
+    }
+
+    /// Whether its page is in a GPU array of `layers` pages, grayscale then
+    /// colour.
+    pub(crate) fn fits(&self, layers: [u32; 2]) -> bool {
+        self.layer < layers[usize::from(self.colored)]
+    }
+}
+
 #[derive(Clone)]
 struct UnihexGlyph {
     ch: char,
@@ -553,23 +567,18 @@ impl GlyphStore {
         write: impl FnOnce(&mut [u8]),
     ) -> Option<(u32, u32, u32)> {
         let (layer, x, y) = self.atlases.get_mut(colored).place(width, height)?;
-        // `vkCmdCopyBufferToImage` wants every region 4-byte aligned.
-        let offset = self.upload_bytes.len().next_multiple_of(4);
-        let bytes_per_pixel = if colored { 4 } else { 1 };
-        self.upload_bytes.resize(
-            offset + width as usize * height as usize * bytes_per_pixel,
-            0,
-        );
-        write(&mut self.upload_bytes[offset..]);
-        self.uploads.push(GlyphUpload {
+        let upload = GlyphUpload {
             colored,
             layer,
             x,
             y,
             width,
             height,
-            offset,
-        });
+            offset: aligned_end(&self.upload_bytes),
+        };
+        self.upload_bytes.resize(upload.offset + upload.len(), 0);
+        write(&mut self.upload_bytes[upload.offset..]);
+        self.uploads.push(upload);
         Some((layer, x, y))
     }
 
@@ -850,11 +859,31 @@ impl GlyphMap {
         (&store.upload_bytes, &store.uploads)
     }
 
-    pub(crate) fn clear_uploads(&mut self) {
+    /// Drops the queued glyphs on the first `layers` pages of each atlas,
+    /// grayscale then colour, which were uploaded, keeping the rest for when
+    /// the atlas has grown to hold them.
+    pub(crate) fn clear_uploads(&mut self, layers: [u32; 2]) {
         let store = self.store.get_mut();
-        store.upload_bytes.clear();
-        store.uploads.clear();
+        let pending = std::mem::take(&mut store.upload_bytes);
+        store.uploads.retain_mut(|upload| {
+            if upload.fits(layers) {
+                return false;
+            }
+            let offset = aligned_end(&store.upload_bytes);
+            store.upload_bytes.resize(offset, 0);
+            store
+                .upload_bytes
+                .extend_from_slice(&pending[upload.offset..][..upload.len()]);
+            upload.offset = offset;
+            true
+        });
     }
+}
+
+/// Where the next glyph's pixels start: `vkCmdCopyBufferToImage` wants
+/// every region 4-byte aligned.
+fn aligned_end(bytes: &[u8]) -> usize {
+    bytes.len().next_multiple_of(4)
 }
 
 struct LoadContext<'a> {
@@ -2594,24 +2623,29 @@ mod tests {
         // Only MISSING is stitched up front.
         assert_eq!(map.pending_uploads().1.len(), 1);
         assert_eq!(map.wanted_layers(true), 1);
-        map.clear_uploads();
+        map.clear_uploads([1, 1]);
 
         // Four 128px glyphs fill colored page 0.
         for ch in ['A', 'B', 'C', 'D'] {
             assert_eq!(map.glyph(ch, None).atlas_layer, 0);
         }
         assert_eq!(map.pending_uploads().1.len(), 4);
-        map.clear_uploads();
 
         // A font referencing the same provider reuses its rects.
         assert_eq!(map.glyph('A', Some("example:alias")).atlas_layer, 0);
-        assert!(map.pending_uploads().1.is_empty());
+        assert_eq!(map.pending_uploads().1.len(), 4);
 
         // The fifth opens page 1, so the GPU array needs two layers.
         let e = map.glyph('E', None);
         assert_eq!(e.atlas_layer, 1);
         assert_eq!(map.wanted_layers(true), 2);
+
+        // Until the array grows, page 1's glyphs stay queued.
+        map.clear_uploads([1, 1]);
+        assert_eq!(map.pending_uploads().1.len(), 1);
         assert_eq!(uploaded_texel(&mut map, e), [5, 200, 100, 255]);
+        map.clear_uploads([1, 2]);
+        assert!(map.pending_uploads().1.is_empty());
     }
 
     /// Patched FreeType renders pack fonts and older FreeType skips them.

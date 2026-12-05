@@ -1671,8 +1671,9 @@ pub struct MenuOverlayPipeline {
     /// The frame slot glyphs last flushed from: a slot's staging is filled
     /// once per frame.
     glyph_flush_slot: Option<usize>,
-    /// A failed atlas growth was warned about.
-    warned_font_growth: bool,
+    /// A failed growth of each atlas, grayscale then colour, was warned
+    /// about.
+    warned_font_growth: [bool; 2],
     vertex_slots: Vec<VertexSlot>,
     favicon: TextureResources,
     favicon_atlas_size: u32,
@@ -1832,7 +1833,7 @@ impl MenuOverlayPipeline {
                 .map(|_| GlyphStaging::default())
                 .collect(),
             glyph_flush_slot: None,
-            warned_font_growth: false,
+            warned_font_growth: [false; 2],
             vertex_slots,
             favicon,
             favicon_atlas_size: 1,
@@ -1877,6 +1878,11 @@ impl MenuOverlayPipeline {
         self.mc_font.sampler
     }
 
+    #[cfg(feature = "test-harness")]
+    pub(crate) fn font_atlas_layers(&self) -> u32 {
+        self.mc_font_layers
+    }
+
     pub fn mc_glyph_map(&self) -> Option<&GlyphMap> {
         self.geometry.mc_glyph_map.as_ref()
     }
@@ -1909,6 +1915,7 @@ impl MenuOverlayPipeline {
             Some(frame),
             "glyphs flushed twice in one frame"
         );
+        let [warned_gray, warned_color] = &mut self.warned_font_growth;
         let atlases = [
             (
                 &mut self.mc_font,
@@ -1916,6 +1923,7 @@ impl MenuOverlayPipeline {
                 "mc_font_atlas",
                 rhi::TextureFormat::R8Unorm,
                 gm.wanted_layers(false),
+                warned_gray,
             ),
             (
                 &mut self.mc_font_color,
@@ -1923,11 +1931,11 @@ impl MenuOverlayPipeline {
                 "mc_font_color_atlas",
                 rhi::TextureFormat::Rgba8Unorm,
                 gm.wanted_layers(true),
+                warned_color,
             ),
         ];
         let mut grown = false;
-        let mut ready = true;
-        for (font, layers, name, format, wanted) in atlases {
+        for (font, layers, name, format, wanted, warned) in atlases {
             if wanted <= *layers {
                 continue;
             }
@@ -1939,12 +1947,12 @@ impl MenuOverlayPipeline {
                     grown = true;
                 }
                 Err(error) => {
-                    // The glyphs stay queued for a later frame's growth. This
-                    // frame's text on the new pages samples the last layer.
-                    if !std::mem::replace(&mut self.warned_font_growth, true) {
+                    // The glyphs on the new pages stay queued for a later
+                    // frame's growth, and their text samples the last layer
+                    // meanwhile. The rest still upload.
+                    if !std::mem::replace(warned, true) {
                         tracing::warn!("Failed to grow {name} to {wanted} layers: {error}");
                     }
-                    ready = false;
                 }
             }
         }
@@ -1953,9 +1961,7 @@ impl MenuOverlayPipeline {
             self.tex_slots[8] = self.mc_font_color.slot();
             self.rebind_textures(device);
         }
-        if ready {
-            self.upload_glyphs(device, encoder, frame);
-        }
+        self.upload_glyphs(device, encoder, frame);
         grown
     }
 
@@ -1968,6 +1974,7 @@ impl MenuOverlayPipeline {
         let Some(gm) = self.geometry.mc_glyph_map.as_mut() else {
             return;
         };
+        let layers = [self.mc_font_layers, self.mc_font_color_layers];
         let (bytes, uploads) = gm.pending_uploads();
         if uploads.is_empty() {
             return;
@@ -1980,13 +1987,10 @@ impl MenuOverlayPipeline {
                 return;
             }
         };
-        for (font, layers, colored) in [
-            (&self.mc_font, self.mc_font_layers, false),
-            (&self.mc_font_color, self.mc_font_color_layers, true),
-        ] {
+        for (font, colored) in [(&self.mc_font, false), (&self.mc_font_color, true)] {
             let copies: Vec<_> = uploads
                 .iter()
-                .filter(|upload| upload.colored == colored)
+                .filter(|upload| upload.colored == colored && upload.fits(layers))
                 .map(|upload| rhi::TexelCopy {
                     buffer_offset: upload.offset as u64,
                     mip_level: 0,
@@ -2000,21 +2004,22 @@ impl MenuOverlayPipeline {
                 continue;
             }
             let texture = font.texture.handle();
+            let pages = layers[usize::from(colored)];
             encoder.transition_textures(&[pages_transition(
                 texture,
-                layers,
+                pages,
                 rhi::TextureUse::ShaderRead,
                 rhi::TextureUse::CopyDst,
             )]);
             encoder.copy_buffer_to_texture(staging, texture, &copies);
             encoder.transition_textures(&[pages_transition(
                 texture,
-                layers,
+                pages,
                 rhi::TextureUse::CopyDst,
                 rhi::TextureUse::ShaderRead,
             )]);
         }
-        gm.clear_uploads();
+        gm.clear_uploads(layers);
     }
 
     /// Draws `mesh` with its vertices written from `vertex_base` in the

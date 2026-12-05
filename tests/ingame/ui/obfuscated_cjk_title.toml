@@ -18,6 +18,9 @@ chat = '/title @a subtitle {"text":"中中中中中中中中中中中中中中�
 wait_ms = 6000
 
 [[step]]
+expect = { font_atlas = { at_least = 32 } }
+
+[[step]]
 screenshot = "obfuscated"
 
 [[step]]
