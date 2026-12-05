@@ -1448,17 +1448,6 @@ impl MainMenu {
             OptRow::Pair(left_pants, right_pants),
             OptRow::Pair(hat, main_hand),
         ];
-        // "Main Hand:" stays enabled: it moves the attack indicator client-side.
-        // The model toggles do nothing; `client_information` hardcodes them.
-        let disabled = &[
-            "Cape:",
-            "Jacket:",
-            "Left Sleeve:",
-            "Right Sleeve:",
-            "Left Pants Leg:",
-            "Right Pants Leg:",
-            "Hat:",
-        ];
         self.build_options_grid(
             sw,
             sh,
@@ -1468,7 +1457,7 @@ impl MainMenu {
             &rows,
             &[],
             &[],
-            disabled,
+            &[],
             true,
             &[],
             text_width_fn,

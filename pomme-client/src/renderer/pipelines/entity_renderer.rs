@@ -196,6 +196,8 @@ pub struct EntityRenderInfo {
     /// Standing-pose eye height used by LivingEntityRenderer's sleeping offset.
     pub sleeping_eye_height: f32,
     pub is_baby: bool,
+    /// A player's `PlayerModelPart` mask: which overlay layers draw.
+    pub skin_parts: u8,
     pub is_crouching: bool,
     /// Gliding on an elytra (`HumanoidRenderState.isFallFlying`).
     pub fall_flying: Option<FallFlyingPose>,
@@ -373,6 +375,7 @@ impl Default for EntityRenderInfo {
             sleeping_direction: None,
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
             is_baby: false,
+            skin_parts: 0,
             is_crouching: false,
             fall_flying: None,
             elytra_rot: glam::Vec3::ZERO,
@@ -3354,6 +3357,27 @@ impl EntityRenderer {
     }
 
     fn compute_anim(
+        &self,
+        anim_type: AnimationType,
+        model: &BakedEntityModel,
+        info: &EntityRenderInfo,
+    ) -> entity_model::PartAnim {
+        let mut anim = self.compute_base_anim(anim_type, model, info);
+        if info.entity_kind == EntityKind::Player {
+            // `PlayerModel.setupAnim`: an overlay part is only visible when
+            // its `PlayerModelPart` is shown.
+            for overlay in &entity_model::PLAYER_OVERLAY_PARTS {
+                if !overlay.part.shown_in(info.skin_parts)
+                    && let Some(part) = model.parts.iter().position(|p| p.name == overlay.name)
+                {
+                    anim.scale.push((part, glam::Vec3::ZERO));
+                }
+            }
+        }
+        anim
+    }
+
+    fn compute_base_anim(
         &self,
         anim_type: AnimationType,
         model: &BakedEntityModel,

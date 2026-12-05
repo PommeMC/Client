@@ -786,16 +786,6 @@ pub fn client_information(
     chat_options: crate::ui::chat::ChatOptions,
     skin: crate::ui::menu::SkinOptions,
 ) -> pomme_protocol::serverbound::ClientInformation {
-    // `PlayerModelPart`, by bit.
-    let parts = [
-        skin.cape,
-        skin.jacket,
-        skin.left_sleeve,
-        skin.right_sleeve,
-        skin.left_pants,
-        skin.right_pants,
-        skin.hat,
-    ];
     pomme_protocol::serverbound::ClientInformation {
         language: "en_us".into(),
         view_distance,
@@ -805,10 +795,7 @@ pub fn client_information(
             crate::ui::chat::ChatVisibilitySetting::Hidden => 2,
         },
         chat_colors: chat_options.colors,
-        model_customisation: parts
-            .iter()
-            .enumerate()
-            .fold(0, |mask, (bit, &shown)| mask | u8::from(shown) << bit),
+        model_customisation: skin.model_parts(),
         main_hand: u32::from(skin.main_hand_right),
         text_filtering_enabled: false,
         allows_listing: true,

@@ -113,6 +113,7 @@ impl HandPipeline {
         hud_fov: f32,
         swing_progress: f32,
         right_arm: bool,
+        sleeve: bool,
         bob: Mat4,
         hand_pose: Mat4,
         light: LightLevels,
@@ -136,7 +137,13 @@ impl HandPipeline {
         pass.set_bind_groups(0, &[self.mvp_sets[frame], self.skin_set, self.lightmap_set]);
         pass.set_vertex_buffer(0, self.vertex_buffer.handle());
         let first_vertex = if right_arm { 0 } else { self.vertex_count };
-        pass.draw(self.vertex_count, 1, first_vertex, 0);
+        // The arm's box, then its sleeve's.
+        let drawn = if sleeve {
+            self.vertex_count
+        } else {
+            self.vertex_count / 2
+        };
+        pass.draw(drawn, 1, first_vertex, 0);
     }
 
     pub fn skin_texture(&self) -> rhi::backend::TextureHandle {
@@ -289,7 +296,23 @@ fn create_arm_vertex_buffer(
     (buffer, arm_vertex_count)
 }
 
+// TODO: build the arm and sleeve from `bake_player_model`'s parts instead of
+// repeating their boxes (the menu preview's `build_arm_mesh` repeats them too).
+/// The arm, then its sleeve overlay (vanilla's `sleeve` cube, inflated by
+/// 0.25).
 fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<HandVertex> {
+    let mut verts = build_arm_box(skin_w, skin_h, slim, right, false);
+    verts.extend(build_arm_box(skin_w, skin_h, slim, right, true));
+    verts
+}
+
+fn build_arm_box(
+    skin_w: u32,
+    skin_h: u32,
+    slim: bool,
+    right: bool,
+    sleeve: bool,
+) -> Vec<HandVertex> {
     let sw = skin_w as f32;
     let sh = skin_h as f32;
 
@@ -304,13 +327,20 @@ fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<
         (true, false) => -3.0,
     } / 16.0;
     let x1: f32 = x0 + w / 16.0;
-    let y0: f32 = -2.0 / 16.0;
-    let y1: f32 = 10.0 / 16.0;
-    let z0: f32 = -2.0 / 16.0;
-    let z1: f32 = 2.0 / 16.0;
+    let e: f32 = if sleeve { 0.25 / 16.0 } else { 0.0 };
+    let (x0, x1) = (x0 - e, x1 + e);
+    let y0: f32 = -2.0 / 16.0 - e;
+    let y1: f32 = 10.0 / 16.0 + e;
+    let z0: f32 = -2.0 / 16.0 - e;
+    let z1: f32 = 2.0 / 16.0 + e;
 
     // texOffs(40, 16) on the right, (32, 48) on the left; h=12 d=4
-    let (u0, v0) = if right { (40.0, 16.0) } else { (32.0, 48.0) };
+    let (u0, v0) = match (right, sleeve) {
+        (true, false) => (40.0, 16.0),
+        (true, true) => (40.0, 32.0),
+        (false, false) => (32.0, 48.0),
+        (false, true) => (48.0, 48.0),
+    };
     let h = 12.0;
     let d = 4.0;
 
@@ -420,6 +450,18 @@ fn create_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arm_draws_its_box_then_its_sleeve() {
+        let verts = build_arm_vertices(64, 64, false, true);
+        assert_eq!(verts.len(), 72);
+        let (arm, sleeve) = verts.split_at(36);
+        let width = |v: &[HandVertex]| {
+            let xs = v.iter().map(|v| v.position[0]);
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        assert!((width(sleeve) - width(arm) - 0.5 / 16.0).abs() < 1e-6);
+    }
 
     #[test]
     fn the_left_arm_mirrors_the_right() {

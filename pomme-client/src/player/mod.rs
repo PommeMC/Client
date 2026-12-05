@@ -199,6 +199,32 @@ impl WaterContact {
     }
 }
 
+/// Vanilla `PlayerModelPart`, in mask-bit order.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerModelPart {
+    Cape,
+    Jacket,
+    LeftSleeve,
+    RightSleeve,
+    LeftPantsLeg,
+    RightPantsLeg,
+    Hat,
+}
+
+impl PlayerModelPart {
+    pub fn mask(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Whether the mask `parts` shows this part.
+    pub fn shown_in(self, parts: u8) -> bool {
+        parts & self.mask() != 0
+    }
+}
+
 pub struct LocalPlayer {
     pub position: Position,
     pub prev_position: Position,
@@ -313,6 +339,9 @@ pub struct LocalPlayer {
     pub start_elytra_wind: bool,
     /// `Entity.DATA_AIR_SUPPLY_ID`, as the server last sent it.
     pub air_supply: i32,
+    /// `Avatar.DATA_PLAYER_MODE_CUSTOMISATION`, as the server last sent it:
+    /// the `PlayerModelPart` mask the model and hand draw.
+    pub skin_parts: u8,
     /// Vanilla LocalPlayer.portalEffectIntensity: drives the full-screen
     /// portal overlay while standing in a nether portal.
     pub portal_effect_intensity: f32,
@@ -461,6 +490,7 @@ impl LocalPlayer {
             was_fall_flying: false,
             start_elytra_wind: false,
             air_supply: MAX_AIR_SUPPLY,
+            skin_parts: 0,
             portal_effect_intensity: 0.0,
             prev_portal_effect_intensity: 0.0,
             sleeping_pos: None,
@@ -498,6 +528,7 @@ impl LocalPlayer {
         let kept_fall_flying = self.fall_flying;
         let kept_fall_flying_pose = self.fall_flying_pose;
         let kept_air_supply = self.air_supply;
+        let kept_skin_parts = self.skin_parts;
         let kept_sleeping_pos = self.sleeping_pos;
 
         self.death_time = 0;
@@ -574,6 +605,7 @@ impl LocalPlayer {
             self.fall_flying = kept_fall_flying;
             self.fall_flying_pose = kept_fall_flying_pose;
             self.air_supply = kept_air_supply;
+            self.skin_parts = kept_skin_parts;
             self.sleeping_pos = kept_sleeping_pos;
         } else {
             self.health = 20.0;
@@ -585,6 +617,7 @@ impl LocalPlayer {
             self.sprinting = false;
             self.crouching = false;
             self.air_supply = MAX_AIR_SUPPLY;
+            self.skin_parts = 0;
             self.sleeping_pos = None;
         }
     }
@@ -1099,6 +1132,7 @@ mod tests {
         player.crouching = true;
         player.swimming_pose = true;
         player.air_supply = 87;
+        player.skin_parts = 0x7f;
         player.sleeping_pos = Some(crate::position::BlockPos::new(1, 64, 1));
         player.food = 4;
         player.experience_level = 17;
@@ -1125,6 +1159,7 @@ mod tests {
         assert!(player.crouching);
         assert!(player.swimming_pose);
         assert_eq!(player.air_supply, 87);
+        assert_eq!(player.skin_parts, 0x7f);
         assert_eq!(
             player.sleeping_pos,
             Some(crate::position::BlockPos::new(1, 64, 1))
