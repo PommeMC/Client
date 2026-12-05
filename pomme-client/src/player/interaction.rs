@@ -960,7 +960,8 @@ impl InteractionState {
                     hit,
                     hand,
                     self.placed_block(&held),
-                    held.stack.is_none(),
+                    held.stack,
+                    entity_use.item_tags,
                     suppress_block_use,
                     player_pos,
                     player_aabb,
@@ -1001,7 +1002,8 @@ impl InteractionState {
         hit: BlockHitResult,
         hand: InteractionHand,
         place_block: Option<BlockState>,
-        empty_hand: bool,
+        held: Option<&ItemStackData>,
+        item_tags: &ItemTags,
         suppress_block_use: bool,
         player_pos: DVec3,
         player_aabb: Aabb,
@@ -1025,30 +1027,23 @@ impl InteractionState {
             },
             sequence: self.seq as i32,
         });
-        if hand == InteractionHand::MainHand && !suppress_block_use {
+        if !suppress_block_use {
             let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
             let data = block_registry.block_state_data(target);
             let id = data.id();
-            if use_succeeds(id) {
-                return UseResult::Success { swing: true };
+            if id == "lectern"
+                && let Some(result) = lectern_use(data, hand, held, item_tags)
+            {
+                return result;
             }
-            // Vanilla `LecternBlock.useItemOn`, then `useWithoutItem`: one
-            // with a book opens it; an empty one passes an empty hand on and
-            // consumes any other click unswung.
-            // TODO: a lectern book held over an empty lectern is placed by
-            // `useItemOn`, swung.
-            if id == "lectern" {
-                if lectern_has_book(data) {
-                    return UseResult::Success { swing: true };
-                }
-                if !empty_hand {
-                    return UseResult::Success { swing: false };
-                }
+            let main_hand = hand == InteractionHand::MainHand;
+            if main_hand && use_succeeds(id) {
+                return UseResult::Success { swing: true };
             }
             // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
             // client, which ends the click unswung, so no item use or off-hand
             // packet follows the server's teleport into the bed.
-            if id.ends_with("_bed") {
+            if main_hand && id.ends_with("_bed") {
                 return UseResult::Success { swing: false };
             }
         }
@@ -1887,6 +1882,27 @@ pub(crate) fn interactable_in_spectator(block_state_data: &BlockStateData) -> bo
 
 fn lectern_has_book(lectern: &BlockStateData) -> bool {
     lectern.properties().get("has_book") == Some("true")
+}
+
+/// Vanilla `LecternBlock.useItemOn`, then `useWithoutItem` for the main
+/// hand: one with a book opens; an empty one takes a lectern book (the
+/// server places it), passes an empty hand on and consumes any other click
+/// unswung. `None` leaves the click to the item.
+fn lectern_use(
+    lectern: &BlockStateData,
+    hand: InteractionHand,
+    held: Option<&ItemStackData>,
+    item_tags: &ItemTags,
+) -> Option<UseResult> {
+    let main_hand = hand == InteractionHand::MainHand;
+    if lectern_has_book(lectern) {
+        return main_hand.then_some(UseResult::Success { swing: true });
+    }
+    let held = held?;
+    if item_tags.is_tagged("lectern_books", held.kind) {
+        return Some(UseResult::Success { swing: true });
+    }
+    main_hand.then_some(UseResult::Success { swing: false })
 }
 
 /// The blocks with a `getMenuProvider` whatever their state: every one but
@@ -2894,12 +2910,12 @@ mod tests {
         assert_eq!(place_torch("air", Direction::Up, look), south_wall_torch());
     }
 
-    /// A main-hand use, with nothing to place, on block `name` with `props`
-    /// at (1, 64, 1): its result and the packets sent.
+    /// A main-hand use of `held`, with nothing to place, on block `name`
+    /// with `props` at (1, 64, 1): its result and the packets sent.
     fn use_on(
         name: &str,
         props: &[(&str, &str)],
-        empty_hand: bool,
+        held: Option<ItemKind>,
     ) -> (
         UseResult,
         tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
@@ -2923,7 +2939,8 @@ mod tests {
             hit,
             InteractionHand::MainHand,
             None,
-            empty_hand,
+            held.map(|kind| ItemStackData::new(kind, 1)).as_ref(),
+            &ItemTags::default(),
             false,
             dvec3(1.5, 64.0, -0.5),
             Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2)),
@@ -2937,7 +2954,7 @@ mod tests {
     fn a_bed_ends_the_click_after_its_one_packet() {
         use crate::net::sender::Outbound;
 
-        let (result, mut rx) = use_on("red_bed", &[], false);
+        let (result, mut rx) = use_on("red_bed", &[], Some(ItemKind::Stick));
         assert_eq!(result, UseResult::Success { swing: false });
         let Outbound::Packet(packet) = rx.try_recv().expect("use packet") else {
             panic!("expected structured packet");
@@ -2947,17 +2964,23 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_lectern_passes_an_empty_hand_on() {
+    fn a_lectern_takes_a_book_and_passes_an_empty_hand_on() {
         let empty = [("has_book", "false")];
-        assert_eq!(use_on("lectern", &empty, true).0, UseResult::Pass);
+        let swung = |swing| UseResult::Success { swing };
+        assert_eq!(use_on("lectern", &empty, None).0, UseResult::Pass);
         assert_eq!(
-            use_on("lectern", &empty, false).0,
-            UseResult::Success { swing: false }
+            use_on("lectern", &empty, Some(ItemKind::Stick)).0,
+            swung(false)
+        );
+        assert_eq!(
+            use_on("lectern", &empty, Some(ItemKind::WritableBook)).0,
+            swung(true)
         );
         let book = [("has_book", "true")];
+        assert_eq!(use_on("lectern", &book, None).0, swung(true));
         assert_eq!(
-            use_on("lectern", &book, true).0,
-            UseResult::Success { swing: true }
+            use_on("lectern", &book, Some(ItemKind::WrittenBook)).0,
+            swung(true)
         );
     }
 
