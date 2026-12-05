@@ -67,15 +67,23 @@ pub struct MerchantState {
     scroll_off: i32,
     /// `MerchantScreen.isDragging`.
     dragging: bool,
-    /// `MerchantContainer.selectionHint`.
+    /// `MerchantContainer.selectionHint`: the picked offer's index in the
+    /// server's list.
     selection_hint: i32,
     /// `MerchantContainer.activeOffer`.
-    active_offer: Option<usize>,
+    active_offer: Option<ActiveOffer>,
     /// `MerchantContainer.futureXp`.
     future_xp: i32,
     /// The trade button last clicked: a widget keeps the focus, and with it
     /// its hover look, until another one is clicked.
     focused_button: Option<usize>,
+}
+
+/// `MerchantContainer.activeOffer`: an offer of the list, or one a newer
+/// list replaced, which the container keeps until it next looks for one.
+enum ActiveOffer {
+    Listed(usize),
+    Detached(Offer),
 }
 
 impl MerchantState {
@@ -88,6 +96,9 @@ impl MerchantState {
         show_progress: bool,
         can_restock: bool,
     ) {
+        if let Some(ActiveOffer::Listed(index)) = self.active_offer {
+            self.active_offer = Some(ActiveOffer::Detached(self.offers[index].clone()));
+        }
         self.offers = offers;
         self.level = level;
         self.xp = xp;
@@ -116,12 +127,12 @@ impl MerchantState {
         let mut offer = trade::recipe_for(&self.offers, &a, &b, hint);
         if offer.is_none_or(|offer| self.offers[offer].is_out_of_stock()) {
             // An out-of-stock offer stays active when the swap finds none.
-            self.active_offer = offer;
+            self.active_offer = offer.map(ActiveOffer::Listed);
             offer = trade::recipe_for(&self.offers, &b, &a, hint);
         }
         match offer {
             Some(index) if !self.offers[index].is_out_of_stock() => {
-                self.active_offer = Some(index);
+                self.active_offer = Some(ActiveOffer::Listed(index));
                 slots[2] = self.offers[index].result.clone();
                 self.future_xp = self.offers[index].xp;
             }
@@ -135,28 +146,41 @@ impl MerchantState {
     /// `MerchantResultSlot.mayPickup`: the active offer is paid for, in
     /// either order.
     pub fn may_pickup(&self, slots: &[ItemStack]) -> bool {
-        self.active_offer.is_some_and(|index| {
-            let offer = &self.offers[index];
+        self.active().is_some_and(|offer| {
             offer.satisfied_by(&slots[0], &slots[1]) || offer.satisfied_by(&slots[1], &slots[0])
         })
+    }
+
+    fn active(&self) -> Option<&Offer> {
+        match self.active_offer.as_ref()? {
+            ActiveOffer::Listed(index) => self.offers.get(*index),
+            ActiveOffer::Detached(offer) => Some(offer),
+        }
+    }
+
+    fn active_mut(&mut self) -> Option<&mut Offer> {
+        match self.active_offer.as_mut()? {
+            ActiveOffer::Listed(index) => self.offers.get_mut(*index),
+            ActiveOffer::Detached(offer) => Some(offer),
+        }
     }
 
     /// `MerchantResultSlot.onTake`: the active offer takes its payments and
     /// counts a use (`ClientSideMerchant.notifyTrade`), and the trader gains
     /// its xp.
     pub fn on_take(&mut self, slots: &mut [ItemStack]) {
-        let Some(index) = self.active_offer else {
+        let Some(offer) = self.active_mut() else {
             return;
         };
+        let xp = offer.xp;
         let (mut a, mut b) = (slots[0].clone(), slots[1].clone());
-        let offer = &mut self.offers[index];
         if offer.take(&mut a, &mut b) || offer.take(&mut b, &mut a) {
             offer.uses += 1;
             slots[0] = a;
             slots[1] = b;
             self.update_sell_item(slots);
         }
-        self.xp += self.offers[index].xp;
+        self.xp += xp;
     }
 
     /// `MerchantScreen.postButtonClick`'s local half: the hint, then the
@@ -164,7 +188,7 @@ impl MerchantState {
     /// the packet.
     pub fn select_trade(&mut self, menu: &mut Vec<ItemStack>, index: i32) {
         self.shop_item = index;
-        self.selection_hint = index;
+        self.selection_hint = self.offers[index as usize].index;
         self.update_sell_item(menu);
         crate::player::menu_click::merchant_try_move_items(menu, &self.offers, index);
         self.update_sell_item(menu);
@@ -907,6 +931,22 @@ mod tests {
         );
         assert!(menu[0].is_empty() && menu[2].is_empty());
         assert_eq!(state.offers[0].uses, state.offers[0].max_uses - 3);
+    }
+
+    #[test]
+    fn a_take_after_a_shorter_list_goes_by_the_replaced_offer() {
+        use crate::player::click::{ClickOperation, PickupClick};
+
+        let (mut state, mut menu) = paid_for(5);
+        state.set_offers(Vec::new(), 1, 0, true, true);
+        let mut cursor = ItemStack::Empty;
+        let take = ClickOperation::Pickup(PickupClick::Left { slot: Some(2) });
+        click(&mut state, &mut menu, &mut cursor, &take);
+        // The replaced offer lets it be taken; the re-fill then finds no
+        // offer, so `onTake` has none to pay.
+        assert_eq!(cursor, ItemStack::new(ItemKind::Bread, 3));
+        assert_eq!(menu[0], ItemStack::new(ItemKind::Emerald, 4));
+        assert!(menu[2].is_empty());
     }
 
     #[test]

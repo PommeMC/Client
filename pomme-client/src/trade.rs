@@ -141,12 +141,15 @@ impl Offer {
     }
 }
 
-/// `MerchantOffers.getRecipeFor`: the offer at `hint` when it takes the
-/// payment, else the first that does, or none.
+/// `MerchantOffers.getRecipeFor`: the offer at `hint`, an index in the
+/// server's list, when it takes the payment, else the first that does, or
+/// none.
 pub fn recipe_for(offers: &[Offer], a: &ItemStack, b: &ItemStack, hint: i32) -> Option<usize> {
-    if hint > 0 && (hint as usize) < offers.len() {
-        let hint = hint as usize;
-        return offers[hint].satisfied_by(a, b).then_some(hint);
+    if hint > 0 && offers.last().is_some_and(|last| hint <= last.index) {
+        return offers
+            .iter()
+            .position(|offer| offer.index == hint)
+            .filter(|&at| offers[at].satisfied_by(a, b));
     }
     offers.iter().position(|offer| offer.satisfied_by(a, b))
 }
@@ -206,16 +209,19 @@ mod tests {
 
     #[test]
     fn the_hint_is_tried_alone_when_inside_the_list() {
+        // The server's offer 1 had an item this version lacks.
         let offers = [
-            offer((ItemKind::Emerald, 1), (ItemKind::Bread, 1)),
-            offer((ItemKind::Emerald, 1), (ItemKind::Apple, 1)),
-            offer((ItemKind::Stick, 1), (ItemKind::Apple, 1)),
-        ];
+            (0, offer((ItemKind::Emerald, 1), (ItemKind::Bread, 1))),
+            (2, offer((ItemKind::Emerald, 1), (ItemKind::Apple, 1))),
+            (3, offer((ItemKind::Stick, 1), (ItemKind::Apple, 1))),
+        ]
+        .map(|(index, offer)| Offer { index, ..offer });
         let emerald = ItemStack::new(ItemKind::Emerald, 1);
         let none = ItemStack::Empty;
         assert_eq!(recipe_for(&offers, &emerald, &none, 0), Some(0));
-        assert_eq!(recipe_for(&offers, &emerald, &none, 1), Some(1));
-        assert_eq!(recipe_for(&offers, &emerald, &none, 2), None);
+        assert_eq!(recipe_for(&offers, &emerald, &none, 2), Some(1));
+        assert_eq!(recipe_for(&offers, &emerald, &none, 3), None);
+        assert_eq!(recipe_for(&offers, &emerald, &none, 1), None);
         // Out of the list's range, the first match wins.
         assert_eq!(recipe_for(&offers, &emerald, &none, 7), Some(0));
         assert_eq!(recipe_for(&offers, &emerald, &none, -1), Some(0));

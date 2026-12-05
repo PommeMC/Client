@@ -1094,7 +1094,9 @@ fn stonecutter_quick_move(
 /// (`MerchantContainer.removeItem`), and every take ends in `onTake`, which
 /// pays and re-fills the result. `None` for a click elsewhere or one the
 /// generic paths predict (a creative clone).
-// TODO: a bundle's click behaviour on the result isn't predicted.
+// TODO: a pickup with a bundle on the cursor or as the result is predicted
+// as changing nothing; vanilla still takes a bundle result with an empty
+// cursor.
 pub fn merchant_result_click(
     trade: &mut crate::ui::merchant::MerchantState,
     slots: &[ItemStack],
@@ -1108,14 +1110,14 @@ pub fn merchant_result_click(
     }
     let mut menu = kind.build_menu(slots);
     // The result slot's `setChanged` re-fills it, then `onTake`.
-    let taken = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
+    let on_take = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
         trade.update_sell_item(menu);
         trade.on_take(menu);
     };
     // `Slot.tryRemove`: the whole result.
     let take = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
         let stack = take_slot(menu, s);
-        taken(trade, menu);
+        on_take(trade, menu);
         stack
     };
     match op {
@@ -1143,7 +1145,7 @@ pub fn merchant_result_click(
             while let Some(clicked) = menu[s].as_present().map(|stack| stack.kind)
                 && move_item_stack_to(kind, &mut menu, s, player.clone(), true)
             {
-                taken(trade, &mut menu);
+                on_take(trade, &mut menu);
                 if menu[s].kind() != clicked {
                     break;
                 }
@@ -1161,7 +1163,9 @@ pub fn merchant_result_click(
             }
         }
         ClickOperation::Throw(_) => {}
-        // `doClick` SWAP: only into an empty hotbar slot.
+        // `doClick` SWAP: only into an empty slot.
+        // TODO: the offhand (button 40), which isn't one of this menu's
+        // slots.
         ClickOperation::Swap(swap) => {
             let target = usize::from(kind.swap_target_slot(swap.target_slot)?);
             if menu[target].is_empty() && menu[s].is_present() && trade.may_pickup(&menu) {

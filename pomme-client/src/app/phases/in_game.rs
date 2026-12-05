@@ -4804,6 +4804,7 @@ pub fn update_game(
                         &|t, s| gfx.renderer.menu_text_width(t, s),
                     );
                     if let Some(index) = frame.select_trade {
+                        core.audio.play_ui_sound("ui.button.click", 1.0, 1.0);
                         // `MerchantScreen.postButtonClick`: the payments move
                         // locally, then the server is told the trade.
                         merchant.select_trade(&mut container.slots, index);
@@ -4815,9 +4816,6 @@ pub fn update_game(
                         connection.packet_tx.send(GamePacket::SelectTrade {
                             index: server_index,
                         });
-                    }
-                    if frame.select_trade.is_some() {
-                        core.audio.play_ui_sound("ui.button.click", 1.0, 1.0);
                     }
                     frame.container
                 }

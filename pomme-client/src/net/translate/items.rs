@@ -254,7 +254,8 @@ pub(super) fn translate_merchant_offers(
     payload: &[u8],
     items: Items<'_>,
 ) -> Option<Vec<u8>> {
-    /// One air as a cost, then as the result's count, item and empty patch.
+    /// One air as a cost, then as the result's count, item and empty patch,
+    /// then no second cost.
     const STAND_IN: [u8; 8] = [0, 1, 0, 1, 0, 0, 0, 0];
     item_frame(id, payload, varint_run_len(payload, 1)?, |cur, out| {
         let offers = var_u32(cur)?;
