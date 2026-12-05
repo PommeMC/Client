@@ -20,13 +20,17 @@ use std::collections::HashMap;
 
 use dimensions::EntityDimensions;
 use glam::DVec3;
-use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
+use pomme_item::{ItemNbtContext, ItemNbtFormat, ItemStack};
+use pomme_registry::Identifier;
 use pomme_registry::builtin::{EntityKind, ItemKind};
+use simdnbt::owned::NbtCompound;
 
 use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::villager::{VillagerKind, VillagerProfession};
+use crate::net::handler::named_variant_index;
+use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::resolve_collision;
@@ -1121,6 +1125,182 @@ impl CreeperSwell {
     pub fn swelling(&self, partial_tick: f32) -> f32 {
         let swell = self.old_swell as f32 + partial_tick * (self.swell - self.old_swell) as f32;
         swell / (Self::MAX - 2) as f32
+    }
+}
+
+const FOX_VARIANTS: [&str; 2] = ["red", "snow"];
+const MOOSHROOM_VARIANTS: [&str; 2] = ["red", "brown"];
+const SALMON_VARIANTS: [&str; 3] = ["small", "medium", "large"];
+const SALMON_DEFAULT_VARIANT: u32 = 1;
+
+/// `Fox.Variant.BY_ID`: out of range is red.
+fn fox_variant(id: i32) -> u32 {
+    u32::from(id == 1)
+}
+
+/// `Rabbit.Variant.BY_ID`, sparse: 99 is the evil one and an unknown id
+/// brown.
+fn rabbit_variant(id: i32) -> u32 {
+    match id {
+        0..=5 => id as u32,
+        99 => 6,
+        _ => 0,
+    }
+}
+
+/// `Llama.Variant.BY_ID` clamps.
+fn llama_variant(id: i32) -> u32 {
+    id.clamp(0, 3) as u32
+}
+
+/// `MushroomCow.Variant.BY_ID` clamps.
+fn mooshroom_variant(id: i32) -> u32 {
+    id.clamp(0, 1) as u32
+}
+
+/// `Horse`'s packed `color | markings << 8`, each wrapping its id range.
+fn horse_variant(packed: i32) -> u32 {
+    let packed = packed as u32;
+    ((packed & 0xFF) % 7) | ((((packed >> 8) & 0xFF) % 5) << 8)
+}
+
+/// `Parrot.Variant.BY_ID` clamps.
+fn parrot_variant(id: i32) -> u32 {
+    id.clamp(0, 4) as u32
+}
+
+/// `Axolotl.Variant.BY_ID`: out of range is lucy.
+fn axolotl_variant(id: i32) -> u32 {
+    if (0..=4).contains(&id) { id as u32 } else { 0 }
+}
+
+/// `Salmon.Variant.BY_ID` clamps.
+fn salmon_variant(id: i32) -> u32 {
+    id.clamp(0, 2) as u32
+}
+
+/// The slot of the variant a saved `key` names, for the types that save a
+/// variant by its serialized name.
+fn named_slot(data: &NbtCompound, key: &str, names: &[&str]) -> Option<u32> {
+    let name = data.string(key)?.to_str();
+    names
+        .iter()
+        .position(|variant| *variant == name)
+        .map(|slot| slot as u32)
+}
+
+/// What the variant of a `kind` saved in `data` is read as, with the default
+/// for what the codec can't read. `None` for a type with no variant here.
+fn saved_variant(kind: EntityKind, data: &NbtCompound, registries: &RegistryHolder) -> Option<u32> {
+    let int = |key: &str| data.int(key);
+    Some(match kind {
+        EntityKind::Cow | EntityKind::Chicken | EntityKind::Cat | EntityKind::Wolf => {
+            let name = data
+                .string("variant")
+                .map(|name| Identifier::new(&*name.to_str()));
+            return named_variant_index(registries, kind, name.as_ref());
+        }
+        EntityKind::Fox => named_slot(data, "Type", &FOX_VARIANTS).unwrap_or(0),
+        EntityKind::Mooshroom => named_slot(data, "Type", &MOOSHROOM_VARIANTS).unwrap_or(0),
+        EntityKind::Salmon => {
+            named_slot(data, "type", &SALMON_VARIANTS).unwrap_or(SALMON_DEFAULT_VARIANT)
+        }
+        EntityKind::Rabbit => int("RabbitType").map_or(0, rabbit_variant),
+        EntityKind::Llama | EntityKind::TraderLlama => int("Variant").map_or(0, llama_variant),
+        EntityKind::Parrot => int("Variant").map_or(0, parrot_variant),
+        EntityKind::Axolotl => int("Variant").map_or(0, axolotl_variant),
+        EntityKind::Horse => int("Variant").map_or(0, horse_variant),
+        EntityKind::TropicalFish => int("Variant").map_or(0, |packed| packed as u32),
+        _ => return None,
+    })
+}
+
+/// `EquipmentFormatFix`: the lists before 1.21.5 in slot order.
+const LEGACY_ARMOR_SLOTS: [EquipmentSlot; 4] = [
+    EquipmentSlot::Feet,
+    EquipmentSlot::Legs,
+    EquipmentSlot::Chest,
+    EquipmentSlot::Head,
+];
+const LEGACY_HAND_SLOTS: [EquipmentSlot; 2] = [EquipmentSlot::Mainhand, EquipmentSlot::Offhand];
+
+/// `LivingEntity.readAdditionalSaveData`'s equipment: the `equipment`
+/// compound, or what `EquipmentFormatFix` made it from. An invalid stack
+/// in the compound leaves the whole of it out, as its codec fails whole.
+fn saved_equipment(data: &NbtCompound, items: &ItemNbtContext) -> Vec<(EquipmentSlot, ItemStack)> {
+    let present =
+        |compound: &NbtCompound| ItemStack::from_nbt(compound, items).filter(ItemStack::is_present);
+    if items.format == ItemNbtFormat::Current {
+        let Some(equipment) = data.compound("equipment") else {
+            return Vec::new();
+        };
+        return equipment
+            .iter()
+            .map(|(key, tag)| {
+                let slot = EquipmentSlot::from_name(&key.to_str())?;
+                Some((slot, present(tag.compound()?)?))
+            })
+            .collect::<Option<_>>()
+            .unwrap_or_default();
+    }
+    let listed = |key: &str, slots: &[EquipmentSlot]| {
+        let stacks = data.list(key).and_then(|list| list.compounds());
+        stacks
+            .into_iter()
+            .flatten()
+            .zip(slots)
+            .filter_map(|(stack, &slot)| Some((slot, present(stack)?)))
+            .collect::<Vec<_>>()
+    };
+    let single = |key: &str, slot| Some((slot, present(data.compound(key)?)?));
+    let mut equipment = listed("ArmorItems", &LEGACY_ARMOR_SLOTS);
+    equipment.extend(listed("HandItems", &LEGACY_HAND_SLOTS));
+    equipment.extend(single("body_armor_item", EquipmentSlot::Body));
+    equipment.extend(single("saddle", EquipmentSlot::Saddle));
+    equipment
+}
+
+impl LivingEntity {
+    // TODO: the rest of each type's `readAdditionalSaveData` that pomme draws
+    // from: the wolf's and cat's collar colour, the villager's and zombie
+    // villager's `VillagerData`, the panda's genes, and the sitting, sleeping
+    // and crouching flags of the fox, wolf, cat and parrot. The pig's, the
+    // frog's and the zombie nautilus' variants wait on pomme drawing them.
+    pub(crate) fn apply_spawn_data(
+        &mut self,
+        data: &NbtCompound,
+        items: &ItemNbtContext,
+        registries: &RegistryHolder,
+    ) {
+        if let Some(variant) = saved_variant(self.entity_type, data, registries) {
+            self.variant = variant;
+        }
+        for (slot, stack) in saved_equipment(data, items) {
+            self.set_equipment(slot, stack);
+        }
+        let flag = |key: &str| data.byte(key).is_some_and(|b| b != 0);
+        let kind = self.entity_type;
+        if is_ageable_mob(kind) {
+            self.is_baby = data.int("Age").is_some_and(|age| age < 0);
+        } else if is_baby_kind(kind) {
+            self.is_baby = flag("IsBaby");
+        }
+        let size = |keys: &[&str]| keys.iter().find_map(|key| data.int(key));
+        match kind {
+            EntityKind::Slime | EntityKind::MagmaCube => {
+                let size = size(&["Size"]).unwrap_or(0);
+                self.slime_size = size.saturating_add(1).clamp(1, 127) as u8;
+            }
+            EntityKind::Phantom => {
+                self.phantom_size = size(&["size", "Size"]).unwrap_or(0).clamp(0, 64) as u8;
+            }
+            EntityKind::Sheep => {
+                self.wool_color = Some(data.int("Color").map_or(0, |color| color as u8 & 0x0F));
+                self.is_sheared = flag("Sheared");
+            }
+            EntityKind::Creeper => self.powered = flag("powered"),
+            _ => {}
+        }
     }
 }
 
@@ -2610,8 +2790,7 @@ impl EntityStore {
                 18,
                 Int(c),
             ) => entity.unhappy_counter = c,
-            // `Fox.Variant` id map (ZERO out of range): 0 red, 1 snow.
-            (EntityKind::Fox, 18, Int(v)) => entity.variant = u32::from(v == 1),
+            (EntityKind::Fox, 18, Int(v)) => entity.variant = fox_variant(v),
             (EntityKind::Fox, 19, Byte(f)) => {
                 entity.fox.flags = f;
                 entity.is_sitting = f & 0x01 != 0;
@@ -2622,15 +2801,7 @@ impl EntityStore {
             (EntityKind::Panda, 21, Byte(g)) => entity.panda.main_gene = g,
             (EntityKind::Panda, 22, Byte(g)) => entity.panda.hidden_gene = g,
             (EntityKind::Panda, 23, Byte(f)) => entity.panda.flags = f,
-            // Vanilla sparse rabbit id map: 99 = evil, unknown ids fall back
-            // to brown.
-            (EntityKind::Rabbit, 18, Int(v)) => {
-                entity.variant = match v {
-                    0..=5 => v as u32,
-                    99 => 6,
-                    _ => 0,
-                }
-            }
+            (EntityKind::Rabbit, 18, Int(v)) => entity.variant = rabbit_variant(v),
             // Equine flags byte: bit 0x02 = tamed, 0x10 = eating, 0x20 =
             // standing (rear), 0x40 = open mouth.
             (k, 18, Byte(f)) if is_llama(k) => entity.is_tame = f & 0x02 != 0,
@@ -2642,16 +2813,9 @@ impl EntityStore {
             }
             (EntityKind::Donkey | EntityKind::Mule, 19, Bool(b)) => entity.has_chest = b,
             (k, 19, Bool(b)) if is_llama(k) => entity.has_chest = b,
-            // `Llama.Variant` and `MushroomCow.Variant` ids clamp (vanilla
-            // `ByIdMap` CLAMP).
-            (k, 21, Int(v)) if is_llama(k) => entity.variant = v.clamp(0, 3) as u32,
-            (EntityKind::Mooshroom, 18, Int(v)) => entity.variant = v.clamp(0, 1) as u32,
-            // Horse packed variant: `color | markings << 8`, both wrapping
-            // their id ranges (vanilla `ByIdMap` WRAP).
-            (EntityKind::Horse, 19, Int(v)) => {
-                let v = v as u32;
-                entity.variant = ((v & 0xFF) % 7) | ((((v >> 8) & 0xFF) % 5) << 8);
-            }
+            (k, 21, Int(v)) if is_llama(k) => entity.variant = llama_variant(v),
+            (EntityKind::Mooshroom, 18, Int(v)) => entity.variant = mooshroom_variant(v),
+            (EntityKind::Horse, 19, Int(v)) => entity.variant = horse_variant(v),
             // Tamable flags byte: bit 0x01 = sitting, 0x04 = tame.
             (EntityKind::Wolf | EntityKind::Cat | EntityKind::Parrot, 18, Byte(f)) => {
                 entity.is_sitting = f & 0x01 != 0;
@@ -2673,8 +2837,7 @@ impl EntityStore {
             }
             (EntityKind::Cat, 22, Bool(b)) => entity.relax_state_one = b,
             (EntityKind::Bee, 18, Byte(f)) => entity.bee.flags = f,
-            // `Parrot.Variant.BY_ID` clamps out-of-range ids.
-            (EntityKind::Parrot, 20, Int(v)) => entity.variant = v.clamp(0, 4) as u32,
+            (EntityKind::Parrot, 20, Int(v)) => entity.variant = parrot_variant(v),
             // Bat flags byte: bit 0x01 = resting (hanging); a flip restarts
             // the fly/rest animation clock.
             (EntityKind::Bat, 16, Byte(f)) => {
@@ -2689,10 +2852,7 @@ impl EntityStore {
             (EntityKind::Goat, 20, Bool(b)) => entity.goat.has_right_horn = b,
             (EntityKind::Turtle, 18, Bool(b)) => entity.has_egg = b,
             (EntityKind::Turtle, 19, Bool(b)) => entity.laying_egg = b,
-            // `Axolotl.Variant.byId`: out-of-range ids fall back to LUCY.
-            (EntityKind::Axolotl, 18, Int(v)) => {
-                entity.variant = if (0..=4).contains(&v) { v as u32 } else { 0 }
-            }
+            (EntityKind::Axolotl, 18, Int(v)) => entity.variant = axolotl_variant(v),
             (EntityKind::Axolotl, 19, Bool(b)) => entity.axolotl.playing_dead = b,
             (EntityKind::PolarBear, 18, Bool(b)) => entity.is_standing = b,
             (EntityKind::EnderDragon, 16, Int(phase)) => entity.ender_dragon.phase = phase,
@@ -2734,8 +2894,8 @@ impl EntityStore {
             // TODO: piloting a strider as the local player (`Strider.tickRidden`,
             // `ItemBasedSteering`).
             (EntityKind::Strider, 19, Bool(b)) => entity.is_suffocating = b,
-            // Salmon size ids clamp to SMALL..LARGE; a pufferfish puff state
-            // outside 0/1 renders big (vanilla `switch` default).
+            // A pufferfish puff state outside 0/1 renders big (vanilla `switch`
+            // default).
             // `Sniffer.onSyncedDataUpdated`: every update stops all five
             // animation states, then starts the new state's one.
             (EntityKind::Sniffer, 18, Int(id)) => {
@@ -2743,7 +2903,7 @@ impl EntityStore {
                 entity.sniffer_state = state;
                 entity.sniffer_anim_start = state.animated().then_some(entity.age_in_ticks);
             }
-            (EntityKind::Salmon, 17, Int(v)) => entity.variant = v.clamp(0, 2) as u32,
+            (EntityKind::Salmon, 17, Int(v)) => entity.variant = salmon_variant(v),
             (EntityKind::TropicalFish, 17, Int(v)) => entity.variant = v as u32,
             (EntityKind::Pufferfish, 17, Int(s)) => {
                 entity.puff_state = if (0..=1).contains(&s) { s as u8 } else { 2 }
@@ -3429,9 +3589,227 @@ fn probes_water(kind: &EntityKind) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use pomme_item::hash::Unnamed;
     use pomme_registry::builtin::ItemKind;
+    use simdnbt::owned::{NbtList, NbtTag};
 
     use super::*;
+
+    fn compound(fields: Vec<(&str, NbtTag)>) -> NbtCompound {
+        let mut compound = NbtCompound::new();
+        for (key, tag) in fields {
+            compound.insert(key, tag);
+        }
+        compound
+    }
+
+    fn mob_in(
+        format: ItemNbtFormat,
+        kind: EntityKind,
+        fields: Vec<(&str, NbtTag)>,
+        registries: &RegistryHolder,
+    ) -> LivingEntity {
+        let mut entity = LivingEntity::new(
+            kind,
+            Position::new(0.0, 0.0, 0.0),
+            LookDirection::new(0.0, 0.0),
+            uuid::Uuid::nil(),
+        );
+        let items = ItemNbtContext {
+            format,
+            names: &Unnamed,
+        };
+        entity.apply_spawn_data(&compound(fields), &items, registries);
+        entity
+    }
+
+    fn mob_with(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> LivingEntity {
+        mob_in(
+            ItemNbtFormat::Current,
+            kind,
+            fields,
+            &RegistryHolder::default(),
+        )
+    }
+
+    fn saved_item(name: &str) -> NbtTag {
+        NbtTag::Compound(compound(vec![
+            ("id", NbtTag::String(name.into())),
+            ("count", NbtTag::Int(1)),
+        ]))
+    }
+
+    #[test]
+    fn spawn_data_sets_the_age_and_size_a_mob_is_built_with() {
+        assert!(mob_with(EntityKind::Pig, vec![("Age", NbtTag::Int(-24000))]).is_baby);
+        assert!(!mob_with(EntityKind::Pig, vec![("Age", NbtTag::Int(0))]).is_baby);
+        assert!(mob_with(EntityKind::Zombie, vec![("IsBaby", NbtTag::Byte(1))]).is_baby);
+        assert!(!mob_with(EntityKind::Zombie, vec![("Age", NbtTag::Int(-1))]).is_baby);
+        let slime = mob_with(EntityKind::Slime, vec![("Size", NbtTag::Int(3))]);
+        assert_eq!(slime.slime_size, 4);
+        assert_eq!(mob_with(EntityKind::Slime, vec![]).slime_size, 1);
+        let phantom = mob_with(EntityKind::Phantom, vec![("size", NbtTag::Int(5))]);
+        assert_eq!(phantom.phantom_size, 5);
+    }
+
+    #[test]
+    fn spawn_data_dyes_the_sheep_and_charges_the_creeper() {
+        let sheep = mob_with(
+            EntityKind::Sheep,
+            vec![("Color", NbtTag::Int(6)), ("Sheared", NbtTag::Byte(1))],
+        );
+        assert_eq!((sheep.wool_color, sheep.is_sheared), (Some(6), true));
+        assert_eq!(mob_with(EntityKind::Sheep, vec![]).wool_color, Some(0));
+        assert!(mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Byte(1))]).powered);
+    }
+
+    #[test]
+    fn spawn_data_equips_the_mob_from_the_equipment_compound() {
+        let worn = |fields| NbtTag::Compound(compound(fields));
+        let equipped = mob_with(
+            EntityKind::Zombie,
+            vec![(
+                "equipment",
+                worn(vec![
+                    ("mainhand", saved_item("minecraft:iron_sword")),
+                    ("head", saved_item("minecraft:iron_helmet")),
+                ]),
+            )],
+        );
+        let kind = |slot| equipped.equipment(slot).map(ItemStack::kind);
+        assert_eq!(kind(EquipmentSlot::Mainhand), Some(ItemKind::IronSword));
+        assert_eq!(kind(EquipmentSlot::Head), Some(ItemKind::IronHelmet));
+        assert!(equipped.armor[0].is_some());
+
+        let spoiled = mob_with(
+            EntityKind::Zombie,
+            vec![(
+                "equipment",
+                worn(vec![
+                    ("mainhand", saved_item("minecraft:iron_sword")),
+                    ("legs", worn(vec![])),
+                ]),
+            )],
+        );
+        assert!(spoiled.equipment(EquipmentSlot::Mainhand).is_none());
+    }
+
+    #[test]
+    fn spawn_data_equips_the_mob_from_the_lists_before_1_21_5() {
+        let held = |name: &str| {
+            NbtTag::Compound(compound(vec![
+                ("id", NbtTag::String(name.into())),
+                ("Count", NbtTag::Byte(1)),
+            ]))
+        };
+        let list = |stacks: Vec<NbtTag>| {
+            NbtTag::List(NbtList::Compound(
+                stacks
+                    .into_iter()
+                    .map(|stack| stack.compound().cloned().unwrap_or_default())
+                    .collect(),
+            ))
+        };
+        let empty = NbtTag::Compound(NbtCompound::new());
+        let zombie = mob_in(
+            ItemNbtFormat::Legacy,
+            EntityKind::Zombie,
+            vec![
+                (
+                    "ArmorItems",
+                    list(vec![
+                        empty.clone(),
+                        empty.clone(),
+                        empty.clone(),
+                        held("minecraft:iron_helmet"),
+                    ]),
+                ),
+                ("HandItems", list(vec![held("minecraft:iron_sword"), empty])),
+            ],
+            &RegistryHolder::default(),
+        );
+        let kind = |slot| zombie.equipment(slot).map(ItemStack::kind);
+        assert_eq!(kind(EquipmentSlot::Head), Some(ItemKind::IronHelmet));
+        assert_eq!(kind(EquipmentSlot::Mainhand), Some(ItemKind::IronSword));
+        assert_eq!(kind(EquipmentSlot::Feet), None);
+        assert_eq!(kind(EquipmentSlot::Offhand), None);
+    }
+
+    fn variant_of(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> u32 {
+        mob_with(kind, fields).variant
+    }
+
+    fn text(value: &str) -> NbtTag {
+        NbtTag::String(value.into())
+    }
+
+    #[test]
+    fn spawn_data_reads_the_variants_a_mob_saves() {
+        assert_eq!(variant_of(EntityKind::Fox, vec![("Type", text("snow"))]), 1);
+        assert_eq!(
+            variant_of(EntityKind::Mooshroom, vec![("Type", text("brown"))]),
+            1
+        );
+        assert_eq!(
+            variant_of(EntityKind::Salmon, vec![("type", text("large"))]),
+            2
+        );
+        assert_eq!(
+            variant_of(EntityKind::Salmon, vec![]),
+            SALMON_DEFAULT_VARIANT
+        );
+        assert_eq!(
+            variant_of(EntityKind::Rabbit, vec![("RabbitType", NbtTag::Int(99))]),
+            6
+        );
+        assert_eq!(
+            variant_of(EntityKind::Llama, vec![("Variant", NbtTag::Int(9))]),
+            3
+        );
+        assert_eq!(
+            variant_of(EntityKind::Parrot, vec![("Variant", NbtTag::Int(-4))]),
+            0
+        );
+        assert_eq!(
+            variant_of(EntityKind::Axolotl, vec![("Variant", NbtTag::Int(9))]),
+            0
+        );
+        assert_eq!(
+            variant_of(EntityKind::Horse, vec![("Variant", NbtTag::Int(0x0807))]),
+            3 << 8
+        );
+        assert_eq!(
+            variant_of(
+                EntityKind::TropicalFish,
+                vec![("Variant", NbtTag::Int(0x0102_0304))]
+            ),
+            0x0102_0304
+        );
+        assert_eq!(
+            variant_of(EntityKind::Pig, vec![("Variant", NbtTag::Int(3))]),
+            0
+        );
+    }
+
+    #[test]
+    fn spawn_data_names_a_registry_variant_by_its_entry() {
+        let entry = |name: &str| {
+            let asset = format!("minecraft:entity/cow/cow_{name}");
+            let data = compound(vec![("asset_id", text(&asset))]);
+            (Identifier::new(format!("minecraft:{name}")), Some(data))
+        };
+        let mut registries = RegistryHolder::default();
+        registries.append(
+            Identifier::new("minecraft:cow_variant"),
+            vec![entry("temperate"), entry("cold"), entry("warm")],
+        );
+        let cow =
+            |fields| mob_in(ItemNbtFormat::Current, EntityKind::Cow, fields, &registries).variant;
+        assert_eq!(cow(vec![("variant", text("minecraft:warm"))]), 2);
+        assert_eq!(cow(vec![("variant", text("cold"))]), 1);
+        assert_eq!(cow(vec![("variant", text("minecraft:gone"))]), 0);
+        assert_eq!(cow(vec![]), 0);
+    }
 
     #[test]
     fn a_lit_creeper_swells_for_thirty_ticks_and_an_unlit_one_shrinks_back() {

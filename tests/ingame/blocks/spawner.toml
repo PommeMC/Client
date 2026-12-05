@@ -1,0 +1,102 @@
+# Spawners with a player in range, seen from above: the mob in each cage turns
+# tilted and shrunk to a block. Their spawn data makes a baby pink sheep, an armed zombie
+# and a size 3 slime, and a second row of mobs by their saved variant.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -59 0 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -58 0.5 0 40"
+
+[[step]]
+expect = { player = { position = [0.5, -58.0, 0.5] } }
+
+[[step]]
+chat = "/setblock -4 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:sheep\",Age:-1,Color:6}}}"
+
+[[step]]
+chat = "/setblock -2 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:zombie\",equipment:{head:{id:\"minecraft:iron_helmet\",count:1},mainhand:{id:\"minecraft:iron_sword\",count:1}}}}}"
+
+[[step]]
+chat = "/setblock 0 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:pig\"}}}"
+
+[[step]]
+chat = "/setblock 2 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:ghast\"}}}"
+
+[[step]]
+chat = "/setblock 4 -60 3 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:slime\",Size:2}}}"
+
+[[step]]
+expect = { block = "spawner", at = [4, -60, 3] }
+
+[[step]]
+look_at = [0.5, -59.5, 3.5]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "spawners"
+
+[[step]]
+chat = "/fill 0 -60 4 0 -59 4 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -58 4.5 0 40"
+
+[[step]]
+expect = { player = { position = [0.5, -58.0, 4.5] } }
+
+[[step]]
+chat = "/setblock -4 -60 7 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:cow\",variant:\"minecraft:cold\"}}}"
+
+[[step]]
+chat = "/setblock -2 -60 7 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:cat\",variant:\"minecraft:black\"}}}"
+
+[[step]]
+chat = "/setblock 0 -60 7 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:wolf\",variant:\"minecraft:snowy\"}}}"
+
+[[step]]
+chat = "/setblock 2 -60 7 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:fox\",Type:\"snow\"}}}"
+
+[[step]]
+chat = "/setblock 4 -60 7 minecraft:spawner{SpawnCount:0,SpawnData:{entity:{id:\"minecraft:rabbit\",RabbitType:99}}}"
+
+[[step]]
+expect = { block = "spawner", at = [4, -60, 7] }
+
+[[step]]
+look_at = [0.5, -59.5, 7.5]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "variants"
+
+[[step]]
+chat = "/fill -4 -60 7 4 -60 7 minecraft:air"
+
+[[step]]
+chat = "/fill 0 -60 4 0 -59 4 minecraft:air"
+
+[[step]]
+chat = "/fill -4 -60 3 4 -60 3 minecraft:air"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -59 0 minecraft:air"
+
+[[step]]
+chat = "/gamerule advance_time true"

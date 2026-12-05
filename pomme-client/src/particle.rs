@@ -51,6 +51,10 @@ enum Kind {
     /// 8-frame animation by age, opaque layer, drifting up on its negative
     /// gravity.
     Poof,
+    /// `FlameParticle` (a `RisingParticle`): no collision, a fixed sprite,
+    /// a quad that shrinks over its life and block light that rises with it,
+    /// opaque layer.
+    Flame,
 }
 
 impl Kind {
@@ -120,6 +124,23 @@ impl Particle {
         let mut vel = dir / dir.length() * speed * 0.4;
         vel.y += 0.1;
         vel
+    }
+
+    /// Vanilla `FlameParticle` as `FlameParticle.Provider` makes it:
+    /// `RisingParticle`'s constructor over the 7-argument `Particle` one,
+    /// with the spawn velocity added to a hundredth of the jittered one.
+    fn flame(pos: DVec3, velocity: DVec3, frame: &AtlasRegion) -> Self {
+        let vel = Self::jittered_velocity(velocity) * 0.01 + velocity;
+        let drift = || f64::from((fastrand::f32() - fastrand::f32()) * 0.05);
+        let mut p = Self::base(
+            Kind::Flame,
+            pos + DVec3::new(drift(), drift(), drift()),
+            vel,
+        );
+        p.friction = f64::from(0.96_f32);
+        p.lifetime = (8.0 / (f64::from(fastrand::f32()) * 0.8 + 0.2)) as i32 + 4;
+        p.set_sprite(frame);
+        p
     }
 
     /// Vanilla `TerrainParticle` constructor chain: the 7-argument velocity,
@@ -216,6 +237,10 @@ impl Particle {
                     * ((self.age as f32 + partial_tick) / self.lifetime as f32 * 32.0)
                         .clamp(0.0, 1.0)
             }
+            Kind::Flame => {
+                let progress = (self.age as f32 + partial_tick) / self.lifetime as f32;
+                self.size * (1.0 - progress * progress * 0.5)
+            }
             Kind::Terrain | Kind::EndRod | Kind::Explosion | Kind::Poof => self.size,
         }
     }
@@ -224,7 +249,7 @@ impl Particle {
     fn light(&self, world: &WorldLight) -> LightLevels {
         match self.kind {
             // `Particle.getLightCoords`: sky light alone outside loaded chunks.
-            Kind::Terrain | Kind::Smoke | Kind::Poof => {
+            Kind::Terrain | Kind::Smoke | Kind::Poof | Kind::Flame => {
                 let at = self.pos.floor().as_ivec3();
                 let loaded = world
                     .chunks
@@ -239,6 +264,21 @@ impl Particle {
             // `SimpleAnimatedParticle`, and `HugeExplosionParticle`'s
             // 15728880.
             Kind::EndRod | Kind::Explosion => LightLevels::FULL_BRIGHT,
+        }
+    }
+
+    /// `getLightCoords` as the shaders read it: a flame adds block light as
+    /// it ages (`LightCoordsUtil.addSmoothBlockEmission`).
+    fn light_lane(&self, world: &WorldLight, partial_tick: f32) -> f32 {
+        let levels = self.light(world);
+        match self.kind {
+            Kind::Flame => {
+                let progress = (self.age as f32 + partial_tick) / self.lifetime as f32;
+                let emitted = (progress.clamp(0.0, 1.0) * SMOOTH_LIGHT_MAX).trunc();
+                let block = (f32::from(levels.block()) * 16.0 + emitted).min(SMOOTH_LIGHT_MAX);
+                levels.lane() - f32::from(levels.block()) * 16.0 + block
+            }
+            _ => levels.lane(),
         }
     }
 
@@ -276,8 +316,9 @@ impl Particle {
             Kind::Terrain | Kind::Smoke | Kind::Poof => {
                 self.move_with_collision(chunks, block_state_table)
             }
-            // EndRodParticle.move() skips collision entirely.
-            Kind::EndRod => self.pos += self.vel,
+            // EndRodParticle.move() and FlameParticle.move() skip collision
+            // entirely.
+            Kind::EndRod | Kind::Flame => self.pos += self.vel,
             // `HugeExplosionParticle.tick` never moves.
             Kind::Explosion => {}
         }
@@ -291,7 +332,7 @@ impl Particle {
             self.vel.z *= 0.7;
         }
         match self.kind {
-            Kind::Terrain => {}
+            Kind::Terrain | Kind::Flame => {}
             // `BaseAshSmokeParticle.tick`: `setSpriteFromAge`.
             Kind::Smoke | Kind::Poof => {
                 self.set_sprite(&sprites.generic[self.sprite_index(sprites.generic.len())])
@@ -346,6 +387,9 @@ impl Particle {
     }
 }
 
+/// The brightest smooth light coordinate of one channel.
+const SMOOTH_LIGHT_MAX: f32 = 240.0;
+
 /// `SimpleAnimatedParticle.setFadeColor(0xF2DEC9)` in `EndRodParticle`.
 const END_ROD_FADE: [f32; 3] = [242.0 / 255.0, 222.0 / 255.0, 201.0 / 255.0];
 
@@ -395,6 +439,9 @@ pub const EXPLOSION_SPRITES: [&str; 16] = [
     "particle/explosion_15",
 ];
 
+/// `assets/minecraft/particles/flame.json`'s only texture.
+pub const FLAME_SPRITE: &str = "particle/flame";
+
 /// Every sprite a particle animation samples, for the atlas to pack: a set
 /// missing here draws as nothing.
 pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
@@ -402,6 +449,7 @@ pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
         END_ROD_SPRITES.as_slice(),
         &GENERIC_SPRITES,
         &EXPLOSION_SPRITES,
+        &[FLAME_SPRITE],
     ]
     .into_iter()
     .flatten()
@@ -415,6 +463,7 @@ struct ParticleSprites {
     /// `smoke` and `poof`.
     generic: [AtlasRegion; 8],
     explosion: [AtlasRegion; 16],
+    flame: AtlasRegion,
 }
 
 /// Vanilla `WeightedRandom.getTotalWeight`.
@@ -522,6 +571,8 @@ pub enum ServerParticleKind {
     Poof,
     /// `ParticleTypes.SMOKE`.
     Smoke,
+    /// `ParticleTypes.FLAME`.
+    Flame,
     /// `ParticleTypes.EXPLOSION`: its x speed is the particle's size.
     Explosion,
     /// `ParticleTypes.EXPLOSION_EMITTER`.
@@ -537,6 +588,7 @@ impl ServerParticleKind {
             29 => Some(Self::ExplosionEmitter),
             30 => Some(Self::Explosion),
             69 => Some(Self::Poof),
+            39 => Some(Self::Flame),
             72 => Some(Self::Smoke),
             _ => None,
         }
@@ -545,7 +597,7 @@ impl ServerParticleKind {
     /// Vanilla `ParticleType.getOverrideLimiter`.
     fn override_limiter(self) -> bool {
         match self {
-            Self::EndRod | Self::Smoke => false,
+            Self::EndRod | Self::Smoke | Self::Flame => false,
             // `ParticleTypes.register("poof", true)`.
             Self::Poof => true,
             // `ParticleTypes.register("explosion", true)`.
@@ -583,6 +635,7 @@ impl ParticleStore {
             end_rod: END_ROD_SPRITES.map(|k| uv_map.get_region(k)),
             generic: GENERIC_SPRITES.map(|k| uv_map.get_region(k)),
             explosion: EXPLOSION_SPRITES.map(|k| uv_map.get_region(k)),
+            flame: uv_map.get_region(FLAME_SPRITE),
         };
         Self {
             particles: Vec::new(),
@@ -873,6 +926,14 @@ impl ParticleStore {
         }
     }
 
+    /// `BaseSpawner.clientTick`'s and `LevelEventHandler` case 2004's pair of
+    /// smoke and flame at `pos`.
+    pub fn add_spawner_particles(&mut self, pos: DVec3, camera_pos: DVec3) {
+        for kind in [ServerParticleKind::Smoke, ServerParticleKind::Flame] {
+            self.add_server_particle(kind, false, pos, DVec3::ZERO, camera_pos);
+        }
+    }
+
     /// Vanilla `ClientLevel.doAddParticle`. Pomme reports
     /// `ParticleStatus::All` in client information, so the MINIMAL/DECREASED
     /// branches are unreachable and only the 32-block camera cull applies.
@@ -896,6 +957,7 @@ impl ParticleStore {
             ServerParticleKind::Smoke => {
                 self.push(Particle::smoke(pos, vel, &self.sprites.generic))
             }
+            ServerParticleKind::Flame => self.push(Particle::flame(pos, vel, &self.sprites.flame)),
             ServerParticleKind::Explosion => {
                 self.push(Particle::explosion(pos, vel.x, &self.sprites.explosion))
             }
@@ -1040,7 +1102,7 @@ impl ParticleStore {
                         channel(p.color[2]),
                         (p.alpha * 255.0).round() as u8,
                     ]),
-                    light: p.light(world).lane(),
+                    light: p.light_lane(world, partial_tick),
                     translucent: p.kind.translucent(),
                 }
             })
@@ -1127,7 +1189,27 @@ mod tests {
             end_rod: numbered_frames(),
             generic: numbered_frames(),
             explosion: numbered_frames(),
+            flame: AtlasRegion::UNIT,
         }
+    }
+
+    #[test]
+    fn a_flame_rises_shrinking_and_brightening() {
+        let chunks = ChunkStore::new(8);
+        let world = WorldLight {
+            chunks: &chunks,
+            table: BlockStateTable::native(),
+        };
+        let sprites = sprites();
+        let mut flame = Particle::flame(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &sprites.flame);
+        assert!((4..=44).contains(&flame.lifetime));
+        let young = (flame.quad_size(0.0), flame.light_lane(&world, 0.0));
+        assert_eq!(young.0, flame.size);
+        assert_eq!(young.1, LightLevels::new(15, 0).lane());
+        flame.age = flame.lifetime;
+        let old = (flame.quad_size(0.0), flame.light_lane(&world, 0.0));
+        assert_eq!(old.0, flame.size * 0.5);
+        assert_eq!(old.1, LightLevels::new(15, 0).lane() + SMOOTH_LIGHT_MAX);
     }
 
     /// `HugeExplosionParticle`'s constructor: a lifetime of 6 to 9, a grey
