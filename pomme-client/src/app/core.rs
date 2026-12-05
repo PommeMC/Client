@@ -3310,6 +3310,13 @@ impl AppCore {
                         .and_then(|entity| entity.gateway.as_mut())
                     {
                         gateway.trigger_event(action_id);
+                    } else if let Some(spawner) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .and_then(|entity| entity.spawner.as_mut())
+                    {
+                        spawner.trigger_event(action_id);
                     } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);

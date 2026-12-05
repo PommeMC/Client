@@ -3330,6 +3330,7 @@ fn run_ticks(
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
         game.chunk_store.block_entities.tick_gateways();
+        tick_spawners(game, gfx.renderer.camera_render_position());
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
@@ -5675,6 +5676,14 @@ pub fn update_game(
         super::non_living::build(&game.non_living_store, &mut gfx.renderer, &frame)
     };
     entity_renders.extend(non_living.entities);
+    if !benchmark_running {
+        entity_renders.extend(spawner_renders(
+            game,
+            &world_light,
+            partial_tick,
+            gfx.renderer.camera_render_position(),
+        ));
+    }
     item_renders.extend(non_living.items);
     moving_block_renders.extend(non_living.moving_blocks);
     let mut custom_quads = non_living.quads;
@@ -6785,6 +6794,91 @@ fn slot0_tints(shown: bool) -> [Option<[f32; 4]>; MAX_OVERLAYS] {
 /// (`overlay_tints`, `overlay_variants`).
 fn slot0_overlay(id: u32) -> ([Option<[f32; 4]>; MAX_OVERLAYS], [u32; MAX_OVERLAYS]) {
     (slot0_tints(id != 0), [id.saturating_sub(1), 0, 0, 0, 0])
+}
+
+/// `Level.hasNearbyAlivePlayer`'s players: the living ones not in spectator
+/// mode.
+fn spawner_players(game: &GameState) -> Vec<glam::DVec3> {
+    let local = (!game.dead && !crate::player::is_spectator(game.player.game_mode))
+        .then(|| *game.player.position);
+    let others = game
+        .entity_store
+        .living
+        .values()
+        .filter(|e| {
+            e.entity_type == EntityKind::Player && e.health > 0.0 && !game.tab_list.is_spectator(e)
+        })
+        .map(|e| *e.position);
+    local.into_iter().chain(others).collect()
+}
+
+/// `SpawnerRenderer`: each mob spawner's display entity within 64 blocks of
+/// `eye`, a fresh entity of its type with nothing but its defaults.
+fn spawner_renders(
+    game: &GameState,
+    world_light: &WorldLight,
+    partial_tick: f32,
+    eye: glam::DVec3,
+) -> Vec<EntityRenderInfo> {
+    game.chunk_store
+        .block_entities
+        .near(eye, 64.0)
+        .filter_map(|(&pos, be)| {
+            let spawner = be.spawner.as_ref()?;
+            let kind = spawner
+                .display
+                .filter(|kind| *kind != EntityKind::Player && crate::entity::is_living_mob(kind))?;
+            if pos.center().distance_squared(eye) >= 64.0 * 64.0 {
+                return None;
+            }
+            let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+            if game.block_registry.block_state_data(state).id() != "spawner" {
+                return None;
+            }
+            let entity = crate::entity::LivingEntity::new(
+                kind,
+                Position::new(0.0, 0.0, 0.0),
+                LookDirection::new(0.0, 0.0),
+                uuid::Uuid::nil(),
+            );
+            let extras = entity_extras(
+                0,
+                &entity,
+                partial_tick,
+                game.sky_state.game_time as i64,
+                game.recipe_book.item_tags(),
+            );
+            let pose = super::spawner::body_transform(spawner.spin_degrees(partial_tick), kind);
+            Some(EntityRenderInfo {
+                position: (pos.corner() + super::spawner::ENTITY_OFFSET).into(),
+                entity_kind: kind,
+                body_y_rot_deg: 0.0,
+                body_transform: Some(pose * extras.body_transform.unwrap_or(glam::Mat4::IDENTITY)),
+                variant_index: extras.variant_index,
+                overlay_tints: extras.overlay_tints,
+                overlay_variants: extras.overlay_variants,
+                base_tint: extras.base_tint.unwrap_or(WHITE_TINT),
+                light: block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+/// `BaseSpawner.clientTick`'s smoke and flame inside each spawner's block.
+// TODO: the flame, which has no particle yet.
+fn tick_spawners(game: &mut GameState, camera_pos: glam::DVec3) {
+    let players = spawner_players(game);
+    for pos in game.chunk_store.block_entities.tick_spawners(&players) {
+        let at = pos.corner() + glam::dvec3(fastrand::f64(), fastrand::f64(), fastrand::f64());
+        game.particle_store.add_server_particle(
+            ServerParticleKind::Smoke,
+            false,
+            at,
+            glam::DVec3::ZERO,
+            camera_pos,
+        );
+    }
 }
 
 fn entity_extras(

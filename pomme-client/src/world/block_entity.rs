@@ -7,6 +7,7 @@ use simdnbt::owned::NbtCompound;
 use crate::chat_component::{Component, list_elements};
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::BlockStateData;
+use crate::world::spawner::Spawner;
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -18,6 +19,8 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    /// A mob spawner's spin and delay.
+    pub spawner: Option<Spawner>,
 }
 
 impl StoredBlockEntity {
@@ -25,11 +28,13 @@ impl StoredBlockEntity {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         Self {
             kind,
             nbt,
             sign,
             gateway,
+            spawner,
         }
     }
 
@@ -38,6 +43,11 @@ impl StoredBlockEntity {
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
+        }
+        if let (Some(spawner), Some(old)) =
+            (&mut self.spawner, old.and_then(|old| old.spawner.as_ref()))
+        {
+            spawner.keep_spin(old);
         }
         self
     }
@@ -222,6 +232,21 @@ impl BlockEntities {
                 gateway.tick();
             }
         }
+    }
+
+    /// `Level.tickBlockEntities` for the mob spawners: each one's
+    /// `clientTick`, with the positions of those throwing smoke and flame.
+    pub fn tick_spawners(&mut self, players: &[glam::DVec3]) -> Vec<BlockPos> {
+        let mut smoking = Vec::new();
+        for (pos, entity) in self.columns.values_mut().flat_map(HashMap::iter_mut) {
+            if let Some(spawner) = &mut entity.spawner {
+                let near = spawner.is_near_player(pos.corner(), players.iter().copied());
+                if spawner.tick(near) {
+                    smoking.push(*pos);
+                }
+            }
+        }
+        smoking
     }
 
     /// The block entities of every column within `blocks` of `center` on X
