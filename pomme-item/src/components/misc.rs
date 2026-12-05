@@ -9,9 +9,9 @@ use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 
 use super::Component;
 use super::codec::{
-    Nbt, compound_value, entry_value, id_enum, identifier, nbt_identifier, nbt_optional,
-    nbt_strings, registry, write_bool, write_i32, write_identifier, write_list, write_optional,
-    write_registry, write_var_i32,
+    Nbt, compound_value, entry_value, id_enum, identifier, nbt_builtin, nbt_color_ints, nbt_flag,
+    nbt_identifier, nbt_int, nbt_optional, nbt_strings, registry, write_bool, write_i32,
+    write_identifier, write_list, write_optional, write_registry, write_var_i32,
 };
 use crate::ItemNbtContext;
 use crate::hash::{Names, Record, Value};
@@ -47,6 +47,23 @@ impl Component for FireworkExplosion {
             fade_colors: r.list(usize::MAX, Reader::i32)?,
             has_trail: r.bool()?,
             has_twinkle: r.bool()?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let colors = |key| match compound.get(key) {
+            Some(tag) => nbt_color_ints(tag),
+            None => Some(Vec::new()),
+        };
+        Some(Self {
+            shape: FireworkExplosionShape::from_name(&compound.string("shape")?.to_str())?,
+            colors: colors("colors")?,
+            fade_colors: colors("fade_colors")?,
+            has_trail: nbt_flag(compound, "has_trail", false)?,
+            has_twinkle: nbt_flag(compound, "has_twinkle", false)?,
         })
     }
 
@@ -103,6 +120,24 @@ impl Component for Bees {
             })
         })?;
         Ok(Self { occupants })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtList::Compound(occupants) = tag.list()? else {
+            return matches!(tag.list()?, NbtList::Empty).then(Self::default);
+        };
+        let occupants = occupants.iter().map(|occupant| {
+            let data = occupant.compound("entity_data")?;
+            Some(BeehiveOccupant {
+                entity: nbt_builtin(&data.string("id")?.to_str())?,
+                entity_data: Nbt::compound_without(data, "id")?,
+                ticks_in_hive: nbt_int(occupant.get("ticks_in_hive")?)?,
+                min_ticks_in_hive: nbt_int(occupant.get("min_ticks_in_hive")?)?,
+            })
+        });
+        Some(Self {
+            occupants: occupants.collect::<Option<_>>()?,
+        })
     }
 
     fn write(&self, buf: &mut Vec<u8>) {

@@ -7,9 +7,9 @@ use simdnbt::owned::{NbtList, NbtTag};
 
 use super::Component;
 use super::codec::{
-    Nbt, Text, compound_value, entry_value, id_enum, identifier, nbt_colors, nbt_float, nbt_int,
-    nbt_numbers, nbt_strings, parse_identifier, registry, string, write_bool, write_f32, write_i32,
-    write_identifier, write_list, write_registry, write_var_i32,
+    Nbt, Text, compound_value, entry_value, id_enum, identifier, nbt_colors, nbt_flag, nbt_float,
+    nbt_int, nbt_numbers, nbt_strings, parse_identifier, registry, string, write_bool, write_f32,
+    write_i32, write_identifier, write_list, write_registry, write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
 use crate::{ItemNbtContext, ItemNbtFormat};
@@ -150,6 +150,10 @@ impl Component for Rarity {
         Self::read_id(r)
     }
 
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        Self::from_name(&tag.string()?.to_str())
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         self.write_id(buf);
     }
@@ -193,6 +197,11 @@ impl Component for Dye {
     fn read(r: &mut Reader) -> DecodeResult<Self> {
         let color = DyeColor::read_id(r)?;
         Ok(Self { color })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let color = DyeColor::from_name(&tag.string()?.to_str())?;
+        Some(Self { color })
     }
 
     fn write(&self, buf: &mut Vec<u8>) {
@@ -343,6 +352,25 @@ impl Component for TooltipDisplay {
         Ok(Self {
             hide_tooltip: r.bool()?,
             hidden_components: r.list(usize::MAX, registry)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let mut hidden_components = Vec::new();
+        if let Some(list) = compound.get("hidden_components") {
+            for name in nbt_strings(list.list()?)? {
+                let kind = DataComponentKind::try_from(&parse_identifier(&name.to_str())?).ok()?;
+                if !hidden_components.contains(&kind) {
+                    hidden_components.push(kind);
+                }
+            }
+        }
+        Some(Self {
+            hide_tooltip: nbt_flag(compound, "hide_tooltip", false)?,
+            hidden_components,
         })
     }
 

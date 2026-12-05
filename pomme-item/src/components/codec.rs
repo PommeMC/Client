@@ -125,6 +125,19 @@ pub(crate) fn nbt_strings(list: &NbtList) -> Option<&[Mutf8String]> {
     }
 }
 
+/// `Codec.DOUBLE` through `NbtOps`: any number, as a double.
+pub(crate) fn nbt_double(tag: &NbtTag) -> Option<f64> {
+    Some(match tag {
+        NbtTag::Byte(v) => f64::from(*v),
+        NbtTag::Short(v) => f64::from(*v),
+        NbtTag::Int(v) => f64::from(*v),
+        NbtTag::Long(v) => *v as f64,
+        NbtTag::Float(v) => f64::from(*v),
+        NbtTag::Double(v) => *v,
+        _ => return None,
+    })
+}
+
 /// `Codec.FLOAT` through `NbtOps`: any number, as a float.
 pub(crate) fn nbt_float(tag: &NbtTag) -> Option<f32> {
     Some(match tag {
@@ -158,6 +171,18 @@ pub(crate) fn nbt_colors(tag: &NbtTag) -> Option<Vec<i32>> {
     }
 }
 
+/// `Codec.INT.listOf()`.
+pub(crate) fn nbt_color_ints(tag: &NbtTag) -> Option<Vec<i32>> {
+    match tag {
+        NbtTag::IntArray(colors) => Some(colors.clone()),
+        tag => Some(
+            nbt_numbers(tag.list()?)?
+                .map(|color| color as i32)
+                .collect(),
+        ),
+    }
+}
+
 /// An optional field: `Some(None)` when missing, `None` when `read` rejects
 /// what is there.
 pub(crate) fn nbt_optional<T>(
@@ -169,6 +194,35 @@ pub(crate) fn nbt_optional<T>(
         .get(key)
         .map(read)
         .map_or(Some(None), |value| value.map(Some))
+}
+
+/// A field `read` reads, `default` when missing.
+pub(crate) fn nbt_or<T>(
+    compound: &NbtCompound,
+    key: &str,
+    default: T,
+    read: impl FnOnce(&NbtTag) -> Option<T>,
+) -> Option<T> {
+    nbt_optional(compound, key, read).map(|value| value.unwrap_or(default))
+}
+
+/// A float field of the range `allowed`, `default` when missing.
+pub(crate) fn nbt_float_or(
+    compound: &NbtCompound,
+    key: &str,
+    default: f32,
+    allowed: impl Fn(f32) -> bool,
+) -> Option<f32> {
+    nbt_or(compound, key, default, |tag| {
+        nbt_float(tag).filter(|value| allowed(*value))
+    })
+}
+
+/// `ExtraCodecs.NON_NEGATIVE_INT` field, `default` when missing.
+pub(crate) fn nbt_count_or(compound: &NbtCompound, key: &str, default: i32) -> Option<i32> {
+    nbt_or(compound, key, default, |tag| {
+        nbt_int(tag).filter(|value| *value >= 0)
+    })
 }
 
 /// A boolean field, `default` when missing.
@@ -224,6 +278,21 @@ pub(crate) fn nbt_holder_set<R>(tag: &NbtTag) -> Option<HolderSet<R, Identifier>
 where
     for<'a> R: TryFrom<&'a Identifier>,
 {
+    nbt_entries_set(tag, nbt_builtin)
+}
+
+/// `RegistryCodecs.holderSet` over a registry the server sends.
+pub(crate) fn nbt_data_holder_set<R: DataRegistry>(
+    tag: &NbtTag,
+    names: &dyn Names,
+) -> Option<HolderSet<R, Identifier>> {
+    nbt_entries_set(tag, |name| nbt_data_entry(name, names))
+}
+
+fn nbt_entries_set<R>(
+    tag: &NbtTag,
+    entry: impl Fn(&str) -> Option<R>,
+) -> Option<HolderSet<R, Identifier>> {
     match tag {
         NbtTag::String(name) => {
             let name = name.to_str();
@@ -233,14 +302,14 @@ where
                     contents: Vec::new(),
                 },
                 None => HolderSet::Direct {
-                    contents: vec![nbt_builtin(&name)?],
+                    contents: vec![entry(&name)?],
                 },
             })
         }
         NbtTag::List(list) => Some(HolderSet::Direct {
             contents: nbt_strings(list)?
                 .iter()
-                .map(|name| nbt_builtin(&name.to_str()))
+                .map(|name| entry(&name.to_str()))
                 .collect::<Option<_>>()?,
         }),
         _ => None,
@@ -551,6 +620,19 @@ impl Nbt {
 
     /// A compound whose entries `write` appends to the bytes after its
     /// header, without copying their tags; `None` when it says it wrote none.
+    /// The entries of `compound` but `skip`, written where they are.
+    pub(crate) fn compound_without(compound: &NbtCompound, skip: &str) -> Option<Self> {
+        let mut scratch = Vec::new();
+        Self::from_entries(|bytes| {
+            for (key, value) in compound.iter() {
+                if key.to_str() != skip {
+                    push_entry(bytes, &mut scratch, key, value);
+                }
+            }
+            true
+        })
+    }
+
     pub(crate) fn from_entries(write: impl FnOnce(&mut Vec<u8>) -> bool) -> Option<Self> {
         let mut bytes = vec![COMPOUND_ID];
         if !write(&mut bytes) {
@@ -661,6 +743,28 @@ impl Text {
     pub(crate) fn write(&self, buf: &mut Vec<u8>) {
         self.nbt.write(buf);
     }
+}
+
+/// Appends a compound entry: the tag's id, then `key`, then its payload,
+/// through `scratch` to take the id off its written form.
+pub(crate) fn push_entry(
+    bytes: &mut Vec<u8>,
+    scratch: &mut Vec<u8>,
+    key: &Mutf8Str,
+    value: &NbtTag,
+) {
+    scratch.clear();
+    value.write(scratch);
+    push_header(bytes, scratch[0], key);
+    bytes.extend_from_slice(&scratch[1..]);
+}
+
+/// Appends a compound entry's id and name, which its payload follows.
+pub(crate) fn push_header(bytes: &mut Vec<u8>, id: u8, name: &Mutf8Str) {
+    let name = name.as_bytes();
+    bytes.push(id);
+    bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
+    bytes.extend_from_slice(name);
 }
 
 #[cfg(test)]

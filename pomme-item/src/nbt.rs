@@ -2,16 +2,12 @@
 //! layout before 1.20.5 that the data fixers turned into it.
 
 use pomme_registry::builtin::{DataComponentKind, ItemKind};
-use simdnbt::Mutf8Str;
-use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+use simdnbt::owned::{NbtCompound, NbtTag};
+use simdnbt::{Mutf8Str, Mutf8String};
 
-use crate::components::{
-    COMPOUND_ID, Component, CustomData, CustomModelData, CustomName, Damage, DyedColor, END_ID,
-    EnchantmentGlintOverride, Enchantments, ItemName, Lore, NbtComponent, PotionContents, Profile,
-    StoredEnchantments, Text, Trim, Unbreakable, nbt_builtin, nbt_component, nbt_data_entry,
-    nbt_int, parse_identifier,
-};
+use crate::components::{NbtComponent, nbt_component, nbt_int, parse_identifier};
 use crate::hash::Names;
+use crate::legacy_nbt::legacy_stack;
 use crate::{ComponentPatch, ItemStack, ItemStackData};
 
 /// First protocol with item components (1.20.5).
@@ -20,58 +16,7 @@ const COMPONENTS_PROTOCOL: i32 = 766;
 /// (1.21.5).
 const NBT_TEXT_PROTOCOL: i32 = 770;
 /// `ItemStack.MAP_CODEC`'s `count` range.
-const COUNT_RANGE: std::ops::RangeInclusive<i32> = 1..=99;
-/// `ItemEnchantments.LEVEL_CODEC`'s top level.
-const MAX_ENCHANTMENT_LEVEL: i32 = 255;
-
-/// The tags of a stack before 1.20.5 that the data fixers move into
-/// components whatever the item, so `tag` no longer holds them.
-// TODO: the components pomme doesn't read: `RepairCost`, `BlockStateTag`,
-// `EntityTag`, `BlockEntityTag`, `HideFlags`, `AttributeModifiers`,
-// `CanDestroy`, `CanPlaceOn`, the crossbow, bundle, map, firework and book
-// tags, and `CustomPotionEffects`, whose effect ids are numbers.
-const COMPONENT_TAGS: [&str; 30] = [
-    "Damage",
-    "RepairCost",
-    "CustomModelData",
-    "BlockStateTag",
-    "EntityTag",
-    "BlockEntityTag",
-    "Unbreakable",
-    "Enchantments",
-    "HideFlags",
-    "Trim",
-    "Charged",
-    "ChargedProjectiles",
-    "Items",
-    "map",
-    "Decorations",
-    "DebugProperty",
-    "instrument",
-    "Recipes",
-    "CanDestroy",
-    "CanPlaceOn",
-    "AttributeModifiers",
-    "pages",
-    "title",
-    "filtered_title",
-    "author",
-    "resolved",
-    "generation",
-    "LodestonePos",
-    "LodestoneDimension",
-    "LodestoneTracked",
-];
-
-/// What `display` holds that the fixer moves into components.
-const DISPLAY_TAGS: [&str; 4] = ["Name", "Lore", "color", "LocName"];
-
-const POTIONS: [ItemKind; 4] = [
-    ItemKind::Potion,
-    ItemKind::SplashPotion,
-    ItemKind::LingeringPotion,
-    ItemKind::TippedArrow,
-];
+pub(crate) const COUNT_RANGE: std::ops::RangeInclusive<i32> = 1..=99;
 
 /// How a version saves an item stack.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,13 +66,13 @@ impl ItemStack {
 }
 
 /// An item by name; `None` for air, which no stack holds.
-fn item_kind(tag: &NbtTag) -> Option<ItemKind> {
-    let kind = ItemKind::try_from(&parse_identifier(&tag.string()?.to_str())?).ok()?;
+pub(crate) fn item_kind(name: &Mutf8Str) -> Option<ItemKind> {
+    let kind = ItemKind::try_from(&parse_identifier(&name.to_str())?).ok()?;
     (kind != ItemKind::Air).then_some(kind)
 }
 
-fn current_stack(compound: &NbtCompound, ctx: &ItemNbtContext) -> Option<ItemStack> {
-    let kind = item_kind(compound.get("id")?)?;
+pub(crate) fn current_stack(compound: &NbtCompound, ctx: &ItemNbtContext) -> Option<ItemStack> {
+    let kind = item_kind(compound.get("id")?.string()?)?;
     let count = match compound.get("count") {
         Some(tag) => nbt_int(tag).filter(|count| COUNT_RANGE.contains(count))?,
         None => 1,
@@ -141,6 +86,15 @@ fn current_stack(compound: &NbtCompound, ctx: &ItemNbtContext) -> Option<ItemSta
         kind,
         count,
         component_patch,
+    }))
+}
+
+/// `ItemStackTemplate.CODEC`'s alternative: an item's name alone, as one.
+pub(crate) fn item_only_stack(name: &Mutf8String) -> Option<ItemStack> {
+    Some(ItemStack::from(ItemStackData {
+        kind: item_kind(name)?,
+        count: 1,
+        component_patch: ComponentPatch::default(),
     }))
 }
 
@@ -171,201 +125,26 @@ fn patch_from_nbt(components: &NbtCompound, ctx: &ItemNbtContext) -> Option<Comp
     Some(patch)
 }
 
-/// `ItemStack.of` before 1.20.5, and what `ItemStackComponentizationFix`
-/// makes of its `tag`; a stack with no item or count is the empty one.
-fn legacy_stack(compound: &NbtCompound, ctx: &ItemNbtContext) -> ItemStack {
-    let Some(kind) = compound.get("id").and_then(item_kind) else {
-        return ItemStack::Empty;
-    };
-    let count = i32::from(compound.byte("Count").unwrap_or(0));
-    let component_patch = compound
-        .compound("tag")
-        .map(|tag| legacy_patch(tag, kind, ctx))
-        .unwrap_or_default();
-    ItemStack::from(ItemStackData {
-        kind,
-        count,
-        component_patch,
-    })
-}
-
-fn set<T: Component>(patch: &mut ComponentPatch, value: Option<T>) {
-    if let Some(value) = value {
-        patch.write(&value);
-    }
-}
-
-/// `ItemStackComponentizationFix.makeRule`, for the components pomme reads.
-fn legacy_patch(tag: &NbtCompound, item: ItemKind, ctx: &ItemNbtContext) -> ComponentPatch {
-    let read = |key| tag.get(key);
-    let mut patch = ComponentPatch::default();
-    set(
-        &mut patch,
-        read("Damage").and_then(|tag| Damage::from_nbt(tag, ctx)),
-    );
-    let model = read("CustomModelData").and_then(|tag| CustomModelData::from_nbt(tag, ctx));
-    set(&mut patch, model);
-    set(
-        &mut patch,
-        read("Trim").and_then(|tag| Trim::from_nbt(tag, ctx)),
-    );
-    let unbreakable = tag.byte("Unbreakable").is_some_and(|flag| flag != 0);
-    set(&mut patch, unbreakable.then_some(Unbreakable));
-    if let Some(display) = tag.compound("display") {
-        legacy_display(&mut patch, display, ctx);
-    }
-    legacy_enchantments(&mut patch, tag.get("Enchantments"), ctx, |levels| {
-        Enchantments { levels }
-    });
-    if item == ItemKind::EnchantedBook {
-        let stored = tag.get("StoredEnchantments");
-        legacy_enchantments(&mut patch, stored, ctx, |levels| StoredEnchantments {
-            levels,
-        });
-    }
-    if item == ItemKind::PlayerHead {
-        set(
-            &mut patch,
-            tag.get("SkullOwner").and_then(Profile::from_legacy_nbt),
-        );
-    }
-    if POTIONS.contains(&item) {
-        set(&mut patch, legacy_potion(tag));
-    }
-    let custom = CustomData::from_entries(|bytes| write_leftovers(bytes, tag, item, false));
-    set(&mut patch, custom);
-    patch
-}
-
-/// `fixDisplay`: the name, lore, dye and translated name.
-fn legacy_display(patch: &mut ComponentPatch, display: &NbtCompound, ctx: &ItemNbtContext) {
-    let format = ctx.format;
-    let name = display
-        .get("Name")
-        .and_then(|tag| Text::from_nbt(tag, format));
-    set(patch, name.map(|name| CustomName { name }));
-    if let Some(NbtList::String(lines)) = display.list("Lore") {
-        let lines = lines
-            .iter()
-            .filter_map(|line| Text::from_string(line, format));
-        patch.write(&Lore {
-            lines: lines.collect(),
-        });
-    }
-    set(
-        patch,
-        display
-            .get("color")
-            .and_then(|tag| DyedColor::from_nbt(tag, ctx)),
-    );
-    let localized = display
-        .string("LocName")
-        .map(|key| Text::translatable(&key.to_str()));
-    set(patch, localized.map(|name| ItemName { name }));
-}
-
-/// `fixEnchantments`: a list of `id` and `lvl`, whose levels are kept
-/// from one to 255; a list with none left only makes the stack shine.
-fn legacy_enchantments<T: Component>(
-    patch: &mut ComponentPatch,
-    list: Option<&NbtTag>,
-    ctx: &ItemNbtContext,
-    component: impl FnOnce(Vec<(pomme_registry::data::Enchantment, i32)>) -> T,
-) {
-    let Some(list) = list else {
-        return;
-    };
-    let entries = match list.list() {
-        Some(NbtList::Compound(entries)) => entries.as_slice(),
-        _ => &[],
-    };
-    let levels = entries.iter().filter_map(|entry| {
-        let level = nbt_int(entry.get("lvl")?)?.clamp(0, MAX_ENCHANTMENT_LEVEL);
-        let enchantment = nbt_data_entry(&entry.string("id")?.to_str(), ctx.names)?;
-        (level > 0).then_some((enchantment, level))
-    });
-    let levels: Vec<_> = levels.collect();
-    if levels.is_empty() {
-        patch.write(&EnchantmentGlintOverride { glint: true });
-    } else {
-        patch.write(&component(levels));
-    }
-}
-
-/// `fixPotionContents`.
-fn legacy_potion(tag: &NbtCompound) -> Option<PotionContents> {
-    let potion = tag
-        .string("Potion")
-        .filter(|name| &*name.to_str() != "minecraft:empty")
-        .and_then(|name| nbt_builtin(&name.to_str()));
-    let custom_color = tag.get("CustomPotionColor").and_then(nbt_int);
-    (potion.is_some() || custom_color.is_some()).then(|| PotionContents {
-        potion,
-        custom_color,
-        ..PotionContents::default()
-    })
-}
-
-/// Whether the fixer moves the tag `name` into a component for `item`.
-fn is_component_tag(name: &str, item: ItemKind) -> bool {
-    match name {
-        "StoredEnchantments" => item == ItemKind::EnchantedBook,
-        "SkullOwner" => item == ItemKind::PlayerHead,
-        "Potion" | "CustomPotionColor" | "CustomPotionEffects" => POTIONS.contains(&item),
-        name => COMPONENT_TAGS.contains(&name),
-    }
-}
-
-/// Appends the entries of `tag` no component takes, which become the stack's
-/// `custom_data`, as the compound's bytes with the tags written where they
-/// are; what `display` keeps goes under it. Whether any was written.
-fn write_leftovers(bytes: &mut Vec<u8>, tag: &NbtCompound, item: ItemKind, display: bool) -> bool {
-    let mut scratch = Vec::new();
-    let mut wrote = false;
-    for (key, value) in tag.iter() {
-        let name = key.to_str();
-        if display && DISPLAY_TAGS.contains(&&*name) || !display && is_component_tag(&name, item) {
-            continue;
-        }
-        match value {
-            NbtTag::Compound(inner) if !display && &*name == "display" => {
-                let mark = bytes.len();
-                push_header(bytes, COMPOUND_ID, key);
-                if write_leftovers(bytes, inner, item, true) {
-                    bytes.push(END_ID);
-                    wrote = true;
-                } else {
-                    bytes.truncate(mark);
-                }
-            }
-            value => {
-                scratch.clear();
-                value.write(&mut scratch);
-                push_header(bytes, scratch[0], key);
-                bytes.extend_from_slice(&scratch[1..]);
-                wrote = true;
-            }
-        }
-    }
-    wrote
-}
-
-fn push_header(bytes: &mut Vec<u8>, id: u8, name: &Mutf8Str) {
-    let name = name.as_bytes();
-    bytes.push(id);
-    bytes.extend_from_slice(&(name.len() as u16).to_be_bytes());
-    bytes.extend_from_slice(name);
-}
-
 #[cfg(test)]
 mod tests {
     use pomme_registry::builtin::{EntityKind, Potion};
     use pomme_registry::data::{Enchantment, TrimMaterial, TrimPattern};
     use pomme_registry::{Holder, HolderSet, Identifier, Registry};
     use simdnbt::Mutf8String;
+    use simdnbt::owned::NbtList;
 
     use super::*;
-    use crate::components::{EquipmentSlot, Equippable, PlayerSkinPatch, ProfileContents};
+    use crate::components::{
+        AttributeModifierDisplay, AttributeModifierOperation, AttributeModifiers, Bees,
+        BlockItemStateProperties, BlocksAttacks, BundleContents, ChargedProjectiles, Component,
+        Consumable, ConsumeEffect, CustomData, CustomModelData, CustomName, Damage, Dye, DyeColor,
+        DyedColor, EnchantmentGlintOverride, Enchantments, EquipmentSlot, EquipmentSlotGroup,
+        Equippable, FireworkExplosion, FireworkExplosionShape, Food, ItemName, KineticWeapon, Lore,
+        MinimumAttackCharge, PlayerSkinPatch, PotionContents, Profile, ProfileContents,
+        ProvidesTrimMaterial, Text, Tool, TooltipDisplay, Trim, Unbreakable, UseCooldown,
+        UseEffects, nbt_builtin,
+    };
+    use crate::hash::Names;
 
     /// A server whose registries hold one entry named below.
     struct Server;
@@ -496,7 +275,7 @@ mod tests {
 
     #[test]
     fn a_component_pomme_does_not_read_is_left_out() {
-        let nbt = chestplate(None, vec![("minecraft:rarity", string("epic"))]);
+        let nbt = chestplate(None, vec![("minecraft:map_id", NbtTag::Int(3))]);
         let stack = read(&nbt, ItemNbtFormat::Current).expect("stack");
         assert!(
             stack
@@ -840,5 +619,409 @@ mod tests {
             read(&no_item, ItemNbtFormat::Legacy),
             Some(ItemStack::Empty)
         );
+    }
+
+    fn legacy(item: &str, tag: Vec<(&str, NbtTag)>) -> ItemStack {
+        let stack = compound(vec![
+            ("id", string(item)),
+            ("Count", NbtTag::Byte(1)),
+            ("tag", map(tag)),
+        ]);
+        read(&stack, ItemNbtFormat::Legacy).expect("stack")
+    }
+
+    fn list(values: Vec<NbtCompound>) -> NbtTag {
+        NbtTag::List(NbtList::Compound(values))
+    }
+
+    #[test]
+    fn simple_components_read_their_codec() {
+        assert_eq!(
+            component::<Dye>("minecraft:dye", string("red")),
+            Some(Dye {
+                color: DyeColor::Red
+            })
+        );
+        assert_eq!(component::<Dye>("minecraft:dye", string("nope")), None);
+        let hidden = map(vec![
+            ("hide_tooltip", NbtTag::Byte(1)),
+            (
+                "hidden_components",
+                NbtTag::List(NbtList::String(vec![
+                    "minecraft:lore".into(),
+                    "minecraft:lore".into(),
+                ])),
+            ),
+        ]);
+        assert_eq!(
+            component::<TooltipDisplay>("minecraft:tooltip_display", hidden),
+            Some(TooltipDisplay {
+                hide_tooltip: true,
+                hidden_components: vec![DataComponentKind::Lore],
+            })
+        );
+    }
+
+    #[test]
+    fn a_block_state_keeps_its_string_properties() {
+        let state = map(vec![("facing", string("north")), ("lit", string("true"))]);
+        let state = component::<BlockItemStateProperties>("minecraft:block_state", state);
+        assert_eq!(
+            state.map(|state| state.properties),
+            Some(vec![
+                ("facing".to_owned(), "north".to_owned()),
+                ("lit".to_owned(), "true".to_owned())
+            ])
+        );
+        let number = map(vec![("lit", NbtTag::Int(1))]);
+        assert_eq!(
+            component::<BlockItemStateProperties>("minecraft:block_state", number),
+            None
+        );
+    }
+
+    #[test]
+    fn a_stack_list_reads_compounds_or_item_names() {
+        let stone = stack_of("minecraft:stone", Some(NbtTag::Int(3)), vec![]);
+        let contents = component::<BundleContents>("minecraft:bundle_contents", list(vec![stone]));
+        let items = contents.map(|contents| contents.items).expect("bundle");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].count(), 3);
+        let names = NbtTag::List(NbtList::String(vec!["minecraft:stone".into()]));
+        let contents = component::<BundleContents>("minecraft:bundle_contents", names);
+        assert_eq!(contents.map(|contents| contents.items[0].count()), Some(1));
+        let empty = component::<ChargedProjectiles>("minecraft:charged_projectiles", list(vec![]));
+        assert_eq!(empty, Some(ChargedProjectiles { items: vec![] }));
+        let stone = stack_of("minecraft:stone", None, vec![]);
+        let many = list(vec![stone; 1025]);
+        assert_eq!(
+            component::<ChargedProjectiles>("minecraft:charged_projectiles", many),
+            None
+        );
+    }
+
+    #[test]
+    fn a_firework_explosion_and_bees_read_their_fields() {
+        let explosion = map(vec![
+            ("shape", string("star")),
+            ("colors", NbtTag::IntArray(vec![1, 2])),
+            ("has_trail", NbtTag::Byte(1)),
+        ]);
+        let explosion = component::<FireworkExplosion>("minecraft:firework_explosion", explosion);
+        assert_eq!(
+            explosion,
+            Some(FireworkExplosion {
+                shape: FireworkExplosionShape::Star,
+                colors: vec![1, 2],
+                fade_colors: vec![],
+                has_trail: true,
+                has_twinkle: false,
+            })
+        );
+        let bee = compound(vec![
+            (
+                "entity_data",
+                map(vec![
+                    ("id", string("minecraft:bee")),
+                    ("Age", NbtTag::Int(2)),
+                ]),
+            ),
+            ("ticks_in_hive", NbtTag::Int(5)),
+            ("min_ticks_in_hive", NbtTag::Int(7)),
+        ]);
+        let bees = component::<Bees>("minecraft:bees", list(vec![bee])).expect("bees");
+        let bee = &bees.occupants[0];
+        assert_eq!((bee.ticks_in_hive, bee.min_ticks_in_hive), (5, 7));
+        assert_eq!(bee.entity, EntityKind::Bee);
+    }
+
+    #[test]
+    fn food_and_use_components_check_their_ranges() {
+        let food = map(vec![
+            ("nutrition", NbtTag::Int(4)),
+            ("saturation", NbtTag::Float(2.5)),
+        ]);
+        assert_eq!(
+            component::<Food>("minecraft:food", food),
+            Some(Food {
+                nutrition: 4,
+                saturation: 2.5,
+                can_always_eat: false
+            })
+        );
+        let negative = map(vec![
+            ("nutrition", NbtTag::Int(-1)),
+            ("saturation", NbtTag::Float(1.0)),
+        ]);
+        assert_eq!(component::<Food>("minecraft:food", negative), None);
+        let effects = component::<UseEffects>("minecraft:use_effects", map(vec![]));
+        assert_eq!(effects, Some(UseEffects::default()));
+        let fast = map(vec![("speed_multiplier", NbtTag::Float(2.0))]);
+        assert_eq!(component::<UseEffects>("minecraft:use_effects", fast), None);
+        let cooldown = map(vec![
+            ("seconds", NbtTag::Float(1.5)),
+            ("cooldown_group", string("a:b")),
+        ]);
+        let cooldown =
+            component::<UseCooldown>("minecraft:use_cooldown", cooldown).expect("cooldown");
+        assert_eq!(cooldown.seconds, 1.5);
+        assert_eq!(cooldown.cooldown_group, Some(Identifier::new("a:b")));
+        let zero = map(vec![("seconds", NbtTag::Float(0.0))]);
+        assert_eq!(
+            component::<UseCooldown>("minecraft:use_cooldown", zero),
+            None
+        );
+    }
+
+    #[test]
+    fn a_consumable_defaults_and_reads_its_effects() {
+        let consumable =
+            component::<Consumable>("minecraft:consumable", map(vec![])).expect("default");
+        assert_eq!(consumable.consume_seconds, 1.6);
+        assert!(consumable.has_consume_particles);
+        assert!(consumable.on_consume_effects.is_empty());
+        let clear = map(vec![("type", string("clear_all_effects"))]);
+        let with = map(vec![(
+            "on_consume_effects",
+            list(vec![compound(vec![("type", string("clear_all_effects"))])]),
+        )]);
+        let _ = clear;
+        let consumable = component::<Consumable>("minecraft:consumable", with).expect("effects");
+        assert_eq!(
+            consumable.on_consume_effects,
+            vec![ConsumeEffect::ClearAllEffects]
+        );
+        let bad = map(vec![("consume_seconds", NbtTag::Float(-1.0))]);
+        assert_eq!(component::<Consumable>("minecraft:consumable", bad), None);
+    }
+
+    #[test]
+    fn combat_components_read_their_fields() {
+        let tool = map(vec![
+            ("rules", list(vec![])),
+            ("default_mining_speed", NbtTag::Float(2.0)),
+            ("damage_per_block", NbtTag::Int(3)),
+        ]);
+        let tool = component::<Tool>("minecraft:tool", tool).expect("tool");
+        assert_eq!((tool.default_mining_speed, tool.damage_per_block), (2.0, 3));
+        assert!(tool.can_destroy_blocks_in_creative);
+        let charge =
+            component::<MinimumAttackCharge>("minecraft:minimum_attack_charge", NbtTag::Float(0.5));
+        assert_eq!(charge, Some(MinimumAttackCharge { value: 0.5 }));
+        let high = NbtTag::Float(1.5);
+        assert_eq!(
+            component::<MinimumAttackCharge>("minecraft:minimum_attack_charge", high),
+            None
+        );
+        let kinetic = map(vec![
+            ("delay_ticks", NbtTag::Int(4)),
+            ("damage_multiplier", NbtTag::Float(2.0)),
+        ]);
+        let kinetic =
+            component::<KineticWeapon>("minecraft:kinetic_weapon", kinetic).expect("kinetic");
+        assert_eq!((kinetic.delay_ticks, kinetic.damage_multiplier), (4, 2.0));
+        let blocks =
+            component::<BlocksAttacks>("minecraft:blocks_attacks", map(vec![])).expect("blocks");
+        assert_eq!(blocks.block_delay_seconds, 0.0);
+        let bad = map(vec![("block_delay_seconds", NbtTag::Float(-1.0))]);
+        assert_eq!(
+            component::<BlocksAttacks>("minecraft:blocks_attacks", bad),
+            None
+        );
+    }
+
+    #[test]
+    fn attribute_modifiers_default_their_slot_and_display() {
+        let modifier = |display: Option<NbtTag>| {
+            let mut values = vec![
+                ("type", string("minecraft:attack_damage")),
+                ("id", string("minecraft:base")),
+                ("amount", NbtTag::Double(2.0)),
+                ("operation", string("add_value")),
+            ];
+            values.extend(display.map(|display| ("display", display)));
+            component::<AttributeModifiers>(
+                "minecraft:attribute_modifiers",
+                list(vec![compound(values)]),
+            )
+        };
+        let entry = modifier(None).expect("modifier").modifiers.remove(0);
+        assert_eq!(entry.slot, EquipmentSlotGroup::Any);
+        assert_eq!(entry.display, AttributeModifierDisplay::Default);
+        assert_eq!(entry.modifier.amount, 2.0);
+        let hidden = map(vec![("type", string("hidden"))]);
+        assert_eq!(
+            modifier(Some(hidden)).map(|m| m.modifiers[0].display.clone()),
+            Some(AttributeModifierDisplay::Hidden)
+        );
+        let shown = map(vec![("type", string("override")), ("value", string("Hi"))]);
+        let shown = modifier(Some(shown)).map(|m| m.modifiers[0].display.clone());
+        assert_eq!(
+            shown,
+            Some(AttributeModifierDisplay::Override {
+                text: Text::literal("Hi")
+            })
+        );
+        let unknown = map(vec![("type", string("nope"))]);
+        assert_eq!(modifier(Some(unknown)), None);
+    }
+
+    #[test]
+    fn a_trim_material_provider_names_a_material() {
+        let provides = component::<ProvidesTrimMaterial>(
+            "minecraft:provides_trim_material",
+            string("minecraft:iron"),
+        );
+        assert_eq!(
+            provides.map(|provides| provides.value),
+            Some(Holder::Reference(
+                TrimMaterial::from_u32(IRON).expect("entry")
+            ))
+        );
+    }
+
+    #[test]
+    fn hide_flags_become_a_tooltip_display() {
+        let enchantment = compound(vec![
+            ("id", string("minecraft:sharpness")),
+            ("lvl", NbtTag::Short(1)),
+        ]);
+        let stack = legacy(
+            "minecraft:iron_sword",
+            vec![
+                ("HideFlags", NbtTag::Int(1 | 4 | 64)),
+                ("Unbreakable", NbtTag::Byte(1)),
+                ("Enchantments", list(vec![enchantment])),
+            ],
+        );
+        let display = stack.component::<TooltipDisplay>().expect("display");
+        assert!(!display.hide_tooltip);
+        let mut hidden = display.hidden_components;
+        hidden.sort_by_key(|kind| *kind as u32);
+        let mut expected = vec![
+            DataComponentKind::Unbreakable,
+            DataComponentKind::Enchantments,
+            DataComponentKind::DyedColor,
+        ];
+        expected.sort_by_key(|kind| *kind as u32);
+        assert_eq!(hidden, expected);
+        assert_eq!(
+            stack.component::<DyedColor>(),
+            Some(DyedColor { rgb: 10_511_680 })
+        );
+        let plain = legacy(
+            "minecraft:iron_sword",
+            vec![("Unbreakable", NbtTag::Byte(1))],
+        );
+        let patch = &plain.as_present().expect("present").component_patch;
+        assert!(!patch.has(DataComponentKind::TooltipDisplay));
+    }
+
+    #[test]
+    fn a_legacy_block_state_tag_turns_numbers_into_text() {
+        let state = map(vec![
+            ("facing", string("north")),
+            ("lit", NbtTag::Byte(1)),
+            ("age", NbtTag::Byte(3)),
+        ]);
+        let stack = legacy("minecraft:furnace", vec![("BlockStateTag", state)]);
+        let state = stack
+            .component::<BlockItemStateProperties>()
+            .expect("state");
+        let get = |key: &str| {
+            state
+                .properties
+                .iter()
+                .find(|(name, _)| name == key)
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(get("facing"), Some("north"));
+        assert_eq!(get("lit"), Some("true"));
+        assert_eq!(get("age"), Some("3"));
+    }
+
+    #[test]
+    fn legacy_crossbows_bundles_and_stars_move_their_tags() {
+        let arrow = compound(vec![
+            ("id", string("minecraft:arrow")),
+            ("Count", NbtTag::Byte(1)),
+        ]);
+        let crossbow = legacy(
+            "minecraft:crossbow",
+            vec![
+                ("ChargedProjectiles", list(vec![arrow.clone()])),
+                ("Charged", NbtTag::Byte(1)),
+            ],
+        );
+        assert_eq!(
+            crossbow
+                .component::<ChargedProjectiles>()
+                .map(|c| c.items.len()),
+            Some(1)
+        );
+        assert_eq!(crossbow.component::<CustomData>(), None);
+        let bundle = legacy("minecraft:bundle", vec![("Items", list(vec![arrow]))]);
+        assert_eq!(
+            bundle.component::<BundleContents>().map(|c| c.items.len()),
+            Some(1)
+        );
+        let explosion = map(vec![
+            ("Type", NbtTag::Byte(4)),
+            ("Colors", NbtTag::IntArray(vec![5])),
+            ("Flicker", NbtTag::Byte(1)),
+        ]);
+        let star = legacy("minecraft:firework_star", vec![("Explosion", explosion)]);
+        let explosion = star.component::<FireworkExplosion>().expect("explosion");
+        assert_eq!(explosion.shape, FireworkExplosionShape::Burst);
+        assert_eq!(explosion.colors, vec![5]);
+        assert!(explosion.has_twinkle && !explosion.has_trail);
+        assert_eq!(star.component::<CustomData>(), None);
+    }
+
+    #[test]
+    fn legacy_attribute_modifiers_get_the_id_of_their_uuid() {
+        let uuid = |parts: [i32; 4]| NbtTag::IntArray(parts.to_vec());
+        let modifier = |uuid, name: &str| {
+            compound(vec![
+                ("AttributeName", string("minecraft:generic.attack_damage")),
+                ("Name", string(name)),
+                ("Amount", NbtTag::Double(1.5)),
+                ("Operation", NbtTag::Int(1)),
+                ("Slot", string("mainhand")),
+                ("UUID", uuid),
+            ])
+        };
+        let base = uuid([
+            0xCB3F55D3u32 as i32,
+            0x645C4F38,
+            0xA4979C13u32 as i32,
+            0xA33DB5CFu32 as i32,
+        ]);
+        let other = uuid([-1, 0, 0, 1]);
+        let stack = legacy(
+            "minecraft:iron_sword",
+            vec![(
+                "AttributeModifiers",
+                list(vec![modifier(base, "x"), modifier(other, "y")]),
+            )],
+        );
+        let modifiers = stack
+            .component::<AttributeModifiers>()
+            .expect("modifiers")
+            .modifiers;
+        let entry = &modifiers[0];
+        assert_eq!(
+            entry.modifier.id.to_string(),
+            "minecraft:base_attack_damage"
+        );
+        assert_eq!(
+            modifiers[1].modifier.id.to_string(),
+            "minecraft:ffffffff-0000-0000-0000-000000000001"
+        );
+        assert_eq!(
+            entry.modifier.operation,
+            AttributeModifierOperation::AddMultipliedBase
+        );
+        assert_eq!(entry.slot, EquipmentSlotGroup::Mainhand);
     }
 }

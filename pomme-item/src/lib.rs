@@ -9,6 +9,7 @@
 pub mod components;
 pub mod defaults;
 pub mod hash;
+mod legacy_nbt;
 mod nbt;
 
 pub use nbt::{ItemNbtContext, ItemNbtFormat};

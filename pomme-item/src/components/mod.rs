@@ -11,7 +11,8 @@ mod misc;
 
 pub use basic::*;
 pub(crate) use codec::{
-    COMPOUND_ID, END_ID, nbt_builtin, nbt_data_entry, nbt_int, parse_identifier,
+    COMPOUND_ID, END_ID, nbt_builtin, nbt_color_ints, nbt_data_entry, nbt_double, nbt_int,
+    parse_identifier, push_entry, push_header,
 };
 pub use codec::{CustomSound, Nbt, Sound, Text};
 pub use combat::*;
@@ -22,9 +23,10 @@ use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::item::{self as wire, ItemCodec};
 use pomme_protocol::wire::{write_utf, write_varint};
 use pomme_registry::builtin::DataComponentKind;
-use simdnbt::owned::NbtTag;
+use simdnbt::owned::{NbtList, NbtTag};
 
 use crate::hash::{Names, Record, Value};
+use crate::nbt::{current_stack, item_only_stack};
 use crate::{ItemNbtContext, ItemStack};
 
 /// A data component's value, read from and written to its wire bytes.
@@ -105,6 +107,24 @@ pub fn nbt_component(kind: DataComponentKind, tag: &NbtTag, ctx: &ItemNbtContext
         Equippable,
         Profile,
         PotionContents,
+        Rarity,
+        Dye,
+        TooltipDisplay,
+        BlockItemStateProperties,
+        BundleContents,
+        ChargedProjectiles,
+        FireworkExplosion,
+        Bees,
+        Food,
+        UseEffects,
+        UseCooldown,
+        Consumable,
+        Tool,
+        MinimumAttackCharge,
+        KineticWeapon,
+        BlocksAttacks,
+        ProvidesTrimMaterial,
+        AttributeModifiers,
     );
     NbtComponent::Unread
 }
@@ -228,6 +248,20 @@ pub fn stack_json(stack: &crate::ItemStackData, names: &dyn Names) -> serde_json
     })
 }
 
+/// `ItemStackTemplate.CODEC` as a list of at most `max`: each an item with
+/// its count and components, or just an item's name.
+fn templates_from_nbt(tag: &NbtTag, ctx: &ItemNbtContext, max: usize) -> Option<Vec<ItemStack>> {
+    match tag.list()? {
+        NbtList::Compound(stacks) if stacks.len() <= max => stacks
+            .iter()
+            .map(|stack| current_stack(stack, ctx))
+            .collect(),
+        NbtList::String(names) if names.len() <= max => names.iter().map(item_only_stack).collect(),
+        NbtList::Empty => Some(Vec::new()),
+        _ => None,
+    }
+}
+
 /// Each stack's template, as a list.
 fn templates_value(items: &[ItemStack], names: &dyn Names) -> Option<Value> {
     Value::try_list(items.iter().map(|stack| template_value(stack, names)))
@@ -252,6 +286,11 @@ impl Component for BundleContents {
     fn read(r: &mut Reader) -> DecodeResult<Self> {
         let items = r.list(usize::MAX, read_template)?;
         Ok(Self { items })
+    }
+
+    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+        let items = templates_from_nbt(tag, ctx, usize::MAX)?;
+        Some(Self { items })
     }
 
     fn write(&self, buf: &mut Vec<u8>) {
@@ -282,6 +321,11 @@ impl Component for ChargedProjectiles {
         Ok(Self { items })
     }
 
+    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+        let items = templates_from_nbt(tag, ctx, Self::MAX_ITEMS)?;
+        Some(Self { items })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_templates(buf, &self.items);
     }
@@ -304,6 +348,18 @@ impl Component for BlockItemStateProperties {
     fn read(r: &mut Reader) -> DecodeResult<Self> {
         let properties = r.list(usize::MAX, |r| Ok((codec::string(r)?, codec::string(r)?)))?;
         Ok(Self { properties })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let properties = compound
+            .iter()
+            .map(|(name, value)| Some((name.to_string(), value.string()?.to_string())));
+        Some(Self {
+            properties: properties.collect::<Option<_>>()?,
+        })
     }
 
     fn write(&self, buf: &mut Vec<u8>) {

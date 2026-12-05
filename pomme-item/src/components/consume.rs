@@ -12,9 +12,9 @@ use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 use super::Component;
 use super::codec::{
     Sound, entries_value, entry_value, holder_set, id_enum, identifier, nbt_builtin, nbt_flag,
-    nbt_int, nbt_optional, registry, sound, sound_value, string, write_bool, write_f32,
-    write_holder_set, write_i32, write_identifier, write_list, write_optional, write_registry,
-    write_sound, write_var_i32,
+    nbt_float, nbt_holder_set, nbt_identifier, nbt_int, nbt_optional, nbt_sound, registry, sound,
+    sound_value, string, write_bool, write_f32, write_holder_set, write_i32, write_identifier,
+    write_list, write_optional, write_registry, write_sound, write_var_i32,
 };
 use crate::ItemNbtContext;
 use crate::hash::{Names, Record, Value};
@@ -35,6 +35,17 @@ impl Component for Food {
             nutrition: r.var_i32()?,
             saturation: r.f32()?,
             can_always_eat: r.bool()?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        Some(Self {
+            nutrition: nbt_int(compound.get("nutrition")?).filter(|n| *n >= 0)?,
+            saturation: nbt_float(compound.get("saturation")?)?,
+            can_always_eat: nbt_flag(compound, "can_always_eat", false)?,
         })
     }
 
@@ -85,6 +96,26 @@ impl Component for UseEffects {
         })
     }
 
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let default = Self::default();
+        let speed = match compound.get("speed_multiplier") {
+            Some(tag) => nbt_float(tag).filter(|speed| (0.0..=1.0).contains(speed))?,
+            None => default.speed_multiplier,
+        };
+        Some(Self {
+            can_sprint: nbt_flag(compound, "can_sprint", default.can_sprint)?,
+            interact_vibrations: nbt_flag(
+                compound,
+                "interact_vibrations",
+                default.interact_vibrations,
+            )?,
+            speed_multiplier: speed,
+        })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_bool(buf, self.can_sprint);
         write_bool(buf, self.interact_vibrations);
@@ -123,6 +154,16 @@ impl Component for UseCooldown {
         Ok(Self {
             seconds: r.f32()?,
             cooldown_group: r.optional(identifier)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        Some(Self {
+            seconds: nbt_float(compound.get("seconds")?).filter(|seconds| *seconds > 0.0)?,
+            cooldown_group: nbt_optional(compound, "cooldown_group", nbt_identifier)?,
         })
     }
 
@@ -382,6 +423,42 @@ impl ConsumeEffect {
         })
     }
 
+    /// `ConsumeEffect.CODEC`: the type's own fields beside its name.
+    fn from_nbt(compound: &NbtCompound) -> Option<Self> {
+        let kind = nbt_builtin(&compound.string("type")?.to_str())?;
+        Some(match kind {
+            ConsumeEffectKind::ApplyEffects => {
+                let NbtList::Compound(effects) = compound.list("effects")? else {
+                    return None;
+                };
+                Self::ApplyEffects {
+                    effects: effects
+                        .iter()
+                        .map(MobEffectInstance::from_nbt)
+                        .collect::<Option<_>>()?,
+                    probability: match compound.get("probability") {
+                        Some(tag) => nbt_float(tag).filter(|p| (0.0..=1.0).contains(p))?,
+                        None => 1.0,
+                    },
+                }
+            }
+            ConsumeEffectKind::RemoveEffects => Self::RemoveEffects {
+                effects: nbt_holder_set(compound.get("effects")?)?,
+            },
+            ConsumeEffectKind::ClearAllEffects => Self::ClearAllEffects,
+            ConsumeEffectKind::TeleportRandomly => Self::TeleportRandomly {
+                diameter: match compound.get("diameter") {
+                    Some(tag) => nbt_float(tag).filter(|diameter| *diameter > 0.0)?,
+                    None => 16.0,
+                },
+                directional_particles: nbt_flag(compound, "directional_particles", true)?,
+            },
+            ConsumeEffectKind::PlaySound => Self::PlaySound {
+                sound: nbt_sound(compound.get("sound")?)?,
+            },
+        })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         match self {
             Self::ApplyEffects {
@@ -472,6 +549,36 @@ impl Component for Consumable {
             sound: sound(r)?,
             has_consume_particles: r.bool()?,
             on_consume_effects: r.list(usize::MAX, ConsumeEffect::read)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let on_consume_effects = match compound.get("on_consume_effects") {
+            Some(NbtTag::List(NbtList::Compound(effects))) => effects
+                .iter()
+                .map(ConsumeEffect::from_nbt)
+                .collect::<Option<_>>()?,
+            Some(NbtTag::List(NbtList::Empty)) | None => Vec::new(),
+            Some(_) => return None,
+        };
+        Some(Self {
+            consume_seconds: match compound.get("consume_seconds") {
+                Some(tag) => nbt_float(tag).filter(|seconds| *seconds >= 0.0)?,
+                None => 1.6,
+            },
+            animation: match compound.get("animation") {
+                Some(tag) => ItemUseAnimation::from_name(&tag.string()?.to_str())?,
+                None => ItemUseAnimation::Eat,
+            },
+            sound: match compound.get("sound") {
+                Some(tag) => nbt_sound(tag)?,
+                None => Holder::Reference(SoundEvent::EntityGenericEat),
+            },
+            has_consume_particles: nbt_flag(compound, "has_consume_particles", true)?,
+            on_consume_effects,
         })
     }
 
