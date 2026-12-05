@@ -533,6 +533,28 @@ mod tests {
     }
 
     #[test]
+    fn legacy_tags_without_a_component_stay_in_custom_data() {
+        let entity = map(vec![("id", string("minecraft:pig"))]);
+        let stack = legacy(
+            "minecraft:pig_spawn_egg",
+            vec![
+                ("EntityTag", entity.clone()),
+                ("RepairCost", NbtTag::Int(3)),
+            ],
+        );
+        let custom = stack
+            .component::<CustomData>()
+            .and_then(|data| data.nbt.compound());
+        let kept = compound(vec![("EntityTag", entity), ("RepairCost", NbtTag::Int(3))]);
+        assert_eq!(custom, Some(kept));
+        let book = legacy(
+            "minecraft:writable_book",
+            vec![("pages", NbtTag::List(NbtList::String(vec!["a".into()])))],
+        );
+        assert!(book.component::<CustomData>().is_some());
+    }
+
+    #[test]
     fn a_legacy_enchantment_list_with_no_level_left_only_makes_the_stack_shine() {
         let none = compound(vec![
             ("id", string("minecraft:sharpness")),

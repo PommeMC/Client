@@ -31,52 +31,21 @@ const POTIONS: [ItemKind; 4] = [
     ItemKind::TippedArrow,
 ];
 
-const BUCKETS: [ItemKind; 6] = [
-    ItemKind::PufferfishBucket,
-    ItemKind::SalmonBucket,
-    ItemKind::CodBucket,
-    ItemKind::TropicalFishBucket,
-    ItemKind::AxolotlBucket,
-    ItemKind::TadpoleBucket,
-];
-
-const BUCKET_TAGS: [&str; 10] = [
-    "NoAI",
-    "Silent",
-    "NoGravity",
-    "Glowing",
-    "Invulnerable",
-    "Health",
-    "Age",
-    "Variant",
-    "HuntingCooldown",
-    "BucketVariantTag",
-];
-
-/// The tags every stack has the fixer move into components.
-// TODO: `RepairCost`, `EntityTag`, `BlockEntityTag`, `CanDestroy`,
-// `CanPlaceOn` and the tags the items below keep for components pomme has
-// no type for are dropped, not read.
-const COMMON_TAGS: [&str; 13] = [
+/// The tags of every stack that the fixer moves into a component pomme
+/// reads. The ones for components it has no type for stay in `custom_data`.
+const COMMON_TAGS: [&str; 8] = [
     "HideFlags",
     "Damage",
-    "RepairCost",
     "CustomModelData",
     "BlockStateTag",
-    "EntityTag",
-    "BlockEntityTag",
     "Unbreakable",
     "Enchantments",
-    "CanDestroy",
-    "CanPlaceOn",
     "AttributeModifiers",
     "Trim",
 ];
 
 /// What `display` holds that the fixer moves into components.
 const DISPLAY_TAGS: [&str; 4] = ["Name", "Lore", "color", "LocName"];
-const MAP_DISPLAY_TAGS: [&str; 5] = ["Name", "Lore", "color", "LocName", "MapColor"];
-const FIREWORKS_TAGS: [&str; 2] = ["Explosions", "Flight"];
 const EXPLOSION_TAGS: [&str; 5] = ["Type", "Colors", "FadeColors", "Trail", "Flicker"];
 
 /// Block state properties `BOOLEAN_BLOCK_STATE_PROPERTIES` reads as booleans.
@@ -723,29 +692,15 @@ fn attribute_id(id: &str) -> String {
         .map_or_else(|| id.to_owned(), |rest| format!("minecraft:{rest}"))
 }
 
-/// Whether the fixer moves the tag `name` of `item` into a component.
+/// Whether the fixer moves the tag `name` of `item` into a component pomme
+/// reads.
 fn is_component_tag(name: &str, item: ItemKind) -> bool {
     let kept = match name {
         "StoredEnchantments" => item == ItemKind::EnchantedBook,
         "SkullOwner" => item == ItemKind::PlayerHead,
         "Charged" | "ChargedProjectiles" => item == ItemKind::Crossbow,
         "Items" => item == ItemKind::Bundle,
-        "map" | "Decorations" => item == ItemKind::FilledMap,
-        "Potion" | "CustomPotionColor" | "custom_potion_effects" | "CustomPotionEffects" => {
-            POTIONS.contains(&item)
-        }
-        "pages" | "filtered_pages" => {
-            matches!(item, ItemKind::WritableBook | ItemKind::WrittenBook)
-        }
-        "title" | "filtered_title" | "author" | "resolved" | "generation" => {
-            item == ItemKind::WrittenBook
-        }
-        "effects" => item == ItemKind::SuspiciousStew,
-        "DebugProperty" => item == ItemKind::DebugStick,
-        "instrument" => item == ItemKind::GoatHorn,
-        "Recipes" => item == ItemKind::KnowledgeBook,
-        "LodestonePos" | "LodestoneDimension" | "LodestoneTracked" => item == ItemKind::Compass,
-        name if BUCKET_TAGS.contains(&name) => BUCKETS.contains(&item),
+        "Potion" | "CustomPotionColor" => POTIONS.contains(&item),
         _ => false,
     };
     kept || COMMON_TAGS.contains(&name)
@@ -754,9 +709,7 @@ fn is_component_tag(name: &str, item: ItemKind) -> bool {
 /// The tags of a nested compound the fixer takes out of it.
 fn nested_tags(name: &str, item: ItemKind) -> Option<&'static [&'static str]> {
     match name {
-        "display" if item == ItemKind::FilledMap => Some(&MAP_DISPLAY_TAGS),
         "display" => Some(&DISPLAY_TAGS),
-        "Fireworks" if item == ItemKind::FireworkRocket => Some(&FIREWORKS_TAGS),
         "Explosion" if item == ItemKind::FireworkStar => Some(&EXPLOSION_TAGS),
         _ => None,
     }
