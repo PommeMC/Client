@@ -1277,6 +1277,7 @@ wait_ms = 1"
                 show_subtitles: None,
                 chunk_fade: None,
                 inactivity_fps_limit: None,
+                skin_parts: None,
                 gui_scale: None,
             }))
         );

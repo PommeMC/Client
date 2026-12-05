@@ -196,6 +196,8 @@ pub struct EntityRenderInfo {
     /// Standing-pose eye height used by LivingEntityRenderer's sleeping offset.
     pub sleeping_eye_height: f32,
     pub is_baby: bool,
+    /// A player's `PlayerModelPart` mask: which overlay layers draw.
+    pub skin_parts: u8,
     pub is_crouching: bool,
     /// Gliding on an elytra (`HumanoidRenderState.isFallFlying`).
     pub fall_flying: Option<FallFlyingPose>,
@@ -373,6 +375,7 @@ impl Default for EntityRenderInfo {
             sleeping_direction: None,
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
             is_baby: false,
+            skin_parts: 0,
             is_crouching: false,
             fall_flying: None,
             elytra_rot: glam::Vec3::ZERO,
@@ -1138,6 +1141,7 @@ enum AnimationType {
     Skeleton,
     Spider,
     Silverfish,
+    Endermite,
     EndCrystal,
     Villager,
     Illager,
@@ -1535,6 +1539,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const SPIDER_EYES_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider_eyes");
     const CAVE_SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "cave_spider");
     const SILVERFISH_TEX: &[&[ResourceId]] = tex_table!("silverfish" => "silverfish");
+    const ENDERMITE_TEX: &[&[ResourceId]] = tex_table!("endermite" => "endermite");
     const DRAGON_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon");
     const DRAGON_EYES_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon_eyes");
     const ENDERMAN_TEX: &[&[ResourceId]] = tex_table!("enderman" => "enderman");
@@ -2231,6 +2236,19 @@ fn mob_definitions() -> Vec<MobDef> {
             adult: vec![opaque(
                 entity_model::bake_silverfish_model(),
                 SILVERFISH_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        // Vanilla `EndermiteRenderer`: no layers.
+        MobDef {
+            kind: EntityKind::Endermite,
+            anim: AnimationType::Endermite,
+            adult: vec![opaque(
+                entity_model::bake_endermite_model(),
+                ENDERMITE_TEX,
                 64,
             )],
             baby: None,
@@ -3344,6 +3362,27 @@ impl EntityRenderer {
         model: &BakedEntityModel,
         info: &EntityRenderInfo,
     ) -> entity_model::PartAnim {
+        let mut anim = self.compute_base_anim(anim_type, model, info);
+        if info.entity_kind == EntityKind::Player {
+            // `PlayerModel.setupAnim`: an overlay part is only visible when
+            // its `PlayerModelPart` is shown.
+            for overlay in &entity_model::PLAYER_OVERLAY_PARTS {
+                if !overlay.part.shown_in(info.skin_parts)
+                    && let Some(part) = model.parts.iter().position(|p| p.name == overlay.name)
+                {
+                    anim.scale.push((part, glam::Vec3::ZERO));
+                }
+            }
+        }
+        anim
+    }
+
+    fn compute_base_anim(
+        &self,
+        anim_type: AnimationType,
+        model: &BakedEntityModel,
+        info: &EntityRenderInfo,
+    ) -> entity_model::PartAnim {
         // Vanilla `wrapDegrees(headRot - bodyRot)`; matters once a model
         // clamps it (equine +-20).
         let local_head_y = crate::entity::wrap_degrees(info.head_y_rot_deg - info.body_y_rot_deg);
@@ -3421,6 +3460,9 @@ impl EntityRenderer {
                 info.age_in_ticks,
                 info.crystal_shows_bottom,
             ),
+            AnimationType::Endermite => {
+                entity_model::compute_endermite_anim(model, info.age_in_ticks)
+            }
             AnimationType::Silverfish => {
                 entity_model::compute_silverfish_anim(model, info.age_in_ticks)
             }

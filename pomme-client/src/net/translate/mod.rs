@@ -478,10 +478,6 @@ struct GameIds {
     /// Whether the wire version's particle payloads are laid out as the
     /// native ones, so a particle that has one can be sized and carried.
     sized_particle_payloads: bool,
-    /// Whether `explode`'s particle and sound ids are remapped by
-    /// `rewrite_explode_776`.
-    // TODO: 1.21.9 to 26.1 share the layout and pass their ids unremapped.
-    remaps_explode: bool,
     /// The layouts 26.3 changed, for wire versions below it; applied after
     /// every other rewrite (see [`v776`]).
     v776: Option<Ids776>,

@@ -782,7 +782,7 @@ fn normalize_ageable_index_at(kind: EntityKind, index: u8, protocol: i32) -> u8 
 /// to 16 (the shoulder compounds at 19/20 were dropped; the frame
 /// translator strips them). Older wire versions are lifted to the 26.x
 /// numbering so `apply_entity_data` matches one index per field.
-fn normalize_player_index(kind: EntityKind, index: u8) -> u8 {
+pub(crate) fn normalize_player_index(kind: EntityKind, index: u8) -> u8 {
     normalize_player_index_at(kind, index, crate::version::session_protocol())
 }
 
@@ -837,6 +837,9 @@ pub struct LivingEntity {
     pub uuid: uuid::Uuid,
     /// `uuid` for a remote player, the key into the tab list and skin cache.
     pub player_uuid: Option<uuid::Uuid>,
+    /// `Avatar.DATA_PLAYER_MODE_CUSTOMISATION`: the `PlayerModelPart` mask
+    /// the player's client reported.
+    pub skin_parts: u8,
     /// A remote player's name from the tab list as it spawned (vanilla
     /// `RemotePlayer`'s `GameProfile`), which outlives its tab list entry: a
     /// server's NPCs leave the list right after they spawn.
@@ -1232,6 +1235,7 @@ impl LivingEntity {
             entity_type,
             uuid,
             player_uuid: (entity_type == EntityKind::Player).then_some(uuid),
+            skin_parts: 0,
             profile_name: None,
             walk_anim_pos: 0.0,
             walk_anim_speed: 0.0,
@@ -2014,6 +2018,9 @@ impl LivingEntity {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
                 self.golem_offer_flower_ticks = self.golem_offer_flower_ticks.saturating_sub(1);
             }
+            // TODO: `Endermite.aiStep`'s two PORTAL particles a tick (no
+            // PORTAL particle in `ServerParticleKind` yet; the Enderman needs
+            // it too).
             // `Hoglin.aiStep`, `Zoglin.aiStep`.
             EntityKind::Hoglin | EntityKind::Zoglin => {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
@@ -2039,6 +2046,11 @@ impl LivingEntity {
         // A scared armadillo's control skips its client tick.
         if self.entity_type == EntityKind::Armadillo && self.armadillo.is_scared() {
             return;
+        }
+        // `Endermite.tick`: the body is set to the yaw before the control
+        // runs, so it never lags behind.
+        if self.entity_type == EntityKind::Endermite {
+            self.body_y_rot_deg = y_rot;
         }
         // `CreakingBodyRotationControl.clientTick` runs only while it can move.
         if self.entity_type == EntityKind::Creaking && !self.creaking.can_move() {
@@ -2549,6 +2561,7 @@ impl EntityStore {
                 entity.use_item_ticks = (f & 0x01 != 0).then(|| entity.use_item_ticks.unwrap_or(0));
             }
             (_, 9, Float(h)) => entity.health = h,
+            (EntityKind::Player, 16, Byte(parts)) => entity.skin_parts = parts,
             // Mob flags byte: 0x01 no AI, 0x02 left-handed, 0x04 aggressive.
             // Players aren't mobs; their 15 is Avatar's main hand (a byte on
             // 1.21.9-1.21.10).
@@ -3335,6 +3348,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Spider
                 | EntityKind::CaveSpider
                 | EntityKind::Silverfish
+                | EntityKind::Endermite
                 | EntityKind::Villager
                 | EntityKind::Enderman
                 | EntityKind::Slime
@@ -4093,6 +4107,19 @@ mod tests {
         assert_eq!((e.body_y_rot_deg, e.head_y_rot_deg), (120.0, 30.0));
     }
 
+    /// `Endermite.tick` sets `yBodyRot` to the yaw before the body control
+    /// runs, so a still endermite's body is already on its yaw.
+    #[test]
+    fn an_endermites_body_follows_its_yaw() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Endermite, Position::default());
+        let e = store.living.get_mut(&1).unwrap();
+        e.body_y_rot_deg = 30.0;
+        e.look_dir = LookDirection::new(120.0, 0.0);
+        e.tick_body_rotation(0.0, 0.0);
+        assert_eq!(e.body_y_rot_deg, 120.0);
+    }
+
     /// `Strider.DATA_SUFFOCATING` (19), past `AgeableMob`'s baby and
     /// age-locked flags and `DATA_BOOST_TIME`.
     #[test]
@@ -4437,6 +4464,16 @@ mod tests {
             store.living[&2].health, 20.0,
             "vanilla event 3 does not set player health client-side"
         );
+    }
+
+    #[test]
+    fn a_players_model_parts_follow_its_mode_customisation() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Player, Position::default());
+        assert_eq!(store.living[&1].skin_parts, 0);
+        // The 26.x slot; `player_index_normalization` covers older ones.
+        store.apply_entity_data(1, 16, MetaValue::Byte(0b0100_0010));
+        assert_eq!(store.living[&1].skin_parts, 0b0100_0010);
     }
 
     #[test]

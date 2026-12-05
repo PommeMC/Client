@@ -56,6 +56,9 @@ import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.Registry;
 import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.Vec3i;
+import net.minecraft.core.particles.DustParticleOptions;
+import net.minecraft.core.particles.ExplosionParticleInfo;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.network.FriendlyByteBuf;
@@ -95,6 +98,7 @@ import net.minecraft.network.protocol.game.ClientboundCooldownPacket;
 import net.minecraft.network.protocol.game.ClientboundDamageEventPacket;
 import net.minecraft.network.protocol.game.ClientboundEntityEventPacket;
 import net.minecraft.network.protocol.game.ClientboundEntityPositionSyncPacket;
+import net.minecraft.network.protocol.game.ClientboundExplodePacket;
 import net.minecraft.network.protocol.game.ClientboundForgetLevelChunkPacket;
 import net.minecraft.network.protocol.game.ClientboundGameEventPacket;
 import net.minecraft.network.protocol.game.ClientboundHurtAnimationPacket;
@@ -209,6 +213,7 @@ import net.minecraft.sounds.SoundEvent;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.tags.TagNetworkSerialization;
+import net.minecraft.util.random.WeightedList;
 import net.minecraft.world.BossEvent;
 import net.minecraft.world.clock.ClockNetworkState;
 import net.minecraft.world.clock.WorldClock;
@@ -1583,15 +1588,32 @@ public final class CodecOracle {
         // An end rod with a speed per axis, and a dust, whose options sit
         // between its type and the rest.
         encode("level_particles/end_rod", ClientboundLevelParticlesPacket.STREAM_CODEC::encode,
-                new ClientboundLevelParticlesPacket(net.minecraft.core.particles.ParticleTypes.END_ROD, true, false,
+                new ClientboundLevelParticlesPacket(ParticleTypes.END_ROD, true, false,
                         1.5, 64.0, -2.25, 0.5f, 0.25f, 0.125f, 0.1f, 0.2f, 0.3f, 7,
                         ClientboundLevelParticlesPacket.RandomizationType.DEFAULT));
         encode("level_particles/dust", ClientboundLevelParticlesPacket.STREAM_CODEC::encode,
-                new ClientboundLevelParticlesPacket(
-                        new net.minecraft.core.particles.DustParticleOptions(0xff0000, 2.0f), false, false,
+                new ClientboundLevelParticlesPacket(new DustParticleOptions(0xff0000, 2.0f), false, false,
                         1.5, 64.0, -2.25, 0.5f, 0.25f, 0.125f, 0.1f, 3));
         encode("stop_sound/all", ClientboundStopSoundPacket.STREAM_CODEC::encode,
                 new ClientboundStopSoundPacket(null, null));
+        // A TNT's explosion, and a silent one without knockback whose block
+        // particle carries options.
+        encode("explode/tnt", ClientboundExplodePacket.STREAM_CODEC::encode,
+                new ClientboundExplodePacket(new Vec3(1.5, 64.0, -2.25), 4.0f, 7,
+                        Optional.of(new Vec3(0.25, 0.5, -0.125)),
+                        ParticleTypes.EXPLOSION_EMITTER, SoundEvents.GENERIC_EXPLODE,
+                        WeightedList.<ExplosionParticleInfo>builder()
+                                .add(new ExplosionParticleInfo(ParticleTypes.POOF, 0.5f, 1.0f), 2)
+                                .add(new ExplosionParticleInfo(ParticleTypes.SMOKE, 1.0f, 0.75f), 3)
+                                .build(),
+                        true));
+        encode("explode/silent", ClientboundExplodePacket.STREAM_CODEC::encode,
+                new ClientboundExplodePacket(new Vec3(0.0, -60.0, 0.0), 1.0f, 0, Optional.empty(),
+                        ParticleTypes.EXPLOSION, SoundEvents.GENERIC_EXPLODE,
+                        WeightedList.<ExplosionParticleInfo>builder()
+                                .add(new ExplosionParticleInfo(new DustParticleOptions(0xff0000, 2.0f), 1.0f, 1.0f))
+                                .build(),
+                        false));
     }
 
     /// An instance of `type` with `fields` set, for a packet the game only
@@ -1647,9 +1669,9 @@ public final class CodecOracle {
         data(values, EntityDataSerializers.BLOCK_STATE,
                 net.minecraft.world.level.block.Blocks.STONE.defaultBlockState());
         data(values, EntityDataSerializers.OPTIONAL_BLOCK_STATE, Optional.empty());
-        data(values, EntityDataSerializers.PARTICLE, net.minecraft.core.particles.ParticleTypes.FLAME);
-        data(values, EntityDataSerializers.PARTICLES, List.of(net.minecraft.core.particles.ParticleTypes.FLAME,
-                new net.minecraft.core.particles.DustParticleOptions(0xFF0000, 1.0f)));
+        data(values, EntityDataSerializers.PARTICLE, ParticleTypes.FLAME);
+        data(values, EntityDataSerializers.PARTICLES, List.of(ParticleTypes.FLAME,
+                new DustParticleOptions(0xFF0000, 1.0f)));
         data(values, EntityDataSerializers.VILLAGER_DATA, new net.minecraft.world.entity.npc.villager.VillagerData(
                 net.minecraft.core.registries.BuiltInRegistries.VILLAGER_TYPE
                         .getOrThrow(net.minecraft.world.entity.npc.villager.VillagerType.SWAMP),

@@ -23,6 +23,7 @@ use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
 use crate::entity::{EntityStore, ItemEntityStore, lerp_angle};
 use crate::net::connection::ConnectionHandle;
+use crate::particle::ServerParticleKind;
 use crate::player::LocalPlayer;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
@@ -3301,6 +3302,23 @@ fn run_ticks(
         let discarded = tick_non_living(game, core.user.uuid);
         core.remove_entities(&mut gfx.renderer, game, &discarded);
         game.position_non_living_riders();
+        let camera_pos = gfx.renderer.camera_render_position();
+        // `PrimedTnt.tick`'s `SMOKE`, added during `tickEntities`.
+        for pos in game.non_living_store.take_smoke() {
+            game.particle_store.add_server_particle(
+                ServerParticleKind::Smoke,
+                false,
+                pos,
+                glam::DVec3::ZERO,
+                camera_pos,
+            );
+        }
+        // `ClientLevel.tick`'s explosion tracker, after the entities.
+        game.particle_store.tick_explosions(
+            &game.chunk_store,
+            game.block_registry.block_state_table(),
+            camera_pos,
+        );
         if !game.deterministic {
             game.level_runtime.animate_tick(
                 &game.block_registry,
@@ -5328,6 +5346,7 @@ pub fn update_game(
                         e.on_fire_flag(),
                         e.dark_ticks,
                     ),
+                    skin_parts: e.skin_parts,
                     head_y_rot_deg,
                     head_x_rot_deg: sleeping_head_pitch_deg(is_sleeping, x_rot_deg),
                     body_y_rot_deg: extras.body_y_rot_deg.unwrap_or_else(|| {
@@ -5506,6 +5525,7 @@ pub fn update_game(
             crate::entity::shadow::of_player(&game.player.attributes, game.player.invisible);
         entity_renders.push(EntityRenderInfo {
             position: interp_pos,
+            skin_parts: game.player.skin_parts,
             head_y_rot_deg: interp_y_rot_deg,
             head_x_rot_deg: sleeping_head_pitch_deg(
                 game.player.is_sleeping(),
@@ -6057,6 +6077,7 @@ pub fn update_game(
             .set_terrain_format(game.mesh_dispatcher.format());
         game.rebuild_meshes();
     }
+    gfx.renderer.set_skin_parts(game.player.skin_parts);
     if let Err(e) = gfx.renderer.render_world(
         game.block_registry.render_view(),
         &gfx.window,
@@ -8288,6 +8309,7 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
     let world = crate::entity::non_living::TickWorld {
         chunks: &game.chunk_store,
         block_state_table: game.block_registry.block_state_table(),
+        tags: game.block_registry.tags(),
         players: &players,
         owner_of: &owner_of,
         pickup_target_of: &pickup_target_of,
