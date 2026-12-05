@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
-use pomme_registry::builtin::BlockEntityKind;
+use pomme_item::ItemStackData;
+use pomme_registry::builtin::{BlockEntityKind, ItemKind};
 use simdnbt::owned::NbtCompound;
 
 use crate::chat_component::{Component, list_elements};
@@ -18,6 +19,8 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    /// A vault's display item and its spin.
+    pub vault: Option<VaultDisplay>,
 }
 
 impl StoredBlockEntity {
@@ -25,21 +28,76 @@ impl StoredBlockEntity {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        let vault = (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt));
         Self {
             kind,
             nbt,
             sign,
             gateway,
+            vault,
         }
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
-    /// position: a gateway keeps its cooldown, which its data doesn't carry.
+    /// position: a gateway keeps its cooldown and a vault its spin, which
+    /// their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
         }
+        if let (Some(vault), Some(old)) = (&mut self.vault, old.and_then(|old| old.vault.as_ref()))
+        {
+            vault.spin = old.spin;
+            vault.prev_spin = old.prev_spin;
+        }
         self
+    }
+}
+
+/// Vanilla `VaultSharedData`'s display item, and `VaultClientData`'s spin.
+#[derive(Clone, Debug, Default)]
+pub struct VaultDisplay {
+    pub item: Option<ItemStackData>,
+    spin: f32,
+    prev_spin: f32,
+}
+
+impl VaultDisplay {
+    /// `VaultClientData.ROTATION_SPEED`.
+    const ROTATION_SPEED: f32 = 10.0;
+
+    fn from_nbt(nbt: &NbtCompound) -> Self {
+        let item = nbt
+            .compound("shared_data")
+            .and_then(|shared| shared.compound("display_item"))
+            .and_then(Self::item_from_nbt);
+        Self {
+            item,
+            ..Self::default()
+        }
+    }
+
+    /// An item stack tag: `count` since 1.21.5, `Count` before.
+    fn item_from_nbt(tag: &NbtCompound) -> Option<ItemStackData> {
+        let kind: ItemKind = tag.string("id")?.to_str().parse().ok()?;
+        let count = tag
+            .int("count")
+            .or_else(|| tag.byte("Count").map(i32::from))
+            .unwrap_or(1);
+        let stack = ItemStackData::new(kind, count);
+        (!stack.is_empty()).then_some(stack)
+    }
+
+    /// `updateDisplayItemSpin`.
+    pub fn tick(&mut self) {
+        self.prev_spin = self.spin;
+        self.spin = crate::entity::wrap_degrees(self.spin + Self::ROTATION_SPEED);
+    }
+
+    /// `Mth.rotLerp(partialTicks, previousSpin, currentSpin)`, in degrees.
+    pub fn spin(&self, partial_tick: f32) -> f32 {
+        let delta = crate::entity::wrap_degrees(self.spin - self.prev_spin);
+        self.prev_spin + partial_tick * delta
     }
 }
 
@@ -214,12 +272,15 @@ impl BlockEntities {
         self.columns.remove(&column);
     }
 
-    /// `Level.tickBlockEntities` for the end gateways, the only ones the
-    /// client ticks here.
-    pub fn tick_gateways(&mut self) {
+    /// `Level.tickBlockEntities` for the end gateways and vaults, the only
+    /// ones the client ticks here.
+    pub fn tick_client(&mut self) {
         for entity in self.columns.values_mut().flat_map(HashMap::values_mut) {
             if let Some(gateway) = &mut entity.gateway {
                 gateway.tick();
+            }
+            if let Some(vault) = &mut entity.vault {
+                vault.tick();
             }
         }
     }
@@ -944,5 +1005,54 @@ mod tests {
         assert!(map.get(&here).is_none() && map.get(&far).is_some());
         map.remove(&next_column);
         assert!(near(&map).is_empty());
+    }
+
+    fn vault_nbt(item: NbtCompound) -> NbtCompound {
+        let mut shared = NbtCompound::default();
+        shared.insert("display_item", NbtTag::Compound(item));
+        let mut nbt = NbtCompound::default();
+        nbt.insert("shared_data", NbtTag::Compound(shared));
+        nbt
+    }
+
+    /// A vault shows its display item in both stack formats, keeps its spin
+    /// through new data, and shows nothing for an empty or missing item.
+    #[test]
+    fn vault_loads_its_display_item_and_keeps_its_spin() {
+        let item = |count: (&str, NbtTag)| {
+            let mut tag = NbtCompound::default();
+            tag.insert("id", NbtTag::String("minecraft:diamond".into()));
+            tag.insert(count.0, count.1);
+            tag
+        };
+        let vault = |nbt| StoredBlockEntity::new(BlockEntityKind::Vault, nbt);
+
+        let modern = vault(vault_nbt(item(("count", NbtTag::Int(3)))));
+        let stack = modern.vault.as_ref().unwrap().item.as_ref().unwrap();
+        assert_eq!((stack.kind, stack.count), (ItemKind::Diamond, 3));
+        let legacy = vault(vault_nbt(item(("Count", NbtTag::Byte(2)))));
+        assert_eq!(legacy.vault.unwrap().item.unwrap().count, 2);
+        assert!(vault(NbtCompound::default()).vault.unwrap().item.is_none());
+
+        let mut old = vault(NbtCompound::default());
+        let spinning = old.vault.as_mut().unwrap();
+        spinning.tick();
+        spinning.tick();
+        let reloaded = modern.load_over(Some(&old));
+        let display = reloaded.vault.unwrap();
+        assert!(display.item.is_some());
+        assert_eq!(display.spin(0.0), 10.0);
+        assert_eq!(display.spin(1.0), 20.0);
+    }
+
+    /// `Mth.rotLerp` takes the short way round the wrap at 180 degrees.
+    #[test]
+    fn vault_spin_wraps_around() {
+        let mut display = VaultDisplay::default();
+        for _ in 0..18 {
+            display.tick();
+        }
+        assert_eq!(display.spin(0.5), 175.0);
+        assert_eq!(display.spin(1.0), 180.0);
     }
 }
