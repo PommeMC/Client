@@ -815,21 +815,21 @@ pub struct SkinOptions {
 }
 
 impl SkinOptions {
-    /// `PlayerModelPart` mask, by bit: cape, jacket, left sleeve, right
-    /// sleeve, left pants leg, right pants leg, hat.
+    /// The `PlayerModelPart` mask of the parts shown.
     pub fn model_parts(self) -> u8 {
+        use crate::player::PlayerModelPart::*;
         [
-            self.cape,
-            self.jacket,
-            self.left_sleeve,
-            self.right_sleeve,
-            self.left_pants,
-            self.right_pants,
-            self.hat,
+            (Cape, self.cape),
+            (Jacket, self.jacket),
+            (LeftSleeve, self.left_sleeve),
+            (RightSleeve, self.right_sleeve),
+            (LeftPantsLeg, self.left_pants),
+            (RightPantsLeg, self.right_pants),
+            (Hat, self.hat),
         ]
-        .iter()
-        .enumerate()
-        .fold(0, |mask, (bit, &shown)| mask | u8::from(shown) << bit)
+        .into_iter()
+        .filter(|&(_, shown)| shown)
+        .fold(0, |mask, (part, _)| mask | part.mask())
     }
 }
 
@@ -1548,6 +1548,21 @@ impl MainMenu {
     pub fn set_main_hand_right(&mut self, right: bool, key_bindings: &KeyBindings) {
         self.skin_main_hand_right = right;
         self.save_settings(key_bindings);
+    }
+
+    /// Shows or hides `part`, as its Skin Customization toggle does.
+    #[cfg(feature = "test-harness")]
+    pub fn set_model_part(&mut self, part: crate::player::PlayerModelPart, shown: bool) {
+        use crate::player::PlayerModelPart::*;
+        *match part {
+            Cape => &mut self.skin_cape,
+            Jacket => &mut self.skin_jacket,
+            LeftSleeve => &mut self.skin_left_sleeve,
+            RightSleeve => &mut self.skin_right_sleeve,
+            LeftPantsLeg => &mut self.skin_left_pants,
+            RightPantsLeg => &mut self.skin_right_pants,
+            Hat => &mut self.skin_hat,
+        } = shown;
     }
 
     /// The builds this client updates to at its next start.

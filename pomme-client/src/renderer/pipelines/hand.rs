@@ -296,6 +296,8 @@ fn create_arm_vertex_buffer(
     (buffer, arm_vertex_count)
 }
 
+// TODO: build the arm and sleeve from `bake_player_model`'s parts instead of
+// repeating their boxes (the menu preview's `build_arm_mesh` repeats them too).
 /// The arm, then its sleeve overlay (vanilla's `sleeve` cube, inflated by
 /// 0.25).
 fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<HandVertex> {

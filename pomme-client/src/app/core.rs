@@ -3712,11 +3712,18 @@ impl AppCore {
                     }
                     if id == game.player.entity_id {
                         use crate::entity::MetaValue::{Byte, Int};
+                        let player_index = crate::entity::normalize_player_index(
+                            pomme_registry::builtin::EntityKind::Player,
+                            index,
+                        );
                         match (index, &value) {
                             (0, Byte(flags)) => game.player.sync_shared_flags(*flags),
                             (1, Int(air)) => game.player.air_supply = *air,
                             (8, Byte(flags)) => {
                                 game.interaction.sync_using_item_flag(flags & 1 != 0)
+                            }
+                            (_, Byte(parts)) if player_index == 16 => {
+                                game.player.skin_parts = *parts
                             }
                             _ => {}
                         }

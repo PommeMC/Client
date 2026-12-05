@@ -1448,7 +1448,6 @@ impl MainMenu {
             OptRow::Pair(left_pants, right_pants),
             OptRow::Pair(hat, main_hand),
         ];
-        let disabled: &[&str] = &[];
         self.build_options_grid(
             sw,
             sh,
@@ -1458,7 +1457,7 @@ impl MainMenu {
             &rows,
             &[],
             &[],
-            disabled,
+            &[],
             true,
             &[],
             text_width_fn,

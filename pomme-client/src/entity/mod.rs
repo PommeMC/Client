@@ -782,7 +782,7 @@ fn normalize_ageable_index_at(kind: EntityKind, index: u8, protocol: i32) -> u8 
 /// to 16 (the shoulder compounds at 19/20 were dropped; the frame
 /// translator strips them). Older wire versions are lifted to the 26.x
 /// numbering so `apply_entity_data` matches one index per field.
-fn normalize_player_index(kind: EntityKind, index: u8) -> u8 {
+pub(crate) fn normalize_player_index(kind: EntityKind, index: u8) -> u8 {
     normalize_player_index_at(kind, index, crate::version::session_protocol())
 }
 
@@ -838,7 +838,7 @@ pub struct LivingEntity {
     /// `uuid` for a remote player, the key into the tab list and skin cache.
     pub player_uuid: Option<uuid::Uuid>,
     /// `Avatar.DATA_PLAYER_MODE_CUSTOMISATION`: the `PlayerModelPart` mask
-    /// the player's client reported. All shown until the server sends one.
+    /// the player's client reported.
     pub skin_parts: u8,
     /// A remote player's name from the tab list as it spawned (vanilla
     /// `RemotePlayer`'s `GameProfile`), which outlives its tab list entry: a
@@ -1235,7 +1235,7 @@ impl LivingEntity {
             entity_type,
             uuid,
             player_uuid: (entity_type == EntityKind::Player).then_some(uuid),
-            skin_parts: 0x7f,
+            skin_parts: 0,
             profile_name: None,
             walk_anim_pos: 0.0,
             walk_anim_speed: 0.0,
@@ -4447,7 +4447,7 @@ mod tests {
     fn a_players_model_parts_follow_its_mode_customisation() {
         let mut store = EntityStore::new();
         spawn(&mut store, 1, EntityKind::Player, Position::default());
-        assert_eq!(store.living[&1].skin_parts, 0x7f);
+        assert_eq!(store.living[&1].skin_parts, 0);
         // The 26.x slot; `player_index_normalization` covers older ones.
         store.apply_entity_data(1, 16, MetaValue::Byte(0b0100_0010));
         assert_eq!(store.living[&1].skin_parts, 0b0100_0010);

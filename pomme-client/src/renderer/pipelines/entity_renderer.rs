@@ -375,7 +375,7 @@ impl Default for EntityRenderInfo {
             sleeping_direction: None,
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
             is_baby: false,
-            skin_parts: 0x7f,
+            skin_parts: 0,
             is_crouching: false,
             fall_flying: None,
             elytra_rot: glam::Vec3::ZERO,
@@ -3332,9 +3332,9 @@ impl EntityRenderer {
         if info.entity_kind == EntityKind::Player {
             // `PlayerModel.setupAnim`: an overlay part is only visible when
             // its `PlayerModelPart` is shown.
-            for (name, bit) in entity_model::PLAYER_OVERLAY_PARTS {
-                if info.skin_parts >> bit & 1 == 0
-                    && let Some(part) = model.parts.iter().position(|p| p.name == name)
+            for overlay in &entity_model::PLAYER_OVERLAY_PARTS {
+                if !overlay.part.shown_in(info.skin_parts)
+                    && let Some(part) = model.parts.iter().position(|p| p.name == overlay.name)
                 {
                     anim.scale.push((part, glam::Vec3::ZERO));
                 }

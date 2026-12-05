@@ -2,6 +2,7 @@ use std::f32::consts::FRAC_PI_6;
 
 use glam::{Mat4, Vec2, Vec3};
 
+use crate::player::PlayerModelPart;
 use crate::renderer::chunk::mesher::pack_uv;
 use crate::renderer::rhi;
 use crate::util::clamped_lerp;
@@ -543,212 +544,141 @@ pub fn bake_baby_pig_model() -> BakedEntityModel {
     bake_model(parts, 32, 32)
 }
 
-/// `slim` is the 3px-wide-arm (Alex) layout; same texture offsets and pivots,
-/// only the arm boxes differ.
-#[cfg(test)]
-mod player_overlay_tests {
-    use super::*;
-
-    #[test]
-    fn each_player_overlay_is_its_own_part_on_its_base() {
-        for slim in [false, true] {
-            let model = bake_player_model(slim);
-            for (name, _) in PLAYER_OVERLAY_PARTS {
-                let overlay = part_index(&model.parts, name);
-                let part = &model.parts[overlay];
-                assert_eq!(part.cubes.len(), 1, "{name}");
-                assert!(part.cubes[0].deformation > 0.0, "{name}");
-                let base = part.parent.expect(name);
-                assert!(model.parts[base].cubes.iter().all(|c| c.deformation == 0.0));
-                assert!(model.part_ranges[overlay].1 > 0, "{name}");
-            }
-        }
-    }
+/// A `PlayerModelPart` overlay: in vanilla `PlayerModel` a child of its base
+/// part at `PartPose.ZERO`, the base box inflated at its own texture offset,
+/// so each can be hidden alone.
+pub struct PlayerOverlay {
+    pub name: &'static str,
+    pub part: PlayerModelPart,
+    base: &'static str,
+    tex_offset: (i32, i32),
+    inflate: f32,
 }
 
-pub fn bake_player_model(slim: bool) -> BakedEntityModel {
-    let mut parts = player_parts(slim);
-    split_player_overlays(&mut parts);
-    bake_model(parts, 64, 64)
-}
-
-/// The `PlayerModelPart` overlay parts, by mask bit (cape has none), after
-/// the six base parts.
-pub const PLAYER_OVERLAY_PARTS: [(&str, u8); 6] = [
-    ("jacket", 1),
-    ("left_sleeve", 2),
-    ("right_sleeve", 3),
-    ("left_pants", 4),
-    ("right_pants", 5),
-    ("hat", 6),
+/// Every overlay (the cape has none).
+pub const PLAYER_OVERLAY_PARTS: [PlayerOverlay; 6] = [
+    PlayerOverlay {
+        name: "jacket",
+        part: PlayerModelPart::Jacket,
+        base: "body",
+        tex_offset: (16, 32),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "left_sleeve",
+        part: PlayerModelPart::LeftSleeve,
+        base: "left_arm",
+        tex_offset: (48, 48),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "right_sleeve",
+        part: PlayerModelPart::RightSleeve,
+        base: "right_arm",
+        tex_offset: (40, 32),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "left_pants",
+        part: PlayerModelPart::LeftPantsLeg,
+        base: "left_leg",
+        tex_offset: (0, 48),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "right_pants",
+        part: PlayerModelPart::RightPantsLeg,
+        base: "right_leg",
+        tex_offset: (0, 32),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "hat",
+        part: PlayerModelPart::Hat,
+        base: "head",
+        tex_offset: (32, 0),
+        inflate: 0.5,
+    },
 ];
 
-/// Vanilla `PlayerModel` hangs the hat, jacket, sleeves and pants off their
-/// base part as children at `PartPose.ZERO`, so each can be hidden alone:
-/// moves each base part's inflated cube into such a child.
-fn split_player_overlays(parts: &mut Vec<EntityPart>) {
-    for (name, base) in [
-        ("hat", "head"),
-        ("jacket", "body"),
-        ("left_sleeve", "left_arm"),
-        ("right_sleeve", "right_arm"),
-        ("left_pants", "left_leg"),
-        ("right_pants", "right_leg"),
-    ] {
-        let parent = part_index(parts, base);
-        let cube = parts[parent]
-            .cubes
-            .pop()
-            .filter(|cube| cube.deformation > 0.0)
-            .expect("a player base part ends in its overlay cube");
+/// `slim` is the 3px-wide-arm (Alex) layout; same texture offsets and pivots,
+/// only the arm boxes differ.
+pub fn bake_player_model(slim: bool) -> BakedEntityModel {
+    let arm_w = if slim { 3.0 } else { 4.0 };
+    let right_arm_ox = if slim { -2.0 } else { -3.0 };
+    let part = |name: &str, offset: Vec3, origin: Vec3, size: Vec3, tex_offset| EntityPart {
+        name: name.into(),
+        offset,
+        default_rotation: Vec3::ZERO,
+        cubes: vec![ModelCube {
+            origin,
+            size,
+            tex_offset,
+            deformation: 0.0,
+            mirror: false,
+        }],
+        parent: None,
+    };
+    let mut parts = vec![
+        part(
+            "head",
+            Vec3::ZERO,
+            Vec3::new(-4.0, -8.0, -4.0),
+            Vec3::new(8.0, 8.0, 8.0),
+            (0, 0),
+        ),
+        part(
+            "body",
+            Vec3::ZERO,
+            Vec3::new(-4.0, 0.0, -2.0),
+            Vec3::new(8.0, 12.0, 4.0),
+            (16, 16),
+        ),
+        part(
+            "right_arm",
+            Vec3::new(-5.0, 2.0, 0.0),
+            Vec3::new(right_arm_ox, -2.0, -2.0),
+            Vec3::new(arm_w, 12.0, 4.0),
+            (40, 16),
+        ),
+        part(
+            "left_arm",
+            Vec3::new(5.0, 2.0, 0.0),
+            Vec3::new(-1.0, -2.0, -2.0),
+            Vec3::new(arm_w, 12.0, 4.0),
+            (32, 48),
+        ),
+        part(
+            "right_leg",
+            Vec3::new(-1.9, 12.0, 0.0),
+            Vec3::new(-2.0, 0.0, -2.0),
+            Vec3::new(4.0, 12.0, 4.0),
+            (0, 16),
+        ),
+        part(
+            "left_leg",
+            Vec3::new(1.9, 12.0, 0.0),
+            Vec3::new(-2.0, 0.0, -2.0),
+            Vec3::new(4.0, 12.0, 4.0),
+            (16, 48),
+        ),
+    ];
+    for overlay in &PLAYER_OVERLAY_PARTS {
+        let parent = part_index(&parts, overlay.base);
+        let cube = ModelCube {
+            tex_offset: overlay.tex_offset,
+            deformation: overlay.inflate,
+            ..parts[parent].cubes[0]
+        };
         parts.push(EntityPart {
-            name: name.into(),
+            name: overlay.name.into(),
             offset: Vec3::ZERO,
             default_rotation: Vec3::ZERO,
             cubes: vec![cube],
             parent: Some(parent),
         });
     }
-}
-
-fn player_parts(slim: bool) -> Vec<EntityPart> {
-    let arm_w = if slim { 3.0 } else { 4.0 };
-    let right_arm_ox = if slim { -2.0 } else { -3.0 };
-    vec![
-        EntityPart {
-            name: "head".into(),
-            offset: Vec3::new(0.0, 0.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![
-                ModelCube {
-                    origin: Vec3::new(-4.0, -8.0, -4.0),
-                    size: Vec3::new(8.0, 8.0, 8.0),
-                    tex_offset: (0, 0),
-                    deformation: 0.0,
-                    mirror: false,
-                },
-                // Hat / headwear outer layer.
-                ModelCube {
-                    origin: Vec3::new(-4.0, -8.0, -4.0),
-                    size: Vec3::new(8.0, 8.0, 8.0),
-                    tex_offset: (32, 0),
-                    deformation: 0.5,
-                    mirror: false,
-                },
-            ],
-            parent: None,
-        },
-        EntityPart {
-            name: "body".into(),
-            offset: Vec3::new(0.0, 0.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![
-                ModelCube {
-                    origin: Vec3::new(-4.0, 0.0, -2.0),
-                    size: Vec3::new(8.0, 12.0, 4.0),
-                    tex_offset: (16, 16),
-                    deformation: 0.0,
-                    mirror: false,
-                },
-                ModelCube {
-                    origin: Vec3::new(-4.0, 0.0, -2.0),
-                    size: Vec3::new(8.0, 12.0, 4.0),
-                    tex_offset: (16, 32),
-                    deformation: 0.25,
-                    mirror: false,
-                },
-            ],
-            parent: None,
-        },
-        EntityPart {
-            name: "right_arm".into(),
-            offset: Vec3::new(-5.0, 2.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![
-                ModelCube {
-                    origin: Vec3::new(right_arm_ox, -2.0, -2.0),
-                    size: Vec3::new(arm_w, 12.0, 4.0),
-                    tex_offset: (40, 16),
-                    deformation: 0.0,
-                    mirror: false,
-                },
-                ModelCube {
-                    origin: Vec3::new(right_arm_ox, -2.0, -2.0),
-                    size: Vec3::new(arm_w, 12.0, 4.0),
-                    tex_offset: (40, 32),
-                    deformation: 0.25,
-                    mirror: false,
-                },
-            ],
-            parent: None,
-        },
-        EntityPart {
-            name: "left_arm".into(),
-            offset: Vec3::new(5.0, 2.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![
-                ModelCube {
-                    origin: Vec3::new(-1.0, -2.0, -2.0),
-                    size: Vec3::new(arm_w, 12.0, 4.0),
-                    tex_offset: (32, 48),
-                    deformation: 0.0,
-                    mirror: false,
-                },
-                ModelCube {
-                    origin: Vec3::new(-1.0, -2.0, -2.0),
-                    size: Vec3::new(arm_w, 12.0, 4.0),
-                    tex_offset: (48, 48),
-                    deformation: 0.25,
-                    mirror: false,
-                },
-            ],
-            parent: None,
-        },
-        EntityPart {
-            name: "right_leg".into(),
-            offset: Vec3::new(-1.9, 12.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![
-                ModelCube {
-                    origin: Vec3::new(-2.0, 0.0, -2.0),
-                    size: Vec3::new(4.0, 12.0, 4.0),
-                    tex_offset: (0, 16),
-                    deformation: 0.0,
-                    mirror: false,
-                },
-                ModelCube {
-                    origin: Vec3::new(-2.0, 0.0, -2.0),
-                    size: Vec3::new(4.0, 12.0, 4.0),
-                    tex_offset: (0, 32),
-                    deformation: 0.25,
-                    mirror: false,
-                },
-            ],
-            parent: None,
-        },
-        EntityPart {
-            name: "left_leg".into(),
-            offset: Vec3::new(1.9, 12.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![
-                ModelCube {
-                    origin: Vec3::new(-2.0, 0.0, -2.0),
-                    size: Vec3::new(4.0, 12.0, 4.0),
-                    tex_offset: (16, 48),
-                    deformation: 0.0,
-                    mirror: false,
-                },
-                ModelCube {
-                    origin: Vec3::new(-2.0, 0.0, -2.0),
-                    size: Vec3::new(4.0, 12.0, 4.0),
-                    tex_offset: (0, 48),
-                    deformation: 0.25,
-                    mirror: false,
-                },
-            ],
-            parent: None,
-        },
-    ]
+    bake_model(parts, 64, 64)
 }
 
 /// Legacy single-arm humanoid layout (head/body/right_arm/left_arm/right_leg/
@@ -6880,6 +6810,32 @@ mod tests {
                         "y_down {y_down}, mirror {mirror}: {normal} at {face_centre}"
                     );
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod player_overlay_tests {
+    use super::*;
+
+    #[test]
+    fn each_player_overlay_is_its_own_part_on_its_base() {
+        for slim in [false, true] {
+            let model = bake_player_model(slim);
+            for overlay in &PLAYER_OVERLAY_PARTS {
+                let name = overlay.name;
+                let part = part_index(&model.parts, name);
+                assert_eq!(model.parts[part].cubes.len(), 1, "{name}");
+                let base = model.parts[part].parent.expect(name);
+                assert_eq!(model.parts[base].name, overlay.base);
+                let (cube, base_cube) = (&model.parts[part].cubes[0], &model.parts[base].cubes[0]);
+                assert_eq!(
+                    (cube.origin, cube.size),
+                    (base_cube.origin, base_cube.size),
+                    "{name}"
+                );
+                assert!(model.part_ranges[part].1 > 0, "{name}");
             }
         }
     }
