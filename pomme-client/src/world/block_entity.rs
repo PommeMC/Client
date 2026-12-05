@@ -2,10 +2,14 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 use pomme_item::ItemStackData;
-use pomme_registry::builtin::{BlockEntityKind, ItemKind};
+use pomme_item::components::stack_from_nbt;
+use pomme_registry::builtin::BlockEntityKind;
+use pomme_registry::data::Enchantment;
+use pomme_registry::{DataRegistry, Identifier};
 use simdnbt::owned::NbtCompound;
 
 use crate::chat_component::{Component, list_elements};
+use crate::net::registry_holder::RegistryHolder;
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::BlockStateData;
 
@@ -24,11 +28,20 @@ pub struct StoredBlockEntity {
 }
 
 impl StoredBlockEntity {
+    /// An entry made without the connection's registries, like the ones
+    /// synthesized from a placed block.
     pub fn new(kind: BlockEntityKind, nbt: NbtCompound) -> Self {
+        Self::loaded(kind, nbt, &RegistryHolder::default())
+    }
+
+    /// An entry from the data the server sent, whose registry ids `registries`
+    /// resolves.
+    pub fn loaded(kind: BlockEntityKind, nbt: NbtCompound, registries: &RegistryHolder) -> Self {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
-        let vault = (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt));
+        let vault =
+            (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
         Self {
             kind,
             nbt,
@@ -66,26 +79,20 @@ impl VaultDisplay {
     /// `VaultClientData.ROTATION_SPEED`.
     const ROTATION_SPEED: f32 = 10.0;
 
-    fn from_nbt(nbt: &NbtCompound) -> Self {
+    fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
+        let enchantments = |name: &Identifier| {
+            registries
+                .index_of(&ENCHANTMENT_REGISTRY.into(), name)
+                .map(Enchantment::new_raw)
+        };
         let item = nbt
             .compound("shared_data")
             .and_then(|shared| shared.compound("display_item"))
-            .and_then(Self::item_from_nbt);
+            .and_then(|item| stack_from_nbt(item, &enchantments));
         Self {
             item,
             ..Self::default()
         }
-    }
-
-    /// An item stack tag: `count` since 1.21.5, `Count` before.
-    fn item_from_nbt(tag: &NbtCompound) -> Option<ItemStackData> {
-        let kind: ItemKind = tag.string("id")?.to_str().parse().ok()?;
-        let count = tag
-            .int("count")
-            .or_else(|| tag.byte("Count").map(i32::from))
-            .unwrap_or(1);
-        let stack = ItemStackData::new(kind, count);
-        (!stack.is_empty()).then_some(stack)
     }
 
     /// `updateDisplayItemSpin`.
@@ -587,6 +594,7 @@ pub fn banner_layers(
 }
 
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
 
 /// A sign's two faces, vanilla `SignBlockEntity.frontText` and `backText`.
 #[derive(Clone, Debug, Default)]
@@ -699,6 +707,7 @@ impl SignText {
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::ItemKind;
     use simdnbt::owned::{NbtList, NbtTag};
 
     use super::*;
@@ -1054,5 +1063,35 @@ mod tests {
         }
         assert_eq!(display.spin(0.5), 175.0);
         assert_eq!(display.spin(1.0), 180.0);
+    }
+
+    /// A display item's components resolve against the connection's registry,
+    /// where an enchantment's id is its place.
+    #[test]
+    fn vault_display_item_keeps_its_components() {
+        use pomme_item::components::StoredEnchantments;
+        use pomme_registry::DataRegistry;
+
+        let mut registries = RegistryHolder::default();
+        registries.append(
+            ENCHANTMENT_REGISTRY.into(),
+            vec![
+                ("minecraft:protection".into(), Some(NbtCompound::new())),
+                ("minecraft:sharpness".into(), Some(NbtCompound::new())),
+            ],
+        );
+        let mut levels = NbtCompound::default();
+        levels.insert("minecraft:sharpness", NbtTag::Int(2));
+        let mut components = NbtCompound::default();
+        components.insert("minecraft:stored_enchantments", NbtTag::Compound(levels));
+        let mut item = NbtCompound::default();
+        item.insert("id", NbtTag::String("minecraft:enchanted_book".into()));
+        item.insert("count", NbtTag::Int(1));
+        item.insert("components", NbtTag::Compound(components));
+
+        let vault = StoredBlockEntity::loaded(BlockEntityKind::Vault, vault_nbt(item), &registries);
+        let stack = vault.vault.unwrap().item.unwrap();
+        let stored = stack.component::<StoredEnchantments>().unwrap();
+        assert_eq!(stored.levels, [(Enchantment::new_raw(1), 2)]);
     }
 }
