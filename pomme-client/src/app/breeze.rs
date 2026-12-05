@@ -1,0 +1,96 @@
+//! The breeze's client tick from `Breeze.tick`: its ground and jump-trail
+//! block particles and the whirl it plays locally.
+
+use glam::DVec3;
+use pomme_block::BlockState;
+use pomme_registry::builtin::EntityKind;
+
+use crate::app::phases::in_game::GameState;
+use crate::audio::{AudioEngine, CATEGORY_HOSTILE, SoundRef};
+use crate::entity::breeze::JUMP_TRAIL_PARTICLES_AMOUNT;
+use crate::position::BlockPos;
+
+/// `getOnPos`' nudge below the feet.
+const ON_POS_OFFSET: f64 = 1.0e-5;
+/// `emitJumpTrailParticles`' lift above the feet.
+const JUMP_TRAIL_LIFT: f64 = 0.1f32 as f64;
+
+/// `getInBlockState`, or `getBlockStateOn` while that is air.
+fn ground_state(game: &GameState, feet: DVec3) -> BlockState {
+    let state = |pos: BlockPos| game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+    let in_block = state(BlockPos::containing(feet));
+    if game.block_registry.block_state_data(in_block).is_air() {
+        state(BlockPos::containing(
+            feet - DVec3::new(0.0, ON_POS_OFFSET, 0.0),
+        ))
+    } else {
+        in_block
+    }
+}
+
+fn add_block_particles(
+    game: &mut GameState,
+    pos: DVec3,
+    state: BlockState,
+    amount: u32,
+    camera_pos: DVec3,
+) {
+    for _ in 0..amount {
+        game.particle_store.add_block_particle(
+            pos,
+            state,
+            game.block_registry.render_view(),
+            &game.chunk_store,
+            &game.biome_climate,
+            camera_pos,
+        );
+    }
+}
+
+/// Runs after the living entities tick, so ages are the post-increment
+/// `tickCount` and the sim takes the pre-increment one `Breeze.tick` sees.
+// TODO: `emitGroundParticles` skips a passenger (no client-side vehicle
+// tracking for other entities yet).
+pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DVec3) {
+    let breezes: Vec<i32> = game
+        .entity_store
+        .living
+        .iter()
+        .filter(|(_, e)| e.entity_type == EntityKind::Breeze)
+        .map(|(&id, _)| id)
+        .collect();
+    for id in breezes {
+        let Some(e) = game.entity_store.living.get_mut(&id) else {
+            continue;
+        };
+        let tick_count = e.age_in_ticks.wrapping_sub(1);
+        let (feet, velocity) = (DVec3::from(e.position), e.velocity);
+        let out = e.breeze.tick(tick_count);
+        let state = ground_state(game, feet);
+        if out.ground_particles > 0 && !game.block_registry.block_state_data(state).is_invisible() {
+            add_block_particles(game, feet, state, out.ground_particles, camera_pos);
+        }
+        if out.jump_trail {
+            let centered = feet + velocity + DVec3::new(0.0, JUMP_TRAIL_LIFT, 0.0);
+            add_block_particles(
+                game,
+                centered,
+                state,
+                JUMP_TRAIL_PARTICLES_AMOUNT,
+                camera_pos,
+            );
+        }
+        if out.whirl {
+            super::core::play_entity_sound(
+                audio,
+                game,
+                id,
+                &SoundRef::event("entity.breeze.whirl"),
+                CATEGORY_HOSTILE,
+                0.8 + 0.2 * fastrand::f32(),
+                0.7 + 0.4 * fastrand::f32(),
+                fastrand::u64(..),
+            );
+        }
+    }
+}

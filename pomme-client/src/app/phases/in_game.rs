@@ -5452,6 +5452,7 @@ pub fn update_game(
                     guardian: guardian_anims(e, partial_tick, game, camera_eye),
                     creaking: extras.creaking,
                     warden: extras.warden,
+                    breeze: extras.breeze,
                     arrow_shake: 0.0,
                     crystal_shows_bottom: true,
                     crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
@@ -6745,6 +6746,7 @@ struct EntityExtras {
     illager: crate::renderer::entity_model::IllagerAnims,
     creaking: crate::renderer::entity_model::CreakingAnims,
     warden: crate::renderer::entity_model::WardenAnims,
+    breeze: crate::renderer::entity_model::BreezeAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -6753,6 +6755,12 @@ struct EntityExtras {
 const SLOT0_TINTS: [Option<[f32; 4]>; MAX_OVERLAYS] = {
     let mut tints = [None; MAX_OVERLAYS];
     tints[0] = Some(WHITE_TINT);
+    tints
+};
+
+const SLOT01_TINTS: [Option<[f32; 4]>; MAX_OVERLAYS] = {
+    let mut tints = SLOT0_TINTS;
+    tints[1] = Some(WHITE_TINT);
     tints
 };
 
@@ -6969,6 +6977,23 @@ fn entity_extras(
         // `PhantomRenderer.extractRenderState`, `setupRotations` and `scale`,
         // and its `PhantomEyesLayer`.
         EntityKind::Warden => warden_extras(e, alpha),
+        // `BreezeRenderer.extractRenderState` and its wind and eyes layers.
+        EntityKind::Breeze => {
+            let b = &e.breeze;
+            let clock = |start: Option<u32>| start.map(|start| anim_clock_secs(e, start, alpha));
+            EntityExtras {
+                breeze: crate::renderer::entity_model::BreezeAnims {
+                    idle: clock(b.idle_start()),
+                    shoot: clock(b.shoot_start()),
+                    slide: clock(b.slide_start()),
+                    slide_back: clock(b.slide_back_start()),
+                    inhale: clock(b.inhale_start()),
+                    long_jump: clock(b.long_jump_start()),
+                },
+                overlay_tints: SLOT01_TINTS,
+                ..Default::default()
+            }
+        }
         // `CreakingRenderer.extractRenderState` and its eyes layer.
         EntityKind::Creaking => {
             let c = &e.creaking;
