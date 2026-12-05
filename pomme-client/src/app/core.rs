@@ -4733,6 +4733,7 @@ impl AppCore {
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
                 item_tags: game.recipe_book.item_tags(),
+                is_spectator: &|e| game.tab_list.is_spectator(e),
             },
             &mut effects,
         );

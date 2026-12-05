@@ -3266,6 +3266,15 @@ pub fn is_equine(kind: &EntityKind) -> bool {
 
 /// Vanilla `AbstractBoat`: boats, rafts and their chest forms. Pomme keeps
 /// them in the living store.
+/// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor
+/// stands and bats never are.
+// TODO: nor while on a ladder, and a ridden horse isn't either.
+pub fn is_pushable(entity: &LivingEntity, spectator: bool) -> bool {
+    entity.health > 0.0
+        && !matches!(entity.entity_type, EntityKind::ArmorStand | EntityKind::Bat)
+        && !spectator
+}
+
 pub fn is_boat(kind: EntityKind) -> bool {
     let s = kind.to_str();
     s.ends_with("_boat") || s.ends_with("_raft")
