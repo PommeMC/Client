@@ -47,6 +47,10 @@ impl pomme_item::hash::Names for SessionNames<'_> {
     fn name(&self, registry: &str, id: u32) -> Option<pomme_registry::Identifier> {
         self.0.name(&registry.into(), id).cloned()
     }
+
+    fn id(&self, registry: &str, name: &pomme_registry::Identifier) -> Option<u32> {
+        self.0.protocol_id(&registry.into(), name)
+    }
 }
 
 /// `HashedStack.create`: the stack with each component value replaced by

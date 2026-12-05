@@ -42,6 +42,11 @@ macro_rules! id_enum {
                 }
             }
 
+            /// The variant `CODEC` reads from `name`.
+            pub fn from_name(name: &str) -> Option<Self> {
+                Self::ALL.iter().copied().find(|variant| variant.name() == name)
+            }
+
             /// `getSerializedName`, which the enum's `CODEC` writes.
             pub fn name(self) -> &'static str {
                 match self {
@@ -90,16 +95,16 @@ pub(crate) fn nbt_int(tag: &NbtTag) -> Option<i32> {
     })
 }
 
-/// The numbers of a list tag, as `NbtOps` reads any numeric list; `None`
-/// when the tag isn't one.
-pub(crate) fn nbt_numbers(tag: &NbtTag) -> Option<Box<dyn Iterator<Item = f64> + '_>> {
+/// The numbers of a list, as `NbtOps` reads any numeric list; `None` when it
+/// holds something else.
+pub(crate) fn nbt_numbers(list: &NbtList) -> Option<Box<dyn Iterator<Item = f64> + '_>> {
     fn of<'a, T: Copy + 'a>(
         values: &'a [T],
         number: fn(T) -> f64,
     ) -> Option<Box<dyn Iterator<Item = f64> + 'a>> {
         Some(Box::new(values.iter().map(move |value| number(*value))))
     }
-    match tag.list()? {
+    match list {
         NbtList::Empty => of::<i8>(&[], f64::from),
         NbtList::Byte(values) => of(values, f64::from),
         NbtList::Short(values) => of(values, f64::from),
@@ -111,9 +116,9 @@ pub(crate) fn nbt_numbers(tag: &NbtTag) -> Option<Box<dyn Iterator<Item = f64> +
     }
 }
 
-/// The strings of a list tag; `None` when the tag isn't a list of them.
-pub(crate) fn nbt_strings(tag: &NbtTag) -> Option<&[Mutf8String]> {
-    match tag.list()? {
+/// The strings of a list; `None` when it holds something else.
+pub(crate) fn nbt_strings(list: &NbtList) -> Option<&[Mutf8String]> {
+    match list {
         NbtList::Empty => Some(&[]),
         NbtList::String(values) => Some(values),
         _ => None,
@@ -131,6 +136,115 @@ pub(crate) fn nbt_float(tag: &NbtTag) -> Option<f32> {
         NbtTag::Double(v) => *v as f32,
         _ => return None,
     })
+}
+
+/// `ExtraCodecs.RGB_COLOR_CODEC`'s list form: three channels from zero to
+/// one.
+fn nbt_rgb(list: &NbtList) -> Option<i32> {
+    let mut channels = nbt_numbers(list)?;
+    let mut channel = || Some((channels.next()? as f32 * 255.0).floor() as i32);
+    let (red, green, blue) = (channel()?, channel()?, channel()?);
+    channels
+        .next()
+        .is_none()
+        .then_some(0xff << 24 | red << 16 | green << 8 | blue)
+}
+
+/// `ExtraCodecs.RGB_COLOR_CODEC.listOf()`: a list of numbers, or of vectors.
+pub(crate) fn nbt_colors(tag: &NbtTag) -> Option<Vec<i32>> {
+    match tag.list()? {
+        NbtList::List(vectors) => vectors.iter().map(nbt_rgb).collect(),
+        list => Some(nbt_numbers(list)?.map(|color| color as i32).collect()),
+    }
+}
+
+/// An optional field: `Some(None)` when missing, `None` when `read` rejects
+/// what is there.
+pub(crate) fn nbt_optional<T>(
+    compound: &NbtCompound,
+    key: &str,
+    read: impl FnOnce(&NbtTag) -> Option<T>,
+) -> Option<Option<T>> {
+    compound
+        .get(key)
+        .map(read)
+        .map_or(Some(None), |value| value.map(Some))
+}
+
+/// A boolean field, `default` when missing.
+pub(crate) fn nbt_flag(compound: &NbtCompound, key: &str, default: bool) -> Option<bool> {
+    nbt_optional(compound, key, |tag| Some(nbt_int(tag)? != 0)).map(|flag| flag.unwrap_or(default))
+}
+
+pub(crate) fn nbt_identifier(tag: &NbtTag) -> Option<Identifier> {
+    parse_identifier(&tag.string()?.to_str())
+}
+
+/// A built-in registry's entry by name.
+pub(crate) fn nbt_builtin<R>(name: &str) -> Option<R>
+where
+    for<'a> R: TryFrom<&'a Identifier>,
+{
+    R::try_from(&parse_identifier(name)?).ok()
+}
+
+/// An entry of a registry the server sends, by the name `names` numbers.
+pub(crate) fn nbt_data_entry<R: DataRegistry>(name: &str, names: &dyn Names) -> Option<R> {
+    R::from_u32(names.id(R::NAME, &parse_identifier(name)?)?)
+}
+
+/// `RegistryCodecs.holder`: an entry's name, or the value in its place.
+pub(crate) fn nbt_holder<R: DataRegistry, D>(
+    tag: &NbtTag,
+    names: &dyn Names,
+    direct: impl FnOnce(&NbtCompound) -> Option<D>,
+) -> Option<Holder<R, D>> {
+    match tag {
+        NbtTag::String(name) => nbt_data_entry(&name.to_str(), names).map(Holder::Reference),
+        NbtTag::Compound(compound) => direct(compound).map(Holder::Direct),
+        _ => None,
+    }
+}
+
+/// `SoundEvent.CODEC`.
+pub(crate) fn nbt_sound(tag: &NbtTag) -> Option<Sound> {
+    match tag {
+        NbtTag::String(name) => nbt_builtin(&name.to_str()).map(Holder::Reference),
+        NbtTag::Compound(compound) => Some(Holder::Direct(CustomSound {
+            location: nbt_identifier(compound.get("sound_id")?)?,
+            fixed_range: compound.get("range").and_then(nbt_float),
+        })),
+        _ => None,
+    }
+}
+
+/// `RegistryCodecs.holderSet` over a built-in registry: a tag as `#name`,
+/// an entry, or a list of them.
+pub(crate) fn nbt_holder_set<R>(tag: &NbtTag) -> Option<HolderSet<R, Identifier>>
+where
+    for<'a> R: TryFrom<&'a Identifier>,
+{
+    match tag {
+        NbtTag::String(name) => {
+            let name = name.to_str();
+            Some(match name.strip_prefix('#') {
+                Some(key) => HolderSet::Named {
+                    key: parse_identifier(key)?,
+                    contents: Vec::new(),
+                },
+                None => HolderSet::Direct {
+                    contents: vec![nbt_builtin(&name)?],
+                },
+            })
+        }
+        NbtTag::List(list) => Some(HolderSet::Direct {
+            contents: nbt_strings(list)?
+                .iter()
+                .map(|name| nbt_builtin(&name.to_str()))
+                .collect::<Option<_>>()?,
+        }),
+        _ => None,
+    }
 }
 
 /// `Identifier.CODEC`: `None` for one with characters it doesn't allow.
@@ -415,6 +529,10 @@ fn texts_value(texts: &[NbtTag]) -> Option<Value> {
     Value::try_list(texts.iter().map(|text| text_value(unwrapped(text))))
 }
 
+/// The tag ids of a compound and of its end.
+pub(crate) const COMPOUND_ID: u8 = 10;
+pub(crate) const END_ID: u8 = 0;
+
 /// `ByteBufCodecs.COMPOUND_TAG` and `TAG`: NBT kept as its bytes, so it goes
 /// back out as it came.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -429,6 +547,19 @@ impl Nbt {
         Self {
             bytes: bytes.into(),
         }
+    }
+
+    /// A compound whose entries `write` appends to the bytes after its
+    /// header, without copying their tags; `None` when it says it wrote none.
+    pub(crate) fn from_entries(write: impl FnOnce(&mut Vec<u8>) -> bool) -> Option<Self> {
+        let mut bytes = vec![COMPOUND_ID];
+        if !write(&mut bytes) {
+            return None;
+        }
+        bytes.push(END_ID);
+        Some(Self {
+            bytes: bytes.into(),
+        })
     }
 
     /// The value; `None` when the bytes aren't NBT.
@@ -507,6 +638,15 @@ impl Text {
         Some(Self {
             nbt: Nbt::new(&tag),
         })
+    }
+
+    /// A text that is the translation of `key`.
+    pub(crate) fn translatable(key: &str) -> Self {
+        let translate =
+            NbtCompound::from_values(vec![("translate".into(), NbtTag::String(key.into()))]);
+        Self {
+            nbt: Nbt::new(&NbtTag::Compound(translate)),
+        }
     }
 
     /// `ComponentSerialization.CODEC`'s form.

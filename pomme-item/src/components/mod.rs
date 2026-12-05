@@ -10,8 +10,10 @@ mod forms;
 mod misc;
 
 pub use basic::*;
+pub(crate) use codec::{
+    COMPOUND_ID, END_ID, nbt_builtin, nbt_data_entry, nbt_int, parse_identifier,
+};
 pub use codec::{CustomSound, Nbt, Sound, Text};
-pub(crate) use codec::{nbt_int, parse_identifier};
 pub use combat::*;
 pub use consume::*;
 pub use equipment::*;
@@ -23,7 +25,7 @@ use pomme_registry::builtin::DataComponentKind;
 use simdnbt::owned::NbtTag;
 
 use crate::hash::{Names, Record, Value};
-use crate::{ItemNbtFormat, ItemStack};
+use crate::{ItemNbtContext, ItemStack};
 
 /// A data component's value, read from and written to its wire bytes.
 pub trait Component: Sized {
@@ -40,7 +42,7 @@ pub trait Component: Sized {
     /// The value a stack's saved NBT holds, which is the component's
     /// `CODEC` form; `None` when it isn't one, or when pomme doesn't read
     /// this component from NBT yet (see [`nbt_component`]).
-    fn from_nbt(_: &NbtTag, _: ItemNbtFormat) -> Option<Self> {
+    fn from_nbt(_: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
         None
     }
 
@@ -68,18 +70,16 @@ pub enum NbtComponent {
     /// A tag the component's `CODEC` doesn't accept.
     Invalid,
     /// A component pomme doesn't read from NBT.
-    // TODO: the registry-backed ones (enchantments, trim, equippable, profile,
-    // potion contents), whose NBT names need the session's registry ids, and
-    // the rest of the components.
+    // TODO: the other components.
     Unread,
 }
 
 /// The `kind` value `tag` holds, for the kinds pomme reads from NBT.
-pub fn nbt_component(kind: DataComponentKind, tag: &NbtTag, format: ItemNbtFormat) -> NbtComponent {
+pub fn nbt_component(kind: DataComponentKind, tag: &NbtTag, ctx: &ItemNbtContext) -> NbtComponent {
     macro_rules! of {
         ($($component:ty,)*) => {
             $(if kind == <$component>::KIND {
-                return match <$component>::from_nbt(tag, format) {
+                return match <$component>::from_nbt(tag, ctx) {
                     Some(value) => NbtComponent::Value(value.to_bytes()),
                     None => NbtComponent::Invalid,
                 };
@@ -98,6 +98,13 @@ pub fn nbt_component(kind: DataComponentKind, tag: &NbtTag, format: ItemNbtForma
         CustomData,
         ItemModel,
         CustomModelData,
+        EnchantmentGlintOverride,
+        Enchantments,
+        StoredEnchantments,
+        Trim,
+        Equippable,
+        Profile,
+        PotionContents,
     );
     NbtComponent::Unread
 }
@@ -425,6 +432,10 @@ mod tests {
             );
             None
         }
+
+        fn id(&self, _: &str, _: &pomme_registry::Identifier) -> Option<u32> {
+            None
+        }
     }
 
     #[test]
@@ -452,6 +463,10 @@ mod tests {
             };
             let known = id == pomme_protocol::vanilla_fixtures::registry_id(registry, entry);
             known.then(|| entry.into())
+        }
+
+        fn id(&self, _: &str, _: &pomme_registry::Identifier) -> Option<u32> {
+            None
         }
     }
 

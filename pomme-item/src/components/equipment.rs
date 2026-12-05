@@ -8,14 +8,18 @@ use pomme_protocol::wire::write_varint;
 use pomme_registry::builtin::{Attribute, DataComponentKind, EntityKind, SoundEvent};
 use pomme_registry::data::{Enchantment, TrimMaterial, TrimPattern};
 use pomme_registry::{Holder, HolderSet, Identifier};
+use simdnbt::owned::NbtTag;
 
 use super::Component;
 use super::codec::{
     Sound, Text, data_entry_value, entries_value, entry_value, holder, holder_set, id_enum,
-    identifier, registry, sound, sound_value, write_bool, write_holder, write_holder_set,
-    write_identifier, write_list, write_optional, write_registry, write_sound, write_var_i32,
+    identifier, nbt_data_entry, nbt_flag, nbt_holder, nbt_holder_set, nbt_identifier, nbt_int,
+    nbt_optional, nbt_sound, registry, sound, sound_value, write_bool, write_holder,
+    write_holder_set, write_identifier, write_list, write_optional, write_registry, write_sound,
+    write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
+use crate::{ItemNbtContext, ItemNbtFormat};
 
 id_enum!(
     /// Vanilla `EquipmentSlot`, in declaration order with each slot's
@@ -97,6 +101,29 @@ impl Component for Equippable {
             equip_on_interact: r.bool()?,
             can_be_sheared: r.bool()?,
             shearing_sound: sound(r)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let sound = |key, default| match compound.get(key) {
+            Some(tag) => nbt_sound(tag),
+            None => Some(Holder::Reference(default)),
+        };
+        Some(Self {
+            slot: EquipmentSlot::from_name(&compound.string("slot")?.to_str())?,
+            equip_sound: sound("equip_sound", SoundEvent::ItemArmorEquipGeneric)?,
+            asset_id: nbt_optional(compound, "asset_id", nbt_identifier)?,
+            camera_overlay: nbt_optional(compound, "camera_overlay", nbt_identifier)?,
+            allowed_entities: nbt_optional(compound, "allowed_entities", nbt_holder_set)?,
+            dispensable: nbt_flag(compound, "dispensable", true)?,
+            swappable: nbt_flag(compound, "swappable", true)?,
+            damage_on_hurt: nbt_flag(compound, "damage_on_hurt", true)?,
+            equip_on_interact: nbt_flag(compound, "equip_on_interact", false)?,
+            can_be_sheared: nbt_flag(compound, "can_be_sheared", false)?,
+            shearing_sound: sound("shearing_sound", SoundEvent::ItemShearsSnip)?,
         })
     }
 
@@ -223,6 +250,26 @@ impl Component for Trim {
             })
         })?;
         Ok(Self { material, pattern })
+    }
+
+    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let material = nbt_holder(compound.get("material")?, ctx.names, |material| {
+            Some(DirectTrimMaterial {
+                palette_id: nbt_identifier(material.get("palette_id")?)?,
+                description: Text::from_nbt(material.get("description")?, ctx.format)?,
+            })
+        })?;
+        let pattern = nbt_holder(compound.get("pattern")?, ctx.names, |pattern| {
+            Some(DirectTrimPattern {
+                asset_id: nbt_identifier(pattern.get("asset_id")?)?,
+                description: Text::from_nbt(pattern.get("description")?, ctx.format)?,
+                decal: nbt_flag(pattern, "decal", false)?,
+            })
+        })?;
+        Some(Self { material, pattern })
     }
 
     fn write(&self, buf: &mut Vec<u8>) {
@@ -391,6 +438,9 @@ impl Component for AttributeModifiers {
     }
 }
 
+/// `ItemEnchantments.LEVEL_CODEC`.
+const ENCHANTMENT_LEVELS: std::ops::RangeInclusive<i32> = 1..=255;
+
 /// Declares a component that is `ItemEnchantments`: each enchantment with
 /// its level, in the order sent.
 macro_rules! enchantments_component {
@@ -421,6 +471,25 @@ macro_rules! enchantments_component {
             fn read(r: &mut Reader) -> DecodeResult<Self> {
                 let levels = r.list(usize::MAX, |r| Ok((registry(r)?, r.var_i32()?)))?;
                 Ok(Self { levels })
+            }
+
+            /// `ItemEnchantments.CODEC`; before 1.21.5 the map sits under
+            /// `levels`.
+            fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+                let NbtTag::Compound(map) = tag else {
+                    return None;
+                };
+                let map = match (ctx.format, map.compound("levels")) {
+                    (ItemNbtFormat::Current, _) | (_, None) => map,
+                    (_, Some(levels)) => levels,
+                };
+                let levels = map.iter().map(|(name, level)| {
+                    let level = nbt_int(level).filter(|level| ENCHANTMENT_LEVELS.contains(level))?;
+                    Some((nbt_data_entry(&name.to_str(), ctx.names)?, level))
+                });
+                Some(Self {
+                    levels: levels.collect::<Option<_>>()?,
+                })
             }
 
             fn write(&self, buf: &mut Vec<u8>) {

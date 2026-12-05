@@ -7,13 +7,16 @@ use pomme_registry::builtin::{
     ConsumeEffectKind, DataComponentKind, MobEffect, Potion, SoundEvent,
 };
 use pomme_registry::{Holder, HolderSet, Identifier};
+use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 
 use super::Component;
 use super::codec::{
-    Sound, entries_value, entry_value, holder_set, id_enum, identifier, registry, sound,
-    sound_value, string, write_bool, write_f32, write_holder_set, write_i32, write_identifier,
-    write_list, write_optional, write_registry, write_sound, write_var_i32,
+    Sound, entries_value, entry_value, holder_set, id_enum, identifier, nbt_builtin, nbt_flag,
+    nbt_int, nbt_optional, registry, sound, sound_value, string, write_bool, write_f32,
+    write_holder_set, write_i32, write_identifier, write_list, write_optional, write_registry,
+    write_sound, write_var_i32,
 };
+use crate::ItemNbtContext;
 use crate::hash::{Names, Record, Value};
 
 /// Vanilla `FoodProperties`.
@@ -162,6 +165,28 @@ impl MobEffectDetails {
         })
     }
 
+    /// `Details.MAP_CODEC`; the icon shows with the particles unless it says
+    /// otherwise.
+    fn from_nbt(compound: &NbtCompound) -> Option<Self> {
+        let show_particles = nbt_flag(compound, "show_particles", true)?;
+        let hidden_effect = match compound.get("hidden_effect") {
+            Some(NbtTag::Compound(hidden)) => Some(Box::new(Self::from_nbt(hidden)?)),
+            Some(_) => return None,
+            None => None,
+        };
+        Some(Self {
+            amplifier: compound
+                .get("amplifier")
+                .map_or(Some(0), nbt_int)
+                .filter(|amplifier| (0..=255).contains(amplifier))?,
+            duration: compound.get("duration").map_or(Some(0), nbt_int)?,
+            ambient: nbt_flag(compound, "ambient", false)?,
+            show_particles,
+            show_icon: nbt_flag(compound, "show_icon", show_particles)?,
+            hidden_effect,
+        })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_var_i32(buf, self.amplifier);
         write_var_i32(buf, self.duration);
@@ -206,6 +231,13 @@ impl MobEffectInstance {
         })
     }
 
+    fn from_nbt(compound: &NbtCompound) -> Option<Self> {
+        Some(Self {
+            id: nbt_builtin(&compound.string("id")?.to_str())?,
+            details: MobEffectDetails::from_nbt(compound)?,
+        })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_registry(buf, &self.id);
         self.details.write(buf);
@@ -238,6 +270,33 @@ impl Component for PotionContents {
             custom_color: r.optional(Reader::i32)?,
             custom_effects: r.list(usize::MAX, MobEffectInstance::read)?,
             custom_name: r.optional(string)?,
+        })
+    }
+
+    /// `PotionContents.CODEC`: a potion's name, or the whole record.
+    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+        let potion = |tag: &NbtTag| nbt_builtin(&tag.string()?.to_str());
+        let NbtTag::Compound(compound) = tag else {
+            return Some(Self {
+                potion: Some(potion(tag)?),
+                ..Self::default()
+            });
+        };
+        let custom_effects = match compound.get("custom_effects") {
+            Some(NbtTag::List(NbtList::Compound(effects))) => effects
+                .iter()
+                .map(MobEffectInstance::from_nbt)
+                .collect::<Option<_>>()?,
+            Some(NbtTag::List(NbtList::Empty)) | None => Vec::new(),
+            Some(_) => return None,
+        };
+        Some(Self {
+            potion: nbt_optional(compound, "potion", potion)?,
+            custom_color: nbt_optional(compound, "custom_color", nbt_int)?,
+            custom_effects,
+            custom_name: nbt_optional(compound, "custom_name", |tag| {
+                Some(tag.string()?.to_string())
+            })?,
         })
     }
 
