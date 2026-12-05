@@ -106,6 +106,7 @@ import net.minecraft.network.protocol.game.ClientboundLevelParticlesPacket;
 import net.minecraft.network.protocol.game.ClientboundLightUpdatePacket;
 import net.minecraft.network.protocol.game.ClientboundLightUpdatePacketData;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
+import net.minecraft.network.protocol.game.ClientboundMerchantOffersPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveVehiclePacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
@@ -1333,6 +1334,13 @@ public final class CodecOracle {
         return new ItemStack(item, count);
     }
 
+    /// `count` of `item` as a trade cost, its components bound as `stack`
+    /// binds them.
+    private static net.minecraft.world.item.trading.ItemCost cost(Item item, int count) {
+        item.builtInRegistryHolder().bindComponents(net.minecraft.core.component.DataComponentMap.EMPTY);
+        return new net.minecraft.world.item.trading.ItemCost(item, count);
+    }
+
     /// The container packets pomme reads (`pomme-protocol/src/container.rs`).
     private static void containers() {
         encode("open_screen/chest", ClientboundOpenScreenPacket.STREAM_CODEC::encode,
@@ -1355,6 +1363,23 @@ public final class CodecOracle {
                 new ClientboundSetEquipmentPacket(9, List.of(
                         Pair.of(EquipmentSlot.MAINHAND, stack(Items.STONE_SWORD, 1)),
                         Pair.of(EquipmentSlot.HEAD, ItemStack.EMPTY))));
+        // A discounted trade with two costs, and a spent one whose cost
+        // needs a custom name.
+        var offers = new net.minecraft.world.item.trading.MerchantOffers();
+        var paper = new net.minecraft.world.item.trading.MerchantOffer(
+                cost(Items.EMERALD, 3), Optional.of(cost(Items.PAPER, 5)),
+                stack(Items.BREAD, 2), 1, 12, 2, 0.05f, 4);
+        paper.addToSpecialPriceDiff(-1);
+        offers.add(paper);
+        var named = new net.minecraft.world.item.trading.MerchantOffer(
+                cost(Items.STICK, 2).withComponents(predicate ->
+                        predicate.expect(net.minecraft.core.component.DataComponents.CUSTOM_NAME,
+                                Component.literal("Special"))),
+                Optional.empty(), stack(Items.APPLE, 1), 0, 6, 10, 0.0f, 0);
+        named.setToOutOfStock();
+        offers.add(named);
+        encode("merchant_offers/two_trades", ClientboundMerchantOffersPacket.STREAM_CODEC::encode,
+                new ClientboundMerchantOffersPacket(5, offers, 2, 17, true, false));
     }
 
     /// An `update_advancements` (`pomme-client/src/net/advancement_wire.rs`):

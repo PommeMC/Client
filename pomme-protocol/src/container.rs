@@ -455,7 +455,62 @@ mod tests {
                     slots: vec![(0, stack_of("stone_sword", 1)), (5, None)],
                 },
             ),
+            (
+                "merchant_offers/two_trades",
+                ContainerPacket::MerchantOffers {
+                    container_id: 5,
+                    offers: vec![
+                        TradeOffer {
+                            cost_a: cost("emerald", 3, ComponentPatch::default()),
+                            result: stack_of("bread", 2).unwrap(),
+                            cost_b: Some(cost("paper", 5, ComponentPatch::default())),
+                            out_of_stock: false,
+                            uses: 1,
+                            max_uses: 12,
+                            xp: 2,
+                            special_price_diff: -1,
+                            price_multiplier: 0.05,
+                            demand: 4,
+                        },
+                        TradeOffer {
+                            // An exact custom name: the NBT string "Special".
+                            cost_a: cost(
+                                "stick",
+                                2,
+                                ComponentPatch {
+                                    added: vec![(
+                                        id(ClientRegistry::DataComponentType, "custom_name"),
+                                        b" Special".as_slice().into(),
+                                    )],
+                                    removed: Vec::new(),
+                                },
+                            ),
+                            result: stack_of("apple", 1).unwrap(),
+                            cost_b: None,
+                            out_of_stock: true,
+                            uses: 6,
+                            max_uses: 6,
+                            xp: 10,
+                            special_price_diff: 0,
+                            price_multiplier: 0.0,
+                            demand: 0,
+                        },
+                    ],
+                    level: 2,
+                    xp: 17,
+                    show_progress: true,
+                    can_restock: false,
+                },
+            ),
         ];
         assert_decoded(read, cases);
+    }
+
+    fn cost(item: &str, count: i32, components: ComponentPatch) -> TradeCost {
+        TradeCost {
+            item: id(ClientRegistry::Item, item),
+            count,
+            components,
+        }
     }
 }
