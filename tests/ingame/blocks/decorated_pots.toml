@@ -67,4 +67,19 @@ screenshot = "decorated_pot_item"
 chat = "/clear"
 
 [[step]]
+chat = '/give @s minecraft:decorated_pot[minecraft:pot_decorations={front:{id:"minecraft:heart_pottery_sherd"},back:{id:"minecraft:skull_pottery_sherd"},left:{id:"minecraft:brick"},right:{id:"minecraft:blade_pottery_sherd"}}]'
+
+[[step]]
+expect = { slot = 36, item = "decorated_pot" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "decorated_pot_item_sherds"
+
+[[step]]
+chat = "/clear"
+
+[[step]]
 chat = "/fill 1546 -60 -2 1556 -57 1 minecraft:air"

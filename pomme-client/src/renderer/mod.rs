@@ -2503,7 +2503,7 @@ impl Renderer {
             self.item_entity_pipeline.ensure_mesh(
                 &self.ctx.device,
                 name,
-                model,
+                &model,
                 &self.atlas.uv_map,
             );
             true
@@ -3486,7 +3486,7 @@ fn warm_item_meshes(
         item_entity_pipeline.ensure_skin_mesh(
             device,
             pipelines::gui_item::PLAYER_HEAD_SKIN_MESH,
-            model,
+            &model,
         );
     }
     // A pack's own namespaces build on first draw.
@@ -3495,7 +3495,7 @@ fn warm_item_meshes(
         .filter(|name| !name.contains(':'))
     {
         if let Some(model) = render_assets.get_item_model(name) {
-            item_entity_pipeline.ensure_mesh(device, name, model, uv_map);
+            item_entity_pipeline.ensure_mesh(device, name, &model, uv_map);
         } else {
             item_entity_pipeline.ensure_flat_mesh(
                 device,
