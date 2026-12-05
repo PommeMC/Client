@@ -1,0 +1,85 @@
+# Jump Boost raises the player's own jump by 0.1 a level: without it the
+# jump peaks at 1.2522 blocks, with level II (0.62) at 2.51679 on the eighth
+# tick, and the server takes the climb without correcting it. Each wait ends
+# before the peak, which the check then waits for.
+# In creative, so nothing hurts.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/effect clear @s"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [0, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+key_down = { action = "key.jump" }
+
+[[step]]
+wait_ticks = 1
+
+[[step]]
+key_up = { action = "key.jump" }
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+expect = { player = { position = [0.5, -58.7478, 0.5] } }
+
+[[step]]
+screenshot = "plain"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+chat = "/effect give @s minecraft:jump_boost 30 1 true"
+
+[[step]]
+expect = { player = { effect = "jump_boost" } }
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+key_down = { action = "key.jump" }
+
+[[step]]
+wait_ticks = 1
+
+[[step]]
+key_up = { action = "key.jump" }
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+expect = { player = { position = [0.5, -57.48321, 0.5] } }
+
+[[step]]
+screenshot = "boosted"
+
+[[step]]
+chat = "/effect clear @s"

@@ -53,12 +53,13 @@ pub struct BlockModel {
     pub(crate) mesh: Arc<str>,
     /// `blockLightCoords`.
     pub(crate) emitted: LightLevels,
+    /// `tintLayers`.
+    pub(crate) tints: Arc<[u32]>,
 }
 
 impl BlockModel {
     /// `BlockModelRenderState.submit` with `pose` at the block's corner, lit
     /// by `light` raised to the block's own.
-    // TODO: tinted blocks (`tintLayers`); only untinted ones draw true.
     pub fn submit(
         &self,
         pose: Mat4,
@@ -69,7 +70,7 @@ impl BlockModel {
         ItemRenderInfo {
             item_name: self.mesh.clone(),
             outline_color,
-            tints: Arc::from([]),
+            tints: self.tints.clone(),
             model_matrix: pose * Mat4::from_translation(glam::Vec3::splat(0.5)),
             light: light.max(self.emitted),
             overlay,

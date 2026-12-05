@@ -23,6 +23,7 @@ use crate::recipe::{
     RecipeDisplayId, SlotDisplay, TrimPatternHolder,
 };
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
+use crate::world::block::item_model::ItemHolder;
 
 const BOOK_W: f32 = 147.0;
 const BOOK_H: f32 = 166.0;
@@ -1613,6 +1614,39 @@ impl VanillaDemoRandom {
 /// potion per level, so hostile data would otherwise exhaust memory.
 const MAX_RESOLVED_STACKS: usize = 4096;
 
+/// `StonecutterRecipe` entries whose ingredient takes `input`, in the order
+/// the server lists them.
+fn stonecutter_recipes_for<'a>(
+    book: &'a RecipeBookState,
+    input: &'a ItemStackData,
+) -> impl Iterator<Item = &'a crate::recipe::StonecutterRecipe> + 'a {
+    book.data.stonecutter_recipes.iter().filter(move |recipe| {
+        ingredient_items(&recipe.input, book.item_tags()).any(|id| id == input.kind as u32)
+    })
+}
+
+/// `SelectableRecipe.SingleInputSet.selectByInput`: what each stonecutter
+/// recipe taking `input` shows as its option, in the order the server lists
+/// them, which its recipe indexes count from.
+pub fn stonecutter_options(book: &RecipeBookState, input: &ItemStackData) -> Vec<ItemStack> {
+    stonecutter_recipes_for(book, input)
+        .map(|recipe| {
+            slot_stacks(&recipe.option_display, book)
+                .into_iter()
+                .next()
+                .map_or(ItemStack::Empty, |resolved| {
+                    ItemStack::Present(resolved.stack)
+                })
+        })
+        .collect()
+}
+
+/// `SelectableRecipe.SingleInputSet.acceptsInput`: some stonecutter recipe
+/// takes `input`.
+pub fn stonecutter_accepts(book: &RecipeBookState, input: &ItemStackData) -> bool {
+    stonecutter_recipes_for(book, input).next().is_some()
+}
+
 fn slot_stacks(slot: &SlotDisplay, book: &RecipeBookState) -> Vec<ResolvedSlotStack> {
     let basic = |id: u32| {
         ItemKind::from_u32(id).map(|kind| ResolvedSlotStack::plain(ItemStackData::new(kind, 1)))
@@ -1910,14 +1944,14 @@ fn push_book_stack(
         [x, y, size, size],
         crate::player::inventory::item_resource_name(stack.stack.kind),
         Some(&stack.stack),
-        true,
+        Some(ItemHolder::RIGHT_HANDED),
     );
 }
 
 /// A tab icon (vanilla `fakeItem` of the icon's default stack).
 fn push_tab_icon(elements: &mut Vec<MenuElement>, rect: [f32; 4], icon: &str) {
     let name = icon.strip_prefix("minecraft:").unwrap_or(icon).to_owned();
-    push_item_glyph(elements, rect, name, None, true);
+    push_item_glyph(elements, rect, name, None, Some(ItemHolder::RIGHT_HANDED));
 }
 
 /// The container panel the book sits beside, in screen pixels.

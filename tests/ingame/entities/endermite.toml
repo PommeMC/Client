@@ -1,0 +1,70 @@
+# An endermite from close in front, then from above with the player on a
+# barrier, the crosshair just off it. The mob is frozen with /tick.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/tp @s 0.5 -60 3.3 180 60"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 3.3] } }
+
+[[step]]
+chat = "/summon endermite 0.5 -60 2.5"
+
+[[step]]
+expect = { entity = "endermite" }
+
+# The vignette eases toward the light level by 1% a frame, so it takes
+# a few seconds to settle.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/setblock 0 -59 2 barrier"
+
+[[step]]
+chat = "/tp @s 0.5 -58 2.9 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -58.0, 2.9] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/setblock 0 -59 2 air"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/gamerule advance_time true"
+
+[[step]]
+chat = "/tick unfreeze"

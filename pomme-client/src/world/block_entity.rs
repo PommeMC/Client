@@ -16,13 +16,83 @@ pub struct StoredBlockEntity {
     pub nbt: NbtCompound,
     /// A sign's text, decoded from `nbt` as it arrives.
     pub sign: Option<Box<SignTexts>>,
+    /// An end gateway's beam timers.
+    pub gateway: Option<GatewayBeam>,
 }
 
 impl StoredBlockEntity {
     pub fn new(kind: BlockEntityKind, nbt: NbtCompound) -> Self {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
-        Self { kind, nbt, sign }
+        let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        Self {
+            kind,
+            nbt,
+            sign,
+            gateway,
+        }
+    }
+
+    /// `BlockEntity.loadWithComponents` on the entity already at its
+    /// position: a gateway keeps its cooldown, which its data doesn't carry.
+    pub fn load_over(mut self, old: Option<&Self>) -> Self {
+        if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
+            gateway.teleport_cooldown = old.teleport_cooldown;
+        }
+        self
+    }
+}
+
+/// Vanilla `TheEndGatewayBlockEntity`'s beam timers: `age`, read from its
+/// data and ticked on by `beamAnimationTick`, and the `teleportCooldown` its
+/// block event starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct GatewayBeam {
+    age: i64,
+    teleport_cooldown: i32,
+}
+
+impl GatewayBeam {
+    const SPAWN_TIME: i64 = 200;
+    const COOLDOWN_TIME: i32 = 40;
+
+    fn from_nbt(nbt: &NbtCompound) -> Self {
+        Self {
+            age: nbt.long("Age").unwrap_or(0),
+            teleport_cooldown: 0,
+        }
+    }
+
+    /// `beamAnimationTick`.
+    pub fn tick(&mut self) {
+        self.age += 1;
+        if self.is_cooling_down() {
+            self.teleport_cooldown -= 1;
+        }
+    }
+
+    /// `triggerEvent`: event 1 starts the cooldown.
+    pub fn trigger_event(&mut self, id: u8) {
+        if id == 1 {
+            self.teleport_cooldown = Self::COOLDOWN_TIME;
+        }
+    }
+
+    pub fn is_spawning(&self) -> bool {
+        self.age < Self::SPAWN_TIME
+    }
+
+    pub fn is_cooling_down(&self) -> bool {
+        self.teleport_cooldown > 0
+    }
+
+    pub fn spawn_percent(&self, partial_tick: f32) -> f32 {
+        ((self.age as f32 + partial_tick) / Self::SPAWN_TIME as f32).clamp(0.0, 1.0)
+    }
+
+    pub fn cooldown_percent(&self, partial_tick: f32) -> f32 {
+        1.0 - ((self.teleport_cooldown as f32 - partial_tick) / Self::COOLDOWN_TIME as f32)
+            .clamp(0.0, 1.0)
     }
 }
 
@@ -39,6 +109,9 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         // weathering stage only picks the texture.
         s if s.ends_with("copper_chest") => Some(BlockEntityKind::Chest),
         s if s == "shulker_box" || s.ends_with("_shulker_box") => Some(BlockEntityKind::ShulkerBox),
+        s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
+        "end_portal" => Some(BlockEntityKind::EndPortal),
+        "end_gateway" => Some(BlockEntityKind::EndGateway),
         _ => None,
     }
 }
@@ -46,9 +119,13 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
 /// Whether the block-entity pipeline draws a block of `kind`. A sign is its
 /// to draw only without a block model (assets from before 26.2): the old
 /// sign textures alone don't say so, as a resource pack can carry them onto
-/// newer assets.
+/// newer assets. The portals are custom geometry (`app::phases::end_portal`).
 pub fn drawn_by_pipeline(kind: BlockEntityKind, has_block_model: bool) -> bool {
     !(has_block_model && matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign))
+        && !matches!(
+            kind,
+            BlockEntityKind::EndPortal | BlockEntityKind::EndGateway
+        )
 }
 
 /// The block entity a block gets the moment it's placed, before (or without)
@@ -73,6 +150,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::TrappedChest
             | BlockEntityKind::EnderChest
             | BlockEntityKind::ShulkerBox
+            | BlockEntityKind::Banner
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
     )
@@ -134,6 +212,16 @@ impl BlockEntities {
 
     pub fn remove_column(&mut self, column: ChunkPos) {
         self.columns.remove(&column);
+    }
+
+    /// `Level.tickBlockEntities` for the end gateways, the only ones the
+    /// client ticks here.
+    pub fn tick_gateways(&mut self) {
+        for entity in self.columns.values_mut().flat_map(HashMap::values_mut) {
+            if let Some(gateway) = &mut entity.gateway {
+                gateway.tick();
+            }
+        }
     }
 
     /// The block entities of every column within `blocks` of `center` on X
@@ -283,22 +371,12 @@ impl SignBlock {
         .into_iter()
         .find_map(|(suffix, hanging, wall)| Some((name.strip_suffix(suffix)?, hanging, wall)))?;
         let wood = SIGN_WOOD_NAMES.iter().position(|&w| w == wood)?;
-        let angle = if wall {
-            match props.get("facing")? {
-                "south" => 0.0,
-                "west" => 90.0,
-                "north" => 180.0,
-                _ => 270.0,
-            }
-        } else {
-            props.get("rotation")?.parse::<f32>().ok()? * 22.5
-        };
         Some(Self {
             hanging,
             wall,
             attached: props.get("attached") == Some("true"),
             wood,
-            angle,
+            angle: attachment_angle(wall, props)?,
         })
     }
 
@@ -346,6 +424,108 @@ impl SignBlock {
         if self.hanging { 9.0 } else { 10.0 }
     }
 }
+
+/// The yaw a wall block faces out along, `facing.toYRot()`, or a standing
+/// one's `RotationSegment.convertToDegrees(rotation)`, in degrees.
+fn attachment_angle(wall: bool, props: &crate::world::block::PropMap) -> Option<f32> {
+    if wall {
+        Some(match props.get("facing")? {
+            "south" => 0.0,
+            "west" => 90.0,
+            "north" => 180.0,
+            _ => 270.0,
+        })
+    } else {
+        Some(props.get("rotation")?.parse::<f32>().ok()? * 22.5)
+    }
+}
+
+/// A banner block: `BannerBlock` or `WallBannerBlock`, in its dye.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BannerBlock {
+    pub wall: bool,
+    /// Index into [`DYE_COLOR_NAMES`] (`AbstractBannerBlock.getColor`).
+    pub color: u8,
+    pub angle: f32,
+}
+
+impl BannerBlock {
+    pub fn of(name: &str, props: &crate::world::block::PropMap) -> Option<Self> {
+        let (color, wall) = match name.strip_suffix("_wall_banner") {
+            Some(color) => (color, true),
+            None => (name.strip_suffix("_banner")?, false),
+        };
+        Some(Self {
+            wall,
+            color: DYE_COLOR_NAMES.iter().position(|&n| n == color)? as u8,
+            angle: attachment_angle(wall, props)?,
+        })
+    }
+
+    /// `BannerRenderer.modelTransformation`, block-local.
+    pub fn transformation(self) -> Mat4 {
+        const SIZE: f32 = 0.6666667;
+        Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5))
+            * Mat4::from_rotation_y((-self.angle).to_radians())
+            * Mat4::from_scale(Vec3::new(SIZE, -SIZE, -SIZE))
+    }
+
+    /// `[standing, wall]`.
+    pub fn model_index(self) -> u32 {
+        u32::from(self.wall)
+    }
+}
+
+/// `BannerRenderer.extractRenderState`'s `phase`: where in its 100-tick
+/// sway a banner at `pos` is.
+pub fn banner_phase(pos: BlockPos, game_time: i64, partial_tick: f32) -> f32 {
+    let offset = i64::from(pos.x) * 7 + i64::from(pos.y) * 9 + i64::from(pos.z) * 13;
+    ((offset + game_time).rem_euclid(100) as f32 + partial_tick) / 100.0
+}
+
+/// One of a banner's `BannerPatternLayers`: the pattern's `asset_id` and
+/// its dye.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BannerLayer {
+    pub asset_id: String,
+    /// Index into [`DYE_COLOR_NAMES`].
+    pub color: u8,
+}
+
+/// `BannerBlockEntity.loadAdditional`'s `patterns`: each layer's pattern a
+/// synced `banner_pattern` entry by name or one sent inline, at most the 16
+/// `BannerRenderer` draws. A layer that doesn't resolve is skipped.
+// TODO: servers before 1.20.5 send `Patterns` with short codes and dye ids,
+// which `net::translate` doesn't rewrite yet, so those banners show plain.
+pub fn banner_layers(
+    nbt: &NbtCompound,
+    registries: &crate::net::registry_holder::RegistryHolder,
+) -> Vec<BannerLayer> {
+    let Some(layers) = nbt.list("patterns").and_then(|list| list.compounds()) else {
+        return Vec::new();
+    };
+    let patterns = registries.get(&BANNER_PATTERN_REGISTRY.into());
+    layers
+        .iter()
+        .filter_map(|layer| {
+            let color = layer.string("color")?.to_str();
+            let asset_id = match layer.string("pattern") {
+                Some(name) => patterns?
+                    .map
+                    .get(&pomme_registry::Identifier::new(&*name.to_str()))?
+                    .string("asset_id")?,
+                None => layer.compound("pattern")?.string("asset_id")?,
+            };
+            Some(BannerLayer {
+                asset_id: pomme_registry::Identifier::new(&*asset_id.to_str()).to_string(),
+                color: DYE_COLOR_NAMES.iter().position(|&n| n == color)? as u8,
+            })
+        })
+        .take(16)
+        .collect()
+}
+
+const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
 
 /// A sign's two faces, vanilla `SignBlockEntity.frontText` and `backText`.
 #[derive(Clone, Debug, Default)]
@@ -463,6 +643,35 @@ mod tests {
     use super::*;
     use crate::chat_component::ComponentText;
 
+    /// A gateway's data sets its age; new data keeps the cooldown its block
+    /// event started, which ticks down as the age ticks up.
+    #[test]
+    fn gateway_beam_loads_its_age_and_keeps_its_cooldown() {
+        let mut nbt = NbtCompound::default();
+        nbt.insert("Age", NbtTag::Long(150));
+        let gateway = |nbt| StoredBlockEntity::new(BlockEntityKind::EndGateway, nbt);
+        let mut old = gateway(NbtCompound::default());
+        let beam = old.gateway.as_mut().unwrap();
+        beam.trigger_event(1);
+        beam.tick();
+        assert_eq!(
+            *beam,
+            GatewayBeam {
+                age: 1,
+                teleport_cooldown: 39,
+            }
+        );
+        let loaded = gateway(nbt).load_over(Some(&old)).gateway.unwrap();
+        assert_eq!(
+            loaded,
+            GatewayBeam {
+                age: 150,
+                teleport_cooldown: 39,
+            }
+        );
+        assert!(loaded.is_spawning() && loaded.is_cooling_down());
+    }
+
     #[test]
     fn native_beds_are_modeled_blocks_not_block_entities() {
         assert!(!is_block_entity_block("red_bed"));
@@ -549,6 +758,69 @@ mod tests {
         assert_eq!(text(3, false).dark_color(), 0x3D4C52);
         assert_eq!(text(BLACK_DYE, false).dark_color(), 0x000000);
         assert_eq!(text(BLACK_DYE, true).dark_color(), 0xF0EBCC);
+    }
+
+    #[test]
+    fn banner_blocks_by_name() {
+        let props = |pairs| crate::world::block::PropMap::from_pairs(pairs);
+        let standing = BannerBlock::of("light_blue_banner", &props(vec![("rotation", "6")]));
+        let standing = standing.unwrap();
+        assert_eq!(
+            (standing.wall, standing.color, standing.angle),
+            (false, 3, 135.0)
+        );
+        let wall = BannerBlock::of("black_wall_banner", &props(vec![("facing", "west")])).unwrap();
+        assert_eq!((wall.wall, wall.color, wall.angle), (true, 15, 90.0));
+        assert_eq!(wall.model_index(), 1);
+        assert!(BannerBlock::of("red_bed", &props(vec![])).is_none());
+    }
+
+    #[test]
+    fn a_banner_sways_over_100_ticks_from_its_position() {
+        let pos = BlockPos::new(1, 2, 3);
+        // 7 + 18 + 39 = 64 ticks into the sway at game time 0.
+        assert_eq!(banner_phase(pos, 0, 0.5), 64.5 / 100.0);
+        assert_eq!(banner_phase(pos, 40, 0.0), 4.0 / 100.0);
+        assert_eq!(banner_phase(BlockPos::new(-1, 0, 0), 0, 0.0), 93.0 / 100.0);
+    }
+
+    #[test]
+    fn banner_layers_resolve_named_and_inline_patterns() {
+        let mut registries = crate::net::registry_holder::RegistryHolder::default();
+        let mut creeper = NbtCompound::new();
+        creeper.insert("asset_id", string("minecraft:creeper"));
+        registries.append(
+            BANNER_PATTERN_REGISTRY.into(),
+            vec![("minecraft:creeper".into(), Some(creeper))],
+        );
+        let layer = |pattern: NbtTag, color: &str| {
+            let mut layer = NbtCompound::new();
+            layer.insert("pattern", pattern);
+            layer.insert("color", string(color));
+            layer
+        };
+        let mut inline = NbtCompound::new();
+        inline.insert("asset_id", string("custom:wave"));
+        let mut nbt = NbtCompound::new();
+        nbt.insert(
+            "patterns",
+            NbtTag::List(NbtList::from(vec![
+                layer(string("minecraft:creeper"), "black"),
+                layer(NbtTag::Compound(inline), "lime"),
+                // Not in the registry: skipped.
+                layer(string("minecraft:unknown"), "red"),
+            ])),
+        );
+        let layers = banner_layers(&nbt, &registries);
+        let named = |asset_id: &str, color| BannerLayer {
+            asset_id: asset_id.into(),
+            color,
+        };
+        assert_eq!(
+            layers,
+            [named("minecraft:creeper", 15), named("custom:wave", 5)]
+        );
+        assert!(banner_layers(&NbtCompound::new(), &registries).is_empty());
     }
 
     #[test]

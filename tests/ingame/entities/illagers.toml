@@ -1,0 +1,75 @@
+# The four illagers in a row, facing the player: the pillager aiming its
+# crossbow, the vindicator, evoker and illusioner with their arms crossed
+# and their weapons put away, the illusioner in its hat. Then
+# the illusioner turns invisible and, hit, splits into its mirror images,
+# which land at random from run to run.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -59 0.5 0 10"
+
+[[step]]
+expect = { player = { position = [0.5, -59.0, 0.5] } }
+
+[[step]]
+chat = '/summon minecraft:pillager 3.5 -60 6.5 {NoAI:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:crossbow",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:vindicator 1.5 -60 6.5 {NoAI:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:iron_axe",count:1}}}'
+
+[[step]]
+chat = "/summon minecraft:evoker -0.5 -60 6.5 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+chat = '/summon minecraft:illusioner -2.5 -60 6.5 {NoAI:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:bow",count:1}}}'
+
+[[step]]
+expect = { entity = "pillager" }
+
+[[step]]
+expect = { entity = "vindicator" }
+
+[[step]]
+expect = { entity = "evoker" }
+
+[[step]]
+expect = { entity = "illusioner" }
+
+[[step]]
+look_at = [0.5, -59.0, 6.5]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "illagers"
+
+[[step]]
+chat = "/effect give @e[type=minecraft:illusioner] minecraft:invisibility infinite 0 true"
+
+[[step]]
+chat = "/damage @e[type=minecraft:illusioner,limit=1] 1"
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "illusions"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/gamerule advance_time true"

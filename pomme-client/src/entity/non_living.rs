@@ -22,8 +22,8 @@ use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
 use crate::physics::movement::mth_equal;
 use crate::position::BlockPos;
-use crate::world::block::BlockStateTable;
 pub use crate::world::block::model::Direction;
+use crate::world::block::{BlockStateTable, BlockTags};
 use crate::world::chunk::ChunkStore;
 
 /// A resolved painting variant: its size in blocks and its sprite.
@@ -99,7 +99,11 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::Painting
                 | EntityKind::Tnt
                 | EntityKind::FallingBlock
+                | EntityKind::EndCrystal
+                | EntityKind::Interaction
+                | EntityKind::Cushion
         )
+        || super::display::is_display(kind)
 }
 
 /// `AbstractArrow.SHAKE_TIME`.
@@ -144,7 +148,7 @@ pub struct NonLivingEntity {
     first_tick: bool,
     /// The item it shows: a thrown item's or firework's stack, or what an
     /// item frame holds.
-    pub item: Option<(String, ItemStackData)>,
+    pub item: Option<ItemStackData>,
     // Arrows and tridents.
     arrow_flags: u8,
     pub in_ground: bool,
@@ -187,6 +191,25 @@ pub struct NonLivingEntity {
     pub block_state: Option<u32>,
     /// `FallingBlockEntity.getStartPos`: where it spawned.
     pub start_pos: BlockPos,
+    // End crystals.
+    /// `EndCrystal.time`, from a random start.
+    pub crystal_time: i32,
+    /// `EndCrystal.DATA_BEAM_TARGET`.
+    pub beam_target: Option<BlockPos>,
+    /// `EndCrystal.DATA_SHOW_BOTTOM`.
+    pub shows_bottom: bool,
+    /// A display entity's data and render state.
+    pub display: Option<Box<super::display::DisplayState>>,
+    /// `Interaction.DATA_WIDTH_ID` and `DATA_HEIGHT_ID`.
+    pub interaction_size: (f32, f32),
+    /// `Interaction.DATA_RESPONSE_ID`.
+    pub interaction_response: bool,
+    /// Whether a width, height or pose has arrived, whose
+    /// `refreshDimensions` takes its size into the interaction's
+    /// `dimensions`; until then they stay its type's 0 by 0.
+    interaction_resized: bool,
+    /// `Cushion.DATA_COLOR`: a `DyeColor` id.
+    pub color: u8,
 }
 
 impl NonLivingEntity {
@@ -198,12 +221,7 @@ impl NonLivingEntity {
         y_rot: f32,
         x_rot: f32,
     ) -> Self {
-        let item = default_item(kind).map(|kind| {
-            (
-                crate::player::inventory::item_resource_name(kind),
-                ItemStackData::new(kind, 1),
-            )
-        });
+        let item = default_item(kind).map(|kind| ItemStackData::new(kind, 1));
         Self {
             kind,
             uuid,
@@ -248,6 +266,19 @@ impl NonLivingEntity {
             fuse: 80,
             block_state: None,
             start_pos: BlockPos::new(0, 0, 0),
+            crystal_time: if kind == EntityKind::EndCrystal {
+                fastrand::i32(0..100_000)
+            } else {
+                0
+            },
+            beam_target: None,
+            shows_bottom: true,
+            display: super::display::is_display(kind)
+                .then(|| Box::new(super::display::DisplayState::new(kind))),
+            interaction_size: (1.0, 1.0),
+            interaction_response: false,
+            interaction_resized: false,
+            color: 0,
         }
     }
 
@@ -290,7 +321,7 @@ impl NonLivingEntity {
 
     /// `ItemFrame.hasFramedMap`.
     pub fn has_framed_map(&self) -> bool {
-        self.item.as_ref().is_some_and(|(_, stack)| {
+        self.item.as_ref().is_some_and(|stack| {
             stack
                 .component_patch
                 .get(pomme_registry::builtin::DataComponentKind::MapId)
@@ -388,10 +419,28 @@ impl NonLivingEntity {
         }
     }
 
-    /// `Entity.isPickable`: `BlockAttachedEntity`, and `Projectile` for a
-    /// `#redirectable_projectile`.
+    /// `Entity.isPickable`: `BlockAttachedEntity`, `EndCrystal`,
+    /// `Interaction`, and `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
-        self.is_hanging() || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
+        self.is_hanging()
+            || self.picks_by_its_box()
+            || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
+    }
+
+    /// `Entity.canBeHitByProjectile`: alive and pickable, but never an
+    /// interaction.
+    pub fn can_be_hit_by_projectile(&self) -> bool {
+        self.kind != EntityKind::Interaction && self.is_pickable()
+    }
+
+    /// The pickable kinds whose box is just their dimensions: the end
+    /// crystal, the interaction and the cushion (a `BlockAttachedEntity`
+    /// that keeps `makeBoundingBox`).
+    fn picks_by_its_box(&self) -> bool {
+        matches!(
+            self.kind,
+            EntityKind::EndCrystal | EntityKind::Interaction | EntityKind::Cushion
+        )
     }
 
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
@@ -399,19 +448,39 @@ impl NonLivingEntity {
     pub fn pick_box(&self) -> Option<Aabb> {
         if self.is_hanging() {
             self.bounding_box()
+        } else if self.picks_by_its_box() {
+            Some(self.dimensions_box(*self.position))
         } else {
             Some(self.dimensions_box(*self.position).inflate(DVec3::ONE))
         }
     }
 
-    /// The kind's `EntityDimensions` box standing at `position`.
+    /// Its width and height; an interaction's are its data
+    /// (`Interaction.getDimensions`).
+    fn size(&self) -> (f32, f32) {
+        if self.kind == EntityKind::Interaction {
+            self.interaction_size
+        } else {
+            let size = EntityDimensions::of(self.kind);
+            (size.width, size.height)
+        }
+    }
+
+    /// Its box at `position`.
     pub fn dimensions_box(&self, position: DVec3) -> Aabb {
-        let size = EntityDimensions::of(self.kind);
-        Aabb::from_center(
-            position,
-            f64::from(size.width) / 2.0,
-            f64::from(size.height) / 2.0,
-        )
+        let (width, height) = self.size();
+        Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0)
+    }
+
+    /// Where its `seat`th passenger rides (`getPassengerRidingPosition`),
+    /// from its `dimensions`.
+    pub fn passenger_attachment(&self, seat: usize) -> DVec3 {
+        let height = if self.interaction_resized {
+            self.interaction_size.1
+        } else {
+            EntityDimensions::of(self.kind).height
+        };
+        EntityDimensions::passenger_attachment(self.kind, height, seat, self.y_rot)
     }
 
     /// `Entity.setPos` after a server move; a hanging entity's `setPos`
@@ -422,17 +491,41 @@ impl NonLivingEntity {
         if self.is_hanging() {
             self.block_pos = BlockPos::containing(*position);
             self.recalculate_bounding_box();
-        } else if may_snap && self.position.distance_squared(*position) > 4096.0 {
+        } else if self.snaps_moves()
+            || may_snap && self.position.distance_squared(*position) > 4096.0
+        {
             // `snapTo`.
             self.interpolation = None;
             self.prev_position = position;
             self.position = position;
-        } else if self.kind == EntityKind::ExperienceOrb {
-            // `LinearInterpolationHandler.interpolateTo`.
-            self.interpolation = Some((*position, INTERPOLATION_STEPS));
+        } else if let Some(steps) = self.interpolation_steps() {
+            // `AbstractInterpolationHandler.interpolateTo`, which keeps an
+            // interpolation already heading there.
+            // TODO: a display's yaw and pitch ease the same way; these snap.
+            if self
+                .interpolation
+                .is_none_or(|(target, _)| target != *position)
+            {
+                self.interpolation = Some((*position, steps));
+            }
         } else {
             self.position = position;
         }
+    }
+
+    /// The steps a move eases over: an orb's `LinearInterpolationHandler`,
+    /// a display's `posRotInterpolationDuration`, none for the rest.
+    fn interpolation_steps(&self) -> Option<u32> {
+        if self.kind == EntityKind::ExperienceOrb {
+            return Some(INTERPOLATION_STEPS);
+        }
+        Some(self.display.as_ref()?.pos_rot_duration.max(0) as u32)
+    }
+
+    /// `AbstractInterpolationHandler.interpolateTo` with no steps, which
+    /// snaps a move, its rotation and the last tick's to it.
+    fn snaps_moves(&self) -> bool {
+        self.interpolation_steps() == Some(0)
     }
 }
 
@@ -472,6 +565,7 @@ pub struct OrbTarget {
 pub struct TickWorld<'a> {
     pub chunks: &'a ChunkStore,
     pub block_state_table: BlockStateTable,
+    pub tags: &'a BlockTags,
     /// Every non-spectator player, the local one included, for
     /// `ExperienceOrb.followNearbyPlayer`.
     pub players: &'a [OrbTarget],
@@ -514,6 +608,9 @@ pub struct TridentOwner {
 pub struct NonLivingStore {
     entities: HashMap<i32, NonLivingEntity>,
     pickups: Vec<NonLivingPickup>,
+    /// Where lit TNT asked for a `SMOKE` particle this tick, until
+    /// [`Self::take_smoke`] drains them.
+    smoke: Vec<DVec3>,
 }
 
 impl NonLivingStore {
@@ -531,6 +628,11 @@ impl NonLivingStore {
             .values()
             .filter(|e| e.attached_to == Some(id))
             .count()
+    }
+
+    /// The `SMOKE` particles lit TNT asked for since the last call.
+    pub fn take_smoke(&mut self) -> Vec<DVec3> {
+        std::mem::take(&mut self.smoke)
     }
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
@@ -618,6 +720,33 @@ impl NonLivingStore {
                 e.y_rot = y_rot;
                 e.x_rot = x_rot;
             }
+            if e.snaps_moves() {
+                e.prev_y_rot = y_rot;
+                e.prev_x_rot = x_rot;
+            }
+        }
+    }
+
+    /// `DATA_POSE`, whose `refreshDimensions` takes an interaction's size
+    /// into its `dimensions`.
+    pub fn set_pose(&mut self, id: i32) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.interaction_resized |= e.kind == EntityKind::Interaction;
+        }
+    }
+
+    /// The start of `rideTick`: a passenger's motion dropped before it
+    /// ticks.
+    pub fn drop_motion(&mut self, id: i32) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.velocity = DVec3::ZERO;
+        }
+    }
+
+    /// `positionRider`: a passenger seated at `feet` after it ticks.
+    pub fn seat(&mut self, id: i32, feet: DVec3) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.position = Position::from(feet);
         }
     }
 
@@ -685,25 +814,75 @@ impl NonLivingStore {
             (9, MetaValue::BlockState(state)) if e.kind == EntityKind::Tnt => {
                 e.block_state = Some(state);
             }
-            _ => {}
+            (8, MetaValue::OptionalBlockPos(target)) if e.kind == EntityKind::EndCrystal => {
+                e.beam_target = target;
+            }
+            (9, MetaValue::Bool(shows)) if e.kind == EntityKind::EndCrystal => {
+                e.shows_bottom = shows;
+            }
+            (8, MetaValue::Int(color)) if e.kind == EntityKind::Cushion => {
+                e.color = color.clamp(0, 15) as u8;
+            }
+            (8, MetaValue::Float(width)) if e.kind == EntityKind::Interaction => {
+                e.interaction_size.0 = width;
+                e.interaction_resized = true;
+            }
+            (9, MetaValue::Float(height)) if e.kind == EntityKind::Interaction => {
+                e.interaction_size.1 = height;
+                e.interaction_resized = true;
+            }
+            (10, MetaValue::Bool(response)) if e.kind == EntityKind::Interaction => {
+                e.interaction_response = response;
+            }
+            (23, MetaValue::BlockState(state)) if e.kind == EntityKind::BlockDisplay => {
+                e.block_state = Some(state);
+                if let Some(display) = &mut e.display {
+                    display.content_changed();
+                }
+            }
+            (index, value) => {
+                if let Some(display) = &mut e.display {
+                    display.apply(index, value);
+                }
+            }
         }
     }
 
     /// The item stack value at `index`: `DATA_ITEM_STACK` (8) on the thrown
-    /// items and fireworks, `ItemFrame.DATA_ITEM` (9).
-    pub fn set_item(&mut self, id: i32, index: u8, item: Option<(String, ItemStackData)>) {
+    /// items and fireworks, `ItemFrame.DATA_ITEM` (9), and
+    /// `ItemDisplay.DATA_ITEM_STACK_ID` (23).
+    pub fn set_item(&mut self, id: i32, index: u8, item: Option<ItemStackData>) {
         let Some(e) = self.entities.get_mut(&id) else {
             return;
         };
-        let slot = if is_item_frame(e.kind) { 9 } else { 8 };
-        let holds_item = is_item_frame(e.kind) || default_item(e.kind).is_some();
+        let slot = match e.kind {
+            kind if is_item_frame(kind) => 9,
+            EntityKind::ItemDisplay => 23,
+            _ => 8,
+        };
+        let holds_item = is_item_frame(e.kind)
+            || e.kind == EntityKind::ItemDisplay
+            || default_item(e.kind).is_some();
         if index != slot || !holds_item {
             return;
         }
         e.item = item;
+        if let Some(display) = &mut e.display {
+            display.content_changed();
+        }
         if is_item_frame(e.kind) {
             // `ItemFrame.onItemChanged`: a map widens the box.
             e.recalculate_bounding_box();
+        }
+    }
+
+    /// `TextDisplay.DATA_TEXT_ID`, styled.
+    pub fn set_display_text(&mut self, id: i32, text: Vec<crate::ui::text::TextSpan>) {
+        if let Some(e) = self.entities.get_mut(&id)
+            && e.kind == EntityKind::TextDisplay
+            && let Some(display) = &mut e.display
+        {
+            display.set_text(text);
         }
     }
 
@@ -741,6 +920,7 @@ impl NonLivingStore {
     /// spent TNT, a falling block of air).
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
+        let smoke = &mut self.smoke;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -758,7 +938,7 @@ impl NonLivingStore {
             e.tick_count += 1;
             let alive = match e.kind {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
-                EntityKind::Tnt => tick_tnt(e, world),
+                EntityKind::Tnt => tick_tnt(e, world, smoke),
                 EntityKind::FallingBlock => tick_falling_block(e, world),
                 kind if thrown_item_style(kind).is_some() => {
                     tick_thrown(e, id, world);
@@ -770,6 +950,14 @@ impl NonLivingStore {
                 }
                 EntityKind::ExperienceOrb => {
                     tick_orb(e, world);
+                    true
+                }
+                EntityKind::EndCrystal => {
+                    e.crystal_time += 1;
+                    true
+                }
+                _ if let Some(display) = &mut e.display => {
+                    display.tick(e.tick_count);
                     true
                 }
                 _ => true,
@@ -1145,7 +1333,8 @@ fn check_left_owner(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
 // TODO: lava's current.
 fn update_in_water(e: &mut NonLivingEntity, world: &TickWorld<'_>, pushed: bool) {
     let aabb = e.dimensions_box(*e.position);
-    let water = crate::player::water_contact(world.chunks, world.block_state_table, &aabb);
+    let water =
+        crate::player::water_contact(world.chunks, world.block_state_table, world.tags, &aabb);
     e.in_water = water.height > 0.0;
     if pushed && e.in_water {
         e.velocity += water.current_impulse(e.velocity, false);
@@ -1318,9 +1507,9 @@ fn tick_falling_block(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
 }
 
 /// `PrimedTnt.tick` as the client runs it; false once the fuse is spent,
-/// when the client discards it.
-// TODO: its SMOKE particle each tick.
-fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
+/// when the client discards it. A TNT that lives on asks for a `SMOKE`
+/// particle half a block above it, pushed to `smoke`.
+fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec3>) -> bool {
     fall(e, world);
     if e.on_ground {
         e.velocity *= DVec3::new(0.7, -0.5, 0.7);
@@ -1330,6 +1519,7 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
         return false;
     }
     update_in_water(e, world, true);
+    smoke.push(DVec3::new(e.position.x, e.position.y + 0.5, e.position.z));
     true
 }
 
@@ -1456,6 +1646,23 @@ mod tests {
         assert!(!store.contains(1));
     }
 
+    /// `PrimedTnt.tick`: a smoke particle half a block above it each tick
+    /// the fuse lasts, none on the tick it is spent.
+    #[test]
+    fn lit_tnt_smokes_half_a_block_above_itself_until_its_last_tick() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::Tnt, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.apply_entity_data(1, 8, MetaValue::Int(3));
+        for _ in 0..2 {
+            store.tick(&world);
+            let at = store.get(1).unwrap().position;
+            assert_eq!(store.take_smoke(), [DVec3::new(at.x, at.y + 0.5, at.z)]);
+        }
+        assert_eq!(store.tick(&world), [1]);
+        assert!(store.take_smoke().is_empty());
+    }
+
     /// The origin chunk with one stone block.
     fn stone_at(x: i32, y: i32, z: i32) -> ChunkStore {
         let chunks = ChunkStore::with_origin_chunk();
@@ -1469,6 +1676,7 @@ mod tests {
         TickWorld {
             chunks,
             block_state_table: BlockStateTable::native(),
+            tags: BlockTags::empty(),
             players: &[],
             owner_of: &|_| None,
             pickup_target_of: &|_| None,
@@ -1503,6 +1711,36 @@ mod tests {
         store
     }
 
+    /// An interaction is picked by the box its data sizes, standing on its
+    /// position, and no projectile hits it.
+    #[test]
+    fn an_interaction_is_picked_by_its_data_size() {
+        let mut store = spawn(EntityKind::Interaction, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.apply_entity_data(1, 8, MetaValue::Float(3.0));
+        store.apply_entity_data(1, 9, MetaValue::Float(2.0));
+        let interaction = store.get(1).unwrap();
+        let pick = interaction.pick_box().unwrap();
+        assert_eq!(pick.min, DVec3::new(-1.0, 64.0, -1.0));
+        assert_eq!(pick.max, DVec3::new(2.0, 66.0, 2.0));
+        assert!(interaction.is_pickable());
+        assert!(!interaction.can_be_hit_by_projectile());
+    }
+
+    /// An interaction seats its passengers at its feet until a pose or size
+    /// arrives, then on its height.
+    #[test]
+    fn an_interaction_seats_on_its_height_once_sized() {
+        let mut store = spawn(EntityKind::Interaction, DVec3::ZERO, 0);
+        assert_eq!(store.get(1).unwrap().passenger_attachment(0), DVec3::ZERO);
+        store.set_pose(1);
+        assert_eq!(store.get(1).unwrap().passenger_attachment(0), DVec3::Y);
+        store.apply_entity_data(1, 9, MetaValue::Float(2.0));
+        assert_eq!(
+            store.get(1).unwrap().passenger_attachment(0),
+            DVec3::Y * 2.0
+        );
+    }
+
     fn spawn(kind: EntityKind, at: DVec3, data: i32) -> NonLivingStore {
         let mut store = NonLivingStore::new();
         store.spawn(
@@ -1516,6 +1754,28 @@ mod tests {
             data,
         );
         store
+    }
+
+    /// A crystal is picked by its own 2x2 box, takes its beam target and
+    /// base from its data, and starts its time in [0, 100000).
+    #[test]
+    fn end_crystal_picks_and_syncs() {
+        let mut store = spawn(EntityKind::EndCrystal, DVec3::new(0.5, 4.0, 0.5), 0);
+        let crystal = store.get(1).unwrap();
+        assert!(crystal.is_pickable());
+        let pick = crystal.pick_box().unwrap();
+        assert_eq!(
+            (pick.min, pick.max),
+            (DVec3::new(-0.5, 4.0, -0.5), DVec3::new(1.5, 6.0, 1.5))
+        );
+        let start = crystal.crystal_time;
+        assert!((0..100_000).contains(&start));
+        let target = BlockPos::new(1, 2, 3);
+        store.apply_entity_data(1, 8, MetaValue::OptionalBlockPos(Some(target)));
+        store.apply_entity_data(1, 9, MetaValue::Bool(false));
+        let crystal = store.get(1).unwrap();
+        assert_eq!(crystal.beam_target, Some(target));
+        assert!(!crystal.shows_bottom);
     }
 
     #[test]
@@ -1646,10 +1906,43 @@ mod tests {
         assert_eq!(orb.interpolation, Some((DVec3::X, INTERPOLATION_STEPS)));
     }
 
+    /// A display eases a move over its `teleport_duration`, keeping an
+    /// interpolation already heading there, and snaps without one.
+    #[test]
+    fn a_display_eases_over_its_teleport_duration() {
+        let mut store = spawn(EntityKind::BlockDisplay, DVec3::ZERO, 0);
+        store.move_delta(1, DVec3::X, false);
+        assert_eq!(*store.get(1).unwrap().position, DVec3::X);
+        store.apply_entity_data(1, 10, MetaValue::Int(5));
+        store.teleport(1, Position::from(DVec3::Y), None);
+        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        store.teleport(1, Position::from(DVec3::Y), None);
+        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Y, 2)));
+        store.teleport(1, Position::from(DVec3::Z), None);
+        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Z, 5)));
+    }
+
+    /// With no `teleport_duration` a display snaps a move and its turn,
+    /// last tick's included, and drops an ease under way.
+    #[test]
+    fn a_display_without_a_duration_snaps() {
+        let mut store = spawn(EntityKind::TextDisplay, DVec3::ZERO, 0);
+        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        store.teleport(1, Position::from(DVec3::X), None);
+        store.rotate(1, 90.0, 10.0, false);
+        let display = store.get(1).unwrap();
+        assert_eq!(display.interpolation, None);
+        assert_eq!(*display.prev_position, DVec3::X);
+        assert_eq!((display.prev_y_rot, display.prev_x_rot), (90.0, 10.0));
+    }
+
     #[test]
     fn thrown_items_default_to_their_item() {
         let mut store = spawn(EntityKind::Snowball, DVec3::ZERO, 0);
-        assert_eq!(store.get(1).unwrap().item.as_ref().unwrap().0, "snowball");
+        assert_eq!(
+            store.get(1).unwrap().item.as_ref().unwrap().kind,
+            ItemKind::Snowball
+        );
         // An item frame's item lives at 9, not 8.
         store.spawn(
             2,
@@ -1661,16 +1954,14 @@ mod tests {
             0.0,
             2,
         );
-        let stack = |kind| {
-            Some((
-                crate::player::inventory::item_resource_name(kind),
-                ItemStackData::new(kind, 1),
-            ))
-        };
+        let stack = |kind| Some(ItemStackData::new(kind, 1));
         store.set_item(2, 8, stack(ItemKind::Diamond));
         assert!(store.get(2).unwrap().item.is_none());
         store.set_item(2, 9, stack(ItemKind::Diamond));
-        assert_eq!(store.get(2).unwrap().item.as_ref().unwrap().0, "diamond");
+        assert_eq!(
+            store.get(2).unwrap().item.as_ref().unwrap().kind,
+            ItemKind::Diamond
+        );
     }
 
     /// Move deltas build on the server's last position, whatever the client

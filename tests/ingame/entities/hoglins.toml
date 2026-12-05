@@ -1,0 +1,94 @@
+# Hoglins and zoglins from a pillar: an adult and a baby hoglin, then an
+# adult and a baby zoglin, from the front and from the side.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+# A pillar to look out from.
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 20"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+chat = "/summon minecraft:hoglin -4.5 -60 10 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:hoglin -1.5 -60 10 {NoAI:1b,Age:-24000,Rotation:[180f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:zoglin 2.5 -60 10 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:zoglin 5.5 -60 10 {NoAI:1b,IsBaby:1b,Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "hoglin", baby = true }
+
+[[step]]
+expect = { entity = "zoglin", baby = true }
+
+[[step]]
+look_at = [0.5, -59.0, 10.0]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/summon minecraft:hoglin -4.5 -60 10 {NoAI:1b,Rotation:[90f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:hoglin -1.5 -60 10 {NoAI:1b,Age:-24000,Rotation:[90f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:zoglin 2.5 -60 10 {NoAI:1b,Rotation:[90f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:zoglin 5.5 -60 10 {NoAI:1b,IsBaby:1b,Rotation:[90f,0f]}"
+
+[[step]]
+expect = { entity = "hoglin", baby = true }
+
+[[step]]
+expect = { entity = "zoglin", baby = true }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "side"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
+
+[[step]]
+chat = "/gamerule advance_time true"

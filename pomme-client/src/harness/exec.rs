@@ -192,7 +192,7 @@ fn run_anywhere(command: &Command, core: &mut AppCore, phase: &mut AppPhase) -> 
             } else {
                 winit::event::ElementState::Released
             };
-            core.input.on_mouse_button((*button).into(), state);
+            core.input.harness_mouse_button((*button).into(), state);
             Ok(Value::Null)
         }
         Command::Screenshot { path, keep_chat } => {
@@ -330,6 +330,9 @@ fn set_options(core: &mut AppCore, options: &protocol::OptionSet) -> Result<Valu
     }
     if let Some(limit) = options.inactivity_fps_limit {
         core.menu.inactivity_fps_limit = limit;
+    }
+    for (&part, &shown) in options.skin_parts.iter().flatten() {
+        core.menu.set_model_part(part, shown);
     }
     core.menu.save_options(&core.input.key_bindings);
     Ok(Value::Null)

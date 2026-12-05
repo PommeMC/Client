@@ -5,8 +5,11 @@ use pomme_registry::builtin::EntityKind;
 use super::NetworkEvent;
 use super::commands::SharedCommandTree;
 use super::sender::PacketSender;
+use crate::audio::CATEGORY_BLOCKS;
+use crate::entity::components::Position;
 use crate::net::chunk_batch::ChunkBatchSizeCalculator;
 use crate::net::registry_holder::RegistryHolder;
+use crate::particle::{ExplosionBlockParticle, ServerParticleKind, TrackedExplosion};
 use crate::renderer::pipelines::entity_renderer::{
     CAT_VARIANT_ORDER, CHICKEN_VARIANT_ORDER, COW_VARIANT_ORDER, WOLF_VARIANT_ORDER,
 };
@@ -381,18 +384,93 @@ pub(crate) fn handle_raw_for_test(
     (took, out_rx)
 }
 
-/// Vanilla 26.2 `ClientboundExplodePacket` starts with the center, radius,
-/// block count and optional player knockback: that prefix is read here and
-/// the rest of the frame consumed.
-fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> DecodeResult<()> {
-    // TODO: vanilla `handleExplosion` also plays the explosion sound and
-    // spawns its particles from the center and the payload tail.
-    let _center = r.vec3()?;
-    let _radius = r.f32()?;
-    let _block_count = r.i32()?;
+/// The tail of a `ClientboundExplodePacket`: what `handleExplosion` plays
+/// and spawns at the center.
+struct ExplosionEffects {
+    /// A `particle_type` registry id.
+    particle: u32,
+    sound: pomme_protocol::sound::SoundEvent,
+    block_particles: Vec<ExplosionBlockParticle>,
+    play_sound: bool,
+}
 
-    if r.bool()? {
-        let delta = r.vec3()?;
+/// `ClientboundExplodePacket.STREAM_CODEC` after the knockback: the
+/// explosion particle, the sound, the weighted block particles and whether
+/// to play the sound.
+fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
+    let particle = particle_id(r)?;
+    let sound = pomme_protocol::sound::sound_event(r)?;
+    // `WeightedList.streamCodec` over `ExplosionParticleInfo`: the particle,
+    // its scaling and speed, then the weight.
+    let mut block_particles = Vec::new();
+    for _ in 0..r.varint()? {
+        block_particles.push(ExplosionBlockParticle {
+            kind: ServerParticleKind::from_id(particle_id(r)?),
+            scaling: r.f32()?,
+            speed: r.f32()?,
+            weight: r.varint()? as i32,
+        });
+    }
+    Ok(ExplosionEffects {
+        particle,
+        sound,
+        block_particles,
+        play_sound: r.bool()?,
+    })
+}
+
+/// Vanilla 26.3 `ClientPacketListener.handleExplosion`: the sound (volume 4,
+/// pitch `(1 + (r - r) * 0.2) * 0.7`, as blocks), the particle with a speed of
+/// `(1, 0, 0)`, the block particles to track, then the player's knockback.
+fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> DecodeResult<()> {
+    let center = r.vec3()?;
+    let radius = r.f32()?;
+    let block_count = r.i32()?;
+    let knockback = if r.bool()? { Some(r.vec3()?) } else { None };
+
+    // A tail that doesn't decode must not cost the knockback.
+    if let Ok(effects) = parse_explosion_effects(r) {
+        if effects.play_sound
+            && let Some(sound) = super::sound_wire::native_sound_ref(effects.sound)
+        {
+            send_ordered(
+                event_tx,
+                NetworkEvent::PlaySound {
+                    sound,
+                    category: CATEGORY_BLOCKS,
+                    pos: Position::new(center.x, center.y, center.z),
+                    volume: 4.0,
+                    pitch: (1.0 + (fastrand::f32() - fastrand::f32()) * 0.2) * 0.7,
+                    seed: fastrand::u64(..),
+                },
+            );
+        }
+        if let Some(kind) = ServerParticleKind::from_id(effects.particle) {
+            send_ordered(
+                event_tx,
+                NetworkEvent::LevelParticles {
+                    kind,
+                    override_limiter: false,
+                    pos: center,
+                    x_dist: 1.0,
+                    y_dist: 0.0,
+                    z_dist: 0.0,
+                    max_speed: 1.0,
+                    count: 0,
+                },
+            );
+        }
+        send_ordered(
+            event_tx,
+            NetworkEvent::TrackExplosion(TrackedExplosion {
+                center,
+                radius,
+                block_count,
+                particles: effects.block_particles,
+            }),
+        );
+    }
+    if let Some(delta) = knockback {
         send_ordered(event_tx, NetworkEvent::PlayerKnockback { delta });
     }
     Ok(())
@@ -413,15 +491,20 @@ fn explode_packet_id() -> u32 {
     })
 }
 
+/// A `ParticleTypes.STREAM_CODEC` value's type id, its options skipped.
+fn particle_id(r: &mut Reader) -> DecodeResult<u32> {
+    let at = r.pos();
+    pomme_protocol::item::ItemCodec::native().skip(r, &pomme_protocol::item::PARTICLE)?;
+    Reader::new(r.since(at)).varint()
+}
+
 /// `ClientboundLevelParticlesPacket.STREAM_CODEC` (:24): the particle with
 /// its options, the two flags, the position, the spread, a speed per axis,
 /// the count and how the client randomizes them.
 // TODO: only the x speed is used and the randomization type is read past;
 // 26.3 gives each axis its own speed and has two other randomizations.
 fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
-    let particle_at = r.pos();
-    pomme_protocol::item::ItemCodec::native().skip(r, &pomme_protocol::item::PARTICLE)?;
-    let type_id = Reader::new(r.since(particle_at)).varint()?;
+    let type_id = particle_id(r)?;
     let override_limiter = r.bool()?;
     let _always_show = r.bool()?;
     let pos = r.vec3()?;
@@ -433,7 +516,7 @@ fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
     let _z_max_speed = r.f32()?;
     let count = r.varint()?;
     let _randomization = r.varint()?;
-    let Some(kind) = crate::particle::ServerParticleKind::from_id(type_id) else {
+    let Some(kind) = ServerParticleKind::from_id(type_id) else {
         return Ok(None);
     };
     Ok(Some(NetworkEvent::LevelParticles {

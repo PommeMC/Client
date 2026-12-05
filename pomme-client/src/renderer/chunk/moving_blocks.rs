@@ -1,9 +1,9 @@
 //! Blocks a piston is moving, drawn as terrain: meshed each frame by
 //! `MeshDispatcher::mesh_moving_block` and drawn through the chunk pipelines
-//! with a one-instance origin per block, like vanilla's `solidMovingBlock` and
-//! `cutoutMovingBlock` render types.
+//! with a one-instance origin per block, like vanilla's `solidMovingBlock`,
+//! `cutoutMovingBlock` and `translucentMovingBlock` render types.
 
-use super::buffer::ChunkMeta;
+use super::buffer::{ChunkMeta, Layer};
 use super::mesher::{MovingBlockMesh, PackedVertex};
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi};
 
@@ -23,6 +23,7 @@ struct Draw {
     first_index: u32,
     solid_count: u32,
     cutout_count: u32,
+    translucent_count: u32,
 }
 
 /// A host-visible buffer that's replaced by a bigger one when a frame needs
@@ -132,11 +133,13 @@ impl MovingBlockBuffers {
                 first_index: indices.len() as u32,
                 solid_count: mesh.solid.len() as u32,
                 cutout_count: mesh.cutout.len() as u32,
+                translucent_count: mesh.translucent.len() as u32,
             });
             vertices.extend_from_slice(mesh.vertices.bytes());
             vertex_count += mesh.vertices.len();
             indices.extend_from_slice(&mesh.solid);
             indices.extend_from_slice(&mesh.cutout);
+            indices.extend_from_slice(&mesh.translucent);
             meta.push(ChunkMeta::instance(block.origin));
         }
         let buffers = &mut self.frames[frame];
@@ -147,9 +150,9 @@ impl MovingBlockBuffers {
         buffers.meta.write(device, bytemuck::cast_slice(&meta));
     }
 
-    /// Draws the uploaded blocks' solid or cutout quads; the caller binds the
+    /// Draws the uploaded blocks' quads of `layer`; the caller binds the
     /// matching chunk pipeline first.
-    pub fn draw(&self, pass: &rhi::backend::RenderPassEncoder, frame: usize, cutout: bool) {
+    pub fn draw(&self, pass: &rhi::backend::RenderPassEncoder, frame: usize, layer: Layer) {
         if self.draws.is_empty() {
             return;
         }
@@ -158,10 +161,13 @@ impl MovingBlockBuffers {
         pass.set_vertex_buffer(1, buffers.meta.buffer.handle());
         pass.set_index_buffer(buffers.indices.buffer.handle());
         for (instance, draw) in self.draws.iter().enumerate() {
-            let (first, count) = if cutout {
-                (draw.first_index + draw.solid_count, draw.cutout_count)
-            } else {
-                (draw.first_index, draw.solid_count)
+            let (first, count) = match layer {
+                Layer::Solid => (draw.first_index, draw.solid_count),
+                Layer::Cutout => (draw.first_index + draw.solid_count, draw.cutout_count),
+                Layer::Translucent => (
+                    draw.first_index + draw.solid_count + draw.cutout_count,
+                    draw.translucent_count,
+                ),
             };
             if count > 0 {
                 pass.draw_indexed(count, 1, first, draw.vertex_offset, instance as u32);

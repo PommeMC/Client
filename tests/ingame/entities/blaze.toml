@@ -1,0 +1,130 @@
+# Blazes: two summoned a second apart, so their rods sit at different points
+# of their turn, seen from the front and from above; then a blaze charging at
+# a survival player, which shows the fire overlay.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+# A pillar to look out from, and a ledge to look down from.
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
+
+[[step]]
+chat = "/setblock 0 -56 3 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+chat = "/summon minecraft:blaze -1.5 -60 6.5 {NoAI:1b,Rotation:[160f,0f]}"
+
+[[step]]
+expect = { entity = "blaze" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/summon minecraft:blaze 2.5 -60 6.5 {NoAI:1b,Rotation:[200f,0f]}"
+
+[[step]]
+look_at = [0.5, -59.0, 6.5]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/tp @s 0.5 -55 3.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -55.0, 3.5] } }
+
+[[step]]
+look_at = [0.5, -59.0, 6.5]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/setblock 0 -56 3 minecraft:air"
+
+# With its AI on, a blaze charges at a survival player in reach.
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+chat = "/effect give @s minecraft:resistance infinite 255 true"
+
+[[step]]
+chat = "/effect give @s minecraft:fire_resistance infinite 0 true"
+
+# Its fireballs must not set the shared world alight.
+[[step]]
+chat = "/gamerule mob_griefing false"
+
+[[step]]
+chat = "/summon minecraft:blaze 0.5 -60 8.5 {Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "blaze" }
+
+[[step]]
+look_at = [0.5, -57.5, 8.5]
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "charged"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/effect clear @s"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
+
+[[step]]
+chat = "/gamerule mob_griefing true"
+
+[[step]]
+chat = "/gamerule advance_time true"

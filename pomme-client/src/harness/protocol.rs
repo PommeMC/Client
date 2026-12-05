@@ -166,6 +166,8 @@ pub struct OptionSet {
     pub chunk_fade: Option<f32>,
     /// Reduce fps when: `minimized` or `afk`.
     pub inactivity_fps_limit: Option<crate::ui::menu::InactivityFpsLimit>,
+    /// Skin Customization toggles to set, shown or not, by part.
+    pub skin_parts: Option<std::collections::BTreeMap<crate::player::PlayerModelPart, bool>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -331,6 +333,7 @@ pub fn inventory(game: &GameState) -> InventoryInfo {
                 "pause".into()
             }
             None if game.sign_editor.is_some() => "sign".into(),
+            None if game.win_screen.is_some() => "win".into(),
             None => "none".into(),
         }
     };
@@ -456,26 +459,27 @@ pub fn entities(game: &GameState) -> EntitiesInfo {
                 item: None,
             }
         })
-        .chain(
-            game.non_living_store
-                .entities()
-                .map(|(id, entity)| LivingInfo {
-                    id,
-                    kind: bare(&entity.kind.to_string()),
-                    position: glam::DVec3::from(entity.position).to_array(),
-                    y_rot: entity.y_rot,
-                    variant: 0,
-                    variant_name: entity.painting.as_ref().map(|shape| bare(&shape.asset_id)),
-                    baby: false,
-                    glowing: entity.is_glowing(),
-                    crouching: false,
-                    sleeping: false,
-                    custom_name: None,
-                    villager: None,
-                    equipment: Vec::new(),
-                    item: entity.item.as_ref().map(|(name, _)| name.clone()),
-                }),
-        )
+        .chain(game.non_living_store.entities().map(|(id, entity)| {
+            LivingInfo {
+                id,
+                kind: bare(&entity.kind.to_string()),
+                position: glam::DVec3::from(entity.position).to_array(),
+                y_rot: entity.y_rot,
+                variant: 0,
+                variant_name: entity.painting.as_ref().map(|shape| bare(&shape.asset_id)),
+                baby: false,
+                glowing: entity.is_glowing(),
+                crouching: false,
+                sleeping: false,
+                custom_name: None,
+                villager: None,
+                equipment: Vec::new(),
+                item: entity
+                    .item
+                    .as_ref()
+                    .map(|stack| crate::player::inventory::item_resource_name(stack.kind)),
+            }
+        }))
         .collect();
     let items = game
         .item_entity_store

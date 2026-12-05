@@ -1,0 +1,110 @@
+# End crystals on obsidian: one with its base, one without, and one beaming
+# at a block above it, then an ender dragon drawing the healing beam from
+# the nearest, and lastly one hit so it blows up. Each crystal starts its spin
+# and bob at a random time, so the glass sits differently from run to run.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/fill -3 -61 7 3 -61 7 minecraft:obsidian"
+
+[[step]]
+chat = "/tp @s 0.5 -59 0.5 0 10"
+
+[[step]]
+expect = { player = { position = [0.5, -59.0, 0.5] } }
+
+[[step]]
+chat = "/summon minecraft:end_crystal -2.5 -60 7.5"
+
+[[step]]
+chat = "/summon minecraft:end_crystal 0.5 -60 7.5 {ShowBottom:0b}"
+
+[[step]]
+chat = "/summon minecraft:end_crystal 3.5 -60 7.5 {beam_target:[I;3,-54,10]}"
+
+[[step]]
+expect = { entity = "end_crystal" }
+
+[[step]]
+look_at = [0.5, -58.0, 7.5]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "crystals"
+
+# The dragon picks the nearest crystal within a few ticks.
+[[step]]
+chat = "/summon minecraft:ender_dragon 0.5 -50 20.5 {NoAI:1b}"
+
+[[step]]
+expect = { entity = "ender_dragon" }
+
+[[step]]
+look_at = [0.5, -54.0, 12.0]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "dragon_beam"
+
+# A dragon takes 200 ticks to die; wait it out before clearing its orbs.
+[[step]]
+chat = "/kill @e[type=ender_dragon]"
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+# Hitting a crystal through the attack input blows it up.
+[[step]]
+chat = "/summon minecraft:end_crystal 0.5 -60 7.5"
+
+[[step]]
+chat = "/tp @s 0.5 -59 4.5 0 10"
+
+[[step]]
+expect = { player = { position = [0.5, -59.0, 4.5] } }
+
+[[step]]
+expect = { entity = "end_crystal" }
+
+[[step]]
+look_at = [0.5, -59.0, 7.5]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+chat = "/execute unless entity @e[type=minecraft:end_crystal] run say crystal gone"
+
+[[step]]
+expect = { chat = "crystal gone" }
+
+[[step]]
+chat = "/fill -3 -61 7 3 -61 7 minecraft:grass_block"
+
+[[step]]
+chat = "/gamerule advance_time true"

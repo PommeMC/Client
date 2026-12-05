@@ -38,10 +38,18 @@ pub enum Serializer {
     Direction,
     /// `BLOCK_STATE`: a state id.
     BlockState,
+    /// `OPTIONAL_BLOCK_STATE`: a state id, 0 (air) for none.
+    OptionalBlockState,
     /// `OPTIONAL_UNSIGNED_INT`: 0 for none, else the value + 1.
     OptionalUnsignedInt,
     /// `PaintingVariant.STREAM_CODEC`, a direct-capable holder.
     PaintingVariant,
+    /// `COMPONENT`: a text component's NBT.
+    Component,
+    /// `VECTOR3`: `ByteBufCodecs.VECTOR3F`.
+    Vector3,
+    /// `QUATERNION`: `ByteBufCodecs.QUATERNIONF`.
+    Quaternion,
     Skip(Shape),
 }
 
@@ -64,11 +72,17 @@ impl Serializer {
             | Self::Variant(_)
             | Self::Direction
             | Self::BlockState
+            | Self::OptionalBlockState
             | Self::OptionalUnsignedInt => &Shape::VarInt,
             Self::Rotations => &Shape::Struct(&[Shape::Float, Shape::Float, Shape::Float]),
             Self::PaintingVariant => &PAINTING_VARIANT,
             Self::Float => &Shape::Float,
             Self::OptionalComponent => &Shape::Optional(&TEXT),
+            Self::Component => &TEXT,
+            Self::Vector3 => &Shape::Struct(&[Shape::Float, Shape::Float, Shape::Float]),
+            Self::Quaternion => {
+                &Shape::Struct(&[Shape::Float, Shape::Float, Shape::Float, Shape::Float])
+            }
             Self::OptionalBlockPos => &Shape::Optional(&Shape::Long),
             Self::VillagerData => &Shape::Struct(&[Shape::VarInt, Shape::VarInt, Shape::VarInt]),
             Self::ItemStack => return Ok(false),
@@ -94,6 +108,10 @@ pub enum Value {
     Bool(bool),
     /// A text component's NBT bytes.
     OptionalComponent(Option<Box<[u8]>>),
+    Component(Box<[u8]>),
+    Vector3([f32; 3]),
+    /// x, y, z, w.
+    Quaternion([f32; 4]),
     Item(Option<ItemStack>),
     OptionalBlockPos(Option<(i32, i32, i32)>),
     VillagerData {
@@ -111,6 +129,7 @@ pub enum Value {
     Direction(u32),
     /// A state id in the connection's version.
     BlockState(u32),
+    OptionalBlockState(Option<u32>),
     OptionalUnsignedInt(Option<u32>),
     PaintingVariant(PaintingVariant),
     /// A value the client doesn't read.
@@ -167,7 +186,7 @@ macro_rules! serializers_26_2 {
     S::Float,
     // STRING_UTF8
     S::Skip(Utf(MAX_STRING_LENGTH)),
-    S::Skip(TEXT),
+    S::Component,
     S::OptionalComponent,
     S::ItemStack,
     S::Bool,
@@ -179,8 +198,7 @@ macro_rules! serializers_26_2 {
     // OPTIONAL_LIVING_ENTITY_REFERENCE: EntityReference.java:34
     S::Skip(Optional(&Uuid)),
     S::BlockState,
-    // OPTIONAL_BLOCK_STATE: 0 for none, not a bool.
-    S::Skip(VarInt),
+    S::OptionalBlockState,
     S::Skip(Ref(&PARTICLE)),
     S::Skip(List(usize::MAX, &PARTICLE)),
     S::VillagerData,
@@ -216,10 +234,8 @@ macro_rules! serializers_26_2 {
     // COPPER_GOLEM_STATE and WEATHERING_COPPER_STATE: idMapper VarInts.
     S::Int,
     S::Int,
-    // VECTOR3: ByteBufCodecs.VECTOR3F
-    S::Skip(Struct(&[Float, Float, Float])),
-    // QUATERNION: ByteBufCodecs.QUATERNIONF
-    S::Skip(Struct(&[Float, Float, Float, Float])),
+    S::Vector3,
+    S::Quaternion,
     S::Skip(Ref(&RESOLVABLE_PROFILE)),
     // HUMANOID_ARM
     S::Skip(ENUM),
@@ -229,8 +245,9 @@ macro_rules! serializers_26_2 {
 
 pub static SERIALIZERS_26_2: &[Serializer] = serializers_26_2!();
 
-/// 26.3 appended `DYE_COLOR` (`DyeColor.STREAM_CODEC`, an `idMapper` enum).
-pub static SERIALIZERS_26_3: &[Serializer] = serializers_26_2!(S::Skip(ENUM));
+/// 26.3 appended `DYE_COLOR` (`DyeColor.STREAM_CODEC`, an `idMapper` VarInt,
+/// read like INT).
+pub static SERIALIZERS_26_3: &[Serializer] = serializers_26_2!(S::Int);
 
 impl ItemCodec {
     /// `ClientboundSetEntityDataPacket.unpack`: entries up to the end marker.
@@ -267,6 +284,13 @@ impl ItemCodec {
                 self.skip(r, &TEXT)?;
                 Ok(r.since(start).into())
             })?),
+            S::Component => Value::Component({
+                let start = r.pos();
+                self.skip(r, &TEXT)?;
+                r.since(start).into()
+            }),
+            S::Vector3 => Value::Vector3([r.f32()?, r.f32()?, r.f32()?]),
+            S::Quaternion => Value::Quaternion([r.f32()?, r.f32()?, r.f32()?, r.f32()?]),
             S::ItemStack => Value::Item(self.read_stack(r)?),
             S::OptionalBlockPos => Value::OptionalBlockPos(r.optional(Reader::block_pos)?),
             S::VillagerData => Value::VillagerData {
@@ -279,6 +303,9 @@ impl ItemCodec {
             S::Rotations => Value::Rotations([r.f32()?, r.f32()?, r.f32()?]),
             S::Direction => Value::Direction(r.varint()?),
             S::BlockState => Value::BlockState(r.varint()?),
+            S::OptionalBlockState => {
+                Value::OptionalBlockState(Some(r.varint()?).filter(|&id| id != 0))
+            }
             S::OptionalUnsignedInt => Value::OptionalUnsignedInt(r.varint()?.checked_sub(1)),
             // `ByteBufCodecs.holder`: 0, then a direct value, else the id + 1.
             S::PaintingVariant => Value::PaintingVariant(match r.varint()? {
@@ -363,6 +390,7 @@ mod tests {
             (1, Value::Int(300)),
             (2, Value::Long(127)),
             (3, Value::Float(1.5)),
+            (5, Value::Component(Box::from([8, 0, 2, b'h', b'i']))),
             (
                 6,
                 Value::OptionalComponent(Some(Box::from([8, 0, 2, b'h', b'i']))),
@@ -390,6 +418,7 @@ mod tests {
             (12, Value::Direction(2)),
             // `Blocks.STONE`'s default state
             (14, Value::BlockState(1)),
+            (15, Value::OptionalBlockState(None)),
             (19, Value::OptionalUnsignedInt(Some(4))),
             // `Pose.SLEEPING`
             (20, Value::Pose(2)),
@@ -409,6 +438,10 @@ mod tests {
             (36, Value::Int(3)),
             (37, Value::Int(3)),
             (38, Value::Int(2)),
+            (39, Value::Vector3([1.0, 2.0, 3.0])),
+            (40, Value::Quaternion([0.0, 0.0, 0.0, 1.0])),
+            // DyeColor.RED
+            (43, Value::Int(14)),
         ];
         let expected: Vec<DataValue> = (0..SERIALIZERS_26_3.len() as u8)
             .map(|index| DataValue {
@@ -565,7 +598,7 @@ mod tests {
             (5, 34, &painting),
         ]);
         let decoded = values(&bytes);
-        assert_eq!(decoded[0], Value::Other);
+        assert_eq!(decoded[0], Value::OptionalBlockState(None));
         assert_eq!(decoded[1], Value::OptionalUnsignedInt(None));
         assert_eq!(decoded[2..4], [const { Value::Other }; 2]);
         assert_eq!(decoded[4], Value::Int(9));

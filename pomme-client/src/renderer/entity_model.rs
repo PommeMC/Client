@@ -2,45 +2,78 @@ use std::f32::consts::FRAC_PI_6;
 
 use glam::{Mat4, Vec2, Vec3};
 
+use crate::player::PlayerModelPart;
 use crate::renderer::chunk::mesher::pack_uv;
 use crate::renderer::rhi;
 use crate::util::clamped_lerp;
 
+mod animation_utils;
 mod armadillo;
 mod armor_stand;
 mod axolotl;
 mod bee;
+mod blaze;
 mod copper_golem_anim;
+mod creaking;
+mod creaking_anim;
+mod cushion;
 mod dolphin;
 mod elytra;
+mod end_crystal;
 mod ender_dragon;
+mod endermite;
 mod fox;
 mod ghast;
 mod goat;
+mod guardian;
+mod hoglin;
+mod illager;
 mod llama;
+mod magma_cube;
 mod panda;
 mod parrot;
+mod phantom;
+mod piglin;
 mod polar_bear;
 mod projectile;
+mod silverfish;
 mod sniffer_anim;
+mod strider;
 mod turtle;
+mod warden;
+mod warden_anim;
 mod wither;
+pub use animation_utils::ArmedAnims;
 pub use armadillo::*;
 pub use armor_stand::*;
 pub use axolotl::*;
 pub use bee::*;
+pub use blaze::*;
+pub use creaking::*;
+pub use cushion::*;
 pub use dolphin::*;
 pub use elytra::*;
+pub use end_crystal::*;
 pub use ender_dragon::*;
+pub use endermite::*;
 pub use fox::*;
 pub use ghast::*;
 pub use goat::*;
+pub use guardian::*;
+pub use hoglin::*;
+pub use illager::*;
 pub use llama::*;
+pub use magma_cube::*;
 pub use panda::*;
 pub use parrot::*;
+pub use phantom::*;
+pub use piglin::*;
 pub use polar_bear::*;
 pub use projectile::*;
+pub use silverfish::*;
+pub use strider::*;
 pub use turtle::*;
+pub use warden::*;
 pub use wither::*;
 
 /// An entity or block-entity model vertex: its position, UV and face normal.
@@ -334,6 +367,17 @@ pub fn bake_model(parts: Vec<EntityPart>, tex_w: u32, tex_h: u32) -> BakedEntity
 
 /// [`bake_model`] in [`ModelConvention::BlockYUp`], for the models a
 /// renderer submits without `LivingEntityRenderer`'s flip.
+/// Vanilla `PartDefinition.retainExactParts`: the whole rig, with only the
+/// `keep` parts keeping their cubes, so a layer mesh poses as its body does.
+fn retain_exact_parts(mut parts: Vec<EntityPart>, keep: &[&str]) -> Vec<EntityPart> {
+    for part in &mut parts {
+        if !keep.contains(&part.name.as_str()) {
+            part.cubes.clear();
+        }
+    }
+    parts
+}
+
 pub(crate) fn bake_model_y_up(parts: Vec<EntityPart>, tex_w: u32, tex_h: u32) -> BakedEntityModel {
     bake_parts(parts, tex_w, tex_h, false).with_convention(ModelConvention::BlockYUp)
 }
@@ -502,103 +546,140 @@ pub fn bake_baby_pig_model() -> BakedEntityModel {
     bake_model(parts, 32, 32)
 }
 
+/// A `PlayerModelPart` overlay: in vanilla `PlayerModel` a child of its base
+/// part at `PartPose.ZERO`, the base box inflated at its own texture offset,
+/// so each can be hidden alone.
+pub struct PlayerOverlay {
+    pub name: &'static str,
+    pub part: PlayerModelPart,
+    base: &'static str,
+    tex_offset: (i32, i32),
+    inflate: f32,
+}
+
+/// Every overlay (the cape has none).
+pub const PLAYER_OVERLAY_PARTS: [PlayerOverlay; 6] = [
+    PlayerOverlay {
+        name: "jacket",
+        part: PlayerModelPart::Jacket,
+        base: "body",
+        tex_offset: (16, 32),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "left_sleeve",
+        part: PlayerModelPart::LeftSleeve,
+        base: "left_arm",
+        tex_offset: (48, 48),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "right_sleeve",
+        part: PlayerModelPart::RightSleeve,
+        base: "right_arm",
+        tex_offset: (40, 32),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "left_pants",
+        part: PlayerModelPart::LeftPantsLeg,
+        base: "left_leg",
+        tex_offset: (0, 48),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "right_pants",
+        part: PlayerModelPart::RightPantsLeg,
+        base: "right_leg",
+        tex_offset: (0, 32),
+        inflate: 0.25,
+    },
+    PlayerOverlay {
+        name: "hat",
+        part: PlayerModelPart::Hat,
+        base: "head",
+        tex_offset: (32, 0),
+        inflate: 0.5,
+    },
+];
+
 /// `slim` is the 3px-wide-arm (Alex) layout; same texture offsets and pivots,
 /// only the arm boxes differ.
-// TODO: jacket/sleeve/pants overlay layers (only the hat is modeled here).
 pub fn bake_player_model(slim: bool) -> BakedEntityModel {
     let arm_w = if slim { 3.0 } else { 4.0 };
     let right_arm_ox = if slim { -2.0 } else { -3.0 };
-    let parts = vec![
-        EntityPart {
-            name: "head".into(),
-            offset: Vec3::new(0.0, 0.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![
-                ModelCube {
-                    origin: Vec3::new(-4.0, -8.0, -4.0),
-                    size: Vec3::new(8.0, 8.0, 8.0),
-                    tex_offset: (0, 0),
-                    deformation: 0.0,
-                    mirror: false,
-                },
-                // Hat / headwear outer layer.
-                ModelCube {
-                    origin: Vec3::new(-4.0, -8.0, -4.0),
-                    size: Vec3::new(8.0, 8.0, 8.0),
-                    tex_offset: (32, 0),
-                    deformation: 0.5,
-                    mirror: false,
-                },
-            ],
-            parent: None,
-        },
-        EntityPart {
-            name: "body".into(),
-            offset: Vec3::new(0.0, 0.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
-                origin: Vec3::new(-4.0, 0.0, -2.0),
-                size: Vec3::new(8.0, 12.0, 4.0),
-                tex_offset: (16, 16),
-                deformation: 0.0,
-                mirror: false,
-            }],
-            parent: None,
-        },
-        EntityPart {
-            name: "right_arm".into(),
-            offset: Vec3::new(-5.0, 2.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
-                origin: Vec3::new(right_arm_ox, -2.0, -2.0),
-                size: Vec3::new(arm_w, 12.0, 4.0),
-                tex_offset: (40, 16),
-                deformation: 0.0,
-                mirror: false,
-            }],
-            parent: None,
-        },
-        EntityPart {
-            name: "left_arm".into(),
-            offset: Vec3::new(5.0, 2.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
-                origin: Vec3::new(-1.0, -2.0, -2.0),
-                size: Vec3::new(arm_w, 12.0, 4.0),
-                tex_offset: (32, 48),
-                deformation: 0.0,
-                mirror: false,
-            }],
-            parent: None,
-        },
-        EntityPart {
-            name: "right_leg".into(),
-            offset: Vec3::new(-1.9, 12.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
-                origin: Vec3::new(-2.0, 0.0, -2.0),
-                size: Vec3::new(4.0, 12.0, 4.0),
-                tex_offset: (0, 16),
-                deformation: 0.0,
-                mirror: false,
-            }],
-            parent: None,
-        },
-        EntityPart {
-            name: "left_leg".into(),
-            offset: Vec3::new(1.9, 12.0, 0.0),
-            default_rotation: Vec3::ZERO,
-            cubes: vec![ModelCube {
-                origin: Vec3::new(-2.0, 0.0, -2.0),
-                size: Vec3::new(4.0, 12.0, 4.0),
-                tex_offset: (16, 48),
-                deformation: 0.0,
-                mirror: false,
-            }],
-            parent: None,
-        },
+    let part = |name: &str, offset: Vec3, origin: Vec3, size: Vec3, tex_offset| EntityPart {
+        name: name.into(),
+        offset,
+        default_rotation: Vec3::ZERO,
+        cubes: vec![ModelCube {
+            origin,
+            size,
+            tex_offset,
+            deformation: 0.0,
+            mirror: false,
+        }],
+        parent: None,
+    };
+    let mut parts = vec![
+        part(
+            "head",
+            Vec3::ZERO,
+            Vec3::new(-4.0, -8.0, -4.0),
+            Vec3::new(8.0, 8.0, 8.0),
+            (0, 0),
+        ),
+        part(
+            "body",
+            Vec3::ZERO,
+            Vec3::new(-4.0, 0.0, -2.0),
+            Vec3::new(8.0, 12.0, 4.0),
+            (16, 16),
+        ),
+        part(
+            "right_arm",
+            Vec3::new(-5.0, 2.0, 0.0),
+            Vec3::new(right_arm_ox, -2.0, -2.0),
+            Vec3::new(arm_w, 12.0, 4.0),
+            (40, 16),
+        ),
+        part(
+            "left_arm",
+            Vec3::new(5.0, 2.0, 0.0),
+            Vec3::new(-1.0, -2.0, -2.0),
+            Vec3::new(arm_w, 12.0, 4.0),
+            (32, 48),
+        ),
+        part(
+            "right_leg",
+            Vec3::new(-1.9, 12.0, 0.0),
+            Vec3::new(-2.0, 0.0, -2.0),
+            Vec3::new(4.0, 12.0, 4.0),
+            (0, 16),
+        ),
+        part(
+            "left_leg",
+            Vec3::new(1.9, 12.0, 0.0),
+            Vec3::new(-2.0, 0.0, -2.0),
+            Vec3::new(4.0, 12.0, 4.0),
+            (16, 48),
+        ),
     ];
-
+    for overlay in &PLAYER_OVERLAY_PARTS {
+        let parent = part_index(&parts, overlay.base);
+        let cube = ModelCube {
+            tex_offset: overlay.tex_offset,
+            deformation: overlay.inflate,
+            ..parts[parent].cubes[0]
+        };
+        parts.push(EntityPart {
+            name: overlay.name.into(),
+            offset: Vec3::ZERO,
+            default_rotation: Vec3::ZERO,
+            cubes: vec![cube],
+            parent: Some(parent),
+        });
+    }
     bake_model(parts, 64, 64)
 }
 
@@ -709,6 +790,11 @@ fn zombie_parts() -> Vec<EntityPart> {
 
 pub fn bake_zombie_model() -> BakedEntityModel {
     bake_model(zombie_parts(), 64, 64)
+}
+
+/// Vanilla `ModelLayers.GIANT`: the humanoid mesh `MeshTransformer.scaling(6)`.
+pub fn bake_giant_model() -> BakedEntityModel {
+    bake_scaled(zombie_parts(), 6.0, 64)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2765,6 +2851,27 @@ pub fn bake_boat(
     (only(false), (!raft).then(|| only(true)))
 }
 
+/// JOML `Matrix4f.rotate(Quaternionfc)`: the quaternion's homogeneous form,
+/// which, unlike glam's, takes an unnormalized one as it is.
+pub(crate) fn quat_matrix(q: glam::Quat) -> Mat4 {
+    let (x, y, z, w) = (q.x, q.y, q.z, q.w);
+    let (w2, x2, y2, z2) = (w * w, x * x, y * y, z * z);
+    let (dzw, dxy, dxz, dyw, dyz, dxw) = (
+        2.0 * z * w,
+        2.0 * x * y,
+        2.0 * x * z,
+        2.0 * y * w,
+        2.0 * y * z,
+        2.0 * x * w,
+    );
+    Mat4::from_cols(
+        glam::Vec4::new(w2 + x2 - z2 - y2, dxy + dzw, dxz - dyw, 0.0),
+        glam::Vec4::new(dxy - dzw, y2 - z2 + w2 - x2, dyz + dxw, 0.0),
+        glam::Vec4::new(dyw + dxz, dyz - dxw, z2 - y2 - x2 + w2, 0.0),
+        glam::Vec4::W,
+    )
+}
+
 /// Vanilla `AbstractBoatRenderer.submit` between its yaw and the model: up
 /// 0.375, the hurt wobble and bubble tilt, then `scale(-1, -1, 1)`'s
 /// `rotY(90)`, written as `rotY(-90)` ahead of the convention's flip, which
@@ -2784,18 +2891,10 @@ pub fn boat_body_transform(
     }
     if !under_water && bubble_angle.abs() >= 1.0e-5 {
         // `Quaternionf.setAngleAxis(angle, 1, 0, 1)` leaves the axis
-        // unnormalized, and `Matrix4f.rotate` takes the quaternion's
-        // homogeneous form, so the tilt scales a touch as vanilla's does.
+        // unnormalized, so the tilt scales a touch as vanilla's does.
         let half = bubble_angle.to_radians() / 2.0;
         let (s, w) = (half.sin(), half.cos());
-        let (x2, z2, w2) = (s * s, s * s, w * w);
-        let (dxz, dzw, dxw) = (2.0 * s * s, 2.0 * s * w, 2.0 * s * w);
-        m *= Mat4::from_cols(
-            glam::Vec4::new(w2 + x2 - z2, dzw, dxz, 0.0),
-            glam::Vec4::new(-dzw, w2 - z2 - x2, dxw, 0.0),
-            glam::Vec4::new(dxz, -dxw, z2 - x2 + w2, 0.0),
-            glam::Vec4::W,
-        );
+        m *= quat_matrix(glam::Quat::from_xyzw(s, 0.0, s, w));
     }
     m * Mat4::from_rotation_y(-FRAC_PI_2)
         * Mat4::from_translation(Vec3::new(0.0, -MODEL_REBASE_Y / 16.0, 0.0))
@@ -3034,6 +3133,18 @@ pub fn bake_skeleton_model() -> BakedEntityModel {
     bake_model(skeleton_parts(), 64, 32)
 }
 
+/// Vanilla `ModelLayers.WITHER_SKELETON`: the skeleton under
+/// `MeshTransformer.scaling(1.2)`.
+pub fn bake_wither_skeleton_model() -> BakedEntityModel {
+    bake_root_scaled(skeleton_parts(), 1.2, 64, 32)
+}
+
+/// Vanilla `ModelLayers.WITHER_SKELETON_ARMOR`: humanoid armor at the wither
+/// skeleton's 1.2 scale.
+pub fn bake_wither_skeleton_armor_model(slot: HumanoidArmorSlot) -> BakedEntityModel {
+    bake_root_scaled(humanoid_armor_parts(slot), 1.2, 64, 32)
+}
+
 /// Stray/bogged clothing (`SkeletonClothingLayer`): the thick humanoid mesh
 /// inflated by `g`, worn over the thin skeleton bones. 64×32 sheet.
 fn skeleton_clothing_parts(g: f32) -> Vec<EntityPart> {
@@ -3162,6 +3273,12 @@ pub fn bake_creeper_model() -> BakedEntityModel {
 /// `SpiderModel.createSpiderBodyLayer`, 64×32 sheet.
 pub fn bake_spider_model() -> BakedEntityModel {
     bake_model(spider_parts(), 64, 32)
+}
+
+/// Vanilla `ModelLayers.CAVE_SPIDER`: the spider mesh under
+/// `MeshTransformer.scaling(0.7)`.
+pub fn bake_cave_spider_model() -> BakedEntityModel {
+    bake_root_scaled(spider_parts(), 0.7, 64, 32)
 }
 
 fn spider_parts() -> Vec<EntityPart> {
@@ -4432,11 +4549,35 @@ fn bob_arm(age_in_ticks: f32, side: f32) -> (f32, f32) {
     (x, z)
 }
 
-/// Zombie: humanoid head/body/legs, but arms held out forward (the classic
-/// zombie pose) and raised higher when aggressive, plus the
-/// `AnimationUtils.animateZombieArms` attack swing driven by `attack_time`.
-// TODO: hardcodes vanilla's `raiseArms = true` path; a baby zombie holding an item
-// needs the `raiseArms = false` path. Implement once held items are rendered.
+/// Vanilla `AnimationUtils.animateZombieArms`: the right then left arm
+/// rotations. `raise_arms` is false for a baby holding an item, whose arms
+/// stay down.
+// TODO: the `SPEAR` and `THROW_TRIDENT` arm poses it leaves the arms alone for.
+fn zombie_arms(aggressive: bool, raise_arms: bool, swing: f32) -> [Vec3; 2] {
+    use std::f32::consts::PI;
+
+    use crate::physics::movement::mth_sin;
+    let arm_drop = if raise_arms {
+        -PI / if aggressive { 1.5 } else { 2.25 }
+    } else {
+        0.0
+    };
+    let attack_y = if raise_arms { 1.0 } else { -1.0 } * mth_sin(swing * PI);
+    let attack_x = mth_sin((1.0 - (1.0 - swing) * (1.0 - swing)) * PI);
+    let x_rot = arm_drop + attack_y * 1.2 - attack_x * 0.4;
+    let y_rot = 0.1 - attack_y * 0.6;
+    let side = if raise_arms { 1.0 } else { -1.0 };
+    [
+        Vec3::new(x_rot, -side * y_rot, 0.0),
+        Vec3::new(x_rot, side * y_rot, 0.0),
+    ]
+}
+
+/// Zombie: humanoid head/body/legs with `AnimationUtils.animateZombieArms`
+/// (the zombie half of `ZombieModel.setupAttackAnimation`), then
+/// `HumanoidModel`'s arm bob.
+// TODO: the `super.setupAttackAnimation` swing it runs first (body twist,
+// shoulder shift); `piglin.rs` has it as `humanoid_attack`.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_zombie_anim(
     model: &BakedEntityModel,
@@ -4445,28 +4586,24 @@ pub fn compute_zombie_anim(
     walk_pos: f32,
     walk_speed: f32,
     aggressive: bool,
+    raise_arms: bool,
     age_in_ticks: f32,
     attack_time: f32,
 ) -> PartAnim {
     use std::f32::consts::PI;
     let mut anim = PartAnim::default();
-    let arm_drop = if aggressive { -PI / 1.5 } else { -PI / 2.25 };
-    // Vanilla `AnimationUtils.animateZombieArms` attack swing (0 at both endpoints,
-    // peaks mid-swing). Added on top of the held-out idle pose.
-    let attack_y = (attack_time * PI).sin();
-    let attack_x = ((1.0 - (1.0 - attack_time) * (1.0 - attack_time)) * PI).sin();
-    let arm_swing_x = attack_y * 1.2 - attack_x * 0.4;
+    let [right, left] = zombie_arms(aggressive, raise_arms, attack_time);
 
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
             "right_arm" => {
                 let (bx, bz) = bob_arm(age_in_ticks, 1.0);
-                Vec3::new(arm_drop + arm_swing_x + bx, -0.1 + attack_y * 0.6, bz)
+                right + Vec3::new(bx, 0.0, bz)
             }
             "left_arm" => {
                 let (bx, bz) = bob_arm(age_in_ticks, -1.0);
-                Vec3::new(arm_drop + arm_swing_x + bx, 0.1 - attack_y * 0.6, bz)
+                left + Vec3::new(bx, 0.0, bz)
             }
             "right_leg" => Vec3::new((walk_pos * 0.6662).cos() * 1.4 * walk_speed, 0.0, 0.0),
             "left_leg" => Vec3::new((walk_pos * 0.6662 + PI).cos() * 1.4 * walk_speed, 0.0, 0.0),
@@ -4678,13 +4815,14 @@ pub fn compute_copper_golem_anim(
     d.emit(model)
 }
 
-/// Skeleton: standard humanoid limb swing; when aggressive the arms take the
-/// vanilla `HumanoidModel` `BOW_AND_ARROW` aim pose tracking the head (no held
-/// bow item is rendered). `age_in_ticks` is currently unused but kept for
-/// parity with the other humanoid anims.
-// TODO: aim pose is hardcoded right-handed and gated on `aggressive` alone;
-// vanilla keys it off the main arm and a held bow. Implement once held items
-// are rendered.
+/// Vanilla `SkeletonModel.setupAnim`: standard humanoid limb swing. An
+/// aggressive skeleton with a bow takes `HumanoidModel`'s `BOW_AND_ARROW` aim
+/// pose tracking the head; with anything else it holds both arms out and
+/// swings them with `attack_time`.
+// TODO: the aim pose is hardcoded right-handed; vanilla keys it off the main
+// arm. `HumanoidModel.setupAttackAnimation`'s swing (body twist, shoulder
+// shift) is missing.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_skeleton_anim(
     model: &BakedEntityModel,
     head_x_rot_deg: f32,
@@ -4692,26 +4830,48 @@ pub fn compute_skeleton_anim(
     walk_pos: f32,
     walk_speed: f32,
     aggressive: bool,
-    _age_in_ticks: f32,
+    holding_bow: bool,
+    age_in_ticks: f32,
+    attack_time: f32,
 ) -> PartAnim {
     use std::f32::consts::{FRAC_PI_2, PI};
     let mut anim = PartAnim::default();
     let head_x = head_x_rot_deg.to_radians();
     let head_y = local_head_y_rot_deg.to_radians();
+    let swing2 = (attack_time * PI).sin();
+    let swing = ((1.0 - (1.0 - attack_time) * (1.0 - attack_time)) * PI).sin();
+    let melee_x = -FRAC_PI_2 - (swing2 * 1.2 - swing * 0.4);
+    let melee_y = 0.1 - swing2 * 0.6;
+
+    // Every arm pose ends with `HumanoidModel`'s bob; the melee pose
+    // overwrites the arms and bobs them again (`AnimationUtils.bobArms`).
+    let bobbed = |rot: Vec3, side: f32| {
+        let (bx, bz) = bob_arm(age_in_ticks, side);
+        rot + Vec3::new(bx, 0.0, bz)
+    };
 
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
             // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point where the
             // head looks, the off hand swung slightly inward.
-            "right_arm" if aggressive => Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0),
-            "left_arm" if aggressive => Vec3::new(-FRAC_PI_2 + head_x, 0.1 + head_y + 0.4, 0.0),
-            "right_arm" => Vec3::new(
-                (walk_pos * 0.6662 + PI).cos() * 2.0 * walk_speed * 0.5,
-                0.0,
-                0.0,
+            "right_arm" if aggressive && holding_bow => {
+                bobbed(Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0), 1.0)
+            }
+            "left_arm" if aggressive && holding_bow => bobbed(
+                Vec3::new(-FRAC_PI_2 + head_x, 0.1 + head_y + 0.4, 0.0),
+                -1.0,
             ),
-            "left_arm" => Vec3::new((walk_pos * 0.6662).cos() * 2.0 * walk_speed * 0.5, 0.0, 0.0),
+            "right_arm" if aggressive => bobbed(Vec3::new(melee_x, -melee_y, 0.0), 1.0),
+            "left_arm" if aggressive => bobbed(Vec3::new(melee_x, melee_y, 0.0), -1.0),
+            "right_arm" => bobbed(
+                Vec3::new((walk_pos * 0.6662 + PI).cos() * walk_speed, 0.0, 0.0),
+                1.0,
+            ),
+            "left_arm" => bobbed(
+                Vec3::new((walk_pos * 0.6662).cos() * walk_speed, 0.0, 0.0),
+                -1.0,
+            ),
             "right_leg" => Vec3::new((walk_pos * 0.6662).cos() * 1.4 * walk_speed, 0.0, 0.0),
             "left_leg" => Vec3::new((walk_pos * 0.6662 + PI).cos() * 1.4 * walk_speed, 0.0, 0.0),
             _ => continue,
@@ -4819,6 +4979,7 @@ pub fn compute_villager_anim(
 /// stays put).
 // TODO: carried-block arm pose and the humanoid attack swing once carried
 // blocks / attack animation land.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_enderman_anim(
     model: &BakedEntityModel,
     head_x_rot_deg: f32,
@@ -4827,6 +4988,7 @@ pub fn compute_enderman_anim(
     walk_speed: f32,
     age_in_ticks: f32,
     is_creepy: bool,
+    carrying: bool,
 ) -> PartAnim {
     let mut anim = PartAnim::default();
     let half_clamp = |x: f32| (x * 0.5).clamp(-0.4, 0.4);
@@ -4852,6 +5014,9 @@ pub fn compute_enderman_anim(
                 }
                 continue;
             }
+            // Holding a block, both arms reach forward.
+            "right_arm" if carrying => Vec3::new(-0.5, 0.0, 0.05),
+            "left_arm" if carrying => Vec3::new(-0.5, 0.0, -0.05),
             "right_arm" => Vec3::new(arm_x, 0.0, bob_z),
             "left_arm" => Vec3::new(-arm_x, 0.0, -bob_z),
             "right_leg" => Vec3::new(leg_x, 0.005, 0.005),
@@ -6565,6 +6730,86 @@ fn mix3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
 mod tests {
     use super::*;
 
+    /// One scaled root over the spider's parts, shifted down so the feet
+    /// stay on the ground.
+    #[test]
+    fn the_cave_spider_is_the_spider_under_a_scaled_root() {
+        let spider = bake_spider_model();
+        let cave = bake_cave_spider_model();
+        assert_eq!(cave.parts.len(), spider.parts.len() + 1);
+        assert_eq!(cave.part_scales[0], 0.7);
+        assert!(cave.part_scales[1..].iter().all(|&s| s == 1.0));
+        assert_eq!(
+            cave.parts[0].offset,
+            Vec3::new(0.0, MODEL_REBASE_Y * (1.0 - 0.7), 0.0)
+        );
+        let spider_names = spider.parts.iter().map(|p| p.name.as_str());
+        let cave_names = cave
+            .parts
+            .iter()
+            .map(|p| p.name.as_str())
+            .filter(|&n| n != "root");
+        assert!(cave_names.eq(spider_names));
+    }
+
+    /// `AnimationUtils.animateZombieArms`: arms out, unless a baby holds
+    /// something, which keeps them down.
+    #[test]
+    fn a_baby_zombie_holding_an_item_keeps_its_arms_down() {
+        let model = bake_zombie_model();
+        let anim = |raise| compute_zombie_anim(&model, 0.0, 0.0, 0.0, 0.0, false, raise, 0.0, 0.0);
+        let bob_z = 0.1;
+        assert_eq!(
+            anim(true).rotation_of(&model, "right_arm"),
+            Vec3::new(-std::f32::consts::PI / 2.25, -0.1, bob_z)
+        );
+        assert_eq!(
+            anim(false).rotation_of(&model, "right_arm"),
+            Vec3::new(0.0, 0.1, bob_z)
+        );
+    }
+
+    /// `SkeletonModel.setupAnim`: an aggressive skeleton aims a bow, and
+    /// holds anything else out in front with the arms bobbing.
+    #[test]
+    fn an_aggressive_skeleton_aims_only_a_bow() {
+        use std::f32::consts::FRAC_PI_2;
+        let model = bake_wither_skeleton_model();
+        let anim = |bow| compute_skeleton_anim(&model, 0.0, 0.0, 0.0, 0.0, true, bow, 0.0, 0.0);
+        let bow = anim(true);
+        assert_eq!(
+            bow.rotation_of(&model, "right_arm"),
+            Vec3::new(-FRAC_PI_2, -0.1, 0.1)
+        );
+        let sword = anim(false);
+        assert_eq!(
+            sword.rotation_of(&model, "right_arm"),
+            Vec3::new(-FRAC_PI_2, -0.1, 0.1)
+        );
+        assert_eq!(
+            sword.rotation_of(&model, "left_arm"),
+            Vec3::new(-FRAC_PI_2, 0.1, -0.1)
+        );
+    }
+
+    #[test]
+    fn an_enderman_carrying_a_block_reaches_both_arms_forward() {
+        let model = bake_enderman_model();
+        let anim =
+            |carrying| compute_enderman_anim(&model, 0.0, 0.0, 3.0, 1.0, 10.0, false, carrying);
+        let carrying = anim(true);
+        assert_eq!(
+            carrying.rotation_of(&model, "right_arm"),
+            Vec3::new(-0.5, 0.0, 0.05)
+        );
+        assert_eq!(
+            carrying.rotation_of(&model, "left_arm"),
+            Vec3::new(-0.5, 0.0, -0.05)
+        );
+        // Empty-handed, the arms swing with the walk instead.
+        assert_ne!(anim(false).rotation_of(&model, "right_arm").x, -0.5);
+    }
+
     /// Every face's normal points from the cube's centre to the face's, in
     /// both y conventions and mirrored.
     #[test]
@@ -6595,6 +6840,27 @@ mod tests {
                         "y_down {y_down}, mirror {mirror}: {normal} at {face_centre}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn each_player_overlay_is_its_own_part_on_its_base() {
+        for slim in [false, true] {
+            let model = bake_player_model(slim);
+            for overlay in &PLAYER_OVERLAY_PARTS {
+                let name = overlay.name;
+                let part = part_index(&model.parts, name);
+                assert_eq!(model.parts[part].cubes.len(), 1, "{name}");
+                let base = model.parts[part].parent.expect(name);
+                assert_eq!(model.parts[base].name, overlay.base);
+                let (cube, base_cube) = (&model.parts[part].cubes[0], &model.parts[base].cubes[0]);
+                assert_eq!(
+                    (cube.origin, cube.size),
+                    (base_cube.origin, base_cube.size),
+                    "{name}"
+                );
+                assert!(model.part_ranges[part].1 > 0, "{name}");
             }
         }
     }

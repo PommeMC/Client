@@ -5,8 +5,6 @@
 //! TNT through the item one, falling blocks as moving blocks, paintings and
 //! orbs as custom geometry.
 
-use std::sync::Arc;
-
 use glam::{DVec3, Mat3, Mat4, Vec3};
 use pomme_registry::builtin::EntityKind;
 
@@ -25,6 +23,7 @@ use crate::renderer::pipelines::custom_geometry::{
 use crate::renderer::pipelines::entity_renderer::{EntityRenderInfo, NO_OVERLAY, white_overlay};
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
+use crate::world::block::item_model::DisplayContext;
 use crate::world::block::render_assets::BlockRenderView;
 
 /// The draws one frame's non-living entities add.
@@ -35,12 +34,13 @@ pub struct NonLivingRenders {
     pub quads: Vec<CustomQuad>,
     pub moving_blocks: Vec<MovingBlockRender>,
     pub shadows: Vec<ShadowCaster>,
+    pub text_displays: Vec<crate::renderer::pipelines::text_display::TextDisplayRenderInfo>,
 }
 
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
 const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
-/// `TntRenderer`'s and `FallingBlockRenderer`'s `shadowRadius`, and the
-/// default `shadowStrength`.
+/// `TntRenderer`'s, `FallingBlockRenderer`'s and `EndCrystalRenderer`'s
+/// `shadowRadius`, and the default `shadowStrength`.
 const BLOCK_SHADOW: (f32, f32) = (0.5, 1.0);
 
 pub struct Frame<'a> {
@@ -50,6 +50,8 @@ pub struct Frame<'a> {
     pub frustum: [[f32; 4]; 6],
     pub anchor: DVec3,
     pub orientation: Mat3,
+    /// `Camera.yRot` and `xRot`.
+    pub camera_rot: (f32, f32),
     pub partial: f32,
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
@@ -96,8 +98,15 @@ fn push_entity(
     partial: f32,
     live: bool,
 ) {
-    // Arrows and tridents cull with the entity models.
-    if live && !is_arrow(e.kind) && !should_render(frame, e, *position) {
+    // Arrows and tridents cull with the entity models; a crystal with a beam
+    // always draws (`EndCrystalRenderer.shouldRender`); a display culls by
+    // its own box.
+    if live
+        && !is_arrow(e.kind)
+        && e.beam_target.is_none()
+        && e.display.is_none()
+        && !should_render(frame, e, *position)
+    {
         return;
     }
     let outline = if live {
@@ -158,12 +167,37 @@ fn push_entity(
             push_ground_item(out, renderer, e, pose, light(), outline);
         }
         kind if is_item_frame(kind) => item_frame(out, renderer, e, relative, light(), outline),
+        _ if e.display.is_some() => {
+            super::display::push(out, renderer, frame, e, position, partial, light(), outline);
+        }
         EntityKind::Tnt => {
             tnt(out, renderer, frame, e, relative, partial, light(), outline);
             push_shadow(out, e, position, BLOCK_SHADOW);
         }
         EntityKind::FallingBlock => {
             falling_block(out, frame, e, position);
+            push_shadow(out, e, position, BLOCK_SHADOW);
+        }
+        // `CushionRenderer`: no shadow.
+        EntityKind::Cushion => out.entities.push(EntityRenderInfo {
+            position: (*position).into(),
+            entity_kind: e.kind,
+            // `entity_matrix` turns by 180 minus this: no turn.
+            body_y_rot_deg: 180.0,
+            body_transform: Some(crate::renderer::entity_model::cushion_body_transform(
+                e.lerped_y_rot(partial),
+            )),
+            variant_index: e.color.into(),
+            outline_color: outline,
+            light: light(),
+            ..Default::default()
+        }),
+        EntityKind::EndCrystal => {
+            out.entities.push(EntityRenderInfo {
+                outline_color: outline,
+                light: light(),
+                ..super::end_crystal::render_info(e, *position, partial)
+            });
             push_shadow(out, e, position, BLOCK_SHADOW);
         }
         EntityKind::ExperienceOrb => {
@@ -188,7 +222,7 @@ fn push_entity(
 
 /// `EntityRenderer.extractShadow`'s caster, `(radius, strength)`; an
 /// invisible entity casts none.
-fn push_shadow(
+pub(super) fn push_shadow(
     out: &mut NonLivingRenders,
     e: &NonLivingEntity,
     position: Position,
@@ -234,10 +268,16 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
             return false;
         }
     }
+    in_frustum(frame, aabb.min, aabb.max)
+}
+
+/// `shouldRender`'s frustum test: the culling box from `min` to `max`,
+/// grown by half a block, in the frame's view.
+pub(super) fn in_frustum(frame: &Frame<'_>, min: DVec3, max: DVec3) -> bool {
     let corner = |at: DVec3| (at - frame.camera).as_vec3().to_array();
     crate::renderer::chunk::occlusion_graph::aabb_in_frustum(
-        &corner(aabb.min - 0.5),
-        &corner(aabb.max + 0.5),
+        &corner(min - 0.5),
+        &corner(max + 0.5),
         &frame.frustum,
     )
 }
@@ -280,10 +320,12 @@ fn push_ground_item(
     light: LightLevels,
     outline_color: Option<u32>,
 ) {
-    let Some((name, stack)) = &e.item else {
+    let Some(stack) = &e.item else {
         return;
     };
-    let (model, tints) = renderer.item_draw(name, stack);
+    let Some((model, tints, _)) = renderer.item_context_draw(stack, DisplayContext::Ground) else {
+        return;
+    };
     let ground = super::in_game::dropped_item_geometry(renderer, &model).0;
     out.items.push(ItemRenderInfo {
         item_name: model,
@@ -408,25 +450,19 @@ fn item_frame(
         * Mat4::from_rotation_x(e.x_rot.to_radians())
         * Mat4::from_rotation_y((180.0 - e.y_rot).to_radians());
     if !e.is_invisible() {
-        let key = crate::world::block::model::item_frame_model_key(glow);
-        renderer.ensure_item_mesh(key);
-        out.items.push(ItemRenderInfo {
-            item_name: key.into(),
-            outline_color,
-            tints: Arc::from([]),
-            model_matrix: pose,
-            light,
-            overlay: NO_OVERLAY,
-        });
+        let frame = renderer.item_frame_model(glow);
+        let corner = Mat4::from_translation(Vec3::splat(-0.5));
+        out.items
+            .push(frame.submit(pose * corner, light, NO_OVERLAY, outline_color));
     }
-    let Some((name, stack)) = &e.item else {
+    let Some(stack) = &e.item else {
         return;
     };
     let depth = if e.is_invisible() { 0.5 } else { 0.4375 };
-    let (model, tints) = renderer.item_draw(name, stack);
-    // TODO: the display transform resolves from the item's own model, as the
-    // hands' do, not the stack's (an `item_model` component, a select).
-    let fixed = renderer.item_fixed_transform(name);
+    let Some((model, tints, fixed)) = renderer.item_context_draw(stack, DisplayContext::Fixed)
+    else {
+        return;
+    };
     out.items.push(ItemRenderInfo {
         item_name: model,
         outline_color,

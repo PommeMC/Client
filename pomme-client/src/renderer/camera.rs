@@ -475,6 +475,17 @@ impl Camera {
         glam::Mat3::from_cols(right, up, right.cross(up))
     }
 
+    /// Vanilla `Camera.yRot` and `xRot` in degrees: in front of the player
+    /// it turns around and its pitch flips.
+    pub fn rotation_deg(&self) -> (f32, f32) {
+        let look = self.render_look_dir();
+        if self.mode == CameraMode::ThirdPersonFront {
+            (look.y_rot_deg() + 180.0, -look.x_rot_deg())
+        } else {
+            (look.y_rot_deg(), look.x_rot_deg())
+        }
+    }
+
     /// The way the camera looks (vanilla `Camera.forwardVector`).
     pub fn forward(&self) -> Vec3 {
         self.view_basis().0
@@ -756,6 +767,16 @@ mod tests {
                 "{context}: matrix element {index} was {actual}, expected {expected}"
             );
         }
+    }
+
+    /// In front of the player the camera turns around and its pitch flips.
+    #[test]
+    fn the_front_camera_faces_back() {
+        let mut camera = Camera::new(16.0 / 9.0);
+        camera.set_look_dir(LookDirection::new(30.0, 20.0));
+        assert_eq!(camera.rotation_deg(), (30.0, 20.0));
+        camera.mode = CameraMode::ThirdPersonFront;
+        assert_eq!(camera.rotation_deg(), (210.0, -20.0));
     }
 
     #[test]

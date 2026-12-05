@@ -9,6 +9,7 @@ use crate::resources::pack_resources::{POMME_ICON, POMME_ICONS_FONT, POMME_UI_FO
 use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
 use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphInfo, GlyphMap};
 use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
+use crate::world::block::item_model::ItemHolder;
 
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
@@ -182,7 +183,7 @@ impl OverlayBlend {
     fn of(elem: &MenuElement) -> Self {
         match elem {
             MenuElement::ImageInvert { .. } => Self::Invert,
-            MenuElement::Vignette { .. } => Self::Vignette,
+            MenuElement::Vignette { .. } | MenuElement::CreditsVignette { .. } => Self::Vignette,
             _ => Self::Over,
         }
     }
@@ -446,8 +447,7 @@ pub struct MenuGeometry {
     /// Inline objects drawn since the app last drained them, so the next
     /// frame's atlas holds what the text actually asked for.
     drawn_inline_objects: std::collections::HashMap<String, InlineObject>,
-    overlay_vignette_uv: [f32; 4],
-    overlay_pumpkin_uv: [f32; 4],
+    overlay_uvs: OverlayUvs,
 }
 
 impl MenuGeometry {
@@ -466,8 +466,7 @@ impl MenuGeometry {
                 None
             }
         };
-        let (camera_overlay, overlay_vignette_uv, overlay_pumpkin_uv) =
-            build_camera_overlay_texture(resources);
+        let (camera_overlay, overlay_uvs) = build_camera_overlay_texture(resources);
 
         let obfuscation_seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -481,8 +480,7 @@ impl MenuGeometry {
             obfuscation_rng: ObfuscationRng::new(obfuscation_seed),
             favicon_regions: std::collections::HashMap::new(),
             drawn_inline_objects: std::collections::HashMap::new(),
-            overlay_vignette_uv,
-            overlay_pumpkin_uv,
+            overlay_uvs,
         };
         let atlases = MenuAtlases {
             font,
@@ -934,8 +932,18 @@ impl MenuGeometry {
                         &mut vertices,
                         *w,
                         *h,
-                        self.overlay_vignette_uv,
+                        self.overlay_uvs.vignette,
                         color,
+                        8.0,
+                    );
+                }
+                MenuElement::CreditsVignette { w, h } => {
+                    push_fullscreen_quad(
+                        &mut vertices,
+                        *w,
+                        *h,
+                        self.overlay_uvs.credits_vignette,
+                        [1.0; 4],
                         8.0,
                     );
                 }
@@ -944,7 +952,7 @@ impl MenuGeometry {
                         &mut vertices,
                         *w,
                         *h,
-                        self.overlay_pumpkin_uv,
+                        self.overlay_uvs.pumpkin,
                         [1.0; 4],
                         7.0,
                     );
@@ -995,7 +1003,7 @@ impl MenuGeometry {
                 y,
                 title,
                 items,
-                item_tints,
+                item_icons,
                 selected,
                 weight,
                 footer,
@@ -1021,7 +1029,7 @@ impl MenuGeometry {
                     BundleImage {
                         title,
                         items,
-                        item_tints,
+                        item_icons,
                         selected: *selected,
                         weight: *weight,
                         footer,
@@ -1394,7 +1402,7 @@ impl MenuGeometry {
                             obfuscation_rng,
                             item_atlas_uvs,
                             data,
-                            image.item_tints.get(visual).map_or(&[], Vec::as_slice),
+                            image.item_icons.get(visual),
                             (x + 4.0 * px, y + 4.0 * px),
                             scale,
                             px,
@@ -1514,13 +1522,14 @@ impl MenuGeometry {
         obfuscation_rng: &mut ObfuscationRng,
         item_atlas_uvs: &HashMap<String, [f32; 4]>,
         data: &pomme_item::ItemStackData,
-        item_tints: &[u32],
+        icon: Option<&ItemIcon>,
         (x, y): (f32, f32),
         scale: f32,
         px: f32,
     ) {
-        let name = crate::player::inventory::item_resource_name(data.kind);
-        if let Some(uv) = item_atlas_uvs.get(&item_icon_atlas_key(&name, item_tints)) {
+        if let Some(uv) =
+            icon.and_then(|(model, tints)| item_atlas_uvs.get(&item_icon_atlas_key(model, tints)))
+        {
             push_quad(
                 vertices,
                 x,
@@ -2139,7 +2148,7 @@ impl MenuOverlayPipeline {
         self.tex_slots[0] = (font_texture.handle(), self.font.sampler);
         self.geometry.atlas = atlas;
 
-        let (overlay, vignette_uv, pumpkin_uv) = build_camera_overlay_texture(resources);
+        let (overlay, overlay_uvs) = build_camera_overlay_texture(resources);
         let overlay_texture = util::create_sampled_texture(
             device,
             "camera_overlay",
@@ -2147,8 +2156,7 @@ impl MenuOverlayPipeline {
             overlay.width,
             overlay.height,
         );
-        self.geometry.overlay_vignette_uv = vignette_uv;
-        self.geometry.overlay_pumpkin_uv = pumpkin_uv;
+        self.geometry.overlay_uvs = overlay_uvs;
         self.tex_slots[6] = (overlay_texture.handle(), self.overlay.sampler);
         let (pixels, width, height) = load_overlay_rgba(resources, &UNDERWATER_TEXTURE);
         let underwater_texture =
@@ -2325,6 +2333,9 @@ impl TooltipLine {
     }
 }
 
+/// An item's model key and tint palette, which together pick its GUI icon.
+pub type ItemIcon = (String, Vec<u32>);
+
 pub fn item_icon_atlas_key(item_name: &str, item_tints: &[u32]) -> String {
     use std::fmt::Write as _;
 
@@ -2425,9 +2436,10 @@ pub enum MenuElement {
         h: f32,
         item_name: String,
         item_stack: Option<pomme_item::ItemStackData>,
-        /// Vanilla GUI `item(...)` supplies the local LivingEntity owner;
-        /// `fakeItem(...)` supplies none. Team tint evaluation depends on this.
-        use_player_team: bool,
+        /// Vanilla GUI `item(...)` supplies the local player as owner;
+        /// `fakeItem(...)` supplies none. Its team tints and item model read
+        /// it.
+        owner: Option<ItemHolder>,
         item_tints: Vec<u32>,
         tint: [f32; 4],
     },
@@ -2494,8 +2506,8 @@ pub enum MenuElement {
         y: f32,
         title: Vec<TextSpan>,
         items: Vec<pomme_item::ItemStack>,
-        /// Per-item tint palettes, parallel to `items`; filled by the renderer.
-        item_tints: Vec<Vec<u32>>,
+        /// Per-item icons, parallel to `items`; filled by the renderer.
+        item_icons: Vec<ItemIcon>,
         selected: i32,
         weight: crate::ui::bundle::Frac,
         /// The tooltip's lines after its name, which follow the image.
@@ -2545,12 +2557,21 @@ pub enum MenuElement {
     /// Vanilla `PictureInPictureRenderer.blitTexture`: the frame's 3D preview
     /// (player model, enchanting book) draws here, under later elements.
     PictureInPicture,
+    /// Vanilla `WinScreen.extractBackground` under the poem: the end portal
+    /// over the whole screen. Only as the first element.
+    EndPortalBackground,
     /// Full-screen vignette, multiplying the framebuffer down by `brightness`.
     Vignette {
         w: f32,
         h: f32,
         brightness: f32,
         warning: f32,
+    },
+    /// Vanilla `WinScreen.extractVignette`: the credits vignette over the
+    /// whole screen, through the vignette blend.
+    CreditsVignette {
+        w: f32,
+        h: f32,
     },
     /// Full-screen pumpkin-blur camera overlay.
     PumpkinOverlay {
@@ -2668,6 +2689,29 @@ pub enum SpriteId {
     AnvilTextField,
     AnvilTextFieldDisabled,
     AnvilError,
+    SmithingBackground,
+    SmithingError,
+    StonecutterBackground,
+    StonecutterScroller,
+    StonecutterScrollerDisabled,
+    StonecutterRecipe,
+    StonecutterRecipeHighlighted,
+    StonecutterRecipeSelected,
+    EmptySmithingTemplateArmorTrim,
+    EmptySmithingTemplateNetheriteUpgrade,
+    EmptySword,
+    EmptyPickaxe,
+    EmptyAxe,
+    EmptyHoe,
+    EmptyShovel,
+    EmptySpear,
+    EmptyNautilusArmor,
+    EmptyIngot,
+    EmptyRedstoneDust,
+    EmptyQuartz,
+    EmptyDiamond,
+    EmptyEmerald,
+    EmptyAmethystShard,
     EnchantingTableBackground,
     EnchantmentSlot,
     EnchantmentSlotDisabled,
@@ -2813,7 +2857,10 @@ pub enum SpriteId {
     DefaultHead(u8),
     PommeLogo,
     MinecraftLogo,
+    /// Pomme's edition strip under the title screen's logo.
     MinecraftEdition,
+    /// Vanilla `LogoRenderer.MINECRAFT_EDITION`, for vanilla's own screens.
+    JavaEdition,
     BedrockTitle,
     BedrockButton,
     BedrockButtonHover,
@@ -3382,6 +3429,121 @@ fn build_sprite_atlas(
         (
             SpriteId::AnvilError,
             resource_id!("minecraft:textures/gui/sprites/container/anvil/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::SmithingError,
+            resource_id!("minecraft:textures/gui/sprites/container/smithing/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/stonecutter/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterScrollerDisabled,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/scroller_disabled.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipe,
+            resource_id!("minecraft:textures/gui/sprites/container/stonecutter/recipe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipeHighlighted,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/recipe_highlighted.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipeSelected,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/recipe_selected.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySmithingTemplateArmorTrim,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/slot/smithing_template_armor_trim.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySmithingTemplateNetheriteUpgrade,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/slot/smithing_template_netherite_upgrade.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySword,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/sword.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyPickaxe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/pickaxe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyAxe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/axe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyHoe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/hoe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyShovel,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/shovel.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySpear,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/spear.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyNautilusArmor,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/nautilus_armor.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyIngot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/ingot.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyRedstoneDust,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/redstone_dust.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyQuartz,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/quartz.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyDiamond,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/diamond.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyEmerald,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/emerald.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyAmethystShard,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/amethyst_shard.png"),
             0.0,
         ),
         (
@@ -4408,6 +4570,20 @@ fn build_sprite_atlas(
             INV_TEX_H,
         ),
         (
+            SpriteId::SmithingBackground,
+            resource_id!("minecraft:textures/gui/container/smithing.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::StonecutterBackground,
+            resource_id!("minecraft:textures/gui/container/stonecutter.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
             SpriteId::EnchantingTableBackground,
             resource_id!("minecraft:textures/gui/container/enchanting_table.png"),
             (0, 0),
@@ -4508,6 +4684,15 @@ fn build_sprite_atlas(
         (
             SpriteId::MinecraftEdition,
             load_resource_image(resources, &resource_id!("pomme:gui/title/edition.png")),
+            16,
+            14,
+        ),
+        (
+            SpriteId::JavaEdition,
+            load_resource_image(
+                resources,
+                &resource_id!("minecraft:textures/gui/title/edition.png"),
+            ),
             16,
             14,
         ),
@@ -4654,48 +4839,54 @@ fn load_overlay_rgba(
     }
 }
 
-/// Compose the full-screen camera overlay textures (vignette + pumpkin blur)
-/// side by side into one linear-sampled image. Returns the image and each
-/// half's UV rect, inset half a texel so filtering never crosses the seam.
-fn build_camera_overlay_texture(
-    resources: &dyn ResourceManager,
-) -> (AtlasImage, [f32; 4], [f32; 4]) {
-    let (vig, vw, vh) = load_overlay_rgba(
-        resources,
-        &resource_id!("minecraft:textures/misc/vignette.png"),
-    );
-    let (pump, pw, ph) = load_overlay_rgba(
-        resources,
-        &resource_id!("minecraft:textures/misc/pumpkinblur.png"),
-    );
+/// The full-screen overlays `build_camera_overlay_texture` composes, in
+/// [`OverlayUvs`]' order.
+const CAMERA_OVERLAYS: [ResourceId; 3] = [
+    resource_id!("minecraft:textures/misc/vignette.png"),
+    resource_id!("minecraft:textures/misc/pumpkinblur.png"),
+    resource_id!("minecraft:textures/misc/credits_vignette.png"),
+];
 
-    let w = vw + pw;
-    let h = vh.max(ph);
+/// Each full-screen overlay's UV rect in the image
+/// `build_camera_overlay_texture` composes.
+struct OverlayUvs {
+    vignette: [f32; 4],
+    pumpkin: [f32; 4],
+    credits_vignette: [f32; 4],
+}
+
+/// Compose the full-screen overlay textures side by side into one
+/// linear-sampled image. Returns the image and each one's UV rect, inset
+/// half a texel so filtering never crosses a seam.
+fn build_camera_overlay_texture(resources: &dyn ResourceManager) -> (AtlasImage, OverlayUvs) {
+    let images = CAMERA_OVERLAYS.map(|id| load_overlay_rgba(resources, &id));
+    let w: u32 = images.iter().map(|(_, w, _)| w).sum();
+    let h = images.iter().map(|(_, _, h)| *h).max().unwrap_or(1);
     let mut pixels = vec![0u8; (w * h * 4) as usize];
-    blit_image(&mut pixels, w, &vig, vw, 0, 0, vw, vh);
-    blit_image(&mut pixels, w, &pump, pw, vw, 0, pw, ph);
-
     let (iw, ih) = (w as f32, h as f32);
-    let vignette_uv = [
-        0.5 / iw,
-        0.5 / ih,
-        (vw as f32 - 0.5) / iw,
-        (vh as f32 - 0.5) / ih,
-    ];
-    let pumpkin_uv = [
-        (vw as f32 + 0.5) / iw,
-        0.5 / ih,
-        (iw - 0.5) / iw,
-        (ph as f32 - 0.5) / ih,
-    ];
+    let mut x = 0;
+    let [vignette, pumpkin, credits_vignette] = images.map(|(image, width, height)| {
+        blit_image(&mut pixels, w, &image, width, x, 0, width, height);
+        let uv = [
+            (x as f32 + 0.5) / iw,
+            0.5 / ih,
+            ((x + width) as f32 - 0.5) / iw,
+            (height as f32 - 0.5) / ih,
+        ];
+        x += width;
+        uv
+    });
     (
         AtlasImage {
             pixels,
             width: w,
             height: h,
         },
-        vignette_uv,
-        pumpkin_uv,
+        OverlayUvs {
+            vignette,
+            pumpkin,
+            credits_vignette,
+        },
     )
 }
 
@@ -5381,7 +5572,7 @@ struct TooltipBox {
 struct BundleImage<'a> {
     title: &'a [TextSpan],
     items: &'a [pomme_item::ItemStack],
-    item_tints: &'a [Vec<u32>],
+    item_icons: &'a [ItemIcon],
     selected: i32,
     weight: crate::ui::bundle::Frac,
     footer: &'a [TooltipLine],

@@ -42,7 +42,7 @@ use pipelines::book_preview::BookPreviewPipeline;
 use pipelines::chunk::ChunkPipeline;
 use pipelines::clouds::CloudPipeline;
 use pipelines::entity_outline::EntityOutline;
-use pipelines::entity_renderer::{ArmorRenderInfo, EntityRenderInfo, EntityRenderer};
+use pipelines::entity_renderer::{ArmorRenderInfo, DrawTarget, EntityRenderInfo, EntityRenderer};
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
@@ -66,6 +66,7 @@ use winit::window::Window;
 use crate::app::input::InputState;
 use crate::entity::components::{LookDirection, Position};
 use crate::physics::block_shape::LocalBox;
+use crate::player::PlayerModelPart;
 use crate::player::skin::{SkinData, fetch_skin_texture};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::chunk::block_lighter::LightLevels;
@@ -75,6 +76,7 @@ use crate::renderer::pipelines::held_item::{HandRenderSelection, HeldHand, Previ
 use crate::renderer::pipelines::item_entity::ItemEntityPipeline;
 use crate::resources::ResourceManager;
 use crate::ui::font::{FontOptions, FontSources};
+use crate::world::block::item_model::{DisplayContext, ItemContext, ItemHolder, ItemUse};
 use crate::world::block::render_assets::{
     BlockRenderAssets, BlockRenderView, LoadProgress, LoadStage,
 };
@@ -117,6 +119,8 @@ pub enum RendererError {
 /// A frame's overlay meshes, built before its render pass: building stitches
 /// glyphs, whose pixels upload first.
 struct PreparedMenu {
+    /// A leading `EndPortalBackground`, drawn before the rest.
+    portal: bool,
     /// The elements before the first blur marker, and whether it blurs in
     /// place.
     pre_blur: Option<(MenuMesh, bool)>,
@@ -131,6 +135,10 @@ impl PreparedMenu {
         elements: &[MenuElement],
         item_atlas_uvs: &HashMap<String, [f32; 4]>,
     ) -> Self {
+        let (portal, elements) = match elements.split_first() {
+            Some((MenuElement::EndPortalBackground, rest)) => (true, rest),
+            _ => (false, elements),
+        };
         let blur = elements
             .iter()
             .position(|e| matches!(e, MenuElement::BlurBackground | MenuElement::BlurBackdrop));
@@ -144,6 +152,7 @@ impl PreparedMenu {
         };
         let mut halves = rest.splitn(2, |e| matches!(e, MenuElement::PictureInPicture));
         Self {
+            portal,
             pre_blur,
             below: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
             above: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
@@ -219,6 +228,33 @@ pub struct BookPreview {
     pub flip: f32,
 }
 
+/// An entity drawn in a GUI box (vanilla `GuiGraphicsExtractor.entity`).
+pub struct EntityPreview {
+    /// The box, `[x, y, w, h]` in framebuffer pixels, the entity clipped to
+    /// it.
+    pub rect: [f32; 4],
+    /// The entity, posed in the box by its `gui_pose`.
+    pub info: EntityRenderInfo,
+}
+
+/// An [`EntityPreview`] with its held items resolved: each one's item, arm
+/// (right first) and hand transform in the box's space.
+struct EntityPreviewDraw {
+    preview: EntityPreview,
+    hands: Vec<(pipelines::held_item::HeldItemInfo, bool, glam::Mat4)>,
+}
+
+/// `PictureInPictureRenderer`'s orthographic box over the whole framebuffer:
+/// pixels with y down, z from -1000 to 1000 toward the viewer.
+fn gui_view_proj(sw: f32, sh: f32) -> glam::Mat4 {
+    glam::Mat4::from_cols(
+        glam::Vec4::new(2.0 / sw, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 2.0 / sh, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, -1.0 / 2000.0, 0.0),
+        glam::Vec4::new(-1.0, -1.0, 0.5, 1.0),
+    )
+}
+
 /// A GUI preview box's `[x, y, w, h]` clamped to the swapchain, as the scissor
 /// rect its 3D content draws within; None when fully off screen.
 fn preview_box_rect(rect: [f32; 4], extent: rhi::Extent) -> Option<rhi::Rect> {
@@ -245,6 +281,11 @@ enum RenderMode<'a> {
         use_anim: [Option<UseAnim>; 2],
         /// The main hand's then the offhand's item.
         held_items: [Option<pipelines::held_item::HeldItemInfo>; 2],
+        /// The same items as the inventory's player preview holds them.
+        preview_items: Option<[Option<pipelines::held_item::HeldItemInfo>; 2]>,
+        /// Whether each hand holds a stack, which shows no arm even when it
+        /// draws nothing.
+        hands_held: [bool; 2],
         main_hand_right: bool,
         /// The local player's light, for the first-person arm (vanilla
         /// `renderHandsWithItems`).
@@ -273,6 +314,7 @@ enum RenderMode<'a> {
         distant_terrain: u32,
         player_preview: Option<PlayerPreview>,
         book_preview: Option<BookPreview>,
+        entity_preview: Option<EntityPreviewDraw>,
         eyes_in_water: bool,
     },
     MainMenu {
@@ -326,6 +368,8 @@ pub struct Renderer {
     chunk_pipeline: ChunkPipeline,
     lightmap: Lightmap,
     hand_pipeline: HandPipeline,
+    /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
+    skin_parts: u8,
     block_overlay_pipeline: BlockOverlayPipeline,
     block_outline_pipeline: BlockOutlinePipeline,
     sky_pipeline: SkyPipeline,
@@ -343,8 +387,11 @@ pub struct Renderer {
     weather_pipeline: WeatherPipeline,
     world_border_pipeline: pipelines::world_border::WorldBorderPipeline,
     custom_geometry_pipeline: pipelines::custom_geometry::CustomGeometryPipeline,
-    /// The next frame's paintings and orbs (`set_custom_geometry`).
-    custom_quads: Vec<pipelines::custom_geometry::CustomQuad>,
+    /// The next frame's custom geometry and `GameTime`
+    /// (`set_custom_geometry`).
+    custom_quads: (Vec<pipelines::custom_geometry::CustomQuad>, f32),
+    /// The text displays the next world frame draws.
+    text_displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
     particle_pipeline: ParticlePipeline,
     cloud_pipeline: CloudPipeline,
     world_text_pipeline: WorldTextPipeline,
@@ -434,6 +481,21 @@ impl RendererBoot {
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), RendererError> {
         self.screen.resize(width, height)
     }
+}
+
+/// The local player's held stacks and what their item models read.
+struct PlayerHands<'a> {
+    stacks: &'a [Option<pomme_item::ItemStackData>; 2],
+    uses: [Option<ItemUse>; 2],
+    main_hand_right: bool,
+    team_color: Option<u32>,
+}
+
+/// A stack in a living entity's hand, seen in third person.
+// TODO: the holder's use.
+fn third_person_context(right_arm: bool) -> ItemContext {
+    let holder = Some(ItemHolder::RIGHT_HANDED);
+    ItemContext::new(DisplayContext::hand(false, right_arm), holder)
 }
 
 impl Renderer {
@@ -682,6 +744,7 @@ impl Renderer {
             chunk_pipeline,
             lightmap,
             hand_pipeline,
+            skin_parts: 0,
             block_overlay_pipeline,
             block_outline_pipeline,
             sky_pipeline,
@@ -705,7 +768,8 @@ impl Renderer {
             weather_pipeline,
             world_border_pipeline,
             custom_geometry_pipeline,
-            custom_quads: Vec::new(),
+            custom_quads: (Vec::new(), 0.0),
+            text_displays: Vec::new(),
             particle_pipeline,
             cloud_pipeline,
             world_text_pipeline,
@@ -1031,9 +1095,9 @@ impl Renderer {
         let terrain = |pack: &mut PackRenderer, geometry, view| {
             if let Some((pass, _)) = pack.begin_geometry(device, encoder, frame, geometry) {
                 pass.set_bind_group(3, pack.atlas_group);
-                for (layer, cutout) in [(Layer::Solid, false), (Layer::Cutout, true)] {
+                for layer in [Layer::Solid, Layer::Cutout] {
                     chunks.draw_indirect(&pass, frame, layer, view);
-                    moving_blocks.draw(&pass, frame, cutout);
+                    moving_blocks.draw(&pass, frame, layer);
                 }
                 pack.end_geometry(encoder, pass, geometry);
             }
@@ -1041,7 +1105,8 @@ impl Renderer {
         let water = |pack: &mut PackRenderer, geometry, view| {
             if let Some((pass, _)) = pack.begin_geometry(device, encoder, frame, geometry) {
                 pass.set_bind_group(3, pack.atlas_group);
-                chunks.draw_indirect(&pass, frame, Layer::Water, view);
+                chunks.draw_indirect(&pass, frame, Layer::Translucent, view);
+                moving_blocks.draw(&pass, frame, Layer::Translucent);
                 pack.end_geometry(encoder, pass, geometry);
             }
         };
@@ -1104,7 +1169,7 @@ impl Renderer {
         // TODO: `shadowDistanceRenderMul` and `entityShadowDistanceMul`.
         if let Some(planes) = shadow_planes {
             terrain(&mut pack, PackGeometry::ShadowTerrain, View::Shadow);
-            let casters = Some(pack.shadow_casters);
+            let casters = DrawTarget::Shadow(pack.shadow_casters);
             draw_entities(&mut pack, PackGeometry::ShadowEntities, &planes, casters);
             draw_block_entities(&mut pack, PackGeometry::ShadowBlockEntities);
             pack.copy_opaque_depth(encoder, true);
@@ -1128,7 +1193,12 @@ impl Renderer {
 
         let frustum = self.camera.frustum_planes();
         terrain(&mut pack, PackGeometry::Terrain, View::Camera);
-        draw_entities(&mut pack, PackGeometry::Entities, &frustum, None);
+        draw_entities(
+            &mut pack,
+            PackGeometry::Entities,
+            &frustum,
+            DrawTarget::Camera,
+        );
         draw_block_entities(&mut pack, PackGeometry::BlockEntities);
         // TODO: `separateEntityDraws`, which draws these after translucent
         // terrain instead.
@@ -1474,6 +1544,10 @@ impl Renderer {
         self.camera.orientation()
     }
 
+    pub fn camera_rotation_deg(&self) -> (f32, f32) {
+        self.camera.rotation_deg()
+    }
+
     /// The render anchor (camera block position); world-space data uploaded
     /// to the GPU is rebased against this in f64 first (see `Camera::anchor`).
     pub fn camera_anchor(&self) -> glam::DVec3 {
@@ -1779,7 +1853,8 @@ impl Renderer {
         overlay: Vec<MenuElement>,
         swing_progress: [f32; 2],
         use_anim: [Option<UseAnim>; 2],
-        held_items: [Option<(String, pomme_item::ItemStackData)>; 2],
+        held_items: [Option<pomme_item::ItemStackData>; 2],
+        item_uses: [Option<ItemUse>; 2],
         main_hand_right: bool,
         hand_light: LightLevels,
         shown_hands: HandRenderSelection,
@@ -1804,13 +1879,24 @@ impl Renderer {
         distant_terrain: u32,
         player_preview: Option<PlayerPreview>,
         book_preview: Option<BookPreview>,
+        entity_preview: Option<EntityPreview>,
         eyes_in_water: bool,
     ) -> Result<(), RendererError> {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
-        let held_items = held_items
-            .map(|held| held.map(|(name, stack)| self.held_item(name, &stack, player_team_color)));
-        let item_entities = &*self.with_mob_held_items(item_entities, entities);
+        let hands_held = held_items.each_ref().map(Option::is_some);
+        let hands = PlayerHands {
+            stacks: &held_items,
+            uses: item_uses,
+            main_hand_right,
+            team_color: player_team_color,
+        };
+        let preview_items = player_preview
+            .is_some()
+            .then(|| self.player_hand_items(&hands, false));
+        let held_items = self.player_hand_items(&hands, true);
+        let item_entities = &*self.with_mob_layers(block_render, item_entities, entities);
+        let entity_preview = entity_preview.map(|preview| self.with_preview_hands(preview));
         sky.fog_color = fog::fog_color(&sky, self.camera.forward(), render_distance);
         // Vanilla clears to the fog colour, which shows below the sky disc's
         // rim; underwater, the water fog colour.
@@ -1829,6 +1915,8 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                preview_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -1853,9 +1941,32 @@ impl Renderer {
                 distant_terrain,
                 player_preview,
                 book_preview,
+                entity_preview,
                 eyes_in_water,
             },
         )
+    }
+
+    /// `preview` with the items its entity holds (`ItemInHandLayer`), posed
+    /// in the box.
+    fn with_preview_hands(&mut self, preview: EntityPreview) -> EntityPreviewDraw {
+        let poses = self
+            .entity_renderer
+            .hand_poses(&preview.info, glam::DVec3::ZERO);
+        let hands = poses
+            .into_iter()
+            .flat_map(|poses| poses.into_iter().zip(preview.info.held_items.iter()))
+            .enumerate()
+            .filter_map(|(arm, (hand, held))| {
+                let context = third_person_context(arm == 0);
+                Some((
+                    self.held_item(held.as_ref()?, &context, None)?,
+                    arm == 0,
+                    hand,
+                ))
+            })
+            .collect();
+        EntityPreviewDraw { preview, hands }
     }
 
     pub fn render_menu(
@@ -2040,6 +2151,10 @@ impl Renderer {
         );
     }
 
+    pub fn set_skin_parts(&mut self, parts: u8) {
+        self.skin_parts = parts;
+    }
+
     pub fn trigger_skin_swing(&mut self) {
         self.skin_preview.trigger_swing();
     }
@@ -2178,38 +2293,75 @@ impl Renderer {
         self.menu_pipeline.geometry.text_width(text, scale)
     }
 
-    /// A stack to draw in a hand, its mesh loaded; `team_color` is its
-    /// holder's, for `team` tints.
+    /// The local player's main and offhand stacks, drawn in first or third
+    /// person.
+    fn player_hand_items(
+        &mut self,
+        hands: &PlayerHands<'_>,
+        first_person: bool,
+    ) -> [Option<pipelines::held_item::HeldItemInfo>; 2] {
+        [0, 1].map(|hand| {
+            let main = hand == 0;
+            let holder = ItemHolder {
+                using: hands.uses[hand],
+                selected: main,
+                right_handed: hands.main_hand_right,
+            };
+            let display = DisplayContext::hand(first_person, hands.main_hand_right == main);
+            let context = ItemContext::new(display, Some(holder));
+            self.held_item(hands.stacks[hand].as_ref()?, &context, hands.team_color)
+        })
+    }
+
+    /// A stack to draw in `context`, its mesh loaded, or none for a stack
+    /// that draws nothing; `team_color` is its holder's, for `team` tints.
     fn held_item(
         &mut self,
-        name: String,
         stack: &pomme_item::ItemStackData,
+        context: &ItemContext,
         team_color: Option<u32>,
-    ) -> pipelines::held_item::HeldItemInfo {
-        let model = self.render_assets.stack_model_key(&name, stack);
+    ) -> Option<pipelines::held_item::HeldItemInfo> {
+        let resolved = self.render_assets.resolve_item(stack, context)?;
+        let model = resolved.model;
         let item_tints = self
             .render_assets
             .item_tint_palette(&model, Some(stack), team_color);
         let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
-        pipelines::held_item::HeldItemInfo {
-            name,
+        Some(pipelines::held_item::HeldItemInfo {
+            display: resolved.display,
             model,
             item_tints,
             has_3d_model,
             charged_crossbow: crate::player::interaction::is_charged_crossbow(stack),
-        }
+            shield: stack.kind == pomme_registry::builtin::ItemKind::Shield,
+        })
     }
 
     /// `item_entities` plus the items `entities` hold (vanilla
-    /// `ItemInHandLayer`), which draw with them.
+    /// `ItemInHandLayer`) and their block layers, which draw with them.
     // TODO: the holder's team colour for `team` tints.
-    fn with_mob_held_items<'a>(
+    fn with_mob_layers<'a>(
         &mut self,
+        block_render: BlockRenderView<'_>,
         item_entities: &'a [pipelines::item_entity::ItemRenderInfo],
         entities: &[EntityRenderInfo],
     ) -> std::borrow::Cow<'a, [pipelines::item_entity::ItemRenderInfo]> {
         let anchor = self.camera_anchor();
         let mut items = std::borrow::Cow::Borrowed(item_entities);
+        for info in entities {
+            let Some(block) = info
+                .layer_block
+                .and_then(|state| self.block_model(block_render, state))
+            else {
+                continue;
+            };
+            let (poses, overlay) = self.entity_renderer.block_layer_poses(info, anchor);
+            for pose in poses {
+                items
+                    .to_mut()
+                    .push(block.submit(pose, info.light, overlay, info.outline_color));
+            }
+        }
         let holders = entities
             .iter()
             .filter(|info| info.held_items.iter().any(Option::is_some));
@@ -2218,13 +2370,16 @@ impl Renderer {
                 continue;
             };
             for (arm, held) in info.held_items.iter().enumerate() {
-                let Some((name, stack)) = held else {
+                let Some(stack) = held else {
                     continue;
                 };
-                let item = self.held_item(name.clone(), stack, None);
+                let Some(item) = self.held_item(stack, &third_person_context(arm == 0), None)
+                else {
+                    continue;
+                };
                 let display = self
                     .held_item_pipeline
-                    .third_person_display(&item, false, arm == 0);
+                    .third_person_display(&item, arm == 0);
                 items.to_mut().push(pipelines::item_entity::ItemRenderInfo {
                     item_name: item.model.into(),
                     outline_color: info.outline_color,
@@ -2247,29 +2402,42 @@ impl Renderer {
         self.menu_pipeline.geometry.spans_width(spans, scale)
     }
 
-    /// The paintings and orbs the next world frame draws.
-    pub fn set_custom_geometry(&mut self, quads: Vec<pipelines::custom_geometry::CustomQuad>) {
-        self.custom_quads = quads;
+    /// The custom geometry the next world frame draws, and its
+    /// `Globals.GameTime`.
+    pub fn set_custom_geometry(
+        &mut self,
+        quads: Vec<pipelines::custom_geometry::CustomQuad>,
+        game_time: f32,
+    ) {
+        self.custom_quads = (quads, game_time);
+    }
+
+    /// Hands the next world frame its text displays.
+    pub fn set_text_displays(
+        &mut self,
+        displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
+    ) {
+        self.text_displays = displays;
     }
 
     pub fn has_custom_texture(&self, texture: &pipelines::custom_geometry::CustomTexture) -> bool {
         self.custom_geometry_pipeline.has_texture(texture)
     }
 
-    /// `item_name`'s `display.fixed` transform (`ItemDisplayContext.FIXED`),
-    /// none when its model sets none.
-    pub fn item_fixed_transform(&self, item_name: &str) -> glam::Mat4 {
-        self.held_item_pipeline.fixed_display(item_name).to_matrix()
-    }
-
-    /// The mesh key and tint palette `stack` draws with.
-    pub fn item_draw(
+    /// `stack`'s mesh key, tints and display transform in `context`; none
+    /// when it draws nothing.
+    pub fn item_context_draw(
         &mut self,
-        name: &str,
         stack: &pomme_item::ItemStackData,
-    ) -> (std::sync::Arc<str>, std::sync::Arc<[u32]>) {
-        let item = self.held_item(name.to_string(), stack, None);
-        (item.model.into(), item.item_tints.into())
+        context: DisplayContext,
+    ) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>, glam::Mat4)> {
+        let item = self.held_item(stack, &ItemContext::new(context, None), None)?;
+        let display = self.held_item_pipeline.context_display(&item, context);
+        Some((
+            item.model.into(),
+            item.item_tints.into(),
+            display.to_matrix(),
+        ))
     }
 
     /// Local item-mesh classification and bounds used by dropped-item layout.
@@ -2286,23 +2454,39 @@ impl Renderer {
     ) -> Option<pipelines::item_entity::BlockModel> {
         let table = view.block_state_table();
         let mesh: Arc<str> = format!("block_state/{}/{}", table.version(), state.id()).into();
-        if self.item_entity_pipeline.mesh_info(&mesh).is_none() {
-            let seed = crate::world::block::render_assets::ModelSeed::Fixed(42);
-            let quads = view.model_quads(state, seed)?;
-            self.item_entity_pipeline.ensure_quads_mesh(
-                &self.ctx.device,
-                &mesh,
-                quads.into_iter(),
-                &self.atlas.uv_map,
-            );
-        }
+        let seed = crate::world::block::render_assets::ModelSeed::Fixed(42);
+        let quads = view.model_quads(state, seed)?;
+        self.item_entity_pipeline.ensure_quads_mesh(
+            &self.ctx.device,
+            &mesh,
+            quads.iter().copied(),
+            &self.atlas.uv_map,
+        );
+        let tints = view.display_tints(state, &quads).into();
         let data = table.block_state_data(state);
         let emitted = if data.render().emissive_rendering {
             LightLevels::FULL_BRIGHT
         } else {
             LightLevels::new(0, data.light_props().emission)
         };
-        Some(pipelines::item_entity::BlockModel { mesh, emitted })
+        Some(pipelines::item_entity::BlockModel {
+            mesh,
+            emitted,
+            tints,
+        })
+    }
+
+    /// `BlockModelResolver.updateForItemFrame`: the frame's model, from its
+    /// fake block state's `map=false` variant.
+    // TODO: `map=true` once the client keeps maps.
+    pub fn item_frame_model(&mut self, glow: bool) -> pipelines::item_entity::BlockModel {
+        let mesh = crate::world::block::model::item_frame_model_key(glow);
+        self.ensure_item_mesh(mesh);
+        pipelines::item_entity::BlockModel {
+            mesh: mesh.into(),
+            emitted: LightLevels::new(0, 0),
+            tints: Arc::from([]),
+        }
     }
 
     pub fn ensure_item_mesh(&mut self, name: &str) -> pipelines::item_entity::ItemMeshInfo {
@@ -2465,7 +2649,7 @@ impl Renderer {
             RenderMode::World { overlay, .. } => overlay.as_mut_slice(),
             RenderMode::MainMenu { elements, .. } => elements.as_mut_slice(),
         };
-        let mut unique_items: HashMap<String, (String, Vec<u32>)> = HashMap::new();
+        let mut unique_items: HashMap<String, pipelines::menu_overlay::ItemIcon> = HashMap::new();
         let mut add_item = |name: &str, tints: &[u32]| {
             unique_items
                 .entry(pipelines::menu_overlay::item_icon_atlas_key(name, tints))
@@ -2476,18 +2660,20 @@ impl Renderer {
                 MenuElement::ItemIcon {
                     item_name,
                     item_stack,
-                    use_player_team,
+                    owner,
                     item_tints,
                     ..
                 } => {
-                    let owner_team_color = if *use_player_team {
-                        player_team_color
-                    } else {
-                        None
+                    let owner_team_color = owner.and(player_team_color);
+                    let Some(model) = self.render_assets.model_key(
+                        item_name,
+                        item_stack.as_ref(),
+                        &ItemContext::new(DisplayContext::Gui, *owner),
+                    ) else {
+                        item_name.clear();
+                        continue;
                     };
-                    if let Some(stack) = item_stack {
-                        *item_name = self.render_assets.stack_model_key(item_name, stack);
-                    }
+                    *item_name = model;
                     *item_tints = self.render_assets.item_tint_palette(
                         item_name,
                         item_stack.as_ref(),
@@ -2509,22 +2695,30 @@ impl Renderer {
                 // Vanilla `ClientBundleTooltip` draws its contents with the
                 // player as owner.
                 MenuElement::BundleTooltip {
-                    items, item_tints, ..
+                    items, item_icons, ..
                 } => {
-                    *item_tints = items
+                    *item_icons = items
                         .iter()
                         .map(|item| {
                             let pomme_item::ItemStack::Present(data) = item else {
-                                return Vec::new();
+                                return (String::new(), Vec::new());
                             };
-                            let name = crate::player::inventory::item_resource_name(data.kind);
+                            let Some(model) = self.render_assets.stack_model_key(
+                                data,
+                                &ItemContext::new(
+                                    DisplayContext::Gui,
+                                    Some(ItemHolder::RIGHT_HANDED),
+                                ),
+                            ) else {
+                                return (String::new(), Vec::new());
+                            };
                             let tints = self.render_assets.item_tint_palette(
-                                &name,
+                                &model,
                                 Some(data),
                                 player_team_color,
                             );
-                            add_item(&name, &tints);
-                            tints
+                            add_item(&model, &tints);
+                            (model, tints)
                         })
                         .collect();
                 }
@@ -2574,6 +2768,9 @@ impl Renderer {
             if let Some((slot, state)) = self.gui_item_atlas.get_or_allocate(key, discard) {
                 item_atlas_uvs.insert(key.clone(), self.gui_item_atlas.slot_uv(&slot));
                 if !matches!(state, pipelines::gui_item_atlas::SlotState::Ready) {
+                    if !name.starts_with(HEAD_SKIN_ITEM_PREFIX) {
+                        self.ensure_item_mesh(name);
+                    }
                     bake_list.push(BakeJob {
                         slot,
                         name: name.clone(),
@@ -2647,9 +2844,14 @@ impl Renderer {
             self.particle_pipeline
                 .prepare(frame, &self.camera, particles);
             let camera = (self.camera_render_position() - self.camera.anchor()).as_vec3();
-            let custom = std::mem::take(&mut self.custom_quads);
-            self.custom_geometry_pipeline
-                .prepare(&self.ctx.device, frame, camera, &custom);
+            let (custom, game_time) = std::mem::take(&mut self.custom_quads);
+            self.custom_geometry_pipeline.prepare(
+                &self.ctx.device,
+                frame,
+                camera,
+                &custom,
+                game_time,
+            );
             let mut text = WorldTextVertices::default();
             if let Some(glyph_map) = self.menu_pipeline.mc_glyph_map() {
                 let anchor = self.camera.anchor();
@@ -2662,6 +2864,12 @@ impl Renderer {
                     nameplates,
                 );
                 pipelines::sign_text::push_signs(&mut text, anchor, glyph_map, signs);
+                pipelines::text_display::push_text_displays(
+                    &mut text,
+                    camera,
+                    glyph_map,
+                    &std::mem::take(&mut self.text_displays),
+                );
             }
             self.world_text_pipeline.prepare(frame, text);
         }
@@ -2669,8 +2877,12 @@ impl Renderer {
             RenderMode::World { overlay, .. } => overlay,
             RenderMode::MainMenu { elements, .. } => elements,
         };
-        let prepared_menu =
-            PreparedMenu::new(&mut self.menu_pipeline, menu_elements, &item_atlas_uvs);
+        let PreparedMenu {
+            portal,
+            pre_blur,
+            below,
+            above,
+        } = PreparedMenu::new(&mut self.menu_pipeline, menu_elements, &item_atlas_uvs);
         if self
             .menu_pipeline
             .flush_glyph_uploads(&self.ctx.device, &encoder, frame)
@@ -2705,6 +2917,8 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                preview_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -2729,6 +2943,7 @@ impl Renderer {
                 distant_terrain,
                 player_preview,
                 book_preview,
+                entity_preview,
                 eyes_in_water,
             } => {
                 let cull_ms = if pack_drawn {
@@ -2766,11 +2981,11 @@ impl Renderer {
                         self.chunk_pipeline.bind(&mut pass, frame, false);
                         self.chunk_buffers
                             .draw_indirect(&pass, frame, Layer::Solid, View::Camera);
-                        self.moving_block_buffers.draw(&pass, frame, false);
+                        self.moving_block_buffers.draw(&pass, frame, Layer::Solid);
                         self.chunk_pipeline.bind(&mut pass, frame, true);
                         self.chunk_buffers
                             .draw_indirect(&pass, frame, Layer::Cutout, View::Camera);
-                        self.moving_block_buffers.draw(&pass, frame, true);
+                        self.moving_block_buffers.draw(&pass, frame, Layer::Cutout);
                     }
                     let cull_ms = t_cull.elapsed().as_secs_f32() * 1000.0;
                     self.gpu_stamp(&encoder, frame, "terrain");
@@ -2846,7 +3061,7 @@ impl Renderer {
                         anchor,
                         eye,
                         ent_cull_dist,
-                        None,
+                        DrawTarget::Camera,
                     );
 
                     self.block_entity_pipeline.draw(
@@ -2885,15 +3100,23 @@ impl Renderer {
 
                     self.entity_renderer.draw_water_masks(&mut pass, frame);
 
-                    // Translucent water draws after opaque terrain and entities so it
-                    // blends over them; depth-tested (occluded by geometry in front)
-                    // but doesn't write depth.
+                    // Translucent terrain draws after opaque terrain and entities
+                    // so it blends over them; depth-tested (occluded by geometry
+                    // in front) but doesn't write depth.
+                    // TODO: vanilla writes depth here and sorts its translucent
+                    // quads back to front.
                     if vanilla_terrain {
-                        self.chunk_pipeline.bind_water(&mut pass, frame);
-                        self.chunk_buffers
-                            .draw_indirect(&pass, frame, Layer::Water, View::Camera);
+                        self.chunk_pipeline.bind_translucent(&mut pass, frame);
+                        self.chunk_buffers.draw_indirect(
+                            &pass,
+                            frame,
+                            Layer::Translucent,
+                            View::Camera,
+                        );
+                        self.moving_block_buffers
+                            .draw(&pass, frame, Layer::Translucent);
                     }
-                    self.gpu_stamp(&encoder, frame, "water");
+                    self.gpu_stamp(&encoder, frame, "translucent");
 
                     // Clouds draw after opaque world geometry (so terrain occludes
                     // them) and before weather, depth-tested against the scene.
@@ -2953,7 +3176,7 @@ impl Renderer {
                     // TODO: map (`renderOneHandedMap`/`renderTwoHandedMap`)
                     // and the crossbow loading pose, once crossbow use is
                     // tracked.
-                    if shown_hands.main && held_items[0].is_none() {
+                    if shown_hands.main && !hands_held[0] {
                         self.hand_pipeline.update_and_draw(
                             &mut pass,
                             frame,
@@ -2961,6 +3184,14 @@ impl Renderer {
                             hud_fov,
                             swing_progress[0],
                             *main_hand_right,
+                            // `FirstPersonHandsAndItemsRenderer`: the sleeve of
+                            // the arm drawn.
+                            if *main_hand_right {
+                                PlayerModelPart::RightSleeve
+                            } else {
+                                PlayerModelPart::LeftSleeve
+                            }
+                            .shown_in(self.skin_parts),
                             view_effect,
                             hand_pose,
                             *hand_light,
@@ -3025,11 +3256,9 @@ impl Renderer {
 
                 self.gpu_stamp(&encoder, frame, "post");
 
-                let PreparedMenu {
-                    pre_blur,
-                    below,
-                    above,
-                } = prepared_menu;
+                if portal {
+                    self.custom_geometry_pipeline.draw_screen_portal(&mut pass);
+                }
                 let (blurred_pass, vbase) =
                     self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur);
                 pass = blurred_pass;
@@ -3055,7 +3284,7 @@ impl Renderer {
                     let arm_poses = [0, 1].map(|arm| {
                         let hand = arm_hand(arm);
                         HumanoidArmPose::for_hand(
-                            held_items[hand].is_some(),
+                            hands_held[hand],
                             matches!(use_anim[hand], Some(UseAnim::Block)),
                         )
                     });
@@ -3072,9 +3301,8 @@ impl Renderer {
                         .filter_map(|arm| {
                             let hand = arm_hand(arm);
                             Some(PreviewHand {
-                                item: held_items[hand].as_ref()?,
+                                item: preview_items.as_ref()?[hand].as_ref()?,
                                 right_arm: arm == 0,
-                                in_use: use_anim[hand].is_some(),
                                 hand: preview.hands[arm],
                             })
                         })
@@ -3102,6 +3330,43 @@ impl Renderer {
                     pass.set_scissor_rect(scissor);
                 }
 
+                if let Some(draw) = entity_preview
+                    && let Some(rect) = preview_box_rect(draw.preview.rect, self.swapchain.extent)
+                {
+                    pass.clear_depth(rect);
+                    pass.set_scissor_rect(rect);
+                    let view_proj = gui_view_proj(sw, sh);
+                    self.entity_renderer.draw_in_gui(
+                        &mut pass,
+                        frame,
+                        &draw.preview.info,
+                        view_proj,
+                    );
+                    let hands: Vec<_> = draw
+                        .hands
+                        .iter()
+                        .map(|(item, right_arm, hand)| PreviewHand {
+                            item,
+                            right_arm: *right_arm,
+                            hand: *hand,
+                        })
+                        .collect();
+                    if !hands.is_empty() {
+                        // Already in the box's view space, where its items
+                        // are lit.
+                        self.held_item_pipeline.draw_preview(
+                            &self.ctx.device,
+                            &mut pass,
+                            frame,
+                            view_proj,
+                            glam::Mat3::IDENTITY,
+                            &hands,
+                            &self.item_entity_pipeline,
+                        );
+                    }
+                    pass.set_scissor_rect(scissor);
+                }
+
                 self.menu_pipeline.draw_prepared(
                     &self.ctx.device,
                     &mut pass,
@@ -3125,11 +3390,6 @@ impl Renderer {
                 self.panorama_pipeline
                     .draw(&mut pass, frame, *scroll, aspect, 0.0);
 
-                let PreparedMenu {
-                    pre_blur,
-                    below,
-                    above,
-                } = prepared_menu;
                 let (blurred_pass, vbase) =
                     self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur);
                 pass = blurred_pass;
@@ -3223,7 +3483,11 @@ fn warm_item_meshes(
             model,
         );
     }
-    for name in render_assets.item_names() {
+    // A pack's own namespaces build on first draw.
+    for name in render_assets
+        .item_names()
+        .filter(|name| !name.contains(':'))
+    {
         if let Some(model) = render_assets.get_item_model(name) {
             item_entity_pipeline.ensure_mesh(device, name, model, uv_map);
         } else {
@@ -3294,4 +3558,18 @@ impl Drop for Renderer {
 /// render-distance cap just trims anything stray.
 fn entity_cull_distance(render_distance: u32) -> f32 {
     (render_distance * 16) as f32 + 16.0
+}
+
+#[cfg(test)]
+mod gui_view_proj_tests {
+    #[test]
+    fn the_gui_box_maps_pixels_to_clip_space_with_the_viewer_nearest() {
+        let view_proj = super::gui_view_proj(800.0, 600.0);
+        let clip = |x, y, z| view_proj.project_point3(glam::Vec3::new(x, y, z));
+        assert_eq!(clip(0.0, 0.0, 0.0), glam::Vec3::new(-1.0, -1.0, 0.5));
+        assert_eq!(clip(800.0, 600.0, 0.0), glam::Vec3::new(1.0, 1.0, 0.5));
+        // Toward the viewer (+z) is nearer: a smaller depth.
+        assert_eq!(clip(400.0, 300.0, 1000.0).z, 0.0);
+        assert_eq!(clip(400.0, 300.0, -1000.0).z, 1.0);
+    }
 }

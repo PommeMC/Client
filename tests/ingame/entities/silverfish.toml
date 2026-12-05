@@ -1,0 +1,66 @@
+# Silverfish at different ages (their segments wiggle with age), from the
+# side and from above.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 30"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+chat = "/summon minecraft:silverfish -0.5 -60 2.5 {NoAI:1b,Rotation:[90f,0f]}"
+
+[[step]]
+expect = { entity = "silverfish" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+chat = "/summon minecraft:silverfish 1.5 -60 3 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+look_at = [0.5, -59.9, 2.7]
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "side"
+
+[[step]]
+chat = "/tp @s 0.5 -57.5 2.7 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -57.5, 2.7] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/gamerule advance_time true"

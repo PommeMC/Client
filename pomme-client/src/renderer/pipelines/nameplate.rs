@@ -82,7 +82,7 @@ pub fn push_nameplates(
                 color[3] *= alpha;
                 color
             };
-            push_spans(verts, glyph_map, &spans, start_x, &at, &faded, light);
+            push_spans(verts, glyph_map, &spans, start_x, &at, &faded, light, false);
         };
 
         // `SubmitNodeCollection.submitNameTag` at the default text

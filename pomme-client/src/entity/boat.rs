@@ -406,7 +406,7 @@ pub fn tick_controlled(
     tick_status(boat, chunk_store, table);
 
     // `Entity.updateFluidInteraction` from `super.tick()`.
-    let water = water_contact(chunk_store, table, &boat_aabb(boat));
+    let water = water_contact(chunk_store, table, tags, &boat_aabb(boat));
     boat.velocity += water.current_impulse(boat.velocity, false);
 
     let world = CollisionWorld::new(chunk_store, table).with_extra_boxes(colliders);

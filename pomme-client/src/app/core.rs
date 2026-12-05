@@ -340,6 +340,8 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
 }
 
 /// The texture of what `e` holds in its main hand, for its eating crumbs.
+// TODO: vanilla picks the sprite from the stack's item model
+// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     let pomme_item::ItemStack::Present(held) =
         e.equipment(pomme_item::components::EquipmentSlot::Mainhand)?
@@ -546,6 +548,17 @@ impl GameState {
         for pos in std::mem::take(&mut self.edited_columns) {
             self.keep_column(pos);
         }
+    }
+
+    /// The server's block tags, for the game and the mesher alike; `None`
+    /// clears them.
+    pub fn set_block_tags(&mut self, tags: Option<Vec<(String, Vec<i32>)>>) {
+        match tags {
+            Some(tags) => self.block_registry.replace_tags(tags),
+            None => self.block_registry.clear_tags(),
+        }
+        self.mesh_dispatcher
+            .set_block_tags(Arc::clone(self.block_registry.tags()));
     }
 
     pub fn set_biome_climate(
@@ -1130,7 +1143,7 @@ pub struct AppCore {
 /// keys count separately in vanilla's `speedupModifiers`, so this can't go
 /// through `InputState::ctrl_held`, which folds them into one winit modifier
 /// bit.
-fn credits_key_mask(mut is_set: impl FnMut(KeyCode) -> bool) -> u8 {
+pub(crate) fn credits_key_mask(mut is_set: impl FnMut(KeyCode) -> bool) -> u8 {
     [
         (KeyCode::ArrowUp, CREDITS_KEY_UP),
         (KeyCode::Space, CREDITS_KEY_SPACE),
@@ -1663,6 +1676,21 @@ impl AppCore {
         game.server_dialog = None;
     }
 
+    /// `Minecraft.setScreen` for a screen over the whole game: whatever was
+    /// open closes, any block breaking stops and the cursor comes free.
+    fn open_full_screen(
+        &mut self,
+        connection: &ConnectionHandle,
+        window: &Window,
+        game: &mut GameState,
+    ) {
+        game.interaction
+            .stop_destroying_for_screen(&connection.packet_tx);
+        self.replace_screen(connection, game);
+        game.close_menu();
+        self.release_cursor(window);
+    }
+
     pub(crate) fn open_death_screen(
         &mut self,
         connection: &ConnectionHandle,
@@ -1670,17 +1698,27 @@ impl AppCore {
         game: &mut GameState,
         message: Option<String>,
     ) {
-        game.interaction
-            .stop_destroying_for_screen(&connection.packet_tx);
-        self.replace_screen(connection, game);
-        game.close_menu();
-
+        self.open_full_screen(connection, window, game);
         if let Some(message) = message {
             game.death_message = message;
         }
         game.reset_death_screen();
         game.death_screen_open = true;
-        self.release_cursor(window);
+    }
+
+    /// Vanilla `ClientPacketListener.handleGameEvent`'s `WIN_GAME`.
+    fn open_win_screen(
+        &mut self,
+        connection: &ConnectionHandle,
+        window: &Window,
+        game: &mut GameState,
+    ) {
+        self.open_full_screen(connection, window, game);
+        game.respawn_sent = false;
+        game.win_screen = Some(crate::ui::win_screen::WinScreen::new(
+            &self.resources,
+            &self.user.username,
+        ));
     }
 
     pub fn send_respawn(&mut self, connection: &ConnectionHandle, game: &mut GameState) {
@@ -2527,6 +2565,7 @@ impl AppCore {
                         tracker.loading_packets_received();
                     }
                 }
+                NetworkEvent::WinGame => self.open_win_screen(connection, window, game),
                 NetworkEvent::BiomeColors { colors } => game.set_biome_climate(colors),
                 NetworkEvent::DimensionInfo(dim) => {
                     game.enter_dimension(
@@ -2793,7 +2832,7 @@ impl AppCore {
                     game.placeable_paintings = paintings;
                 }
                 NetworkEvent::BlockTags { tags } => {
-                    game.block_registry.replace_tags(tags);
+                    game.set_block_tags(Some(tags));
                 }
                 NetworkEvent::ContainerSlot {
                     container_id,
@@ -2867,6 +2906,8 @@ impl AppCore {
                         MenuKind::Generic3x3 => Some(ContainerScreen::Dispenser),
                         MenuKind::BrewingStand => Some(ContainerScreen::BrewingStand),
                         MenuKind::Crafter3x3 => Some(ContainerScreen::Crafter),
+                        MenuKind::Smithing => Some(ContainerScreen::Smithing),
+                        MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
                         _ => None,
                     };
                     tracing::info!("The server opened menu {container_id}");
@@ -2891,6 +2932,10 @@ impl AppCore {
                                 .then(crate::ui::anvil::AnvilState::new),
                             enchant: (screen == ContainerScreen::Enchantment)
                                 .then(crate::ui::enchantment::EnchantState::new),
+                            smithing: (screen == ContainerScreen::Smithing)
+                                .then(crate::ui::smithing::SmithingState::default),
+                            stonecutter: (screen == ContainerScreen::Stonecutter)
+                                .then(crate::ui::stonecutter::StonecutterState::default),
                             state_id: 0,
                         });
                         game.sync_container_from_inventory();
@@ -3212,10 +3257,9 @@ impl AppCore {
                 NetworkEvent::BlockEntityUpdate { pos, kind, nbt } => {
                     let chunk_pos = crate::position::ChunkPos::containing(pos);
                     if game.chunk_store.get_chunk(&chunk_pos).is_some() {
-                        game.chunk_store.block_entities.insert(
-                            pos,
-                            crate::world::block_entity::StoredBlockEntity::new(kind, nbt),
-                        );
+                        let entity = crate::world::block_entity::StoredBlockEntity::new(kind, nbt)
+                            .load_over(game.chunk_store.block_entities.get(&pos));
+                        game.chunk_store.block_entities.insert(pos, entity);
                     }
                 }
                 NetworkEvent::BlockEvent {
@@ -3240,6 +3284,13 @@ impl AppCore {
                         for (pos, state) in std::mem::take(&mut level.destroyed) {
                             block_break_effect(&self.audio, game, pos, state);
                         }
+                    } else if let Some(gateway) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .and_then(|entity| entity.gateway.as_mut())
+                    {
+                        gateway.trigger_event(action_id);
                     } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);
@@ -3440,6 +3491,11 @@ impl AppCore {
                             }
                             self.queue_player_skin(uuid, info.and_then(|p| p.textures.clone()));
                         }
+                        // `Warden.recreateFromPacket`: data 1 spawns it emerging.
+                        if entity_type == pomme_registry::builtin::EntityKind::Warden && data == 1 {
+                            game.entity_store
+                                .set_pose(id, crate::entity::warden::POSE_EMERGING);
+                        }
                     }
                     if entity_type == pomme_registry::builtin::EntityKind::Item {
                         game.item_entity_store
@@ -3468,11 +3524,6 @@ impl AppCore {
                             game.non_living_store.set_painting(id, shape);
                         }
                         sync_hanging_position(game, id);
-                        if let Some((name, _)) =
-                            game.non_living_store.get(id).and_then(|e| e.item.as_ref())
-                        {
-                            renderer.ensure_item_mesh(name);
-                        }
                     }
                 }
                 NetworkEvent::EntityMoved {
@@ -3620,6 +3671,9 @@ impl AppCore {
                         renderer.camera_render_position(),
                     );
                 }
+                NetworkEvent::TrackExplosion(explosion) => {
+                    game.particle_store.track_explosion(explosion);
+                }
                 NetworkEvent::EntitiesRemoved { ids } => {
                     self.remove_entities(renderer, game, &ids);
                 }
@@ -3638,10 +3692,8 @@ impl AppCore {
                     count,
                     stack,
                 } => {
-                    renderer.ensure_item_mesh(&item_name);
                     if game.non_living_store.contains(id) {
-                        game.non_living_store
-                            .set_item(id, index, Some((item_name, stack)));
+                        game.non_living_store.set_item(id, index, Some(stack));
                         sync_hanging_position(game, id);
                     } else if index == 8 {
                         // `ItemEntity.DATA_ITEM`.
@@ -3674,11 +3726,18 @@ impl AppCore {
                     }
                     if id == game.player.entity_id {
                         use crate::entity::MetaValue::{Byte, Int};
+                        let player_index = crate::entity::normalize_player_index(
+                            pomme_registry::builtin::EntityKind::Player,
+                            index,
+                        );
                         match (index, &value) {
                             (0, Byte(flags)) => game.player.sync_shared_flags(*flags),
                             (1, Int(air)) => game.player.air_supply = *air,
                             (8, Byte(flags)) => {
                                 game.interaction.sync_using_item_flag(flags & 1 != 0)
+                            }
+                            (_, Byte(parts)) if player_index == 16 => {
+                                game.player.skin_parts = *parts
                             }
                             _ => {}
                         }
@@ -3693,8 +3752,9 @@ impl AppCore {
                     // `HangingEntity.DATA_DIRECTION` moves its centre.
                     sync_hanging_position(game, id);
                 }
-                NetworkEvent::EntityPose { id, is_crouching } => {
-                    game.entity_store.set_crouching(id, is_crouching);
+                NetworkEvent::EntityPose { id, pose } => {
+                    game.entity_store.set_pose(id, pose);
+                    game.non_living_store.set_pose(id);
                 }
                 NetworkEvent::SetCamera { id } => {
                     if id == game.player.entity_id {
@@ -3797,9 +3857,14 @@ impl AppCore {
                         );
                     }
                 }
+                NetworkEvent::DisplayText { id, spans } => {
+                    game.non_living_store.set_display_text(id, spans);
+                }
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
+                    self.mob_event(game, id, 4);
                 }
+                NetworkEvent::MobEvent { id, event } => self.mob_event(game, id, event),
                 NetworkEvent::GolemOfferFlower { id, offering } => {
                     game.entity_store.set_golem_offering_flower(id, offering);
                 }
@@ -4014,7 +4079,7 @@ impl AppCore {
                 NetworkEvent::ResourcePackPop { id } => self.pop_server_packs(id, game, renderer),
                 NetworkEvent::Reconfiguring => {
                     tracing::info!("Server re-entered configuration");
-                    game.block_registry.clear_tags();
+                    game.set_block_tags(None);
                     self.audio.stop_all_sounds();
                     game.clear_entities();
                     game.action_bar = None;
@@ -4231,8 +4296,28 @@ impl AppCore {
         game.position_remote_riders();
         super::sniffer::tick(&mut self.audio, game, renderer.camera_render_position());
         super::ender_dragon::tick(&self.audio, game);
+        super::illusioner::tick(&self.audio, game);
+        super::phantom::tick(&self.audio, game);
+        super::guardian::tick(&self.audio, game);
+        super::warden::tick(&self.audio, game);
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
+    }
+
+    /// The creaking's and warden's entity `event`, and the sound the creaking
+    /// then makes (`Creaking.makeSound`).
+    fn mob_event(&self, game: &mut GameState, id: i32, event: i8) {
+        let silent = game.silent_entities.contains(&id);
+        if let Some((sound, pos)) = game.entity_store.mob_event(id, event, silent) {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event(sound),
+                crate::audio::CATEGORY_HOSTILE,
+                pos,
+                1.0,
+                crate::entity::voice_pitch(false),
+                fastrand::u64(..),
+            );
+        }
     }
 
     /// `LivingEntity.pushEntities` from every remote living entity's tick,
@@ -4281,6 +4366,20 @@ impl AppCore {
         });
     }
 
+    /// Vanilla `GameRenderer.tickFov`'s target.
+    fn update_fov_modifier(
+        renderer: &mut Renderer,
+        player: &LocalPlayer,
+        interaction: &crate::player::interaction::InteractionState,
+        effect_scale: f32,
+    ) {
+        renderer.update_fov_mod(compute_fov_modifier(
+            player,
+            interaction.bow_draw_ticks(),
+            effect_scale,
+        ));
+    }
+
     fn tick_local_player(
         &mut self,
         renderer: &mut Renderer,
@@ -4298,7 +4397,11 @@ impl AppCore {
         // Vanilla ticks the camera FOV interpolation even while dead.
         renderer.set_base_fov(self.menu.fov as f32);
         let fov_effect_scale = self.menu.fov_effect();
-        renderer.update_fov_mod(compute_fov_modifier(&game.player, fov_effect_scale));
+        // A live player's follows its use actions: `handleKeybinds` runs
+        // first and can end a draw.
+        if !game.client_loaded || game.dead {
+            Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
+        }
         // TODO: lava camera fluid (no eyes_in_lava).
         renderer.set_fluid_fov_factor(if game.player.eyes_in_water {
             1.0_f32.lerp(0.857_142_87, fov_effect_scale)
@@ -4550,8 +4653,18 @@ impl AppCore {
                 .filter_map(|stack| stack.as_present()),
             game.block_registry.protocol(),
         );
+        // Only a bow searches for ammo.
+        let arrows = hand_stacks
+            .iter()
+            .flatten()
+            .any(|s| s.kind == pomme_registry::builtin::ItemKind::Bow)
+            && game
+                .player
+                .inventory
+                .has_arrows(game.recipe_book.item_tags());
         let hands = hand_stacks.map(|stack| crate::player::interaction::HandItem {
             stack,
+            projectile: arrows,
             place_block: stack.and_then(|s| {
                 game.block_registry
                     .placeable_block_for_item(&crate::player::inventory::item_resource_name(s.kind))
@@ -4600,6 +4713,7 @@ impl AppCore {
             },
             &mut effects,
         );
+        Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
         game.interaction.tick_using_item(
             hand_stacks,
             &connection.packet_tx,
@@ -4636,6 +4750,7 @@ impl AppCore {
         let dx = game.player.position.x - game.player.prev_position.x;
         let dz = game.player.position.z - game.player.prev_position.z;
         crate::entity::update_walk_animation(
+            pomme_registry::builtin::EntityKind::Player,
             dx,
             0.0,
             dz,
@@ -5048,9 +5163,14 @@ fn worn_for<'a>(
     }
 }
 
-/// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`. `effect_scale` is the
-/// `fovEffectScale` accessibility value (1.0 = full effect).
-fn compute_fov_modifier(player: &LocalPlayer, effect_scale: f32) -> f32 {
+/// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`, narrowed over the
+/// first second of `bow_draw_ticks`. `effect_scale` is the `fovEffectScale`
+/// accessibility value (1.0 = full effect).
+fn compute_fov_modifier(
+    player: &LocalPlayer,
+    bow_draw_ticks: Option<i32>,
+    effect_scale: f32,
+) -> f32 {
     let mut modifier = 1.0;
     if player.flying {
         modifier *= 1.1;
@@ -5060,7 +5180,11 @@ fn compute_fov_modifier(player: &LocalPlayer, effect_scale: f32) -> f32 {
             player.attribute(AttributeKind::MovementSpeed) as f32 / player.walk_speed;
         modifier *= (speed_factor + 1.0) / 2.0;
     }
-    // TODO: bow-draw narrowing and spyglass scoping (need item-use-duration state).
+    if let Some(ticks) = bow_draw_ticks {
+        let scale = (ticks as f32 / 20.0).min(1.0);
+        modifier *= 1.0 - scale * scale * 0.15;
+    }
+    // TODO: spyglass scoping.
     1.0_f32.lerp(modifier, effect_scale)
 }
 
@@ -5169,9 +5293,9 @@ mod tests {
     #[test]
     fn the_fov_follows_the_movement_speed_attribute() {
         let mut player = LocalPlayer::new();
-        assert_eq!(super::compute_fov_modifier(&player, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
         player.set_sprinting(true);
-        assert!((super::compute_fov_modifier(&player, 1.0) - 1.15).abs() < 1.0e-6);
+        assert!((super::compute_fov_modifier(&player, None, 1.0) - 1.15).abs() < 1.0e-6);
         // A server that raises the walking speed with the attribute's base
         // leaves the ratio, and the FOV, where it was.
         player.set_sprinting(false);
@@ -5183,10 +5307,20 @@ mod tests {
                 base: f64::from(0.2_f32),
                 modifiers: Vec::new(),
             });
-        assert_eq!(super::compute_fov_modifier(&player, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
         // `walkingSpeed` 0 skips the term rather than dividing by it.
         player.walk_speed = 0.0;
-        assert_eq!(super::compute_fov_modifier(&player, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+    }
+
+    /// A drawn bow narrows the FOV by up to 15% over its first second.
+    #[test]
+    fn drawing_a_bow_narrows_the_fov() {
+        let player = LocalPlayer::new();
+        let fov = |ticks| super::compute_fov_modifier(&player, Some(ticks), 1.0);
+        assert!((fov(10) - (1.0 - 0.25 * 0.15)).abs() < 1.0e-6);
+        assert!((fov(40) - 0.85).abs() < 1.0e-6);
+        assert!((super::compute_fov_modifier(&player, Some(40), 0.0) - 1.0).abs() < 1.0e-6);
     }
 
     #[test]

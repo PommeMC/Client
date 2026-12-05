@@ -23,6 +23,7 @@ use crate::renderer::pipelines::entity_renderer::armor_render_infos;
 use crate::renderer::pipelines::menu_overlay::{
     CREATIVE_TAB_SPRITES, MenuElement, SpriteId, TooltipLine,
 };
+use crate::world::block::item_model::ItemHolder;
 
 const TEX_W: f32 = 195.0;
 const TEX_H: f32 = 136.0;
@@ -1054,7 +1055,7 @@ fn draw_tabs(
             h: icon_size,
             item_name: meta.icon.into(),
             item_stack: None,
-            use_player_team: true,
+            owner: Some(ItemHolder::RIGHT_HANDED),
             item_tints: Vec::new(),
             tint: WHITE,
         });

@@ -1,8 +1,11 @@
 //! Entity geometry built per frame rather than from a model, as vanilla's
 //! `submitCustomGeometry` callers emit it: paintings (`PaintingRenderer`,
 //! `entitySolidZOffsetForward` on the paintings atlas), experience orbs
-//! (`ExperienceOrbRenderer`, `entityTranslucent`) and a burning entity's
-//! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas).
+//! (`ExperienceOrbRenderer`, `entityTranslucent`), a burning entity's
+//! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas),
+//! the end portal's and gateway's faces (`AbstractEndPortalRenderer`) and the
+//! gateway's beam (`BeaconRenderer.submitBeaconBeam`). The end portal shader
+//! also fills the win screen (`WinScreen.extractBackground`).
 //! Each vertex carries its own light, since a painting samples one per block
 //! it covers.
 
@@ -27,6 +30,15 @@ pub enum CustomTexture {
     Missing,
     /// The blocks atlas, animated in place.
     BlockAtlas,
+    /// `AbstractEndPortalRenderer.END_SKY_LOCATION`, the portals' `Sampler0`;
+    /// their `Sampler1` is always `END_PORTAL_LOCATION`.
+    EndSky,
+    /// `TheEndGatewayRenderer.BEAM_LOCATION`.
+    EndGatewayBeam,
+    /// `EnderDragonRenderer.CRYSTAL_BEAM_LOCATION`.
+    EndCrystalBeam,
+    /// `GuardianRenderer.GUARDIAN_BEAM_LOCATION`.
+    GuardianBeam,
 }
 
 /// Which render type a quad draws with.
@@ -36,8 +48,45 @@ pub enum CustomRender {
     Solid,
     /// `entityCutoutCull`.
     Cutout,
+    /// `entityCutout` and `RenderTypes.endCrystalBeam`: cut out, both sides.
+    CutoutNoCull,
+    /// `RenderTypes.endPortal()`.
+    EndPortal,
+    /// `RenderTypes.endGateway()`.
+    EndGateway,
+    /// `RenderTypes.beaconBeam(texture, false)`: the beam's solid core.
+    BeamOpaque,
     /// `entityTranslucent`, drawn far to near.
     Translucent,
+    /// `RenderTypes.beaconBeam(texture, true)`: the beam's glow, drawn far to
+    /// near without writing depth.
+    BeamTranslucent,
+}
+
+impl CustomRender {
+    const ALL: [Self; 8] = [
+        Self::Solid,
+        Self::Cutout,
+        Self::CutoutNoCull,
+        Self::EndPortal,
+        Self::EndGateway,
+        Self::BeamOpaque,
+        Self::Translucent,
+        Self::BeamTranslucent,
+    ];
+
+    fn is_portal(self) -> bool {
+        matches!(self, Self::EndPortal | Self::EndGateway)
+    }
+
+    fn is_beam(self) -> bool {
+        matches!(self, Self::BeamOpaque | Self::BeamTranslucent)
+    }
+
+    /// `sortOnUpload`.
+    fn sorts(self) -> bool {
+        matches!(self, Self::Translucent | Self::BeamTranslucent)
+    }
 }
 
 #[repr(C)]
@@ -78,15 +127,26 @@ struct Run {
 
 pub struct CustomGeometryPipeline {
     /// By `CustomRender`.
-    pipelines: [rhi::backend::RenderPipeline; 3],
+    pipelines: [rhi::backend::RenderPipeline; 8],
     pipeline_layout: rhi::backend::PipelineLayout,
+    /// The portals': both their textures, and `GameTime` pushed.
+    portal_layout: rhi::backend::PipelineLayout,
+    /// `WinScreen`'s end portal fill of the whole screen.
+    screen_portal: rhi::backend::RenderPipeline,
     camera_layout: rhi::backend::BindGroupLayout,
     tex_layout: rhi::backend::BindGroupLayout,
     camera_sets: Vec<rhi::backend::BindGroup>,
     camera_buffers: Vec<rhi::backend::Buffer>,
     lightmap_set: rhi::backend::BindGroup,
     sampler: rhi::backend::Sampler,
+    /// The portal and beam textures' default sampler
+    /// (`AbstractTexture.sampler`).
+    repeat_sampler: rhi::backend::Sampler,
     textures: HashMap<CustomTexture, LoadedTexture>,
+    /// `END_PORTAL_LOCATION`, bound at set 2 for the portals.
+    end_portal: Option<LoadedTexture>,
+    /// `Globals.GameTime` for the frame.
+    game_time: f32,
     atlas_set: rhi::backend::BindGroup,
     vertices: super::item_entity::FrameArena<CustomVertex>,
     runs: Vec<Run>,
@@ -107,6 +167,14 @@ impl CustomGeometryPipeline {
             &[camera_layout, tex_layout, lightmap.layout],
             None,
         );
+        let portal_layout = rhi::backend::create_pipeline_layout(
+            device,
+            &[camera_layout, tex_layout, tex_layout],
+            Some(rhi::PushConstants {
+                visibility: rhi::ShaderStages::FRAGMENT,
+                size: 4,
+            }),
+        );
         let (camera_sets, camera_buffers) = util::create_uniform_sets(
             device,
             camera_layout,
@@ -119,16 +187,23 @@ impl CustomGeometryPipeline {
             "custom_geometry_vertices".into(),
         );
         let sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST);
+        let repeat_sampler =
+            rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST_REPEAT);
         let mut pipeline = Self {
-            pipelines: create_pipelines(device, targets, pipeline_layout),
+            pipelines: create_pipelines(device, targets, pipeline_layout, portal_layout),
             pipeline_layout,
+            portal_layout,
+            screen_portal: create_screen_portal_pipeline(device, targets, portal_layout),
             camera_layout,
             tex_layout,
             camera_sets,
             camera_buffers,
             lightmap_set: lightmap.group,
             sampler,
+            repeat_sampler,
             textures: HashMap::new(),
+            end_portal: None,
+            game_time: 0.0,
             atlas_set: rhi::backend::BindGroup::default(),
             vertices,
             runs: Vec::new(),
@@ -176,6 +251,30 @@ impl CustomGeometryPipeline {
         let (pixels, size) = crate::ui::object_glyph::missing_tile();
         let missing = util::create_sampled_texture(device, "missing", &pixels, size, size);
         self.insert_texture(device, CustomTexture::Missing, missing);
+        let repeating = |id| {
+            let texture = super::entity_renderer::load_entity_texture(device, resources, &[id], 16);
+            self.loaded(device, texture, self.repeat_sampler)
+        };
+        let end_sky = repeating(resource_id!("minecraft:textures/environment/end_sky.png"));
+        let end_portal = repeating(resource_id!(
+            "minecraft:textures/entity/end_portal/end_portal.png"
+        ));
+        let beam = repeating(resource_id!(
+            "minecraft:textures/entity/end_portal/end_gateway_beam.png"
+        ));
+        let crystal_beam = repeating(resource_id!(
+            "minecraft:textures/entity/end_crystal/end_crystal_beam.png"
+        ));
+        let guardian_beam = repeating(resource_id!(
+            "minecraft:textures/entity/guardian/guardian_beam.png"
+        ));
+        self.textures.insert(CustomTexture::EndSky, end_sky);
+        self.textures.insert(CustomTexture::EndGatewayBeam, beam);
+        self.textures
+            .insert(CustomTexture::EndCrystalBeam, crystal_beam);
+        self.textures
+            .insert(CustomTexture::GuardianBeam, guardian_beam);
+        self.end_portal = Some(end_portal);
     }
 
     fn insert_texture(
@@ -184,13 +283,27 @@ impl CustomGeometryPipeline {
         key: CustomTexture,
         texture: rhi::backend::Texture,
     ) {
-        let set =
-            util::create_texture_group(device, self.tex_layout, texture.handle(), self.sampler);
-        self.textures.insert(key, LoadedTexture { texture, set });
+        let loaded = self.loaded(device, texture, self.sampler);
+        self.textures.insert(key, loaded);
+    }
+
+    fn loaded(
+        &self,
+        device: &rhi::backend::Device,
+        texture: rhi::backend::Texture,
+        sampler: rhi::backend::Sampler,
+    ) -> LoadedTexture {
+        let set = util::create_texture_group(device, self.tex_layout, texture.handle(), sampler);
+        LoadedTexture { texture, set }
     }
 
     fn destroy_textures(&mut self, device: &rhi::backend::Device) {
-        for (_, loaded) in self.textures.drain() {
+        for loaded in self
+            .textures
+            .drain()
+            .map(|(_, loaded)| loaded)
+            .chain(self.end_portal.take())
+        {
             loaded.set.destroy(device);
             loaded.texture.destroy(device);
         }
@@ -219,16 +332,19 @@ impl CustomGeometryPipeline {
         self.camera_buffers[frame].write(bytemuck::bytes_of(uniform));
     }
 
-    /// Uploads `quads`: the solid ones first, then the translucent ones far
-    /// to near from the camera, as `sortOnUpload` orders them.
+    /// Uploads `quads` by render type, the sorted ones far to near from the
+    /// camera, as `sortOnUpload` orders them. `game_time` is
+    /// `Globals.GameTime`, which the portals scroll by.
     pub fn prepare(
         &mut self,
         device: &rhi::backend::Device,
         frame: usize,
         camera: glam::Vec3,
         quads: &[CustomQuad],
+        game_time: f32,
     ) {
         self.runs.clear();
+        self.game_time = game_time;
         let center = |quad: &CustomQuad| {
             quad.corners
                 .iter()
@@ -242,7 +358,7 @@ impl CustomGeometryPipeline {
             .collect();
         order.sort_by(|a, b| {
             a.render.cmp(&b.render).then_with(|| {
-                if a.render == CustomRender::Translucent {
+                if a.render.sorts() {
                     let distance = |q| center(q).distance_squared(camera);
                     distance(b).total_cmp(&distance(a))
                 } else {
@@ -286,7 +402,19 @@ impl CustomGeometryPipeline {
                 // Bound after the pipeline, whose layout they're checked
                 // against.
                 pass.set_bind_group(0, self.camera_sets[frame]);
-                pass.set_bind_group(2, self.lightmap_set);
+                if run.render.is_portal() {
+                    let Some(end_portal) = &self.end_portal else {
+                        continue;
+                    };
+                    pass.set_bind_group(2, end_portal.set);
+                    pass.set_push_constants(
+                        rhi::ShaderStages::FRAGMENT,
+                        0,
+                        bytemuck::bytes_of(&self.game_time),
+                    );
+                } else {
+                    pass.set_bind_group(2, self.lightmap_set);
+                }
                 bound = Some(run.render);
             }
             pass.set_bind_group(1, run.texture);
@@ -299,14 +427,38 @@ impl CustomGeometryPipeline {
         }
     }
 
+    /// Vanilla `WinScreen.extractBackground` under the poem: the end portal
+    /// over the whole screen, at the world frame's `GameTime`.
+    pub fn draw_screen_portal(&self, pass: &mut rhi::backend::RenderPassEncoder) {
+        let (Some(end_sky), Some(end_portal)) =
+            (self.textures.get(&CustomTexture::EndSky), &self.end_portal)
+        else {
+            return;
+        };
+        pass.set_pipeline(&self.screen_portal);
+        pass.set_bind_group(1, end_sky.set);
+        pass.set_bind_group(2, end_portal.set);
+        pass.set_push_constants(
+            rhi::ShaderStages::FRAGMENT,
+            0,
+            bytemuck::bytes_of(&self.game_time),
+        );
+        pass.draw(3, 1, 0, 0);
+    }
+
     pub fn recreate_pipeline(
         &mut self,
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
     ) {
+        std::mem::replace(
+            &mut self.screen_portal,
+            create_screen_portal_pipeline(device, targets, self.portal_layout),
+        )
+        .destroy(device);
         for pipeline in std::mem::replace(
             &mut self.pipelines,
-            create_pipelines(device, targets, self.pipeline_layout),
+            create_pipelines(device, targets, self.pipeline_layout, self.portal_layout),
         ) {
             pipeline.destroy(device);
         }
@@ -317,11 +469,14 @@ impl CustomGeometryPipeline {
         util::destroy_buffers(device, &mut self.camera_buffers);
         self.vertices.destroy(device);
         self.sampler.destroy(device);
+        self.repeat_sampler.destroy(device);
         self.atlas_set.destroy(device);
         for pipeline in std::mem::take(&mut self.pipelines) {
             pipeline.destroy(device);
         }
+        std::mem::take(&mut self.screen_portal).destroy(device);
         self.pipeline_layout.destroy(device);
+        self.portal_layout.destroy(device);
         util::destroy_bind_groups(device, self.camera_sets.drain(..));
         self.camera_layout.destroy(device);
         self.tex_layout.destroy(device);
@@ -332,13 +487,96 @@ fn create_pipelines(
     device: &rhi::backend::Device,
     targets: rhi::backend::PipelineTargets,
     layout: rhi::backend::PipelineLayout,
-) -> [rhi::backend::RenderPipeline; 3] {
-    [
-        CustomRender::Solid,
-        CustomRender::Cutout,
-        CustomRender::Translucent,
-    ]
-    .map(|render| create_pipeline(device, targets, layout, render))
+    portal_layout: rhi::backend::PipelineLayout,
+) -> [rhi::backend::RenderPipeline; 8] {
+    CustomRender::ALL.map(|render| {
+        if render.is_portal() {
+            create_portal_pipeline(device, targets, portal_layout, render)
+        } else if render.is_beam() {
+            create_beam_pipeline(device, targets, layout, render)
+        } else {
+            create_pipeline(device, targets, layout, render)
+        }
+    })
+}
+
+/// `RenderPipelines.BEACON_BEAM_OPAQUE` and `BEACON_BEAM_TRANSLUCENT`: culled,
+/// the glow blended over without writing depth.
+fn create_beam_pipeline(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+    render: CustomRender,
+) -> rhi::backend::RenderPipeline {
+    let translucent = render == CustomRender::BeamTranslucent;
+    rhi::backend::create_render_pipeline(
+        device,
+        targets,
+        layout,
+        &rhi::RenderPipelineDesc {
+            depth: Some(if translucent {
+                rhi::DepthState::READ_ONLY
+            } else {
+                rhi::DepthState::WRITE
+            }),
+            blend: translucent.then_some(rhi::BlendState::TRANSLUCENT),
+            cull_mode: rhi::CullMode::Back,
+            ..rhi::RenderPipelineDesc::new(
+                "beacon_beam",
+                shader::include_shader!("beacon_beam.vert"),
+                shader::include_shader!("beacon_beam.frag"),
+                &[CustomVertex::BUFFER],
+            )
+        },
+    )
+}
+
+/// The end portal pipeline drawn over the GUI: no depth, no vertex input.
+fn create_screen_portal_pipeline(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+) -> rhi::backend::RenderPipeline {
+    rhi::backend::create_render_pipeline(
+        device,
+        targets,
+        layout,
+        &rhi::RenderPipelineDesc::new(
+            "end_portal_screen",
+            shader::include_shader!("end_portal_screen.vert"),
+            shader::include_shader!("end_portal.frag"),
+            &[],
+        ),
+    )
+}
+
+/// `RenderPipelines.END_PORTAL_SNIPPET`: culled, depth tested and written.
+fn create_portal_pipeline(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+    render: CustomRender,
+) -> rhi::backend::RenderPipeline {
+    let fragment = if render == CustomRender::EndPortal {
+        shader::include_shader!("end_portal.frag")
+    } else {
+        shader::include_shader!("end_gateway.frag")
+    };
+    rhi::backend::create_render_pipeline(
+        device,
+        targets,
+        layout,
+        &rhi::RenderPipelineDesc {
+            depth: Some(rhi::DepthState::WRITE),
+            cull_mode: rhi::CullMode::Back,
+            ..rhi::RenderPipelineDesc::new(
+                "end_portal",
+                shader::include_shader!("end_portal.vert"),
+                fragment,
+                &[CustomVertex::BUFFER],
+            )
+        },
+    )
 }
 
 fn create_pipeline(
@@ -364,8 +602,8 @@ fn create_pipeline(
             }),
             blend: translucent.then_some(rhi::BlendState::TRANSLUCENT),
             // Paintings and flames cull their back faces; an orb's quad faces
-            // the camera.
-            cull_mode: if translucent {
+            // the camera, and the no-cull cutouts show both sides.
+            cull_mode: if translucent || render == CustomRender::CutoutNoCull {
                 rhi::CullMode::None
             } else {
                 rhi::CullMode::Back

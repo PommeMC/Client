@@ -1,0 +1,66 @@
+# Translucent blocks tint what's behind them: red, blue and lime glass
+# blocks and panes in front of a stone wall, plain glass beside them, and
+# ice, slime and honey on top.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set noon"
+
+[[step]]
+chat = "/tp @s 1530.5 -59 6.5 180 15"
+
+[[step]]
+expect = { block = "grass_block", at = [1530, -61, 0] }
+
+[[step]]
+chat = "/fill 1526 -60 -2 1535 -57 -2 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1527 -60 0 minecraft:red_stained_glass"
+
+[[step]]
+chat = "/setblock 1529 -60 0 minecraft:blue_stained_glass"
+
+[[step]]
+chat = "/setblock 1531 -60 0 minecraft:lime_stained_glass"
+
+[[step]]
+chat = "/setblock 1533 -60 0 minecraft:glass"
+
+[[step]]
+chat = "/fill 1527 -59 0 1528 -59 0 minecraft:red_stained_glass_pane[east=true,west=true]"
+
+[[step]]
+chat = "/fill 1529 -59 0 1530 -59 0 minecraft:blue_stained_glass_pane[east=true,west=true]"
+
+[[step]]
+chat = "/fill 1531 -59 0 1532 -59 0 minecraft:lime_stained_glass_pane[east=true,west=true]"
+
+[[step]]
+chat = "/setblock 1527 -58 0 minecraft:ice"
+
+[[step]]
+chat = "/setblock 1529 -58 0 minecraft:slime_block"
+
+[[step]]
+chat = "/setblock 1531 -58 0 minecraft:honey_block"
+
+[[step]]
+expect = { block = "honey_block", at = [1531, -58, 0] }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "stained_glass"
+
+[[step]]
+chat = "/fill 1526 -60 -2 1535 -57 0 minecraft:air"

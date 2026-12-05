@@ -9,6 +9,7 @@ mod options;
 pub(crate) use options::{apply_resource_pack_options, sync_resource_packs};
 mod servers;
 mod splash;
+pub(crate) use splash::java_lines;
 mod title_screen;
 mod worlds;
 
@@ -813,6 +814,52 @@ pub struct SkinOptions {
     pub main_hand_right: bool,
 }
 
+impl SkinOptions {
+    /// The `PlayerModelPart` mask of the parts shown.
+    pub fn model_parts(self) -> u8 {
+        use crate::player::PlayerModelPart::*;
+        [
+            (Cape, self.cape),
+            (Jacket, self.jacket),
+            (LeftSleeve, self.left_sleeve),
+            (RightSleeve, self.right_sleeve),
+            (LeftPantsLeg, self.left_pants),
+            (RightPantsLeg, self.right_pants),
+            (Hat, self.hat),
+        ]
+        .into_iter()
+        .filter(|&(_, shown)| shown)
+        .fold(0, |mask, (part, _)| mask | part.mask())
+    }
+}
+
+#[cfg(test)]
+mod skin_options_tests {
+    use super::SkinOptions;
+
+    #[test]
+    fn model_parts_set_vanillas_bits() {
+        assert_eq!(SkinOptions::default().model_parts(), 0x7f);
+        let none = SkinOptions {
+            cape: false,
+            jacket: false,
+            left_sleeve: false,
+            right_sleeve: false,
+            left_pants: false,
+            right_pants: false,
+            hat: false,
+            ..SkinOptions::default()
+        };
+        assert_eq!(none.model_parts(), 0);
+        let hat_and_left_sleeve = SkinOptions {
+            left_sleeve: true,
+            hat: true,
+            ..none
+        };
+        assert_eq!(hat_and_left_sleeve.model_parts(), 0b100_0100);
+    }
+}
+
 impl Default for SkinOptions {
     fn default() -> Self {
         Self {
@@ -913,10 +960,7 @@ pub struct MainMenu {
     last_click_time: Instant,
     /// Steady clock for label scroll animation.
     created: Instant,
-    /// Credits roll position in unscaled GUI units, and the `CREDITS_KEY_*`
-    /// mask latched from presses and releases the way `WinScreen` latches its.
-    credits_scroll: f32,
-    credits_keys: u8,
+    credits_roll: crate::ui::credits_roll::CreditsRoll,
     last_click_index: Option<usize>,
     pub gui_scale_setting: u32,
     pub render_distance: u32,
@@ -1102,8 +1146,7 @@ impl MainMenu {
             screen_gen: 0,
             last_click_time: Instant::now(),
             created: Instant::now(),
-            credits_scroll: 0.0,
-            credits_keys: 0,
+            credits_roll: crate::ui::credits_roll::CreditsRoll::new(false, 0.0),
             last_click_index: None,
             gui_scale_setting: settings.gui_scale,
             render_distance: settings.render_distance,
@@ -1505,6 +1548,21 @@ impl MainMenu {
     pub fn set_main_hand_right(&mut self, right: bool, key_bindings: &KeyBindings) {
         self.skin_main_hand_right = right;
         self.save_settings(key_bindings);
+    }
+
+    /// Shows or hides `part`, as its Skin Customization toggle does.
+    #[cfg(feature = "test-harness")]
+    pub fn set_model_part(&mut self, part: crate::player::PlayerModelPart, shown: bool) {
+        use crate::player::PlayerModelPart::*;
+        *match part {
+            Cape => &mut self.skin_cape,
+            Jacket => &mut self.skin_jacket,
+            LeftSleeve => &mut self.skin_left_sleeve,
+            RightSleeve => &mut self.skin_right_sleeve,
+            LeftPantsLeg => &mut self.skin_left_pants,
+            RightPantsLeg => &mut self.skin_right_pants,
+            Hat => &mut self.skin_hat,
+        } = shown;
     }
 
     /// The builds this client updates to at its next start.

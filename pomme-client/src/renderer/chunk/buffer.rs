@@ -120,8 +120,8 @@ pub enum Layer {
     Solid,
     /// Alpha-tested.
     Cutout,
-    /// Translucent water, blended after everything opaque.
-    Water,
+    /// Translucent, blended after everything opaque.
+    Translucent,
 }
 
 /// Whether a column's center is within the always-near X/Z radius of the eye
@@ -198,7 +198,7 @@ pub(crate) struct ChunkMeta {
     /// formed.
     origin: [i32; 3],
     /// Water indices, right after the opaque ones in the same slice.
-    water_index_count: u32,
+    translucent_index_count: u32,
     /// The column's slot in the visibility masks and the section's bit.
     column: u32,
     section: u32,
@@ -765,7 +765,7 @@ pub(crate) struct SectionAlloc {
     solid_index_count: u32,
     /// Translucent water indices, stored right after the opaque ones in the
     /// same index allocation and drawn in a separate blended pass.
-    water_index_count: u32,
+    translucent_index_count: u32,
     /// Total allocated index slice length (opaque + water), for freeing.
     idx_len: u32,
     vertex_offset: i32,
@@ -807,7 +807,7 @@ impl SectionAlloc {
             visibility: 1.0f32.to_bits(),
             solid_index_count: self.solid_index_count,
             origin: self.origin,
-            water_index_count: self.water_index_count,
+            translucent_index_count: self.translucent_index_count,
             column: slot,
             section: self.section_index as u32,
             uploaded_ms: self.uploaded_ms,
@@ -866,7 +866,7 @@ impl SectionAlloc {
             first_index: 0,
             index_count: 6,
             solid_index_count: 6,
-            water_index_count: 0,
+            translucent_index_count: 0,
             idx_len: 6,
             vertex_offset: 0,
             vtx_len: 4,
@@ -1678,7 +1678,7 @@ impl ChunkBufferStore {
             verts: &'a [u8],
             vertex_count: u32,
             indices: &'a [u32],
-            water_indices: &'a [u32],
+            translucent_indices: &'a [u32],
             index_len: u32,
             arena: u16,
             vtx_off: u32,
@@ -1694,8 +1694,11 @@ impl ChunkBufferStore {
             fn write_indices(&self, buffer: &mut rhi::backend::Buffer, off: usize) -> usize {
                 let opaque: &[u8] = bytemuck::cast_slice(self.indices);
                 buffer.write_at(off, opaque);
-                buffer.write_at(off + opaque.len(), bytemuck::cast_slice(self.water_indices));
-                opaque.len() + size_of_val(self.water_indices)
+                buffer.write_at(
+                    off + opaque.len(),
+                    bytemuck::cast_slice(self.translucent_indices),
+                );
+                opaque.len() + size_of_val(self.translucent_indices)
             }
 
             fn slice(&self) -> Slice {
@@ -1830,7 +1833,7 @@ impl ChunkBufferStore {
                     verts: sec.vertices.bytes(),
                     vertex_count: vcount,
                     indices: &sec.indices,
-                    water_indices: &sec.water_indices,
+                    translucent_indices: &sec.translucent_indices,
                     index_len: icount,
                     arena,
                     vtx_off,
@@ -1950,7 +1953,7 @@ impl ChunkBufferStore {
                     first_index: p.idx_off,
                     index_count: p.indices.len() as u32,
                     solid_index_count: p.solid_index_count,
-                    water_index_count: p.water_indices.len() as u32,
+                    translucent_index_count: p.translucent_indices.len() as u32,
                     idx_len: p.index_len,
                     vertex_offset: p.vtx_off as i32,
                     vtx_len: p.vertex_count,
@@ -2813,7 +2816,7 @@ impl ChunkBufferStore {
             let mut indices = 0;
             for (layer, counts) in layers.iter().enumerate() {
                 let (per_arena, per_arena_indices) = counts.split_at(MAX_ARENAS);
-                if layer != Layer::Water as usize {
+                if layer != Layer::Translucent as usize {
                     draws += per_arena.iter().sum::<u32>();
                 }
                 indices += per_arena_indices.iter().sum::<u32>();
@@ -3307,8 +3310,8 @@ impl DrawList {
                 (3, counts(Layer::Solid)),
                 (4, draws(Layer::Cutout)),
                 (5, counts(Layer::Cutout)),
-                (6, draws(Layer::Water)),
-                (7, counts(Layer::Water)),
+                (6, draws(Layer::Translucent)),
+                (7, counts(Layer::Translucent)),
                 (8, storage(&visibility[i], visibility[i].size())),
             ];
             self.cull_sets[i].replace(device, layout, &bindings);

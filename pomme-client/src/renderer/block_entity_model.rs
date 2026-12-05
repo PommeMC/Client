@@ -98,6 +98,47 @@ pub fn bake_sign_models() -> Vec<BakedEntityModel> {
     ]
 }
 
+/// `BannerModel.createBodyLayer` with `BannerFlagModel.createFlagLayer`,
+/// standing then wall: the pole (standing only), the bar and the flag, on
+/// the 64x64 `entity/banner/banner_base` texture.
+pub fn bake_banner_models() -> [BakedEntityModel; 2] {
+    let model = |standing: bool| {
+        let (top, z) = if standing {
+            (-44.0, -1.0)
+        } else {
+            (-20.5, 9.5)
+        };
+        let bar = (
+            "bar",
+            Vec3::ZERO,
+            0.0,
+            cube([-10.0, top, z], [20.0, 2.0, 2.0], (0, 42)),
+        );
+        let flag = (
+            BANNER_FLAG,
+            Vec3::new(0.0, top, if standing { 0.0 } else { 10.5 }),
+            0.0,
+            cube([-10.0, 0.0, -2.0], [20.0, 40.0, 1.0], (0, 0)),
+        );
+        let pole = (
+            "pole",
+            Vec3::ZERO,
+            0.0,
+            cube([-1.0, -42.0, -1.0], [2.0, 42.0, 2.0], (44, 0)),
+        );
+        let parts: &[_] = if standing {
+            &[pole, bar, flag]
+        } else {
+            &[bar, flag]
+        };
+        bake_literal(parts, (64, 64), FACE_ALL)
+    };
+    [model(true), model(false)]
+}
+
+/// `BannerFlagModel`'s waving part, the one the pattern layers draw over.
+pub const BANNER_FLAG: &str = "flag";
+
 /// `HangingSignRenderer.createHangingSignLayer` as it was before 26.2:
 /// ceiling, ceiling middle, then wall.
 pub fn bake_hanging_sign_models() -> Vec<BakedEntityModel> {

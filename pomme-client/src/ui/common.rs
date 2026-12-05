@@ -1,6 +1,5 @@
 use pomme_item::components::{CustomName, ItemName, Profile, ProfileContents, ProfileProperty};
 use pomme_item::{ItemStack, ItemStackData};
-use pomme_registry::builtin::ItemKind;
 use pomme_registry::tags::items::BUNDLES;
 
 use crate::benchmark::UploadStatus;
@@ -10,6 +9,7 @@ use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::bundle::Frac;
 use crate::ui::text_edit::TextFieldRenderInfo;
+use crate::world::block::item_model::ItemHolder;
 
 pub const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
 pub const FONT_SIZE: f32 = 8.0;
@@ -180,6 +180,24 @@ fn push_tooltip_for(
         screen_h,
         widget,
     });
+}
+
+/// `stack`'s tooltip at the cursor, if it has any lines.
+#[allow(clippy::too_many_arguments)]
+pub fn push_stack_tooltip(
+    elements: &mut Vec<MenuElement>,
+    stack: &pomme_item::ItemStackData,
+    registries: &crate::net::registry_holder::RegistryHolder,
+    advanced: bool,
+    cursor: (f32, f32),
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+) {
+    let lines = super::chat::stack_tooltip_lines(stack, registries, advanced);
+    if !lines.is_empty() {
+        push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
+    }
 }
 
 pub fn push_tooltip_lines(
@@ -566,7 +584,7 @@ pub fn push_slot(
         cursor,
         item,
         empty_sprite,
-        true,
+        Some(ItemHolder::RIGHT_HANDED),
     )
 }
 
@@ -580,7 +598,7 @@ pub(crate) fn push_slot_with_owner(
     cursor: (f32, f32),
     item: &ItemStack,
     empty_sprite: Option<SpriteId>,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) -> bool {
     let hovered = slot_hovered(cursor, x, y, size, scale);
     push_slot_contents(
@@ -592,7 +610,7 @@ pub(crate) fn push_slot_with_owner(
         hovered,
         item,
         empty_sprite,
-        use_player_team,
+        owner,
     );
     hovered
 }
@@ -608,7 +626,7 @@ pub(crate) fn push_slot_contents(
     hovered: bool,
     item: &ItemStack,
     empty_sprite: Option<SpriteId>,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) {
     push_highlighted(elements, x, y, scale, hovered, |elements| match item {
         ItemStack::Empty => {
@@ -624,7 +642,7 @@ pub(crate) fn push_slot_contents(
             }
         }
         ItemStack::Present(data) => {
-            push_item_icon_with_owner(elements, x, y, size, scale, data, use_player_team)
+            push_item_icon_with_owner(elements, x, y, size, scale, data, owner)
         }
     });
 }
@@ -683,7 +701,15 @@ pub fn push_item_icon(
     scale: f32,
     data: &ItemStackData,
 ) {
-    push_item_icon_with_owner(elements, x, y, size, scale, data, true);
+    push_item_icon_with_owner(
+        elements,
+        x,
+        y,
+        size,
+        scale,
+        data,
+        Some(ItemHolder::RIGHT_HANDED),
+    );
 }
 
 /// The identity vanilla's `PlayerSkinRenderCache` keys on: a whole
@@ -702,7 +728,9 @@ pub(crate) struct HeadProfile {
 impl HeadProfile {
     /// A player head item's `profile` component.
     pub(crate) fn of_stack(data: &ItemStackData) -> Option<Self> {
-        if data.kind != ItemKind::PlayerHead {
+        // The `player_head` definition's `head` special model reads it.
+        let definition = crate::world::block::render_assets::item_definition(data);
+        if definition.as_deref() != Some("player_head") {
             return None;
         }
         let profile = data.component::<Profile>()?;
@@ -792,14 +820,14 @@ pub(crate) fn push_item_icon_with_owner(
     size: f32,
     scale: f32,
     data: &ItemStackData,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) {
     push_item_glyph(
         elements,
         [x, y, size, size],
         item_resource_name(data.kind),
         Some(data),
-        use_player_team,
+        owner,
     );
     push_item_decorations(elements, x, y, size, scale, data);
 }
@@ -810,7 +838,7 @@ pub(crate) fn push_item_glyph(
     [x, y, w, h]: [f32; 4],
     item_name: String,
     data: Option<&ItemStackData>,
-    use_player_team: bool,
+    owner: Option<ItemHolder>,
 ) {
     elements.push(MenuElement::ItemIcon {
         x,
@@ -819,7 +847,7 @@ pub(crate) fn push_item_glyph(
         h,
         item_name,
         item_stack: data.cloned(),
-        use_player_team,
+        owner,
         item_tints: Vec::new(),
         tint: WHITE,
     });
@@ -1276,6 +1304,33 @@ pub struct SliderResult {
     pub new_value: Option<f32>,
 }
 
+/// Vanilla `LogoRenderer.extractRenderState` at height `y`: the 256x44 logo
+/// centred on `cx`, and the 128x14 `edition` overlapping its last 7 rows.
+pub fn push_minecraft_logo(
+    elements: &mut Vec<MenuElement>,
+    cx: f32,
+    y: f32,
+    gs: f32,
+    edition: SpriteId,
+) {
+    elements.push(MenuElement::Image {
+        x: cx - 128.0 * gs,
+        y,
+        w: 256.0 * gs,
+        h: 44.0 * gs,
+        sprite: SpriteId::MinecraftLogo,
+        tint: [1.0; 4],
+    });
+    elements.push(MenuElement::Image {
+        x: cx - 64.0 * gs,
+        y: y + 37.0 * gs,
+        w: 128.0 * gs,
+        h: 14.0 * gs,
+        sprite: edition,
+        tint: [1.0; 4],
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use pomme_item::components::{BundleContents, Damage, MaxDamage, Unbreakable};
@@ -1535,7 +1590,7 @@ mod tests {
     }
 
     #[test]
-    fn fake_item_icon_does_not_use_player_team_owner() {
+    fn fake_item_icon_has_no_owner() {
         let item = ItemStack::from(ItemKind::Stone);
         let mut elements = Vec::new();
         push_slot_with_owner(
@@ -1547,15 +1602,13 @@ mod tests {
             (-1.0, -1.0),
             &item,
             None,
-            false,
+            None,
         );
-        assert!(elements.iter().any(|element| matches!(
-            element,
-            MenuElement::ItemIcon {
-                use_player_team: false,
-                ..
-            }
-        )));
+        assert!(
+            elements
+                .iter()
+                .any(|element| matches!(element, MenuElement::ItemIcon { owner: None, .. }))
+        );
     }
 
     #[test]
@@ -1572,7 +1625,7 @@ mod tests {
                 cursor,
                 &item,
                 None,
-                true,
+                Some(crate::world::block::item_model::ItemHolder::RIGHT_HANDED),
             )
         };
         assert!(hovered((18.0, 30.0)));

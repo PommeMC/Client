@@ -49,7 +49,7 @@ pub(super) fn load(resources: &dyn ResourceManager) -> Vec<String> {
 
 /// `BufferedReader.lines`: `\n`, `\r` and `\r\n` each end a line, and a final
 /// terminator doesn't start an empty one.
-fn java_lines(text: &str) -> Vec<&str> {
+pub(crate) fn java_lines(text: &str) -> Vec<&str> {
     let mut lines = Vec::new();
     let mut rest = text;
     while !rest.is_empty() {
