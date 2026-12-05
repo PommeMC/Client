@@ -960,6 +960,7 @@ impl InteractionState {
                     hit,
                     hand,
                     self.placed_block(&held),
+                    held.stack.is_none(),
                     suppress_block_use,
                     player_pos,
                     player_aabb,
@@ -1000,6 +1001,7 @@ impl InteractionState {
         hit: BlockHitResult,
         hand: InteractionHand,
         place_block: Option<BlockState>,
+        empty_hand: bool,
         suppress_block_use: bool,
         player_pos: DVec3,
         player_aabb: Aabb,
@@ -1030,14 +1032,18 @@ impl InteractionState {
             if use_succeeds(id) {
                 return UseResult::Success { swing: true };
             }
-            // Vanilla `LecternBlock.useWithoutItem`: one with a book opens it,
-            // an empty one consumes the click unswung.
+            // Vanilla `LecternBlock.useItemOn`, then `useWithoutItem`: one
+            // with a book opens it; an empty one passes an empty hand on and
+            // consumes any other click unswung.
             // TODO: a lectern book held over an empty lectern is placed by
             // `useItemOn`, swung.
             if id == "lectern" {
-                return UseResult::Success {
-                    swing: lectern_has_book(data),
-                };
+                if lectern_has_book(data) {
+                    return UseResult::Success { swing: true };
+                }
+                if !empty_hand {
+                    return UseResult::Success { swing: false };
+                }
             }
             // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
             // client, which ends the click unswung, so no item use or off-hand
@@ -2888,20 +2894,22 @@ mod tests {
         assert_eq!(place_torch("air", Direction::Up, look), south_wall_torch());
     }
 
-    #[test]
-    fn a_bed_ends_the_click_after_its_one_packet() {
-        use crate::net::sender::Outbound;
-
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let sender = PacketSender::new(tx);
-        let audio = AudioEngine::silent();
+    /// A main-hand use, with nothing to place, on block `name` with `props`
+    /// at (1, 64, 1): its result and the packets sent.
+    fn use_on(
+        name: &str,
+        props: &[(&str, &str)],
+        empty_hand: bool,
+    ) -> (
+        UseResult,
+        tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let block_registry = BlockRegistry::native();
         let chunks = ChunkStore::with_origin_chunk();
-        let bed = block_registry
-            .block_state_table()
-            .first_state_of("red_bed")
-            .expect("red_bed state");
-        chunks.set_block_state(1, 64, 1, bed, block_registry.block_state_table());
+        let table = block_registry.block_state_table();
+        let state = table.state_with(name, props).expect("block state");
+        chunks.set_block_state(1, 64, 1, state, table);
         let hit = BlockHitResult {
             block_pos: BlockPos::new(1, 64, 1),
             face: Direction::Up,
@@ -2909,24 +2917,48 @@ mod tests {
         };
         let result = InteractionState::new().use_item_on(
             &block_registry,
-            &sender,
-            &audio,
+            &PacketSender::new(tx),
+            &AudioEngine::silent(),
             &chunks,
             hit,
             InteractionHand::MainHand,
             None,
+            empty_hand,
             false,
             dvec3(1.5, 64.0, -0.5),
             Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2)),
             LookDirection::new(0.0, 0.0),
             &mut Vec::new(),
         );
+        (result, rx)
+    }
+
+    #[test]
+    fn a_bed_ends_the_click_after_its_one_packet() {
+        use crate::net::sender::Outbound;
+
+        let (result, mut rx) = use_on("red_bed", &[], false);
         assert_eq!(result, UseResult::Success { swing: false });
         let Outbound::Packet(packet) = rx.try_recv().expect("use packet") else {
             panic!("expected structured packet");
         };
         assert!(matches!(*packet, GamePacket::UseItemOn { .. }));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn an_empty_lectern_passes_an_empty_hand_on() {
+        let empty = [("has_book", "false")];
+        assert_eq!(use_on("lectern", &empty, true).0, UseResult::Pass);
+        assert_eq!(
+            use_on("lectern", &empty, false).0,
+            UseResult::Success { swing: false }
+        );
+        let book = [("has_book", "true")];
+        assert_eq!(
+            use_on("lectern", &book, true).0,
+            UseResult::Success { swing: true }
+        );
     }
 
     #[test]
