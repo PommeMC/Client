@@ -1,5 +1,6 @@
 # Decorated pots draw as their model, not a cube: plain ones facing each way,
-# and one with a different sherd on every side, one of them a plain brick.
+# and one with a different sherd on every side, one of them a plain brick; then
+# the item in hand and in the hotbar.
 
 [[step]]
 wait_ms = 2000
@@ -46,6 +47,24 @@ wait_ms = 1000
 
 [[step]]
 screenshot = "decorated_pots"
+
+[[step]]
+chat = "/clear"
+
+[[step]]
+chat = "/give @s minecraft:decorated_pot"
+
+[[step]]
+expect = { slot = 36, item = "decorated_pot" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "decorated_pot_item"
+
+[[step]]
+chat = "/clear"
 
 [[step]]
 chat = "/fill 1546 -60 -2 1556 -57 1 minecraft:air"

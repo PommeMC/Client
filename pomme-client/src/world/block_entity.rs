@@ -5,8 +5,9 @@ use pomme_registry::builtin::BlockEntityKind;
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
-use crate::world::block::BlockStateData;
+use crate::world::block::{BlockStateData, PropMap};
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -18,6 +19,8 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    /// A decorated pot's last wobble.
+    pub pot_wobble: Option<PotWobble>,
 }
 
 impl StoredBlockEntity {
@@ -30,6 +33,7 @@ impl StoredBlockEntity {
             nbt,
             sign,
             gateway,
+            pot_wobble: None,
         }
     }
 
@@ -39,7 +43,43 @@ impl StoredBlockEntity {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
         }
+        self.pot_wobble = old.and_then(|old| old.pot_wobble);
         self
+    }
+}
+
+/// `DecoratedPotBlockEntity.wobbleStartedAtTick` and `lastWobbleStyle`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PotWobble {
+    started_at: i64,
+    duration: u8,
+}
+
+impl PotWobble {
+    /// `DecoratedPotBlockEntity.triggerEvent`: block event 1, its data a
+    /// `WobbleStyle` ordinal (`POSITIVE` lasts 7 ticks, `NEGATIVE` 10).
+    pub fn from_event(action_id: u8, data: u8, game_time: i64) -> Option<Self> {
+        let duration = match data {
+            0 => 7,
+            1 => 10,
+            _ => return None,
+        };
+        (action_id == 1).then_some(Self {
+            started_at: game_time,
+            duration,
+        })
+    }
+
+    /// `DecoratedPotRenderer.extractRenderState`'s `wobbleProgress`, then
+    /// `submit`'s turn about the block's vertical axis. The render state
+    /// never gets the wobble style, so both styles turn this way.
+    pub fn angle(self, game_time: i64, partial_tick: f32) -> Option<f32> {
+        let progress =
+            ((game_time - self.started_at) as f32 + partial_tick) / f32::from(self.duration);
+        (0.0..=1.0).contains(&progress).then(|| {
+            let turn = mth_sin(-progress * 3.0 * std::f32::consts::PI) * 0.125;
+            turn * (1.0 - progress)
+        })
     }
 }
 
@@ -531,7 +571,7 @@ const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
 
 /// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
 /// about the block's center to face `facing`.
-pub fn decorated_pot_transformation(props: &crate::world::block::PropMap) -> Option<Mat4> {
+pub fn decorated_pot_transformation(props: &PropMap, wobble: Option<f32>) -> Option<Mat4> {
     let to_y_rot = match props.get("facing")? {
         "south" => 0.0,
         "west" => 90.0,
@@ -540,11 +580,17 @@ pub fn decorated_pot_transformation(props: &crate::world::block::PropMap) -> Opt
         _ => return None,
     };
     let center = Vec3::splat(0.5);
-    Some(
-        Mat4::from_translation(center)
-            * Mat4::from_rotation_y((180.0f32 - to_y_rot).to_radians())
-            * Mat4::from_translation(-center),
-    )
+    let about = |rotation: Mat4, pivot: Vec3| {
+        Mat4::from_translation(pivot) * rotation * Mat4::from_translation(-pivot)
+    };
+    let facing = about(
+        Mat4::from_rotation_y((180.0f32 - to_y_rot).to_radians()),
+        center,
+    );
+    Some(match wobble {
+        Some(angle) => facing * about(Mat4::from_rotation_y(angle), Vec3::new(0.5, 0.0, 0.5)),
+        None => facing,
+    })
 }
 
 /// `DecoratedPotBlockEntity.loadAdditional`'s `sherds`, as the
@@ -875,7 +921,7 @@ mod tests {
     #[test]
     fn a_decorated_pot_turns_about_its_center_to_face_away() {
         let props = |facing| crate::world::block::PropMap::from_pairs(vec![("facing", facing)]);
-        let turn = |facing| decorated_pot_transformation(&props(facing)).unwrap();
+        let turn = |facing| decorated_pot_transformation(&props(facing), None).unwrap();
         let center = Vec3::splat(0.5);
         for facing in ["north", "east", "south", "west"] {
             assert!(
@@ -892,7 +938,18 @@ mod tests {
             turn("north").transform_point3(Vec3::ZERO).round(),
             Vec3::ZERO
         );
-        assert!(decorated_pot_transformation(&props("up")).is_none());
+        assert!(decorated_pot_transformation(&props("up"), None).is_none());
+    }
+
+    #[test]
+    fn a_pot_wobbles_for_its_style_s_ticks_and_settles() {
+        let wobble = PotWobble::from_event(1, 1, 100).unwrap();
+        assert_eq!(wobble.angle(100, 0.0), Some(0.0));
+        assert!(wobble.angle(103, 0.0).is_some_and(|angle| angle != 0.0));
+        assert_eq!(wobble.angle(111, 0.0), None);
+        assert_eq!(PotWobble::from_event(1, 0, 0).unwrap().angle(8, 0.0), None);
+        assert!(PotWobble::from_event(1, 2, 0).is_none());
+        assert!(PotWobble::from_event(0, 0, 0).is_none());
     }
 
     #[test]
