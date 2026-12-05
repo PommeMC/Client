@@ -127,6 +127,14 @@ impl UnihexGlyph {
     fn pixel_width(&self) -> u32 {
         u32::from(self.right - self.left + 1)
     }
+
+    /// Vanilla `UnihexProvider.Glyph.info`: half-size pixels.
+    fn metrics(&self) -> GlyphMetrics {
+        GlyphMetrics {
+            advance: self.pixel_width() as f32 / 2.0 + 1.0,
+            bold_offset: 0.5,
+        }
+    }
 }
 
 /// Vanilla `FontTexture.SIZE`: glyphs are stitched lazily into 256px pages, and
@@ -282,17 +290,9 @@ impl AtlasPacker {
         }
     }
 
-    fn place(
-        &mut self,
-        width: u32,
-        height: u32,
-        max_layers: u32,
-    ) -> Result<(u32, u32, u32), String> {
-        if width > GLYPH_ATLAS_SIZE || height > GLYPH_ATLAS_SIZE {
-            return Err(format!(
-                "font glyph {width}x{height} exceeds {GLYPH_ATLAS_SIZE}px atlas page"
-            ));
-        }
+    /// Where a glyph no larger than a page goes, or `None` past
+    /// `max_layers`.
+    fn place(&mut self, width: u32, height: u32, max_layers: u32) -> Option<(u32, u32, u32)> {
         // Compute the candidate position first so an out-of-budget glyph never
         // corrupts packer state for subsequent smaller glyphs.
         let mut next = *self;
@@ -306,13 +306,13 @@ impl AtlasPacker {
             next.row_height = 0;
         }
         if next.layer >= max_layers {
-            return Err(format!("font atlas exceeds {max_layers} layers"));
+            return None;
         }
         let position = (next.layer, next.x, next.y);
         next.x += width;
         next.row_height = next.row_height.max(height);
         *self = next;
-        Ok(position)
+        Some(position)
     }
 
     fn new_row(&mut self) {
@@ -343,18 +343,20 @@ impl AtlasBuilder {
         }
     }
 
-    /// Where a `width` x `height` glyph goes, or `None`, warned once, when
-    /// every page is full.
+    /// Where a `width` x `height` glyph goes, or `None` when it's larger
+    /// than a page (`FontTexture.add`) or, warned once, every page is full.
     fn place(&mut self, width: u32, height: u32) -> Option<(u32, u32, u32)> {
-        match self.packer.place(width, height, self.max_layers) {
-            Ok(position) => Some(position),
-            Err(error) => {
-                if !std::mem::replace(&mut self.warned_full, true) {
-                    tracing::warn!("{error}; glyphs that don't fit render as missing");
-                }
-                None
-            }
+        if width > GLYPH_ATLAS_SIZE || height > GLYPH_ATLAS_SIZE {
+            return None;
         }
+        let position = self.packer.place(width, height, self.max_layers);
+        if position.is_none() && !std::mem::replace(&mut self.warned_full, true) {
+            tracing::warn!(
+                "font atlas exceeds {} layers; glyphs that don't fit render as missing",
+                self.max_layers
+            );
+        }
+        position
     }
 }
 
@@ -365,6 +367,18 @@ struct Atlases {
 }
 
 impl Atlases {
+    fn get(&self, colored: bool) -> &AtlasBuilder {
+        if colored { &self.color } else { &self.gray }
+    }
+
+    fn get_mut(&mut self, colored: bool) -> &mut AtlasBuilder {
+        if colored {
+            &mut self.color
+        } else {
+            &mut self.gray
+        }
+    }
+
     fn new(device_layer_limit: u32) -> Self {
         let limit = device_layer_limit.max(1);
         Self {
@@ -538,12 +552,7 @@ impl GlyphStore {
         height: u32,
         write: impl FnOnce(&mut [u8]),
     ) -> Option<(u32, u32, u32)> {
-        let atlas = if colored {
-            &mut self.atlases.color
-        } else {
-            &mut self.atlases.gray
-        };
-        let (layer, x, y) = atlas.place(width, height)?;
+        let (layer, x, y) = self.atlases.get_mut(colored).place(width, height)?;
         // `vkCmdCopyBufferToImage` wants every region 4-byte aligned.
         let offset = self.upload_bytes.len().next_multiple_of(4);
         let bytes_per_pixel = if colored { 4 } else { 1 };
@@ -693,10 +702,7 @@ impl GlyphMap {
         let missing_glyph =
             append_missing_glyph(&mut store).ok_or("font atlas has no room for MISSING")?;
         store.atlases.gray.packer.new_row();
-        let ctx = LoadContext {
-            sources,
-            missing: missing_glyph,
-        };
+        let ctx = LoadContext { sources };
 
         let font_ids = discover_font_ids(&sources)?;
         let mut providers = Vec::new();
@@ -829,11 +835,7 @@ impl GlyphMap {
     /// texture arrays rarely grow, within the atlas's page cap.
     pub(crate) fn wanted_layers(&self, colored: bool) -> u32 {
         let store = self.store.borrow();
-        let atlas = if colored {
-            &store.atlases.color
-        } else {
-            &store.atlases.gray
-        };
+        let atlas = store.atlases.get(colored);
         atlas
             .packer
             .layers()
@@ -857,7 +859,6 @@ impl GlyphMap {
 
 struct LoadContext<'a> {
     sources: FontSources<'a>,
-    missing: GlyphInfo,
 }
 
 /// The resource `id` under `prefix` (`Identifier.withPrefix`).
@@ -1374,7 +1375,6 @@ fn load_bitmap_provider(
         ));
     }
     let pixel_scale = definition.height as f32 / pixel_h as f32;
-    let too_large = pixel_w > GLYPH_ATLAS_SIZE || pixel_h > GLYPH_ATLAS_SIZE;
     let mut glyphs = HashMap::new();
 
     for (row, row_chars) in definition.chars.iter().enumerate() {
@@ -1382,23 +1382,20 @@ fn load_bitmap_provider(
             if ch == '\0' {
                 continue;
             }
-            let glyph = if too_large {
-                ProviderGlyph::ready(ctx.missing)
-            } else {
-                let source = (col as u32 * pixel_w, row as u32 * pixel_h, pixel_w, pixel_h);
-                let actual_w = actual_glyph_width(&image, source);
-                // Vanilla: (int)(0.5 + actualWidth * pixelScale) + 1.
-                let advance = ((0.5 + actual_w as f32 * pixel_scale) as u32 + 1) as f32;
-                ProviderGlyph {
-                    metrics: GlyphMetrics {
-                        advance,
-                        bold_offset: 1.0,
-                    },
-                    source: ProviderGlyphSource::Lazy(LazyGlyph::Bitmap {
-                        col: col as u32,
-                        row: row as u32,
-                    }),
-                }
+            let source = (col as u32 * pixel_w, row as u32 * pixel_h, pixel_w, pixel_h);
+            let actual_w = actual_glyph_width(&image, source);
+            // Vanilla: (int)(0.5 + actualWidth * pixelScale) + 1.
+            let advance = ((0.5 + actual_w as f32 * pixel_scale) as u32 + 1) as f32;
+            // A cell larger than a page fails to stitch when baked.
+            let glyph = ProviderGlyph {
+                metrics: GlyphMetrics {
+                    advance,
+                    bold_offset: 1.0,
+                },
+                source: ProviderGlyphSource::Lazy(LazyGlyph::Bitmap {
+                    col: col as u32,
+                    row: row as u32,
+                }),
             };
             if glyphs.insert(ch, glyph).is_some() {
                 tracing::warn!(
@@ -1409,7 +1406,7 @@ fn load_bitmap_provider(
             }
         }
     }
-    let backing = if too_large || glyphs.is_empty() {
+    let backing = if glyphs.is_empty() {
         ProviderBacking::None
     } else {
         ProviderBacking::Bitmap(BitmapSheet {
@@ -1447,10 +1444,7 @@ fn load_unihex_provider(
         glyphs.insert(
             glyph.ch,
             ProviderGlyph {
-                metrics: GlyphMetrics {
-                    advance: glyph.pixel_width() as f32 / 2.0 + 1.0,
-                    bold_offset: 0.5,
-                },
+                metrics: glyph.metrics(),
                 source: ProviderGlyphSource::Lazy(LazyGlyph::Unihex(index)),
             },
         );
@@ -1597,11 +1591,6 @@ fn load_ttf_provider(
             glyphs.insert(ch, ProviderGlyph::ready(space_glyph(advance)));
             continue;
         }
-        if width > GLYPH_ATLAS_SIZE || height > GLYPH_ATLAS_SIZE {
-            glyphs.insert(ch, ProviderGlyph::ready(ctx.missing));
-            continue;
-        }
-
         glyphs.insert(
             ch,
             ProviderGlyph {
@@ -1776,6 +1765,10 @@ fn calculate_unihex_bounds(rows: &[u32; 16], bit_width: u8) -> (u8, u8) {
 
 fn unihex_glyph_info(placement: (u32, u32, u32), glyph: &UnihexGlyph) -> GlyphInfo {
     let (atlas_layer, atlas_x, atlas_y) = placement;
+    let GlyphMetrics {
+        advance,
+        bold_offset,
+    } = glyph.metrics();
     GlyphInfo {
         atlas_layer,
         colored: false,
@@ -1787,8 +1780,8 @@ fn unihex_glyph_info(placement: (u32, u32, u32), glyph: &UnihexGlyph) -> GlyphIn
         draw_h: 8.0,
         left: 0.0,
         top: 0.0,
-        advance: glyph.pixel_width() as f32 / 2.0 + 1.0,
-        bold_offset: 0.5,
+        advance,
+        bold_offset,
         shadow_offset: 0.5,
     }
 }
@@ -1935,7 +1928,6 @@ mod tests {
                         .get_or_init(|| test_resources(std::slice::from_ref(&self.root))),
                     options: FontOptions::default(),
                 },
-                missing: space_glyph(6.0),
             }
         }
     }
@@ -2305,11 +2297,31 @@ mod tests {
     }
 
     #[test]
+    fn uvs_are_nudged_a_hundredth_of_a_texel_inward() {
+        let glyph = GlyphInfo {
+            atlas_x: 8,
+            atlas_y: 16,
+            pixel_w: 5,
+            pixel_h: 8,
+            ..space_glyph(6.0)
+        };
+        let size = GLYPH_ATLAS_SIZE as f32;
+        assert_eq!(
+            glyph.uv_bounds(),
+            [8.01 / size, 16.01 / size, 12.99 / size, 23.99 / size]
+        );
+    }
+
+    #[test]
     fn atlas_packer_refuses_layers_beyond_budget() {
         let mut packer = AtlasPacker::new();
         packer.place(GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE, 2).unwrap();
         packer.place(GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE, 2).unwrap();
-        assert!(packer.place(GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE, 2).is_err());
+        assert!(
+            packer
+                .place(GLYPH_ATLAS_SIZE, GLYPH_ATLAS_SIZE, 2)
+                .is_none()
+        );
     }
 
     #[test]
@@ -2351,23 +2363,34 @@ mod tests {
     }
 
     #[test]
-    fn bitmap_cell_larger_than_a_font_page_renders_missing() {
+    fn bitmap_cell_larger_than_a_font_page_renders_missing_when_baked() {
         let fixture = Fixture::new();
-        fixture.write_png(
-            "example/textures/font/huge.png",
-            &image::RgbaImage::new(257, 8),
+        let mut image = image::RgbaImage::new(257, 8);
+        for x in 0..3 {
+            image.put_pixel(x, 0, image::Rgba([255, 255, 255, 255]));
+        }
+        fixture.write_png("jar_assets/minecraft/textures/font/huge.png", &image);
+        fixture.write(
+            "jar_assets/minecraft/font/default.json",
+            r#"{"providers":[
+                {"type":"bitmap","file":"minecraft:font/huge.png","ascent":7,"chars":["A"]}
+            ]}"#,
         );
+        let resources = fixture.resources(&[]);
+        let sources = FontSources {
+            resources: &resources,
+            options: FontOptions::default(),
+        };
+        // Unbaked, it keeps its own advance, as obfuscation buckets it.
         let loaded = load_bitmap_provider(
-            &bitmap("example:font/huge.png", &["A"], 8, 7),
-            &fixture.context(),
+            &bitmap("minecraft:font/huge.png", &["A"], 8, 7),
+            &LoadContext { sources },
         )
         .unwrap();
-        // The context's MISSING stand-in is a 6-wide space.
-        assert!(matches!(
-            loaded.glyphs[&'A'].source,
-            ProviderGlyphSource::Ready(glyph) if glyph.pixel_w == 0 && glyph.advance == 6.0
-        ));
-        assert!(matches!(loaded.backing, ProviderBacking::None));
+        assert_eq!(loaded.glyphs[&'A'].metrics.advance, 4.0);
+        let map = GlyphMap::load(sources, 16).unwrap();
+        let a = map.glyph('A', None);
+        assert_eq!((a.pixel_w, a.advance), (5, 6.0), "A bakes to MISSING");
     }
 
     #[test]

@@ -14,7 +14,7 @@ use crate::world::block::item_model::ItemHolder;
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
 const UNDERWATER_TEXTURE: ResourceId = resource_id!("minecraft:textures/misc/underwater.png");
-/// Pages the glyph atlas arrays start with, 1 MiB each: enough for Latin,
+/// Pages the glyph atlas arrays start with, 1 MiB per array: enough for Latin,
 /// obfuscated and a few thousand CJK glyphs without growing.
 const INITIAL_GRAYSCALE_FONT_LAYERS: u32 = 16;
 const INITIAL_COLORED_FONT_LAYERS: u32 = 4;
@@ -1668,6 +1668,11 @@ pub struct MenuOverlayPipeline {
     font_layer_limit: u32,
     /// Per frame in flight: the glyph pixels uploaded that frame.
     glyph_staging: Vec<GlyphStaging>,
+    /// The frame slot glyphs last flushed from: a slot's staging is filled
+    /// once per frame.
+    glyph_flush_slot: Option<usize>,
+    /// A failed atlas growth was warned about.
+    warned_font_growth: bool,
     vertex_slots: Vec<VertexSlot>,
     favicon: TextureResources,
     favicon_atlas_size: u32,
@@ -1826,6 +1831,8 @@ impl MenuOverlayPipeline {
             glyph_staging: (0..MAX_FRAMES_IN_FLIGHT)
                 .map(|_| GlyphStaging::default())
                 .collect(),
+            glyph_flush_slot: None,
+            warned_font_growth: false,
             vertex_slots,
             favicon,
             favicon_atlas_size: 1,
@@ -1897,6 +1904,11 @@ impl MenuOverlayPipeline {
         let Some(gm) = &self.geometry.mc_glyph_map else {
             return false;
         };
+        debug_assert_ne!(
+            self.glyph_flush_slot.replace(frame),
+            Some(frame),
+            "glyphs flushed twice in one frame"
+        );
         let atlases = [
             (
                 &mut self.mc_font,
@@ -1922,12 +1934,16 @@ impl MenuOverlayPipeline {
             let desc = font_texture_desc(name, format, GLYPH_ATLAS_SIZE, wanted);
             match grow_font_texture(device, &mut font.texture, &desc, *layers) {
                 Ok(()) => {
+                    tracing::info!("Grew {name} to {wanted} layers");
                     *layers = wanted;
                     grown = true;
                 }
                 Err(error) => {
-                    // The glyphs stay queued for a later frame's growth.
-                    tracing::warn!("Failed to grow {name} to {wanted} layers: {error}");
+                    // The glyphs stay queued for a later frame's growth. This
+                    // frame's text on the new pages samples the last layer.
+                    if !std::mem::replace(&mut self.warned_font_growth, true) {
+                        tracing::warn!("Failed to grow {name} to {wanted} layers: {error}");
+                    }
                     ready = false;
                 }
             }
@@ -1984,21 +2000,16 @@ impl MenuOverlayPipeline {
                 continue;
             }
             let texture = font.texture.handle();
-            let transition = |from, to| rhi::backend::TextureTransition {
+            encoder.transition_textures(&[pages_transition(
                 texture,
-                range: rhi::TextureRange {
-                    layers,
-                    ..rhi::TextureRange::BASE
-                },
-                from,
-                to,
-            };
-            encoder.transition_textures(&[transition(
+                layers,
                 rhi::TextureUse::ShaderRead,
                 rhi::TextureUse::CopyDst,
             )]);
             encoder.copy_buffer_to_texture(staging, texture, &copies);
-            encoder.transition_textures(&[transition(
+            encoder.transition_textures(&[pages_transition(
+                texture,
+                layers,
                 rhi::TextureUse::CopyDst,
                 rhi::TextureUse::ShaderRead,
             )]);
@@ -4890,44 +4901,39 @@ fn build_camera_overlay_texture(resources: &dyn ResourceManager) -> (AtlasImage,
     )
 }
 
-struct FontTextureUpload<'a> {
-    pixels: &'a [u8],
-    extent: util::ImageArrayExtent,
-    format: rhi::TextureFormat,
-    name: &'static str,
-}
-
-/// Uploads the gray (R8) and colored glyph atlases' initial blank pages, 1x1
-/// when there are no fonts.
+/// The gray (R8) and colored glyph atlases' initial pages, one 1x1 page
+/// when there are no fonts. They start undefined: nothing samples a texel
+/// before a glyph is stitched into it.
 fn create_font_textures(
     device: &rhi::backend::Device,
     fonts: bool,
 ) -> Result<(TextureResources, TextureResources), String> {
-    let size = if fonts { GLYPH_ATLAS_SIZE } else { 1 };
-    let upload = |format: rhi::TextureFormat, layers, name| {
-        create_font_texture(
-            device,
-            FontTextureUpload {
-                pixels: &vec![0; (size * size * layers * format.texel_size()) as usize],
-                extent: util::ImageArrayExtent {
-                    width: size,
-                    height: size,
-                    layers,
-                },
-                format,
-                name,
-            },
+    let (size, gray_layers, color_layers) = if fonts {
+        (
+            GLYPH_ATLAS_SIZE,
+            INITIAL_GRAYSCALE_FONT_LAYERS,
+            INITIAL_COLORED_FONT_LAYERS,
         )
+    } else {
+        (1, 1, 1)
     };
-    let mut gray = upload(
-        rhi::TextureFormat::R8Unorm,
-        INITIAL_GRAYSCALE_FONT_LAYERS,
-        "mc_font_atlas",
+    let mut gray = create_font_texture(
+        device,
+        &font_texture_desc(
+            "mc_font_atlas",
+            rhi::TextureFormat::R8Unorm,
+            size,
+            gray_layers,
+        ),
     )?;
-    match upload(
-        rhi::TextureFormat::Rgba8Unorm,
-        INITIAL_COLORED_FONT_LAYERS,
-        "mc_font_color_atlas",
+    match create_font_texture(
+        device,
+        &font_texture_desc(
+            "mc_font_color_atlas",
+            rhi::TextureFormat::Rgba8Unorm,
+            size,
+            color_layers,
+        ),
     ) {
         Ok(color) => Ok((gray, color)),
         Err(error) => {
@@ -4939,44 +4945,48 @@ fn create_font_textures(
 
 fn create_font_texture(
     device: &rhi::backend::Device,
-    upload: FontTextureUpload<'_>,
+    desc: &rhi::TextureDesc<'_>,
 ) -> Result<TextureResources, String> {
     let sampler = rhi::backend::try_create_sampler(device, &rhi::SamplerDesc::NEAREST)?;
-    let desc = font_texture_desc(
-        upload.name,
-        upload.format,
-        upload.extent.width,
-        upload.extent.layers,
-    );
-    let mut texture = match rhi::backend::Texture::try_new(device, &desc) {
+    let mut texture = match rhi::backend::Texture::try_new(device, desc) {
         Ok(texture) => TextureResources { sampler, texture },
         Err(error) => {
             sampler.destroy(device);
             return Err(error);
         }
     };
-    let uploaded = rhi::backend::Buffer::try_with_data(
-        device,
-        upload.name,
-        upload.pixels,
-        rhi::BufferUsages::COPY_SRC,
-    )
-    .and_then(|staging| {
-        let result = util::upload_image_array(
-            device,
-            staging.handle(),
-            texture.texture.handle(),
-            upload.extent,
-            upload.format.texel_size().into(),
-        );
-        staging.destroy(device);
-        result
+    let handle = texture.texture.handle();
+    let ready = device.try_submit(|encoder| {
+        encoder.transition_textures(&[pages_transition(
+            handle,
+            desc.layers,
+            rhi::TextureUse::Undefined,
+            rhi::TextureUse::ShaderRead,
+        )]);
     });
-    if let Err(error) = uploaded {
+    if let Err(error) = ready {
         destroy_texture_resources(device, &mut texture);
         return Err(error);
     }
     Ok(texture)
+}
+
+/// A glyph atlas's first `layers` pages moving from one use to another.
+fn pages_transition(
+    texture: rhi::backend::TextureHandle,
+    layers: u32,
+    from: rhi::TextureUse,
+    to: rhi::TextureUse,
+) -> rhi::backend::TextureTransition {
+    rhi::backend::TextureTransition {
+        texture,
+        range: rhi::TextureRange {
+            layers,
+            ..rhi::TextureRange::BASE
+        },
+        from,
+        to,
+    }
 }
 
 /// A glyph atlas array of `size`px pages, copyable so it can grow.
@@ -5009,24 +5019,15 @@ fn grow_font_texture(
     let grown = rhi::backend::Texture::try_new(device, desc)?;
     device.wait_idle();
     let (old, new) = (texture.handle(), grown.handle());
-    let transition = |texture, layers, from, to| rhi::backend::TextureTransition {
-        texture,
-        range: rhi::TextureRange {
-            layers,
-            ..rhi::TextureRange::BASE
-        },
-        from,
-        to,
-    };
     let copied = device.try_submit(|encoder| {
         encoder.transition_textures(&[
-            transition(
+            pages_transition(
                 old,
                 kept,
                 rhi::TextureUse::ShaderRead,
                 rhi::TextureUse::CopySrc,
             ),
-            transition(
+            pages_transition(
                 new,
                 desc.layers,
                 rhi::TextureUse::Undefined,
@@ -5045,7 +5046,7 @@ fn grow_font_texture(
                 layers: kept,
             },
         );
-        encoder.transition_textures(&[transition(
+        encoder.transition_textures(&[pages_transition(
             new,
             desc.layers,
             rhi::TextureUse::CopyDst,

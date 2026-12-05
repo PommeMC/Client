@@ -1,0 +1,45 @@
+# An obfuscated CJK title draws a random glyph of the same width each
+# frame, so within seconds thousands of distinct glyphs are stitched and
+# the glyph atlas grows past its first pages while text keeps drawing.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/title @a times 0 200 0"
+
+[[step]]
+chat = '/title @a title {"text":"中中中中中中中中中中中中中中中中中中中中","obfuscated":true}'
+
+[[step]]
+chat = '/title @a subtitle {"text":"中中中中中中中中中中中中中中中中中中中中","obfuscated":true}'
+
+[[step]]
+wait_ms = 6000
+
+[[step]]
+screenshot = "obfuscated"
+
+[[step]]
+chat = "/title @a clear"
+
+[[step]]
+expect = { hud = { title = "" } }
+
+[[step]]
+chat = "/title @a times 10 70 20"
+
+[[step]]
+chat = "/title @a title \"After\""
+
+[[step]]
+expect = { hud = { title = "After" } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "after"
+
+[[step]]
+chat = "/title @a reset"
