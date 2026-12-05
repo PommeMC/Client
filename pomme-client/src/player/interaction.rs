@@ -960,6 +960,8 @@ impl InteractionState {
                     hit,
                     hand,
                     self.placed_block(&held),
+                    held.stack,
+                    entity_use.item_tags,
                     suppress_block_use,
                     player_pos,
                     player_aabb,
@@ -1000,6 +1002,8 @@ impl InteractionState {
         hit: BlockHitResult,
         hand: InteractionHand,
         place_block: Option<BlockState>,
+        held: Option<&ItemStackData>,
+        item_tags: &ItemTags,
         suppress_block_use: bool,
         player_pos: DVec3,
         player_aabb: Aabb,
@@ -1023,18 +1027,23 @@ impl InteractionState {
             },
             sequence: self.seq as i32,
         });
-        // TODO: other interactive blocks (beacon, loom, ...)
-        // should consume the click here too once their menus render.
-        if hand == InteractionHand::MainHand && !suppress_block_use {
+        if !suppress_block_use {
             let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
-            let id = block_registry.block_state_data(target).id();
-            if opens_menu(id) {
+            let data = block_registry.block_state_data(target);
+            let id = data.id();
+            if id == "lectern"
+                && let Some(result) = lectern_use(data, hand, held, item_tags)
+            {
+                return result;
+            }
+            let main_hand = hand == InteractionHand::MainHand;
+            if main_hand && use_succeeds(id) {
                 return UseResult::Success { swing: true };
             }
             // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
             // client, which ends the click unswung, so no item use or off-hand
             // packet follows the server's teleport into the bed.
-            if id.ends_with("_bed") {
+            if main_hand && id.ends_with("_bed") {
                 return UseResult::Success { swing: false };
             }
         }
@@ -1865,36 +1874,73 @@ fn equip_swap_result(equippable: &Equippable, stack: &ItemStackData, worn: Worn)
 /// provider (`getMenuProvider`) or is a portal.
 pub(crate) fn interactable_in_spectator(block_state_data: &BlockStateData) -> bool {
     match block_state_data.id() {
-        "lectern" => block_state_data.properties().get("has_book") == Some("true"),
-        "chest" | "trapped_chest" | "barrel" | "furnace" | "blast_furnace" | "smoker"
-        | "hopper" | "dispenser" | "dropper" | "brewing_stand" | "beacon" | "crafter"
-        | "crafting_table" | "anvil" | "chipped_anvil" | "damaged_anvil" | "cartography_table"
-        | "enchanting_table" | "grindstone" | "loom" | "smithing_table" | "stonecutter"
-        | "nether_portal" | "end_portal" | "end_gateway" => true,
-        id => id.ends_with("shulker_box") || id.ends_with("copper_chest"),
+        "lectern" => lectern_has_book(block_state_data),
+        "nether_portal" | "end_portal" | "end_gateway" => true,
+        id => has_menu_provider(id),
     }
 }
 
-/// Whether right-clicking this block opens a menu we render (so the use
-/// click is consumed: no block placement, no item use).
-fn opens_menu(id: &str) -> bool {
+fn lectern_has_book(lectern: &BlockStateData) -> bool {
+    lectern.properties().get("has_book") == Some("true")
+}
+
+/// Vanilla `LecternBlock.useItemOn`, then `useWithoutItem` for the main
+/// hand: one with a book opens; an empty one takes a lectern book (the
+/// server places it), passes an empty hand on and consumes any other click
+/// unswung. `None` leaves the click to the item.
+fn lectern_use(
+    lectern: &BlockStateData,
+    hand: InteractionHand,
+    held: Option<&ItemStackData>,
+    item_tags: &ItemTags,
+) -> Option<UseResult> {
+    let main_hand = hand == InteractionHand::MainHand;
+    if lectern_has_book(lectern) {
+        return main_hand.then_some(UseResult::Success { swing: true });
+    }
+    let held = held?;
+    if item_tags.is_tagged("lectern_books", held.kind) {
+        return Some(UseResult::Success { swing: true });
+    }
+    main_hand.then_some(UseResult::Success { swing: false })
+}
+
+/// The blocks with a `getMenuProvider` whatever their state: every one but
+/// the lectern.
+fn has_menu_provider(id: &str) -> bool {
     matches!(
         id,
-        "crafting_table"
+        "chest"
+            | "trapped_chest"
+            | "barrel"
             | "furnace"
             | "blast_furnace"
             | "smoker"
-            | "chest"
-            | "trapped_chest"
-            | "ender_chest"
-            | "barrel"
             | "hopper"
             | "dispenser"
             | "dropper"
             | "brewing_stand"
+            | "beacon"
             | "crafter"
+            | "crafting_table"
+            | "anvil"
+            | "chipped_anvil"
+            | "damaged_anvil"
+            | "cartography_table"
+            | "enchanting_table"
+            | "grindstone"
+            | "loom"
+            | "smithing_table"
+            | "stonecutter"
     ) || id.ends_with("shulker_box")
-        || id.ends_with("anvil")
+        || id.ends_with("copper_chest")
+}
+
+/// Whether the block's `useWithoutItem` returns `SUCCESS` on the client
+/// whatever its state, ending the click swung: no placement, no item use.
+/// A menu block's does whether pomme shows the menu or not.
+fn use_succeeds(id: &str) -> bool {
+    id == "ender_chest" || has_menu_provider(id)
 }
 
 /// Vanilla `BlockBehaviour.getDestroyProgress` with `Player.getDestroySpeed`
@@ -2455,6 +2501,28 @@ fn torch_placement(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_menu_block_ends_the_use_click() {
+        for id in [
+            "stonecutter",
+            "grindstone",
+            "beacon",
+            "loom",
+            "cartography_table",
+            "smithing_table",
+            "enchanting_table",
+            "ender_chest",
+            "weathered_copper_chest",
+            "red_shulker_box",
+            "chipped_anvil",
+        ] {
+            assert!(super::use_succeeds(id), "{id}");
+        }
+        for id in ["stone", "lectern", "nether_portal", "red_bed"] {
+            assert!(!super::use_succeeds(id), "{id}");
+        }
+    }
+
     use glam::dvec3;
     use pomme_protocol::version::NATIVE;
 
@@ -2842,20 +2910,22 @@ mod tests {
         assert_eq!(place_torch("air", Direction::Up, look), south_wall_torch());
     }
 
-    #[test]
-    fn a_bed_ends_the_click_after_its_one_packet() {
-        use crate::net::sender::Outbound;
-
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let sender = PacketSender::new(tx);
-        let audio = AudioEngine::silent();
+    /// A main-hand use of `held`, with nothing to place, on block `name`
+    /// with `props` at (1, 64, 1): its result and the packets sent.
+    fn use_on(
+        name: &str,
+        props: &[(&str, &str)],
+        held: Option<ItemKind>,
+    ) -> (
+        UseResult,
+        tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
+    ) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let block_registry = BlockRegistry::native();
         let chunks = ChunkStore::with_origin_chunk();
-        let bed = block_registry
-            .block_state_table()
-            .first_state_of("red_bed")
-            .expect("red_bed state");
-        chunks.set_block_state(1, 64, 1, bed, block_registry.block_state_table());
+        let table = block_registry.block_state_table();
+        let state = table.state_with(name, props).expect("block state");
+        chunks.set_block_state(1, 64, 1, state, table);
         let hit = BlockHitResult {
             block_pos: BlockPos::new(1, 64, 1),
             face: Direction::Up,
@@ -2863,24 +2933,55 @@ mod tests {
         };
         let result = InteractionState::new().use_item_on(
             &block_registry,
-            &sender,
-            &audio,
+            &PacketSender::new(tx),
+            &AudioEngine::silent(),
             &chunks,
             hit,
             InteractionHand::MainHand,
             None,
+            held.map(|kind| ItemStackData::new(kind, 1)).as_ref(),
+            &ItemTags::default(),
             false,
             dvec3(1.5, 64.0, -0.5),
             Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2)),
             LookDirection::new(0.0, 0.0),
             &mut Vec::new(),
         );
+        (result, rx)
+    }
+
+    #[test]
+    fn a_bed_ends_the_click_after_its_one_packet() {
+        use crate::net::sender::Outbound;
+
+        let (result, mut rx) = use_on("red_bed", &[], Some(ItemKind::Stick));
         assert_eq!(result, UseResult::Success { swing: false });
         let Outbound::Packet(packet) = rx.try_recv().expect("use packet") else {
             panic!("expected structured packet");
         };
         assert!(matches!(*packet, GamePacket::UseItemOn { .. }));
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_lectern_takes_a_book_and_passes_an_empty_hand_on() {
+        let empty = [("has_book", "false")];
+        let swung = |swing| UseResult::Success { swing };
+        assert_eq!(use_on("lectern", &empty, None).0, UseResult::Pass);
+        assert_eq!(
+            use_on("lectern", &empty, Some(ItemKind::Stick)).0,
+            swung(false)
+        );
+        assert_eq!(
+            use_on("lectern", &empty, Some(ItemKind::WritableBook)).0,
+            swung(true)
+        );
+        let book = [("has_book", "true")];
+        assert_eq!(use_on("lectern", &book, None).0, swung(true));
+        assert_eq!(
+            use_on("lectern", &book, Some(ItemKind::WrittenBook)).0,
+            swung(true)
+        );
     }
 
     #[test]
