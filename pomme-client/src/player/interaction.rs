@@ -1083,6 +1083,17 @@ impl InteractionState {
                     player_pos,
                     dirty_chunks,
                 );
+                if id.ends_with("_door") {
+                    self.predict_door_partner(
+                        table,
+                        hit.block_pos,
+                        data,
+                        toggled,
+                        chunks,
+                        player_pos,
+                        dirty_chunks,
+                    );
+                }
                 play_block_sound(
                     audio,
                     &open_close_sound(id, open != "true"),
@@ -1182,6 +1193,37 @@ impl InteractionState {
         );
         play_block_sound(audio, HOE_TILL_SOUND, hit.block_pos, 1.0, 1.0);
         success
+    }
+
+    /// Vanilla `DoorBlock.updateShape`: the other half of a door copies the
+    /// clicked half's `open` as soon as it is set.
+    #[allow(clippy::too_many_arguments)]
+    fn predict_door_partner(
+        &mut self,
+        table: BlockStateTable,
+        pos: BlockPos,
+        clicked: &BlockStateData,
+        toggled: BlockState,
+        chunks: &ChunkStore,
+        player_pos: DVec3,
+        dirty_chunks: &mut Vec<BlockPos>,
+    ) {
+        let (dy, other_half) = match clicked.properties().get("half") {
+            Some("lower") => (1, "upper"),
+            Some("upper") => (-1, "lower"),
+            _ => return,
+        };
+        let partner = BlockPos::new(pos.x, pos.y + dy, pos.z);
+        let state = chunks.get_block_state(partner.x, partner.y, partner.z);
+        let data = table.block_state_data(state);
+        let open = table.block_state_data(toggled).properties().get("open");
+        if data.id() == clicked.id()
+            && data.properties().get("half") == Some(other_half)
+            && let Some(open) = open
+            && let Some(state) = table.with_property(state, "open", open)
+        {
+            self.predict_replace(table, partner, state, chunks, player_pos, dirty_chunks);
+        }
     }
 
     /// Writes a predicted block over `pos`, remembering the server's state
@@ -2808,6 +2850,36 @@ mod tests {
         assert!(!opens_by_hand("iron_door"));
         assert!(!opens_by_hand("iron_trapdoor"));
         assert!(!opens_by_hand("oak_fence_gate"));
+    }
+
+    #[test]
+    fn a_door_toggles_both_halves_at_once() {
+        let block_registry = BlockRegistry::native();
+        let chunks = ChunkStore::with_origin_chunk();
+        let table = block_registry.block_state_table();
+        let half = |half| {
+            table
+                .state_with("oak_door", &[("half", half), ("open", "false")])
+                .expect("door state")
+        };
+        let lower = BlockPos::new(1, 64, 1);
+        chunks.set_block_state(1, 64, 1, half("lower"), table);
+        chunks.set_block_state(1, 65, 1, half("upper"), table);
+        let opened = table
+            .with_property(half("lower"), "open", "true")
+            .expect("open");
+        InteractionState::new().predict_door_partner(
+            table,
+            lower,
+            table.block_state_data(half("lower")),
+            opened,
+            &chunks,
+            DVec3::ZERO,
+            &mut Vec::new(),
+        );
+        let upper = table.block_state_data(chunks.get_block_state(1, 65, 1));
+        assert_eq!(upper.properties().get("open"), Some("true"));
+        assert_eq!(upper.properties().get("half"), Some("upper"));
     }
 
     #[test]
