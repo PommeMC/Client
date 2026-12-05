@@ -6,10 +6,13 @@ use std::io::Cursor;
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::wire::{write_utf, write_varint};
 use pomme_registry::builtin::SoundEvent;
+use pomme_registry::identifier::valid_chars;
 use pomme_registry::{DataRegistry, Holder, HolderSet, Identifier, Registry};
-use pomme_text::Component as TextComponent;
-use simdnbt::owned::NbtTag;
+use pomme_text::{Component as TextComponent, json_to_nbt};
+use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+use simdnbt::{Mutf8Str, Mutf8String};
 
+use crate::ItemNbtFormat;
 use crate::hash::{Names, Record, Value};
 
 /// An enum sent by an `idMapper` over `ByIdMap.continuous(.., ZERO)`: its
@@ -72,6 +75,68 @@ pub(crate) fn registry<R: Registry>(r: &mut Reader) -> DecodeResult<R> {
 
 pub(crate) fn write_registry<R: Registry>(buf: &mut Vec<u8>, entry: &R) {
     write_varint(buf, entry.to_u32());
+}
+
+/// `Codec.INT` through `NbtOps`: any number, cut to an int.
+pub(crate) fn nbt_int(tag: &NbtTag) -> Option<i32> {
+    Some(match tag {
+        NbtTag::Byte(v) => i32::from(*v),
+        NbtTag::Short(v) => i32::from(*v),
+        NbtTag::Int(v) => *v,
+        NbtTag::Long(v) => *v as i32,
+        NbtTag::Float(v) => *v as i32,
+        NbtTag::Double(v) => *v as i32,
+        _ => return None,
+    })
+}
+
+/// The numbers of a list tag, as `NbtOps` reads any numeric list; `None`
+/// when the tag isn't one.
+pub(crate) fn nbt_numbers(tag: &NbtTag) -> Option<Box<dyn Iterator<Item = f64> + '_>> {
+    fn of<'a, T: Copy + 'a>(
+        values: &'a [T],
+        number: fn(T) -> f64,
+    ) -> Option<Box<dyn Iterator<Item = f64> + 'a>> {
+        Some(Box::new(values.iter().map(move |value| number(*value))))
+    }
+    match tag.list()? {
+        NbtList::Empty => of::<i8>(&[], f64::from),
+        NbtList::Byte(values) => of(values, f64::from),
+        NbtList::Short(values) => of(values, f64::from),
+        NbtList::Int(values) => of(values, f64::from),
+        NbtList::Long(values) => of(values, |value| value as f64),
+        NbtList::Float(values) => of(values, f64::from),
+        NbtList::Double(values) => of(values, |value| value),
+        _ => None,
+    }
+}
+
+/// The strings of a list tag; `None` when the tag isn't a list of them.
+pub(crate) fn nbt_strings(tag: &NbtTag) -> Option<&[Mutf8String]> {
+    match tag.list()? {
+        NbtList::Empty => Some(&[]),
+        NbtList::String(values) => Some(values),
+        _ => None,
+    }
+}
+
+/// `Codec.FLOAT` through `NbtOps`: any number, as a float.
+pub(crate) fn nbt_float(tag: &NbtTag) -> Option<f32> {
+    Some(match tag {
+        NbtTag::Byte(v) => f32::from(*v),
+        NbtTag::Short(v) => f32::from(*v),
+        NbtTag::Int(v) => *v as f32,
+        NbtTag::Long(v) => *v as f32,
+        NbtTag::Float(v) => *v,
+        NbtTag::Double(v) => *v as f32,
+        _ => return None,
+    })
+}
+
+/// `Identifier.CODEC`: `None` for one with characters it doesn't allow.
+pub(crate) fn parse_identifier(text: &str) -> Option<Identifier> {
+    let id = Identifier::new(text);
+    (valid_chars(id.namespace(), false) && valid_chars(id.path(), true)).then_some(id)
 }
 
 /// `Identifier.STREAM_CODEC`.
@@ -407,6 +472,41 @@ impl Text {
     /// The text; `None` when the NBT isn't a text component.
     pub fn component(&self) -> Option<TextComponent> {
         TextComponent::from_nbt_tag(&self.nbt.tag()?).ok()
+    }
+
+    /// The text a stack's saved NBT holds: an NBT component, or before 1.21.5
+    /// a string of its JSON; `None` when it isn't one.
+    pub(crate) fn from_nbt(tag: &NbtTag, format: ItemNbtFormat) -> Option<Self> {
+        match (format, tag) {
+            (_, NbtTag::String(text)) => Self::from_string(text, format),
+            (ItemNbtFormat::Current, tag) => {
+                TextComponent::from_nbt_tag(tag).ok()?;
+                Some(Self { nbt: Nbt::new(tag) })
+            }
+            _ => None,
+        }
+    }
+
+    /// A text saved as a string: plain text, or before 1.21.5 its JSON.
+    pub(crate) fn from_string(text: &Mutf8Str, format: ItemNbtFormat) -> Option<Self> {
+        if format == ItemNbtFormat::Current {
+            return Some(Self::literal(&text.to_str()));
+        }
+        let tag = json_to_nbt(&serde_json::from_str(&text.to_str()).ok()?);
+        TextComponent::from_nbt_tag(&tag).ok()?;
+        Some(Self {
+            nbt: Nbt::new(&tag),
+        })
+    }
+
+    /// A text saved as a compound.
+    pub(crate) fn from_compound(compound: &NbtCompound) -> Option<Self> {
+        // `pomme_text` reads a `NbtTag`, not a borrowed compound.
+        let tag = NbtTag::Compound(compound.clone());
+        TextComponent::from_nbt_tag(&tag).ok()?;
+        Some(Self {
+            nbt: Nbt::new(&tag),
+        })
     }
 
     /// `ComponentSerialization.CODEC`'s form.

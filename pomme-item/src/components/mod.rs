@@ -11,6 +11,7 @@ mod misc;
 
 pub use basic::*;
 pub use codec::{CustomSound, Nbt, Sound, Text};
+pub(crate) use codec::{nbt_int, parse_identifier};
 pub use combat::*;
 pub use consume::*;
 pub use equipment::*;
@@ -19,9 +20,10 @@ use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::item::{self as wire, ItemCodec};
 use pomme_protocol::wire::{write_utf, write_varint};
 use pomme_registry::builtin::DataComponentKind;
+use simdnbt::owned::NbtTag;
 
-use crate::ItemStack;
 use crate::hash::{Names, Record, Value};
+use crate::{ItemNbtFormat, ItemStack};
 
 /// A data component's value, read from and written to its wire bytes.
 pub trait Component: Sized {
@@ -34,6 +36,13 @@ pub trait Component: Sized {
     /// place; `None` for a value holding something whose form pomme doesn't
     /// write yet, or a registry entry `names` doesn't have.
     fn value(&self, names: &dyn Names) -> Option<Value>;
+
+    /// The value a stack's saved NBT holds, which is the component's
+    /// `CODEC` form; `None` when it isn't one, or when pomme doesn't read
+    /// this component from NBT yet (see [`nbt_component`]).
+    fn from_nbt(_: &NbtTag, _: ItemNbtFormat) -> Option<Self> {
+        None
+    }
 
     /// The value `bytes` hold; `None` when they don't read as exactly one.
     fn from_bytes(bytes: &[u8]) -> Option<Self> {
@@ -49,6 +58,48 @@ pub trait Component: Sized {
         self.write(&mut buf);
         buf.into()
     }
+}
+
+/// What a component's saved NBT reads as.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NbtComponent {
+    /// The value, as its wire bytes.
+    Value(Box<[u8]>),
+    /// A tag the component's `CODEC` doesn't accept.
+    Invalid,
+    /// A component pomme doesn't read from NBT.
+    // TODO: the registry-backed ones (enchantments, trim, equippable, profile,
+    // potion contents), whose NBT names need the session's registry ids, and
+    // the rest of the components.
+    Unread,
+}
+
+/// The `kind` value `tag` holds, for the kinds pomme reads from NBT.
+pub fn nbt_component(kind: DataComponentKind, tag: &NbtTag, format: ItemNbtFormat) -> NbtComponent {
+    macro_rules! of {
+        ($($component:ty,)*) => {
+            $(if kind == <$component>::KIND {
+                return match <$component>::from_nbt(tag, format) {
+                    Some(value) => NbtComponent::Value(value.to_bytes()),
+                    None => NbtComponent::Invalid,
+                };
+            })*
+        };
+    }
+    of!(
+        MaxStackSize,
+        MaxDamage,
+        Damage,
+        Unbreakable,
+        DyedColor,
+        CustomName,
+        ItemName,
+        Lore,
+        CustomData,
+        ItemModel,
+        CustomModelData,
+    );
+    NbtComponent::Unread
 }
 
 /// `ItemStackTemplate.STREAM_CODEC`: a stack that is never empty.
