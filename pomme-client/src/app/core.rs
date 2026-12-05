@@ -3899,8 +3899,12 @@ impl AppCore {
                 NetworkEvent::EntityCustomName { id, name, spans } => {
                     game.entity_store.set_custom_name(id, name, spans);
                 }
-                NetworkEvent::EntitySwing { id } => {
-                    game.entity_store.start_swing(id);
+                NetworkEvent::EntitySwing { id, hand } => {
+                    if id == game.player.entity_id {
+                        game.interaction.start_swing(hand);
+                    } else {
+                        game.entity_store.start_swing(id);
+                    }
                 }
                 NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),

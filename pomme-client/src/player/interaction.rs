@@ -41,6 +41,8 @@ const DESTROY_COOLDOWN: u32 = 5;
 const MISS_COOLDOWN: u32 = 10;
 const USE_DELAY: u32 = 4;
 const SWING_DURATION: i32 = 6;
+const LODESTONE: &str = "lodestone";
+const HOE_TILL_SOUND: &str = "item.hoe.till";
 /// Vanilla `Consumable`: no bite effects during the first ~22% of the use,
 /// then a burst every 4 ticks.
 const CONSUME_EFFECTS_START_FRACTION: f32 = 0.21875;
@@ -428,7 +430,8 @@ impl InteractionState {
         self.o_attack_anim + diff * partial_tick
     }
 
-    fn start_swing(&mut self, hand: InteractionHand) {
+    /// Vanilla `LivingEntity.swing`, also from a server swing of this player.
+    pub fn start_swing(&mut self, hand: InteractionHand) {
         if !self.swinging || self.swing_time >= SWING_DURATION / 2 || self.swing_time < 0 {
             self.swing_time = -1;
             self.swinging = true;
@@ -1027,10 +1030,11 @@ impl InteractionState {
             },
             sequence: self.seq as i32,
         });
+        let table = block_registry.block_state_table();
+        let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
+        let data = block_registry.block_state_data(target);
+        let id = data.id();
         if !suppress_block_use {
-            let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
-            let data = block_registry.block_state_data(target);
-            let id = data.id();
             if id == "lectern"
                 && let Some(result) = lectern_use(data, hand, held, item_tags)
             {
@@ -1040,6 +1044,27 @@ impl InteractionState {
             if main_hand && use_succeeds(id) {
                 return UseResult::Success { swing: true };
             }
+            // TODO: the open and close sound of `DoorBlock.playSound` and
+            // `TrapDoorBlock.playSound`, which the server sends only to others.
+            if main_hand
+                && opens_by_hand(id)
+                && let Some(open) = data.properties().get("open")
+                && let Some(toggled) = table.with_property(
+                    target,
+                    "open",
+                    if open == "true" { "false" } else { "true" },
+                )
+            {
+                self.predict_replace(
+                    table,
+                    hit.block_pos,
+                    toggled,
+                    chunks,
+                    player_pos,
+                    dirty_chunks,
+                );
+                return UseResult::Success { swing: true };
+            }
             // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
             // client, which ends the click unswung, so no item use or off-hand
             // packet follows the server's teleport into the bed.
@@ -1047,8 +1072,23 @@ impl InteractionState {
                 return UseResult::Success { swing: false };
             }
         }
-        // TODO: other `Item.useOn` successes (hoes, flint and steel, bone
-        // meal, ...) pass here and fall through to `useItem`.
+        // TODO: other `Item.useOn` successes (axes, shovels, flint and steel,
+        // bone meal, hanging entities, minecarts, ...) pass here and fall
+        // through to `useItem`.
+        if let Some(stack) = held
+            && let Some(result) = self.item_use_on(
+                table,
+                audio,
+                chunks,
+                hit,
+                stack,
+                id,
+                player_pos,
+                dirty_chunks,
+            )
+        {
+            return result;
+        }
         if place_block.is_none() {
             return UseResult::Pass;
         }
@@ -1064,6 +1104,76 @@ impl InteractionState {
             dirty_chunks,
         );
         UseResult::Success { swing: true }
+    }
+
+    /// Vanilla `Item.useOn` for the items whose client-side result is a
+    /// success: a spawn egg, a compass on a lodestone and a hoe on tillable
+    /// ground, which is predicted. `None` leaves the click to the item's use.
+    // TODO: `SpawnEggItem.useOn` fails for an entity type the server's feature
+    // flags disable.
+    #[allow(clippy::too_many_arguments)]
+    fn item_use_on(
+        &mut self,
+        table: BlockStateTable,
+        audio: &AudioEngine,
+        chunks: &ChunkStore,
+        hit: BlockHitResult,
+        stack: &ItemStackData,
+        target_id: &str,
+        player_pos: DVec3,
+        dirty_chunks: &mut Vec<BlockPos>,
+    ) -> Option<UseResult> {
+        let item = item_resource_name(stack.kind);
+        let success = Some(UseResult::Success { swing: true });
+        if item.ends_with("_spawn_egg") {
+            return success;
+        }
+        if item == "compass" && target_id == LODESTONE {
+            return success;
+        }
+        if !item.ends_with("_hoe") {
+            return None;
+        }
+        let above = hit.block_pos.relative(Direction::Up);
+        let air_above = table
+            .block_state_data(chunks.get_block_state(above.x, above.y, above.z))
+            .is_air();
+        let tilled = match target_id {
+            "rooted_dirt" => "dirt",
+            "grass_block" | "dirt_path" | "dirt" if air_above && hit.face != Direction::Down => {
+                "farmland"
+            }
+            "coarse_dirt" if air_above && hit.face != Direction::Down => "dirt",
+            _ => return None,
+        };
+        let state = table.state_with(tilled, &[])?;
+        self.predict_replace(
+            table,
+            hit.block_pos,
+            state,
+            chunks,
+            player_pos,
+            dirty_chunks,
+        );
+        play_block_sound(audio, HOE_TILL_SOUND, hit.block_pos, 1.0, 1.0);
+        success
+    }
+
+    /// Writes a predicted block over `pos`, remembering the server's state
+    /// there for `acknowledge` to restore if the server disagrees.
+    fn predict_replace(
+        &mut self,
+        table: BlockStateTable,
+        pos: BlockPos,
+        state: BlockState,
+        chunks: &ChunkStore,
+        player_pos: DVec3,
+        dirty_chunks: &mut Vec<BlockPos>,
+    ) {
+        let known = chunks.get_block_state(pos.x, pos.y, pos.z);
+        self.retain_known_server_state(pos, known, player_pos);
+        chunks.set_block_state(pos.x, pos.y, pos.z, state, table);
+        mark_dirty(&pos, dirty_chunks);
     }
 
     /// Vanilla `MultiPlayerGameMode.useItem` + `Item.use`: sends
@@ -1936,6 +2046,12 @@ fn has_menu_provider(id: &str) -> bool {
         || id.ends_with("copper_chest")
 }
 
+/// Vanilla `BlockSetType.canOpenByHand` for a door or trapdoor: every
+/// type but iron's (gold has no door).
+fn opens_by_hand(id: &str) -> bool {
+    (id.ends_with("_door") || id.ends_with("_trapdoor")) && !id.starts_with("iron_")
+}
+
 /// Whether the block's `useWithoutItem` returns `SUCCESS` on the client
 /// whatever its state, ending the click swung: no placement, no item use.
 /// A menu block's does whether pomme shows the menu or not.
@@ -2624,6 +2740,27 @@ mod tests {
             duration: 32,
             remaining: 12,
         }
+    }
+
+    #[test]
+    fn iron_doors_do_not_open_by_hand() {
+        assert!(opens_by_hand("oak_door"));
+        assert!(opens_by_hand("copper_trapdoor"));
+        assert!(opens_by_hand("waxed_exposed_copper_door"));
+        assert!(!opens_by_hand("iron_door"));
+        assert!(!opens_by_hand("iron_trapdoor"));
+        assert!(!opens_by_hand("oak_fence_gate"));
+    }
+
+    #[test]
+    fn a_server_swing_starts_the_players_swing() {
+        let mut state = InteractionState::new();
+        state.start_swing(InteractionHand::OffHand);
+        state.update_swing();
+        state.update_swing();
+        assert!(state.arm_swinging());
+        assert_eq!(state.swing_progress(InteractionHand::MainHand, 0.0), 0.0);
+        assert!(state.swing_progress(InteractionHand::OffHand, 1.0) > 0.0);
     }
 
     #[test]
