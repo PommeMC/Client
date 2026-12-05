@@ -112,6 +112,7 @@ enum Expect {
     Biome(BiomeExpect),
     Terrain(TerrainExpect),
     Distant(DistantExpect),
+    FontAtlas(FontAtlasExpect),
     Menu(MenuExpect),
     Screen(ScreenExpect),
     Button(ButtonExpect),
@@ -293,6 +294,19 @@ struct DistantAt {
     at: [i32; 2],
     #[serde(default)]
     gone: bool,
+}
+
+/// The grayscale glyph atlas holds at least `at_least` pages (Pomme-only).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontAtlasExpect {
+    font_atlas: FontAtlasFields,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontAtlasFields {
+    at_least: u32,
 }
 
 /// A button with this label drawn on the last frame, in a world or not.
@@ -1081,6 +1095,14 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
             let state = if *gone { "still" } else { "no" };
             format!("{state} distant terrain at {x}, {z}")
         }),
+        Expect::FontAtlas(FontAtlasExpect {
+            font_atlas: FontAtlasFields { at_least },
+        }) => {
+            let layers = gfx.renderer.font_atlas_layers();
+            ensure(layers >= *at_least, || {
+                format!("the glyph atlas has {layers} pages")
+            })
+        }
         Expect::Biome(BiomeExpect { biome, at }) => {
             let seen = protocol::biome(game, *at);
             ensure(seen == *biome, || format!("{at:?} is in {seen}"))
