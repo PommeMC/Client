@@ -1,14 +1,22 @@
 //! A stack as its tag stores it (a block entity's saved item): `id`, `count`
 //! and the `components` map in their `CODEC` forms, read into the wire-form
-//! components pomme keeps. Only the components that change how a stack is
-//! drawn are read; the rest are left out.
+//! components pomme keeps. Only `damage`, `dyed_color`, `potion_contents` and
+//! the two enchantment components are read.
+//!
+//! TODO: the other components that change how a stack is drawn or named,
+//! each in its own `CODEC` form: `custom_model_data`, `item_model`, `trim`,
+//! `banner_patterns`, `base_color`, `profile`, `firework_explosion`,
+//! `enchantment_glint_override`, `bundle_contents`, `custom_name`, `item_name`.
 
 use pomme_registry::Identifier;
-use pomme_registry::builtin::{ItemKind, Potion};
+use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
 use pomme_registry::data::Enchantment;
 use simdnbt::owned::{NbtCompound, NbtTag};
 
-use super::{Damage, DyedColor, Enchantments, PotionContents, StoredEnchantments};
+use super::{
+    Damage, DyedColor, Enchantments, MobEffectDetails, MobEffectInstance, PotionContents,
+    StoredEnchantments,
+};
 use crate::ItemStackData;
 
 /// An enchantment by name, which a connection's registry numbers.
@@ -75,8 +83,8 @@ fn read_components(
     }
 }
 
-/// `PotionContents.CODEC`: a potion's name alone, or a map of it and a
-/// custom colour. Custom effects are left out.
+/// `PotionContents.CODEC`: a potion's name alone, or a map of it, a custom
+/// colour, custom effects and a custom name.
 fn potion_contents(tag: &NbtTag) -> Option<PotionContents> {
     let potion = |name: &str| name.parse::<Potion>().ok();
     if let Some(name) = tag.string() {
@@ -91,11 +99,47 @@ fn potion_contents(tag: &NbtTag) -> Option<PotionContents> {
     Some(PotionContents {
         potion: tag.string("potion").and_then(|name| potion(&name.to_str())),
         custom_color: tag.int("custom_color"),
-        custom_effects: Vec::new(),
+        custom_effects: tag
+            .list("custom_effects")
+            .and_then(|list| list.compounds())
+            .map(|effects| effects.iter().filter_map(mob_effect_instance).collect())
+            .unwrap_or_default(),
         custom_name: tag
             .string("custom_name")
             .map(|name| name.to_str().into_owned()),
     })
+}
+
+/// `MobEffectInstance.CODEC`: the effect's `id` beside its details. One this
+/// version doesn't have is left out.
+fn mob_effect_instance(tag: &NbtCompound) -> Option<MobEffectInstance> {
+    Some(MobEffectInstance {
+        id: tag.string("id")?.to_str().parse::<MobEffect>().ok()?,
+        details: mob_effect_details(tag),
+    })
+}
+
+/// `MobEffectInstance.Details.MAP_CODEC`, whose fields are all optional;
+/// `hidden_effect` is the same map again.
+fn mob_effect_details(tag: &NbtCompound) -> MobEffectDetails {
+    let flag = |key, default| tag.byte(key).map_or(default, |value| value != 0);
+    MobEffectDetails {
+        amplifier: number(tag, "amplifier").unwrap_or(0),
+        duration: number(tag, "duration").unwrap_or(0),
+        ambient: flag("ambient", false),
+        show_particles: flag("show_particles", true),
+        show_icon: flag("show_icon", true),
+        hidden_effect: tag
+            .compound("hidden_effect")
+            .map(|hidden| Box::new(mob_effect_details(hidden))),
+    }
+}
+
+/// An integer stored as a byte, short or int, as the codecs' ranges allow.
+fn number(tag: &NbtCompound, key: &str) -> Option<i32> {
+    tag.int(key)
+        .or_else(|| tag.byte(key).map(i32::from))
+        .or_else(|| tag.short(key).map(i32::from))
 }
 
 /// `ItemEnchantments.CODEC`: a map of enchantment to level, which 1.21.4 and
@@ -208,6 +252,37 @@ mod tests {
             enchantment_levels(&tag, &sharpness),
             [(Enchantment::new_raw(3), 5)]
         );
+    }
+
+    #[test]
+    fn custom_potion_effects_read_with_their_hidden_effect() {
+        let hidden = compound(vec![
+            ("amplifier", NbtTag::Byte(1)),
+            ("duration", NbtTag::Int(40)),
+        ]);
+        let effect = compound(vec![
+            ("id", string("minecraft:speed")),
+            ("amplifier", NbtTag::Byte(2)),
+            ("duration", NbtTag::Int(600)),
+            ("show_particles", NbtTag::Byte(0)),
+            ("hidden_effect", NbtTag::Compound(hidden)),
+        ]);
+        let unknown = compound(vec![("id", string("minecraft:nothing"))]);
+        let contents = potion_contents(&NbtTag::Compound(compound(vec![(
+            "custom_effects",
+            NbtTag::List(simdnbt::owned::NbtList::Compound(vec![effect, unknown])),
+        )])))
+        .unwrap();
+
+        assert_eq!(contents.custom_effects.len(), 1);
+        let speed = &contents.custom_effects[0];
+        assert_eq!(speed.id, MobEffect::Speed);
+        assert_eq!(speed.details.amplifier, 2);
+        assert_eq!(speed.details.duration, 600);
+        assert!(!speed.details.show_particles && speed.details.show_icon);
+        let hidden = speed.details.hidden_effect.as_ref().unwrap();
+        assert_eq!((hidden.amplifier, hidden.duration), (1, 40));
+        assert!(hidden.show_particles);
     }
 
     #[test]
