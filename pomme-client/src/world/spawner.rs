@@ -2,43 +2,48 @@ use glam::DVec3;
 use pomme_registry::builtin::EntityKind;
 use simdnbt::owned::NbtCompound;
 
-/// Vanilla `BaseSpawner`'s client state: the delay and spin its display
-/// entity turns by, read from the data the server sends.
+const DEFAULT_SPAWN_DELAY: i32 = 20;
+const DEFAULT_MIN_SPAWN_DELAY: i32 = 200;
+const DEFAULT_REQUIRED_PLAYER_RANGE: i32 = 16;
+const SPAWN_EVENT: u8 = 1;
+const SPIN_SPEED: f32 = 1000.0;
+const SPIN_BASE_DELAY: i32 = 200;
+const SPIN_TO_DEGREES: f32 = 10.0;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spawner {
     spawn_delay: i32,
     min_spawn_delay: i32,
     required_player_range: i32,
-    /// The type of `SpawnData`'s entity, what `getOrCreateDisplayEntity`
-    /// would build.
     pub display: Option<EntityKind>,
+    /// The display entity's whole compound, what `loadEntityRecursive` reads
+    /// its state from.
+    pub display_data: NbtCompound,
     spin: f64,
     o_spin: f64,
 }
 
 impl Spawner {
-    /// `BaseSpawner.load`.
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
         let short = |key: &str, default: i32| nbt.short(key).map_or(default, i32::from);
+        let entity = display_entity(nbt);
         Self {
-            spawn_delay: short("Delay", 20),
-            min_spawn_delay: short("MinSpawnDelay", 200),
-            required_player_range: short("RequiredPlayerRange", 16),
-            display: display_kind(nbt),
+            spawn_delay: short("Delay", DEFAULT_SPAWN_DELAY),
+            min_spawn_delay: short("MinSpawnDelay", DEFAULT_MIN_SPAWN_DELAY),
+            required_player_range: short("RequiredPlayerRange", DEFAULT_REQUIRED_PLAYER_RANGE),
+            display: entity.and_then(|entity| entity.string("id")?.to_str().parse().ok()),
+            display_data: entity.cloned().unwrap_or_default(),
             spin: 0.0,
             o_spin: 0.0,
         }
     }
 
-    /// The block entity loading its data over the one already there keeps
-    /// that one's spin, which `BaseSpawner.load` leaves alone.
+    /// `BaseSpawner.load` leaves the spin of the spawner it reloads alone.
     pub fn keep_spin(&mut self, old: &Self) {
         self.spin = old.spin;
         self.o_spin = old.o_spin;
     }
 
-    /// `BaseSpawner.isNearPlayer` for a spawner at `pos`, against the
-    /// positions of the players it counts.
     pub fn is_near_player(&self, pos: DVec3, mut players: impl Iterator<Item = DVec3>) -> bool {
         let range = f64::from(self.required_player_range);
         let center = pos + DVec3::splat(0.5);
@@ -59,30 +64,27 @@ impl Spawner {
             self.spawn_delay -= 1;
         }
         self.o_spin = self.spin;
-        self.spin = (self.spin + f64::from(1000.0 / (self.spawn_delay + 200) as f32)) % 360.0;
+        let step = SPIN_SPEED / (self.spawn_delay + SPIN_BASE_DELAY) as f32;
+        self.spin = (self.spin + f64::from(step)) % 360.0;
         true
     }
 
-    /// `BaseSpawner.onEventTriggered`: event 1 is a spawn, which the client
-    /// answers by winding the delay back to its minimum.
     pub fn trigger_event(&mut self, id: u8) {
-        if id == 1 {
+        if id == SPAWN_EVENT {
             self.spawn_delay = self.min_spawn_delay;
         }
     }
 
-    /// `TrialSpawnerRenderer.extractSpawnerData`'s spin, in degrees.
     pub fn spin_degrees(&self, partial_tick: f32) -> f32 {
-        (self.o_spin + (self.spin - self.o_spin) * f64::from(partial_tick)) as f32 * 10.0
+        (self.o_spin + (self.spin - self.o_spin) * f64::from(partial_tick)) as f32 * SPIN_TO_DEGREES
     }
 }
 
-/// The entity type `SpawnData` names: its `entity` compound's `id`, or the
-/// `id` beside it on servers from before that compound.
-fn display_kind(nbt: &NbtCompound) -> Option<EntityKind> {
+/// `SpawnData`'s `entity` compound, or `SpawnData` itself on servers from
+/// before that compound.
+fn display_entity(nbt: &NbtCompound) -> Option<&NbtCompound> {
     let spawn_data = nbt.compound("SpawnData")?;
-    let entity = spawn_data.compound("entity").unwrap_or(spawn_data);
-    entity.string("id")?.to_str().parse().ok()
+    Some(spawn_data.compound("entity").unwrap_or(spawn_data))
 }
 
 #[cfg(test)]
@@ -112,6 +114,23 @@ mod tests {
             assert_eq!(spawner.display, Some(EntityKind::Zombie));
         }
         assert_eq!(Spawner::from_nbt(&NbtCompound::new()).display, None);
+        let mut spawn_data = data("minecraft:sheep", true);
+        let entity = spawn_data
+            .compound("SpawnData")
+            .and_then(|d| d.compound("entity"));
+        assert_eq!(
+            entity.and_then(|e| e.string("id")).map(|id| id.to_str()),
+            Some("minecraft:sheep".into())
+        );
+        spawn_data.insert("Unrelated", NbtTag::Byte(1));
+        let spawner = Spawner::from_nbt(&spawn_data);
+        assert_eq!(
+            spawner
+                .display_data
+                .string("id")
+                .map(|id| id.to_str().into_owned()),
+            Some("minecraft:sheep".to_owned())
+        );
         assert_eq!(
             Spawner::from_nbt(&data("minecraft:nothing", true)).display,
             None

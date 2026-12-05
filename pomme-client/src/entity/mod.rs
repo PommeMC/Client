@@ -1124,6 +1124,37 @@ impl CreeperSwell {
     }
 }
 
+impl LivingEntity {
+    // TODO: `Mob.readAdditionalSaveData` and each type's own: variants,
+    // equipment, and every other field pomme draws from but the age, the cube
+    // mob and phantom size, the sheep's wool and the creeper's charge.
+    pub(crate) fn apply_spawn_data(&mut self, data: &simdnbt::owned::NbtCompound) {
+        let flag = |key: &str| data.byte(key).is_some_and(|b| b != 0);
+        let kind = self.entity_type;
+        if is_ageable_mob(kind) {
+            self.is_baby = data.int("Age").is_some_and(|age| age < 0);
+        } else if is_baby_kind(kind) {
+            self.is_baby = flag("IsBaby");
+        }
+        let size = |keys: &[&str]| keys.iter().find_map(|key| data.int(key));
+        match kind {
+            EntityKind::Slime | EntityKind::MagmaCube => {
+                let size = size(&["Size"]).unwrap_or(0);
+                self.slime_size = size.saturating_add(1).clamp(1, 127) as u8;
+            }
+            EntityKind::Phantom => {
+                self.phantom_size = size(&["size", "Size"]).unwrap_or(0).clamp(0, 64) as u8;
+            }
+            EntityKind::Sheep => {
+                self.wool_color = Some(data.int("Color").map_or(0, |color| color as u8 & 0x0F));
+                self.is_sheared = flag("Sheared");
+            }
+            EntityKind::Creeper => self.powered = flag("powered"),
+            _ => {}
+        }
+    }
+}
+
 pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimensions {
     let mut dims = EntityDimensions::of(entity.entity_type);
     // `ArmorStand.MARKER_DIMENSIONS`.
@@ -3430,8 +3461,48 @@ fn probes_water(kind: &EntityKind) -> bool {
 #[cfg(test)]
 mod tests {
     use pomme_registry::builtin::ItemKind;
+    use simdnbt::owned::{NbtCompound, NbtTag};
 
     use super::*;
+
+    fn mob_with(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> LivingEntity {
+        let mut data = NbtCompound::new();
+        for (key, tag) in fields {
+            data.insert(key, tag);
+        }
+        let mut entity = LivingEntity::new(
+            kind,
+            Position::new(0.0, 0.0, 0.0),
+            LookDirection::new(0.0, 0.0),
+            uuid::Uuid::nil(),
+        );
+        entity.apply_spawn_data(&data);
+        entity
+    }
+
+    #[test]
+    fn spawn_data_sets_the_age_and_size_a_mob_is_built_with() {
+        assert!(mob_with(EntityKind::Pig, vec![("Age", NbtTag::Int(-24000))]).is_baby);
+        assert!(!mob_with(EntityKind::Pig, vec![("Age", NbtTag::Int(0))]).is_baby);
+        assert!(mob_with(EntityKind::Zombie, vec![("IsBaby", NbtTag::Byte(1))]).is_baby);
+        assert!(!mob_with(EntityKind::Zombie, vec![("Age", NbtTag::Int(-1))]).is_baby);
+        let slime = mob_with(EntityKind::Slime, vec![("Size", NbtTag::Int(3))]);
+        assert_eq!(slime.slime_size, 4);
+        assert_eq!(mob_with(EntityKind::Slime, vec![]).slime_size, 1);
+        let phantom = mob_with(EntityKind::Phantom, vec![("size", NbtTag::Int(5))]);
+        assert_eq!(phantom.phantom_size, 5);
+    }
+
+    #[test]
+    fn spawn_data_dyes_the_sheep_and_charges_the_creeper() {
+        let sheep = mob_with(
+            EntityKind::Sheep,
+            vec![("Color", NbtTag::Int(6)), ("Sheared", NbtTag::Byte(1))],
+        );
+        assert_eq!((sheep.wool_color, sheep.is_sheared), (Some(6), true));
+        assert_eq!(mob_with(EntityKind::Sheep, vec![]).wool_color, Some(0));
+        assert!(mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Byte(1))]).powered);
+    }
 
     #[test]
     fn a_lit_creeper_swells_for_thirty_ticks_and_an_unlit_one_shrinks_back() {

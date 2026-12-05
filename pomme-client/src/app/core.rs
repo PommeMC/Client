@@ -440,6 +440,10 @@ pub(crate) fn tick_elytra_winds(audio: &crate::audio::AudioEngine, game: &mut Ga
         .retain_mut(|wind| wind.tick(audio, pos, fall_flying, velocity));
 }
 
+/// `LevelEventHandler` case 2004, a spawner's spawn.
+const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
+const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
+
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
 fn block_break_effect(
@@ -3670,6 +3674,14 @@ impl AppCore {
                     if event_type == 1010 || event_type == 1011 {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
+                    }
+                    if event_type == MOB_SPAWN_PARTICLES_EVENT {
+                        for _ in 0..MOB_SPAWN_PARTICLE_PAIRS {
+                            let offset = || (fastrand::f64() - 0.5) * 2.0;
+                            let at = pos.center() + dvec3(offset(), offset(), offset());
+                            game.particle_store
+                                .add_spawner_particles(at, renderer.camera_render_position());
+                        }
                     }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)

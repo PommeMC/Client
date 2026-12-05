@@ -3,15 +3,16 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::FloatExt as _;
+use glam::{DVec3, FloatExt as _, Mat4, dvec3};
 use pomme_item::components::EquipmentSlot;
 use pomme_protocol::serverbound::{ContainerClick, GamePacket};
 use pomme_registry::builtin::{BlockEntityKind, EntityKind};
+use uuid::Uuid;
 
 use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
 use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
-use crate::app::phases::Gfx;
+use crate::app::phases::{Gfx, spawner};
 use crate::app::{TICK_RATE, input};
 use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, SoundRef};
 use crate::benchmark::{
@@ -21,16 +22,18 @@ use crate::benchmark::{
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
-use crate::entity::{EntityStore, ItemEntityStore, lerp_angle};
+use crate::entity::{
+    EntityStore, ItemEntityStore, LivingEntity, is_living_mob, lerp_angle, living_entity_dimensions,
+};
 use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
-use crate::player::LocalPlayer;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
 };
 use crate::player::inventory::held_stack;
 use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
+use crate::player::{LocalPlayer, is_spectator};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::buffer::section_bit;
@@ -6411,6 +6414,9 @@ mod dropped_item_tests {
 }
 
 /// A dropped item, which no living entity holds.
+/// `BlockEntityRenderer.getViewDistance`'s default.
+const BLOCK_ENTITY_VIEW_DISTANCE: f64 = 64.0;
+
 const DROPPED_ITEM: ItemContext = ItemContext::new(DisplayContext::Ground, None);
 
 /// A stack's item name and data, for drawing it in a hand; `None` when empty.
@@ -6796,11 +6802,9 @@ fn slot0_overlay(id: u32) -> ([Option<[f32; 4]>; MAX_OVERLAYS], [u32; MAX_OVERLA
     (slot0_tints(id != 0), [id.saturating_sub(1), 0, 0, 0, 0])
 }
 
-/// `Level.hasNearbyAlivePlayer`'s players: the living ones not in spectator
-/// mode.
-fn spawner_players(game: &GameState) -> Vec<glam::DVec3> {
-    let local = (!game.dead && !crate::player::is_spectator(game.player.game_mode))
-        .then(|| *game.player.position);
+/// `EntityGetter.hasNearbyAlivePlayer`'s players.
+fn spawner_players(game: &GameState) -> Vec<DVec3> {
+    let local = (!game.dead && !is_spectator(game.player.game_mode)).then(|| *game.player.position);
     let others = game
         .entity_store
         .living
@@ -6812,35 +6816,34 @@ fn spawner_players(game: &GameState) -> Vec<glam::DVec3> {
     local.into_iter().chain(others).collect()
 }
 
-/// `SpawnerRenderer`: each mob spawner's display entity within 64 blocks of
-/// `eye`, a fresh entity of its type with nothing but its defaults.
 fn spawner_renders(
     game: &GameState,
     world_light: &WorldLight,
     partial_tick: f32,
-    eye: glam::DVec3,
+    eye: DVec3,
 ) -> Vec<EntityRenderInfo> {
     game.chunk_store
         .block_entities
-        .near(eye, 64.0)
+        .near(eye, BLOCK_ENTITY_VIEW_DISTANCE)
         .filter_map(|(&pos, be)| {
             let spawner = be.spawner.as_ref()?;
             let kind = spawner
                 .display
-                .filter(|kind| *kind != EntityKind::Player && crate::entity::is_living_mob(kind))?;
-            if pos.center().distance_squared(eye) >= 64.0 * 64.0 {
+                .filter(|kind| *kind != EntityKind::Player && is_living_mob(kind))?;
+            if pos.center().distance_squared(eye) >= BLOCK_ENTITY_VIEW_DISTANCE.powi(2) {
                 return None;
             }
             let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
             if game.block_registry.block_state_data(state).id() != "spawner" {
                 return None;
             }
-            let entity = crate::entity::LivingEntity::new(
+            let mut entity = LivingEntity::new(
                 kind,
                 Position::new(0.0, 0.0, 0.0),
                 LookDirection::new(0.0, 0.0),
-                uuid::Uuid::nil(),
+                Uuid::nil(),
             );
+            entity.apply_spawn_data(&spawner.display_data);
             let extras = entity_extras(
                 0,
                 &entity,
@@ -6848,12 +6851,15 @@ fn spawner_renders(
                 game.sky_state.game_time as i64,
                 game.recipe_book.item_tags(),
             );
-            let pose = super::spawner::body_transform(spawner.spin_degrees(partial_tick), kind);
+            let pose = spawner::body_transform(
+                spawner.spin_degrees(partial_tick),
+                living_entity_dimensions(&entity),
+            );
             Some(EntityRenderInfo {
-                position: (pos.corner() + super::spawner::ENTITY_OFFSET).into(),
+                position: (pos.corner() + spawner::ENTITY_OFFSET).into(),
                 entity_kind: kind,
                 body_y_rot_deg: 0.0,
-                body_transform: Some(pose * extras.body_transform.unwrap_or(glam::Mat4::IDENTITY)),
+                body_transform: Some(pose * extras.body_transform.unwrap_or(Mat4::IDENTITY)),
                 variant_index: extras.variant_index,
                 overlay_tints: extras.overlay_tints,
                 overlay_variants: extras.overlay_variants,
@@ -6865,19 +6871,11 @@ fn spawner_renders(
         .collect()
 }
 
-/// `BaseSpawner.clientTick`'s smoke and flame inside each spawner's block.
-// TODO: the flame, which has no particle yet.
-fn tick_spawners(game: &mut GameState, camera_pos: glam::DVec3) {
+fn tick_spawners(game: &mut GameState, camera_pos: DVec3) {
     let players = spawner_players(game);
     for pos in game.chunk_store.block_entities.tick_spawners(&players) {
-        let at = pos.corner() + glam::dvec3(fastrand::f64(), fastrand::f64(), fastrand::f64());
-        game.particle_store.add_server_particle(
-            ServerParticleKind::Smoke,
-            false,
-            at,
-            glam::DVec3::ZERO,
-            camera_pos,
-        );
+        let at = pos.corner() + dvec3(fastrand::f64(), fastrand::f64(), fastrand::f64());
+        game.particle_store.add_spawner_particles(at, camera_pos);
     }
 }
 
