@@ -420,7 +420,8 @@ impl NonLivingEntity {
     }
 
     /// `Entity.isPickable`: `BlockAttachedEntity`, `EndCrystal`,
-    /// `Interaction`, and `Projectile` for a `#redirectable_projectile`.
+    /// `Interaction`, `PrimedTnt`, `FallingBlockEntity`, and `Projectile` for a
+    /// `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
         self.is_hanging()
             || self.picks_by_its_box()
@@ -434,12 +435,16 @@ impl NonLivingEntity {
     }
 
     /// The pickable kinds whose box is just their dimensions: the end
-    /// crystal, the interaction and the cushion (a `BlockAttachedEntity`
-    /// that keeps `makeBoundingBox`).
+    /// crystal, the interaction, lit TNT, the falling block and the cushion
+    /// (a `BlockAttachedEntity` that keeps `makeBoundingBox`).
     fn picks_by_its_box(&self) -> bool {
         matches!(
             self.kind,
-            EntityKind::EndCrystal | EntityKind::Interaction | EntityKind::Cushion
+            EntityKind::EndCrystal
+                | EntityKind::Interaction
+                | EntityKind::Cushion
+                | EntityKind::Tnt
+                | EntityKind::FallingBlock
         )
     }
 
@@ -1661,6 +1666,20 @@ mod tests {
         }
         assert_eq!(store.tick(&world), [1]);
         assert!(store.take_smoke().is_empty());
+    }
+
+    /// `PrimedTnt.isPickable` and `FallingBlockEntity.isPickable`: both can be
+    /// aimed at, by their plain box.
+    #[test]
+    fn lit_tnt_and_falling_blocks_are_pickable() {
+        for kind in [EntityKind::Tnt, EntityKind::FallingBlock] {
+            let store = spawn(kind, DVec3::new(0.5, 64.0, 0.5), 0);
+            let e = store.get(1).unwrap();
+            assert!(e.is_pickable());
+            let pick = e.pick_box().unwrap();
+            let own = e.dimensions_box(*e.position);
+            assert_eq!((pick.min, pick.max), (own.min, own.max));
+        }
     }
 
     /// The origin chunk with one stone block.
