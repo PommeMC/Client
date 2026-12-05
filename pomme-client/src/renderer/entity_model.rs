@@ -44,6 +44,7 @@ mod strider;
 mod turtle;
 mod warden;
 mod warden_anim;
+mod wind_charge;
 mod wither;
 pub use animation_utils::ArmedAnims;
 pub use armadillo::*;
@@ -77,6 +78,7 @@ pub use silverfish::*;
 pub use strider::*;
 pub use turtle::*;
 pub use warden::*;
+pub use wind_charge::*;
 pub use wither::*;
 
 /// An entity or block-entity model vertex: its position, UV and face normal.

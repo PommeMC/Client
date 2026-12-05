@@ -83,6 +83,11 @@ pub fn is_arrow(kind: EntityKind) -> bool {
     )
 }
 
+/// `AbstractWindCharge`: the player's charge and the breeze's.
+pub fn is_wind_charge(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::WindCharge | EntityKind::BreezeWindCharge)
+}
+
 pub fn is_item_frame(kind: EntityKind) -> bool {
     matches!(kind, EntityKind::ItemFrame | EntityKind::GlowItemFrame)
 }
@@ -90,6 +95,7 @@ pub fn is_item_frame(kind: EntityKind) -> bool {
 /// Whether this store tracks `kind`.
 pub fn is_non_living(kind: EntityKind) -> bool {
     is_arrow(kind)
+        || is_wind_charge(kind)
         || thrown_item_style(kind).is_some()
         || is_item_frame(kind)
         || matches!(
@@ -106,6 +112,8 @@ pub fn is_non_living(kind: EntityKind) -> bool {
         || super::display::is_display(kind)
 }
 
+/// `AbstractWindCharge.makeBoundingBox`' drop of the box below its position.
+const WIND_CHARGE_BOX_DROP: f64 = -0.15f32 as f64;
 /// `AbstractArrow.SHAKE_TIME`.
 const SHAKE_TIME: i32 = 7;
 /// `AbstractArrow.ID_FLAGS`' crit and no-physics bits.
@@ -469,7 +477,12 @@ impl NonLivingEntity {
     /// Its box at `position`.
     pub fn dimensions_box(&self, position: DVec3) -> Aabb {
         let (width, height) = self.size();
-        Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0)
+        let aabb = Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0);
+        if is_wind_charge(self.kind) {
+            aabb.offset(DVec3::new(0.0, WIND_CHARGE_BOX_DROP, 0.0))
+        } else {
+            aabb
+        }
     }
 
     /// Where its `seat`th passenger rides (`getPassengerRidingPosition`),
@@ -940,7 +953,7 @@ impl NonLivingStore {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
                 EntityKind::Tnt => tick_tnt(e, world, smoke),
                 EntityKind::FallingBlock => tick_falling_block(e, world),
-                kind if thrown_item_style(kind).is_some() => {
+                kind if thrown_item_style(kind).is_some() || is_wind_charge(kind) => {
                     tick_thrown(e, id, world);
                     true
                 }
@@ -1350,6 +1363,8 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
     match e.kind {
         // `EyeOfEnder.tick` runs `baseTick` before it moves.
         EntityKind::EyeOfEnder => update_in_water(e, world, true),
+        // No `accelerationPower` and an inertia of 1: it flies on unchanged.
+        EntityKind::WindCharge | EntityKind::BreezeWindCharge => {}
         EntityKind::Fireball | EntityKind::SmallFireball => {
             // `accelerationPower` stays its default on the client.
             let inertia = f64::from(if in_water { 0.8f32 } else { 0.95 });
@@ -1754,6 +1769,23 @@ mod tests {
             data,
         );
         store
+    }
+
+    /// A wind charge is tracked, redirectable, and its box hangs 0.15 below
+    /// its position; the pick box grows by 1.
+    #[test]
+    fn a_wind_charge_is_picked_by_its_dropped_box() {
+        for kind in [EntityKind::WindCharge, EntityKind::BreezeWindCharge] {
+            assert!(is_non_living(kind));
+            let store = spawn(kind, DVec3::new(0.5, 64.0, 0.5), 0);
+            let charge = store.get(1).unwrap();
+            assert!(charge.is_pickable());
+            let aabb = charge.dimensions_box(*charge.position);
+            assert!((aabb.min.y - 63.85).abs() < 1e-6);
+            assert!((aabb.max.y - aabb.min.y - 0.3125).abs() < 1e-6);
+            let pick = charge.pick_box().unwrap();
+            assert!((pick.min.x - (0.5 - 0.15625 - 1.0)).abs() < 1e-6);
+        }
     }
 
     /// A crystal is picked by its own 2x2 box, takes its beam target and

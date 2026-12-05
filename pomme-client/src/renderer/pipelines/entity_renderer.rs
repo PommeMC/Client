@@ -1155,6 +1155,7 @@ enum AnimationType {
     Creaking,
     Warden,
     Breeze,
+    WindCharge,
     Witch,
     Wolf,
     /// Cat and ocelot (ocelots only drive the crouch/sprint inputs).
@@ -1615,10 +1616,14 @@ fn mob_definitions() -> Vec<MobDef> {
     }
 
     // Vanilla `BreezeWindLayer`.
-    fn wind(model: BakedEntityModel, tex_variants: &'static [&'static [ResourceId]]) -> VariantDef {
+    fn wind(
+        model: BakedEntityModel,
+        tex_variants: &'static [&'static [ResourceId]],
+        tex_size: u32,
+    ) -> VariantDef {
         VariantDef {
             overlay_kind: OverlayKind::BreezeWind,
-            ..opaque(model, tex_variants, 128)
+            ..opaque(model, tex_variants, tex_size)
         }
     }
 
@@ -2740,6 +2745,9 @@ fn mob_definitions() -> Vec<MobDef> {
     const BREEZE_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze");
     const BREEZE_WIND_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze_wind");
     const BREEZE_EYES_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze_eyes");
+    const WIND_CHARGE_TEX: &[&[ResourceId]] = &[&[resource_id!(
+        "minecraft:textures/entity/projectiles/wind_charge.png"
+    )]];
     const WARDEN_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden");
     const WARDEN_BIOLUMINESCENT_TEX: &[&[ResourceId]] =
         tex_table!("warden" => "warden_bioluminescent_layer");
@@ -2868,7 +2876,7 @@ fn mob_definitions() -> Vec<MobDef> {
         // were added.
         MobDef {
             adult_overlays: vec![
-                wind(entity_model::bake_breeze_wind_model(), BREEZE_WIND_TEX),
+                wind(entity_model::bake_breeze_wind_model(), BREEZE_WIND_TEX, 128),
                 eyes(entity_model::bake_breeze_eyes_model(), BREEZE_EYES_TEX, 32),
             ],
             ..single(
@@ -2877,6 +2885,17 @@ fn mob_definitions() -> Vec<MobDef> {
                 translucent(entity_model::bake_breeze_model(), BREEZE_TEX, 32),
             )
         },
+        // `WindChargeRenderer`, for the player's charge and the breeze's.
+        single(
+            EntityKind::WindCharge,
+            AnimationType::WindCharge,
+            wind(entity_model::bake_wind_charge_model(), WIND_CHARGE_TEX, 64),
+        ),
+        single(
+            EntityKind::BreezeWindCharge,
+            AnimationType::WindCharge,
+            wind(entity_model::bake_wind_charge_model(), WIND_CHARGE_TEX, 64),
+        ),
         // `GuardianRenderer` and `ElderGuardianRenderer`.
         single(
             EntityKind::Guardian,
@@ -3657,6 +3676,9 @@ impl EntityRenderer {
                 &info.warden,
             ),
             AnimationType::Breeze => entity_model::compute_breeze_anim(model, &info.breeze),
+            AnimationType::WindCharge => {
+                entity_model::compute_wind_charge_anim(model, info.age_in_ticks)
+            }
             AnimationType::Creaking => entity_model::compute_creaking_anim(
                 model,
                 info.head_x_rot_deg,
@@ -4137,6 +4159,8 @@ impl EntityRenderer {
             let mut outline_only = VariantGroups::default();
             // Translucent bodies, drawn after their translucent layers.
             let mut translucent_bodies = Vec::new();
+            // Wind bodies (a wind charge), drawn with the breeze's wind layers.
+            let mut wind_bodies = Vec::new();
             for (vi, v) in vis.iter().enumerate() {
                 let base = v
                     .entry
@@ -4150,6 +4174,10 @@ impl EntityRenderer {
                     }
                     Route::Draw if base.overlay_kind == OverlayKind::BodyTranslucent => {
                         translucent_bodies.push((base, texture_set, member));
+                    }
+                    Route::Draw if base.overlay_kind == OverlayKind::BreezeWind => {
+                        let uv = wind_offset(v.info.entity_kind, v.info.age_in_ticks);
+                        wind_bodies.push((base, texture_set, (vi, member.1, NO_OVERLAY, uv)));
                     }
                     Route::Draw => opaque.add(base, texture_set, member),
                     Route::Translucent => {
@@ -4190,7 +4218,10 @@ impl EntityRenderer {
             for (base, texture_set, member) in translucent_bodies {
                 body.add(base, texture_set, member);
             }
-            let wind = collect_overlays(&vis, OverlayKind::BreezeWind, &mut outline_only);
+            let mut wind = collect_overlays(&vis, OverlayKind::BreezeWind, &mut outline_only);
+            for (base, texture_set, member) in wind_bodies {
+                wind.add(base, texture_set, member);
+            }
             let eyes = collect_overlays(&vis, OverlayKind::EyesTranslucent, &mut outline_only);
             let swirl = collect_overlays(&vis, OverlayKind::SwirlAdditive, &mut outline_only);
             let water_mask = collect_overlays(&vis, OverlayKind::WaterMask, &mut outline_only);
@@ -4756,7 +4787,7 @@ fn collect_overlays<'a>(
     for (vi, v) in vis.iter().enumerate() {
         let uv = match kind {
             OverlayKind::SwirlAdditive => swirl_offset(v.info.entity_kind, v.info.age_in_ticks),
-            OverlayKind::BreezeWind => breeze_wind_offset(v.info.age_in_ticks),
+            OverlayKind::BreezeWind => wind_offset(v.info.entity_kind, v.info.age_in_ticks),
             _ => [0.0, 0.0],
         };
         // The body layer flashes red with the entity (vanilla passes the hurt
@@ -4792,9 +4823,14 @@ fn swirl_offset(kind: EntityKind, t: f32) -> [f32; 2] {
     [x % 1.0, t * 0.01 % 1.0]
 }
 
-/// `BreezeWindLayer.xOffset`: the wind's U scroll, `t * 0.02 % 1`.
-fn breeze_wind_offset(t: f32) -> [f32; 2] {
-    [t * 0.02 % 1.0, 0.0]
+/// `BreezeWindLayer.xOffset` and `WindChargeRenderer.xOffset`: the wind's U
+/// scroll, `t * 0.02 % 1` and `t * 0.03 % 1`.
+fn wind_offset(kind: EntityKind, t: f32) -> [f32; 2] {
+    let rate = match kind {
+        EntityKind::WindCharge | EntityKind::BreezeWindCharge => 0.03,
+        _ => 0.02,
+    };
+    [t * rate % 1.0, 0.0]
 }
 
 /// `LivingEntityRenderer.getOverlayCoords` read from `OverlayTexture`: the
