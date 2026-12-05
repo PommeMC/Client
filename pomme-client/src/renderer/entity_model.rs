@@ -6843,11 +6843,6 @@ mod tests {
             }
         }
     }
-}
-
-#[cfg(test)]
-mod player_overlay_tests {
-    use super::*;
 
     #[test]
     fn each_player_overlay_is_its_own_part_on_its_base() {
