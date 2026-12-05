@@ -1023,13 +1023,21 @@ impl InteractionState {
             },
             sequence: self.seq as i32,
         });
-        // TODO: other interactive blocks (beacon, loom, ...)
-        // should consume the click here too once their menus render.
         if hand == InteractionHand::MainHand && !suppress_block_use {
             let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
-            let id = block_registry.block_state_data(target).id();
-            if opens_menu(id) {
+            let data = block_registry.block_state_data(target);
+            let id = data.id();
+            if use_succeeds(id) {
                 return UseResult::Success { swing: true };
+            }
+            // Vanilla `LecternBlock.useWithoutItem`: one with a book opens it,
+            // an empty one consumes the click unswung.
+            // TODO: a lectern book held over an empty lectern is placed by
+            // `useItemOn`, swung.
+            if id == "lectern" {
+                return UseResult::Success {
+                    swing: lectern_has_book(data),
+                };
             }
             // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
             // client, which ends the click unswung, so no item use or off-hand
@@ -1865,38 +1873,52 @@ fn equip_swap_result(equippable: &Equippable, stack: &ItemStackData, worn: Worn)
 /// provider (`getMenuProvider`) or is a portal.
 pub(crate) fn interactable_in_spectator(block_state_data: &BlockStateData) -> bool {
     match block_state_data.id() {
-        "lectern" => block_state_data.properties().get("has_book") == Some("true"),
-        "chest" | "trapped_chest" | "barrel" | "furnace" | "blast_furnace" | "smoker"
-        | "hopper" | "dispenser" | "dropper" | "brewing_stand" | "beacon" | "crafter"
-        | "crafting_table" | "anvil" | "chipped_anvil" | "damaged_anvil" | "cartography_table"
-        | "enchanting_table" | "grindstone" | "loom" | "smithing_table" | "stonecutter"
-        | "nether_portal" | "end_portal" | "end_gateway" => true,
-        id => id.ends_with("shulker_box") || id.ends_with("copper_chest"),
+        "lectern" => lectern_has_book(block_state_data),
+        "nether_portal" | "end_portal" | "end_gateway" => true,
+        id => has_menu_provider(id),
     }
 }
 
-/// Whether right-clicking this block opens a menu we render (so the use
-/// click is consumed: no block placement, no item use).
-fn opens_menu(id: &str) -> bool {
+fn lectern_has_book(lectern: &BlockStateData) -> bool {
+    lectern.properties().get("has_book") == Some("true")
+}
+
+/// The blocks with a `getMenuProvider` whatever their state: every one but
+/// the lectern.
+fn has_menu_provider(id: &str) -> bool {
     matches!(
         id,
-        "crafting_table"
+        "chest"
+            | "trapped_chest"
+            | "barrel"
             | "furnace"
             | "blast_furnace"
             | "smoker"
-            | "chest"
-            | "trapped_chest"
-            | "ender_chest"
-            | "barrel"
             | "hopper"
             | "dispenser"
             | "dropper"
             | "brewing_stand"
+            | "beacon"
             | "crafter"
-            | "stonecutter"
+            | "crafting_table"
+            | "anvil"
+            | "chipped_anvil"
+            | "damaged_anvil"
+            | "cartography_table"
+            | "enchanting_table"
             | "grindstone"
+            | "loom"
+            | "smithing_table"
+            | "stonecutter"
     ) || id.ends_with("shulker_box")
-        || id.ends_with("anvil")
+        || id.ends_with("copper_chest")
+}
+
+/// Whether the block's `useWithoutItem` returns `SUCCESS` on the client
+/// whatever its state, ending the click swung: no placement, no item use.
+/// A menu block's does whether pomme shows the menu or not.
+fn use_succeeds(id: &str) -> bool {
+    id == "ender_chest" || has_menu_provider(id)
 }
 
 /// Vanilla `BlockBehaviour.getDestroyProgress` with `Player.getDestroySpeed`
@@ -2457,6 +2479,28 @@ fn torch_placement(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn every_menu_block_ends_the_use_click() {
+        for id in [
+            "stonecutter",
+            "grindstone",
+            "beacon",
+            "loom",
+            "cartography_table",
+            "smithing_table",
+            "enchanting_table",
+            "ender_chest",
+            "weathered_copper_chest",
+            "red_shulker_box",
+            "chipped_anvil",
+        ] {
+            assert!(super::use_succeeds(id), "{id}");
+        }
+        for id in ["stone", "lectern", "nether_portal", "red_bed"] {
+            assert!(!super::use_succeeds(id), "{id}");
+        }
+    }
+
     use glam::dvec3;
     use pomme_protocol::version::NATIVE;
 
