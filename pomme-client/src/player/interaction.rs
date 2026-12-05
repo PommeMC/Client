@@ -1893,6 +1893,8 @@ fn opens_menu(id: &str) -> bool {
             | "dropper"
             | "brewing_stand"
             | "crafter"
+            | "stonecutter"
+            | "grindstone"
     ) || id.ends_with("shulker_box")
         || id.ends_with("anvil")
 }
