@@ -5850,8 +5850,25 @@ pub fn update_game(
                             .map(|sign| (sign.model_index(), sign.body_transformation()))
                             .or_else(|| {
                                 banner.map(|banner| (banner.model_index(), banner.transformation()))
+                            })
+                            .or_else(|| {
+                                (be.kind == BlockEntityKind::DecoratedPot)
+                                    .then(|| {
+                                        crate::world::block_entity::decorated_pot_transformation(
+                                            props,
+                                        )
+                                    })
+                                    .flatten()
+                                    .map(|transformation| (0, transformation))
                             }),
                         banner: banner.map(|banner| banner_render(banner, be, *pos)),
+                        pot: (be.kind == BlockEntityKind::DecoratedPot).then(|| {
+                            let [back, left, right, front] =
+                                crate::world::block_entity::decorated_pot_patterns(&be.nbt);
+                            crate::renderer::pipelines::block_entity::PotRender {
+                                sides: [front, back, left, right],
+                            }
+                        }),
                     },
                 ))
             })
