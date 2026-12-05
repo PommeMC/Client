@@ -10,6 +10,7 @@
 use glam::DVec3;
 use pomme_item::ItemStackData;
 use pomme_registry::builtin::EntityKind;
+use pomme_registry::tags;
 
 use super::{
     BlockHitResult, ChunkStore, InteractionState, UseResult, clip_shape, item_resource_name,
@@ -29,6 +30,7 @@ const FRAME_DEPTH: f64 = 0.0625;
 const FRAME_SHIFT: f64 = 0.46875;
 /// The offset a fluid's top gives the box a `ClipContext.Fluid` ray reads.
 const FULL_HEIGHT: f64 = 1.0;
+const PROJECTILE_PICK_RADIUS: f64 = 1.0;
 const RAILS: [&str; 4] = ["rail", "powered_rail", "detector_rail", "activator_rail"];
 
 /// What the placements read of the world around the player.
@@ -124,8 +126,8 @@ impl InteractionState {
     }
 
     /// `BoatItem.use`.
-    // TODO: shulkers, minecarts and happy ghasts block the boat too, and an
-    // entity's `getPickRadius` widens the box that passes the click.
+    // TODO: minecarts (not tracked yet) and happy ghasts (whose still timeout
+    // isn't synced) block the boat too.
     pub(super) fn boat_use(
         &self,
         world: &PlaceWorld,
@@ -227,16 +229,26 @@ fn pickable_boxes<'a>(world: &'a PlaceWorld) -> impl Iterator<Item = Aabb> + 'a 
         .non_living
         .entities()
         .filter(|(_, entity)| entity.is_pickable())
-        .filter_map(|(_, entity)| entity.pick_box());
+        .filter_map(|(_, entity)| {
+            // `Projectile.getPickRadius`.
+            let radius = if tags::entities::REDIRECTABLE_PROJECTILE.contains(&entity.kind) {
+                PROJECTILE_PICK_RADIUS
+            } else {
+                0.0
+            };
+            Some(entity.pick_box()?.inflate(DVec3::splat(radius)))
+        });
     living.chain(non_living)
 }
 
 /// What a new boat collides with (`AbstractBoat.canVehicleCollide`): other
-/// boats, pushable mobs and the player.
+/// boats, shulkers (`canBeCollidedWith`), pushable mobs and the player.
 fn boat_colliders<'a>(world: &'a PlaceWorld) -> impl Iterator<Item = Aabb> + 'a {
     let entities = world.entities.living.values().filter_map(|entity| {
         if is_boat(entity.entity_type) {
             Some(boat::boat_aabb(entity))
+        } else if entity.entity_type == EntityKind::Shulker {
+            (entity.health > 0.0).then(|| living_entity_aabb(entity))
         } else {
             is_pushable(entity, (world.is_spectator)(entity)).then(|| {
                 EntityDimensions::of(entity.entity_type).make_bounding_box(*entity.position)

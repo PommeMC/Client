@@ -3289,12 +3289,27 @@ mod tests {
 
     /// A boat aimed down at (1, 64, 1), which holds `name`.
     fn boat_over(name: &str) -> UseResult {
+        boat_over_with(name, None)
+    }
+
+    /// As [`boat_over`], with a living `kind` standing at the boat's spot.
+    fn boat_over_with(name: &str, kind: Option<EntityKind>) -> UseResult {
         let block_registry = BlockRegistry::native();
         let chunks = ChunkStore::with_origin_chunk();
         let table = block_registry.block_state_table();
         let state = table.state_with(name, &[]).expect("block state");
         chunks.set_block_state(1, 64, 1, state, table);
-        let entities = EntityStore::new();
+        let mut entities = EntityStore::new();
+        if let Some(kind) = kind {
+            let mut entity = crate::entity::LivingEntity::new(
+                kind,
+                Position::new(1.5, 65.0, 1.5),
+                LookDirection::default(),
+                uuid::Uuid::nil(),
+            );
+            entity.health = 10.0;
+            entities.living.insert(1, entity);
+        }
         let non_living = crate::entity::non_living::NonLivingStore::new();
         let world = PlaceWorld {
             chunks: &chunks,
@@ -3321,6 +3336,19 @@ mod tests {
         assert_eq!(boat_over("water"), swung);
         assert_eq!(boat_over("stone"), swung);
         assert_eq!(boat_over("air"), UseResult::Pass);
+    }
+
+    #[test]
+    fn a_boat_fails_where_a_shulker_or_pushable_mob_stands() {
+        for kind in [EntityKind::Shulker, EntityKind::Pig] {
+            assert_eq!(boat_over_with("stone", Some(kind)), UseResult::Fail);
+        }
+    }
+
+    #[test]
+    fn a_boat_passes_when_the_eye_is_inside_a_pickable_entity() {
+        let armor_stand = boat_over_with("stone", Some(EntityKind::ArmorStand));
+        assert_eq!(armor_stand, UseResult::Pass);
     }
 
     #[test]
