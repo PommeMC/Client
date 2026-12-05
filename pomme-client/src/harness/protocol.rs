@@ -166,6 +166,8 @@ pub struct OptionSet {
     pub chunk_fade: Option<f32>,
     /// Reduce fps when: `minimized` or `afk`.
     pub inactivity_fps_limit: Option<crate::ui::menu::InactivityFpsLimit>,
+    /// Skin Customization toggles to set, shown or not, by part.
+    pub skin_parts: Option<std::collections::BTreeMap<crate::player::PlayerModelPart, bool>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
