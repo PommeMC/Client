@@ -6845,6 +6845,7 @@ fn spawner_renders(
             entity.apply_spawn_data(
                 &spawner.display_data,
                 &SessionNames(&game.registries).item_nbt(),
+                &game.registries,
             );
             let extras = entity_extras(
                 0,
