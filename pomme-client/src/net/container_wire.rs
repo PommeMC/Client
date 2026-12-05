@@ -90,6 +90,27 @@ fn event(packet: ContainerPacket) -> Option<NetworkEvent> {
             value: value as u16,
         },
         ContainerPacket::Close { .. } => NetworkEvent::ContainerClosed,
+        ContainerPacket::MerchantOffers {
+            container_id,
+            offers,
+            level,
+            xp,
+            show_progress,
+            can_restock,
+        } => NetworkEvent::MerchantOffers {
+            container_id,
+            // An offer with an item this version lacks is left out; the rest
+            // keep their place in the server's list.
+            offers: offers
+                .iter()
+                .enumerate()
+                .filter_map(|(index, offer)| crate::trade::Offer::from_wire(offer, index, item))
+                .collect(),
+            level: level as i32,
+            xp: xp as i32,
+            show_progress,
+            can_restock,
+        },
         ContainerPacket::Cursor { item } => NetworkEvent::CursorItem { item: stack(item) },
         ContainerPacket::PlayerInventory { slot, item } => NetworkEvent::PlayerInventorySlot {
             index: slot,
@@ -105,17 +126,23 @@ fn event(packet: ContainerPacket) -> Option<NetworkEvent> {
     })
 }
 
-/// A wire stack as the client's: its item remapped from the wire version's
-/// ids (unless translation already did), and empty when that item has no
-/// native counterpart.
+/// A wire stack as the client's, empty when its item has no native
+/// counterpart.
 fn stack(stack: Option<item::ItemStack>) -> ItemStack {
-    let translated = super::translate::active().is_some_and(|t| t.translates_items());
     stack
         .and_then(|mut stack| {
-            if !translated {
-                stack.item = native_id(ClientRegistry::Item, stack.item)?;
-            }
+            stack.item = item(stack.item)?;
             Some(ItemStack::from_wire(&stack))
         })
         .unwrap_or(ItemStack::Empty)
+}
+
+/// A wire item id as the client's: remapped from the wire version's ids
+/// unless translation already did.
+fn item(id: u32) -> Option<u32> {
+    if super::translate::active().is_some_and(|t| t.translates_items()) {
+        Some(id)
+    } else {
+        native_id(ClientRegistry::Item, id)
+    }
 }

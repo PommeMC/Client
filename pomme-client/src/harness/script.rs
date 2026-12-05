@@ -1278,6 +1278,7 @@ wait_ms = 1"
                 chunk_fade: None,
                 inactivity_fps_limit: None,
                 skin_parts: None,
+                gui_scale: None,
             }))
         );
         assert_eq!(

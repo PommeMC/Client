@@ -92,8 +92,13 @@ impl Panel {
     /// The player inventory's label (vanilla `playerInventoryTitle`) at
     /// GUI-unit height `y`.
     pub fn inventory_label(&self, elements: &mut Vec<MenuElement>, y: f32) {
+        self.inventory_label_at(elements, 8.0, y);
+    }
+
+    /// The same at a screen's own `inventoryLabelX`.
+    pub fn inventory_label_at(&self, elements: &mut Vec<MenuElement>, x: f32, y: f32) {
         let title = crate::lang::translate("container.inventory").unwrap_or("Inventory");
-        self.label(elements, 8.0, y, title);
+        self.label(elements, x, y, title);
     }
 
     /// A dark, unshadowed menu label at GUI-unit position.
@@ -414,12 +419,24 @@ impl<'e> SlotCtx<'e> {
         hotbar_base: u16,
         main_y: f32,
     ) {
+        self.player_rows_at(slots, main_base, hotbar_base, 8.0, main_y);
+    }
+
+    /// [`Self::player_rows`] with its left edge at GUI-unit `x`.
+    pub fn player_rows_at(
+        &mut self,
+        slots: &[ItemStack],
+        main_base: u16,
+        hotbar_base: u16,
+        x: f32,
+        main_y: f32,
+    ) {
         for row in 0..3u16 {
             for col in 0..9u16 {
                 let num = main_base + row * 9 + col;
                 let item = slots.get(num as usize).unwrap_or(&ItemStack::Empty);
                 self.slot(
-                    8.0 + col as f32 * SLOT_STRIDE,
+                    x + col as f32 * SLOT_STRIDE,
                     main_y + row as f32 * SLOT_STRIDE,
                     item,
                     None,
@@ -430,13 +447,7 @@ impl<'e> SlotCtx<'e> {
         for col in 0..9u16 {
             let num = hotbar_base + col;
             let item = slots.get(num as usize).unwrap_or(&ItemStack::Empty);
-            self.slot(
-                8.0 + col as f32 * SLOT_STRIDE,
-                main_y + 58.0,
-                item,
-                None,
-                num,
-            );
+            self.slot(x + col as f32 * SLOT_STRIDE, main_y + 58.0, item, None, num);
         }
     }
 

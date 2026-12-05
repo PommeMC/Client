@@ -168,6 +168,8 @@ pub struct OptionSet {
     pub inactivity_fps_limit: Option<crate::ui::menu::InactivityFpsLimit>,
     /// Skin Customization toggles to set, shown or not, by part.
     pub skin_parts: Option<std::collections::BTreeMap<crate::player::PlayerModelPart, bool>>,
+    /// GUI Scale: a scale, or 0 for Auto.
+    pub gui_scale: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]

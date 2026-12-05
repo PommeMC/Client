@@ -114,6 +114,7 @@ pub enum ContainerScreen {
     Crafter,
     Smithing,
     Stonecutter,
+    Merchant,
 }
 
 impl ContainerScreen {
@@ -133,6 +134,7 @@ impl ContainerScreen {
             Self::Crafter => ContainerKind::Crafter { disabled: 0 },
             Self::Smithing => ContainerKind::Smithing(None),
             Self::Stonecutter => ContainerKind::Stonecutter(None),
+            Self::Merchant => ContainerKind::Merchant,
         }
     }
 }
@@ -161,6 +163,8 @@ pub struct OpenContainer {
     /// The scroll and the input's recipes; Some only for the stonecutter
     /// screen.
     pub stonecutter: Option<crate::ui::stonecutter::StonecutterState>,
+    /// The trades, scroll and selection; Some only for the merchant screen.
+    pub merchant: Option<crate::ui::merchant::MerchantState>,
     /// This menu's latest server state id, echoed in container clicks.
     pub state_id: u32,
 }
@@ -1263,6 +1267,11 @@ impl GameState {
                     && let Some(stonecutter) = &mut c.stonecutter
                 {
                     stonecutter.input_set(&mut c.slots, &mut c.data[0], &self.recipe_book);
+                }
+                if index < 2
+                    && let Some(merchant) = &mut c.merchant
+                {
+                    merchant.update_sell_item(&mut c.slots);
                 }
                 let inv = c.inv_slots();
                 if inv.contains(&index) {
@@ -2853,14 +2862,20 @@ pub(crate) fn send_container_clicks(
             other => {
                 let mut cursor = std::mem::take(&mut game.cursor_item);
                 let mut bundle = game.bundle_click(container_id);
-                let changed = menu_click::apply_click(
-                    kind,
-                    game.menu_slots(),
-                    &mut cursor,
-                    other,
-                    crate::player::is_creative(game.player.game_mode),
-                    &mut bundle,
-                );
+                let merchant_take = game.open_container.as_mut().and_then(|c| {
+                    let trade = c.merchant.as_mut()?;
+                    menu_click::merchant_result_click(trade, &c.slots, &mut cursor, other)
+                });
+                let changed = merchant_take.unwrap_or_else(|| {
+                    menu_click::apply_click(
+                        kind,
+                        game.menu_slots(),
+                        &mut cursor,
+                        other,
+                        crate::player::is_creative(game.player.game_mode),
+                        &mut bundle,
+                    )
+                });
                 game.finish_bundle_click(container_id, bundle, audio);
                 game.cursor_item = cursor;
                 for (s, item) in &changed {
@@ -2872,9 +2887,9 @@ pub(crate) fn send_container_clicks(
         // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
         // the click, so the slots a slot's listeners set (the stonecutter's
         // result) go out too.
-        // TODO: the anvil, grindstone, loom and merchant results, which
-        // their `slotsChanged` sets on the client too, and the cartography
-        // table's, which it clears there.
+        // TODO: the anvil, grindstone and loom results, which their
+        // `slotsChanged` sets on the client too, and the cartography table's,
+        // which it clears there.
         let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before
@@ -4764,6 +4779,63 @@ pub fn update_game(
                             .play_ui_sound("ui.stonecutter.select_recipe", 0.25, 1.0);
                     }
                     result
+                }
+                ContainerScreen::Merchant => {
+                    let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
+                    let kind = container.click_kind(&game.recipe_book);
+                    let merchant = container
+                        .merchant
+                        .as_mut()
+                        .expect("merchant screen has state");
+                    let keys = {
+                        use winit::keyboard::KeyCode as Key;
+                        crate::ui::merchant::Keys {
+                            tab: core.input.key_just_pressed(Key::Tab),
+                            shift: core.input.shift_held(),
+                            up: core.input.key_just_pressed(Key::ArrowUp),
+                            down: core.input.key_just_pressed(Key::ArrowDown),
+                            left: core.input.key_just_pressed(Key::ArrowLeft),
+                            right: core.input.key_just_pressed(Key::ArrowRight),
+                            select: [Key::Enter, Key::Space, Key::NumpadEnter]
+                                .into_iter()
+                                .any(|key| core.input.key_just_pressed(key)),
+                        }
+                    };
+                    let frame = crate::ui::merchant::build_merchant(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        scroll,
+                        keys,
+                        kind,
+                        &container.slots,
+                        &container.title,
+                        merchant,
+                        &game.registries,
+                        core.menu.advanced_item_tooltips,
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                        &|t, s| gfx.renderer.menu_text_width(t, s),
+                    );
+                    if let Some(index) = frame.select_trade {
+                        core.audio.play_ui_sound("ui.button.click", 1.0, 1.0);
+                        // `MerchantScreen.postButtonClick`: the payments move
+                        // locally, then the server is told the trade.
+                        merchant.select_trade(&mut container.slots, index);
+                        let server_index = merchant.offers[index as usize].index;
+                        let inv = container.inv_slots();
+                        for (slot, stack) in container.slots[inv].iter().enumerate() {
+                            game.player.inventory.set_slot(slot + 9, stack.clone());
+                        }
+                        connection.packet_tx.send(GamePacket::SelectTrade {
+                            index: server_index,
+                        });
+                    }
+                    frame.container
                 }
                 ContainerScreen::Enchantment => {
                     let result = crate::ui::enchantment::build_enchantment(

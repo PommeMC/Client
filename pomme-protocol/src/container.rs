@@ -3,7 +3,32 @@
 //! native item grammar; `None` is an empty stack.
 
 use crate::codec::{DecodeResult, Reader};
-use crate::item::{ItemCodec, ItemStack};
+use crate::item::{ComponentPatch, ItemCodec, ItemStack};
+
+/// `ItemCost.STREAM_CODEC`: an item, a count and the exact components a
+/// payment must carry, kept as the patch the cost's own stack holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TradeCost {
+    pub item: u32,
+    pub count: i32,
+    pub components: ComponentPatch,
+}
+
+/// `MerchantOffer.STREAM_CODEC`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TradeOffer {
+    pub cost_a: TradeCost,
+    pub result: ItemStack,
+    pub cost_b: Option<TradeCost>,
+    /// `MerchantOffer.createFromStream` sets `uses` to `max_uses` for it.
+    pub out_of_stock: bool,
+    pub uses: i32,
+    pub max_uses: i32,
+    pub xp: i32,
+    pub special_price_diff: i32,
+    pub price_multiplier: f32,
+    pub demand: i32,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ContainerPacket {
@@ -33,6 +58,14 @@ pub enum ContainerPacket {
     },
     Close {
         container_id: i32,
+    },
+    MerchantOffers {
+        container_id: i32,
+        offers: Vec<TradeOffer>,
+        level: u32,
+        xp: u32,
+        show_progress: bool,
+        can_restock: bool,
     },
     Cursor {
         item: Option<ItemStack>,
@@ -91,6 +124,18 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<ContainerPacket>>
                 container_id: r.var_i32()?,
             })
         },
+        // ClientboundMerchantOffersPacket.java: the container id, the offers,
+        // the villager's level and xp, then two flags.
+        "merchant_offers" => |r| {
+            Ok(ContainerPacket::MerchantOffers {
+                container_id: r.var_i32()?,
+                offers: r.list(usize::MAX, offer)?,
+                level: r.varint()?,
+                xp: r.varint()?,
+                show_progress: r.bool()?,
+                can_restock: r.bool()?,
+            })
+        },
         // ClientboundSetCursorItemPacket.java:16
         "set_cursor_item" => |r| Ok(ContainerPacket::Cursor { item: stack(r)? }),
         // ClientboundSetPlayerInventoryPacket.java:17
@@ -117,6 +162,48 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<ContainerPacket>>
         _ => return None,
     };
     Some(read(r))
+}
+
+/// `MerchantOffer.createFromStream`.
+fn offer(r: &mut Reader) -> DecodeResult<TradeOffer> {
+    let cost_a = cost(r)?;
+    let result = stack(r)?.ok_or_else(|| r.error("an empty trade result"))?;
+    let cost_b = r.optional(cost)?;
+    let out_of_stock = r.bool()?;
+    let uses = r.i32()?;
+    let max_uses = r.i32()?;
+    Ok(TradeOffer {
+        cost_a,
+        result,
+        cost_b,
+        out_of_stock,
+        uses: if out_of_stock { max_uses } else { uses },
+        max_uses,
+        xp: r.i32()?,
+        special_price_diff: r.i32()?,
+        price_multiplier: r.f32()?,
+        demand: r.i32()?,
+    })
+}
+
+/// `ItemCost.STREAM_CODEC`: an item, a count, then the exact components as
+/// typed values.
+fn cost(r: &mut Reader) -> DecodeResult<TradeCost> {
+    let codec = ItemCodec::native();
+    let item = r.varint()?;
+    let count = r.var_i32()?;
+    let mut components = ComponentPatch::default();
+    for _ in 0..r.len(usize::MAX)? {
+        let id = r.varint()?;
+        components
+            .added
+            .push((id, codec.read_component(r, id)?.into()));
+    }
+    Ok(TradeCost {
+        item,
+        count,
+        components,
+    })
 }
 
 /// `ItemStack.OPTIONAL_STREAM_CODEC`.
@@ -252,6 +339,56 @@ mod tests {
         );
     }
 
+    #[test]
+    fn merchant_offers_with_one_and_two_costs() {
+        let mut bytes = vec![5, 2];
+        // First offer: 3 emeralds, no second cost, a bread result.
+        write_varint(&mut bytes, id(ClientRegistry::Item, "emerald"));
+        bytes.extend([3, 0]);
+        stack_bytes(&mut bytes, "bread", 2);
+        bytes.push(0);
+        // Not out of stock, 0 of 12 uses, 2 xp, no special price.
+        bytes.extend([0, 0, 0, 0, 0, 0, 0, 0, 12, 0, 0, 0, 2, 0, 0, 0, 0]);
+        bytes.extend(0.05f32.to_be_bytes());
+        bytes.extend([0, 0, 0, 0]);
+        // Second: a stick and a stone for an apple, spent (out of stock).
+        write_varint(&mut bytes, id(ClientRegistry::Item, "stick"));
+        bytes.extend([1, 0]);
+        stack_bytes(&mut bytes, "apple", 1);
+        bytes.push(1);
+        write_varint(&mut bytes, id(ClientRegistry::Item, "stone"));
+        bytes.extend([4, 0]);
+        bytes.extend([1, 0, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 1, 0, 0, 0, 0]);
+        bytes.extend(0.0f32.to_be_bytes());
+        bytes.extend([0, 0, 0, 0]);
+        // Level 2, 17 xp, progress shown, no restock.
+        bytes.extend([2, 17, 1, 0]);
+        let ContainerPacket::MerchantOffers {
+            container_id,
+            offers,
+            level,
+            xp,
+            show_progress,
+            can_restock,
+        } = decode("merchant_offers", &bytes)
+        else {
+            panic!("not merchant offers");
+        };
+        assert_eq!(
+            (container_id, level, xp, show_progress, can_restock),
+            (5, 2, 17, true, false)
+        );
+        assert_eq!(offers.len(), 2);
+        assert_eq!(offers[0].cost_a.count, 3);
+        assert!(offers[0].cost_b.is_none());
+        assert_eq!(offers[0].max_uses, 12);
+        assert_eq!(offers[0].xp, 2);
+        assert!((offers[0].price_multiplier - 0.05).abs() < f32::EPSILON);
+        assert_eq!(offers[1].cost_b.as_ref().map(|cost| cost.count), Some(4));
+        // A spent offer reads as fully used.
+        assert_eq!((offers[1].uses, offers[1].max_uses), (7, 7));
+    }
+
     /// Vanilla's own encoding of the container packets
     /// (`CodecOracle.containers`).
     #[test]
@@ -318,7 +455,62 @@ mod tests {
                     slots: vec![(0, stack_of("stone_sword", 1)), (5, None)],
                 },
             ),
+            (
+                "merchant_offers/two_trades",
+                ContainerPacket::MerchantOffers {
+                    container_id: 5,
+                    offers: vec![
+                        TradeOffer {
+                            cost_a: cost("emerald", 3, ComponentPatch::default()),
+                            result: stack_of("bread", 2).unwrap(),
+                            cost_b: Some(cost("paper", 5, ComponentPatch::default())),
+                            out_of_stock: false,
+                            uses: 1,
+                            max_uses: 12,
+                            xp: 2,
+                            special_price_diff: -1,
+                            price_multiplier: 0.05,
+                            demand: 4,
+                        },
+                        TradeOffer {
+                            // An exact custom name: the NBT string "Special".
+                            cost_a: cost(
+                                "stick",
+                                2,
+                                ComponentPatch {
+                                    added: vec![(
+                                        id(ClientRegistry::DataComponentType, "custom_name"),
+                                        b" Special".as_slice().into(),
+                                    )],
+                                    removed: Vec::new(),
+                                },
+                            ),
+                            result: stack_of("apple", 1).unwrap(),
+                            cost_b: None,
+                            out_of_stock: true,
+                            uses: 6,
+                            max_uses: 6,
+                            xp: 10,
+                            special_price_diff: 0,
+                            price_multiplier: 0.0,
+                            demand: 0,
+                        },
+                    ],
+                    level: 2,
+                    xp: 17,
+                    show_progress: true,
+                    can_restock: false,
+                },
+            ),
         ];
         assert_decoded(read, cases);
+    }
+
+    fn cost(item: &str, count: i32, components: ComponentPatch) -> TradeCost {
+        TradeCost {
+            item: id(ClientRegistry::Item, item),
+            count,
+            components,
+        }
     }
 }

@@ -101,6 +101,10 @@ pub enum GamePacket {
         id: u128,
         action: ResourcePackAction,
     },
+    /// `ServerboundSelectTradePacket`: the offer the player picked.
+    SelectTrade {
+        index: i32,
+    },
     SetCarriedItem {
         slot: i16,
     },
@@ -309,6 +313,7 @@ impl GamePacket {
             Self::Pong { .. } => "pong",
             Self::RenameItem { .. } => "rename_item",
             Self::ResourcePack { .. } => "resource_pack",
+            Self::SelectTrade { .. } => "select_trade",
             Self::SetCarriedItem { .. } => "set_carried_item",
             Self::SetCreativeModeSlot { .. } => "set_creative_mode_slot",
             Self::SignUpdate { .. } => "sign_update",
@@ -477,6 +482,7 @@ impl GamePacket {
                 buf.extend(id.to_be_bytes());
                 write_varint(buf, *action as u32);
             }
+            Self::SelectTrade { index } => var_i32(buf, *index),
             Self::SetCarriedItem { slot } => buf.extend(slot.to_be_bytes()),
             // `ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC`, whose patch
             // length-prefixes each component value.
@@ -778,5 +784,17 @@ mod tests {
         // Slot, count, item, one added and one removed, then the added
         // component's id, value length and value, and the removed id.
         assert_eq!(&frame[r.pos()..], [0, 36, 2, 1, 1, 1, 3, 1, 5, 7]);
+    }
+
+    /// `ServerboundSelectTradePacket` is one varint, the offer's index.
+    #[test]
+    fn select_trade_is_the_offer_index_as_a_varint() {
+        let frame = GamePacket::SelectTrade { index: 300 }.encode();
+        let mut r = Reader::new(&frame);
+        assert_eq!(
+            r.varint().ok(),
+            PacketTable::native().id(Phase::Game, Bound::Serverbound, "select_trade")
+        );
+        assert_eq!(&frame[r.pos()..], [0xac, 0x02]);
     }
 }

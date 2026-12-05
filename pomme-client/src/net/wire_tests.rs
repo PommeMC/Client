@@ -2109,8 +2109,6 @@ fn translate_merchant_offers_765() {
     old.extend_from_slice(&[1, 1]); // show progress, can restock
 
     // Items keep their 765 ids, as they do in the container packets.
-    // TODO: nothing reads `merchant_offers` yet; its reader has to remap
-    // them (`remap_item_to_native`) the way `container_wire` does.
     let mut native = vec![1, 1]; // container id, one offer
     native.extend_from_slice(&[SHIFTED_ITEM, 3, 0]); // costA: 3 of it, no component predicates
     native.extend_from_slice(&[1, 4, 0, 0]); // result: one, no components
@@ -2123,6 +2121,56 @@ fn translate_merchant_offers_765() {
     native.extend_from_slice(&1i32.to_be_bytes());
     native.extend_from_slice(&[2, 30, 1, 1]);
     assert_eq!(translate_to_payload(765, old, "merchant_offers"), native);
+}
+
+/// An offer with an item the native version lacks becomes an air stand-in,
+/// which the client leaves out while the others keep the server's indices.
+#[test]
+fn merchant_offers_keep_their_indices_past_a_missing_item() {
+    use pomme_protocol::{ClientRegistry, RegistryTable};
+
+    let item = |name| {
+        registry_id(
+            RegistryTable::for_protocol(767).unwrap(),
+            ClientRegistry::Item,
+            name,
+        )
+    };
+    let offer = |old: &mut Vec<u8>, cost: u32| {
+        wire::write_varint(old, cost);
+        old.extend_from_slice(&[1, 0]); // one, no predicates
+        old.push(1); // result: one
+        wire::write_varint(old, item("bread"));
+        old.extend_from_slice(&[0, 0, 0, 0]); // no components, no costB, in stock
+        for n in [0i32, 12, 2, 0] {
+            old.extend_from_slice(&n.to_be_bytes());
+        }
+        old.extend_from_slice(&0.05f32.to_be_bytes());
+        old.extend_from_slice(&0i32.to_be_bytes());
+    };
+    let mut old = Vec::new();
+    wire::write_varint(
+        &mut old,
+        old_id(767, Direction::Clientbound, "merchant_offers"),
+    );
+    old.extend_from_slice(&[1, 3]); // container id, three offers
+    offer(&mut old, item("emerald"));
+    offer(&mut old, 30_000); // no such item
+    offer(&mut old, item("emerald"));
+    old.extend_from_slice(&[1, 0, 0, 0]);
+    let ContainerPacket::MerchantOffers { offers, .. } =
+        translate_and_read(767, old, "merchant_offers", container::read)
+    else {
+        panic!("wrong packet");
+    };
+    assert_eq!(offers.len(), 3);
+    let kept: Vec<i32> = offers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, offer)| crate::trade::Offer::from_wire(offer, index, Some))
+        .map(|offer| offer.index)
+        .collect();
+    assert_eq!(kept, [0, 2]);
 }
 
 /// 1.20.5 widened `update_mob_effect`'s amplifier from a byte to a varint

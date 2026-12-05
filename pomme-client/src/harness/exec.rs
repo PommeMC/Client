@@ -334,6 +334,9 @@ fn set_options(core: &mut AppCore, options: &protocol::OptionSet) -> Result<Valu
     for (&part, &shown) in options.skin_parts.iter().flatten() {
         core.menu.set_model_part(part, shown);
     }
+    if let Some(scale) = options.gui_scale {
+        core.menu.gui_scale_setting = scale;
+    }
     core.menu.save_options(&core.input.key_bindings);
     Ok(Value::Null)
 }

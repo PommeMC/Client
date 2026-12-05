@@ -2908,6 +2908,7 @@ impl AppCore {
                         MenuKind::Crafter3x3 => Some(ContainerScreen::Crafter),
                         MenuKind::Smithing => Some(ContainerScreen::Smithing),
                         MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
+                        MenuKind::Merchant => Some(ContainerScreen::Merchant),
                         _ => None,
                     };
                     tracing::info!("The server opened menu {container_id}");
@@ -2936,6 +2937,8 @@ impl AppCore {
                                 .then(crate::ui::smithing::SmithingState::default),
                             stonecutter: (screen == ContainerScreen::Stonecutter)
                                 .then(crate::ui::stonecutter::StonecutterState::default),
+                            merchant: (screen == ContainerScreen::Merchant)
+                                .then(crate::ui::merchant::MerchantState::default),
                             state_id: 0,
                         });
                         game.sync_container_from_inventory();
@@ -2976,6 +2979,22 @@ impl AppCore {
                         }
                         let boat = &game.entity_store.living[&id];
                         connection.packet_tx.send_raw(move_vehicle_packet(boat));
+                    }
+                }
+                // `handleMerchantOffers`: for the open merchant menu only.
+                NetworkEvent::MerchantOffers {
+                    container_id,
+                    offers,
+                    level,
+                    xp,
+                    show_progress,
+                    can_restock,
+                } => {
+                    if let Some(open) = &mut game.open_container
+                        && open.id == container_id
+                        && let Some(merchant) = &mut open.merchant
+                    {
+                        merchant.set_offers(offers, level, xp, show_progress, can_restock);
                     }
                 }
                 NetworkEvent::ContainerClosed => {

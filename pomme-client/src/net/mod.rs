@@ -264,6 +264,15 @@ pub enum NetworkEvent {
         id: u16,
         value: u16,
     },
+    /// `ClientboundMerchantOffersPacket`.
+    MerchantOffers {
+        container_id: i32,
+        offers: Vec<crate::trade::Offer>,
+        level: i32,
+        xp: i32,
+        show_progress: bool,
+        can_restock: bool,
+    },
     OpenScreen {
         container_id: i32,
         menu_type: pomme_registry::builtin::MenuKind,
