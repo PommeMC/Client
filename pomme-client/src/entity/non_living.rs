@@ -102,6 +102,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::EndCrystal
                 | EntityKind::Interaction
                 | EntityKind::Cushion
+                | EntityKind::ShulkerBullet
         )
         || super::display::is_display(kind)
 }
@@ -420,10 +421,12 @@ impl NonLivingEntity {
     }
 
     /// `Entity.isPickable`: `BlockAttachedEntity`, `EndCrystal`,
-    /// `Interaction`, and `Projectile` for a `#redirectable_projectile`.
+    /// `Interaction`, `ShulkerBullet`, and `Projectile` for a
+    /// `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
         self.is_hanging()
             || self.picks_by_its_box()
+            || self.kind == EntityKind::ShulkerBullet
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
     }
 
@@ -611,6 +614,9 @@ pub struct NonLivingStore {
     /// Where lit TNT asked for a `SMOKE` particle this tick, until
     /// [`Self::take_smoke`] drains them.
     smoke: Vec<DVec3>,
+    /// Where a shulker bullet asked for an `END_ROD` particle this tick,
+    /// until [`Self::take_end_rod`] drains them.
+    end_rod: Vec<DVec3>,
 }
 
 impl NonLivingStore {
@@ -633,6 +639,11 @@ impl NonLivingStore {
     /// The `SMOKE` particles lit TNT asked for since the last call.
     pub fn take_smoke(&mut self) -> Vec<DVec3> {
         std::mem::take(&mut self.smoke)
+    }
+
+    /// The `END_ROD` particles shulker bullets asked for since the last call.
+    pub fn take_end_rod(&mut self) -> Vec<DVec3> {
+        std::mem::take(&mut self.end_rod)
     }
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
@@ -921,6 +932,7 @@ impl NonLivingStore {
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
         let smoke = &mut self.smoke;
+        let end_rod = &mut self.end_rod;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -954,6 +966,10 @@ impl NonLivingStore {
                 }
                 EntityKind::EndCrystal => {
                     e.crystal_time += 1;
+                    true
+                }
+                EntityKind::ShulkerBullet => {
+                    tick_shulker_bullet(e, end_rod);
                     true
                 }
                 _ if let Some(display) = &mut e.display => {
@@ -1382,6 +1398,41 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
     update_in_water(e, world, true);
 }
 
+/// `ShulkerBullet.tick` on the client: it drifts along its velocity, turns
+/// halfway towards it and leaves an `END_ROD` where it was; homing and hits
+/// are server-side.
+fn tick_shulker_bullet(e: &mut NonLivingEntity, end_rod: &mut Vec<DVec3>) {
+    let movement = e.velocity;
+    e.position += movement;
+    rotate_towards_movement(e, 0.5);
+    end_rod.push(*e.position - movement + DVec3::Y * 0.15);
+}
+
+/// `ProjectileUtil.rotateTowardsMovement`.
+fn rotate_towards_movement(e: &mut NonLivingEntity, speed: f32) {
+    let movement = e.velocity;
+    if movement.length_squared() == 0.0 {
+        return;
+    }
+    let degrees = |y: f64, x: f64| (y.atan2(x) * 57.295_776_367_187_5) as f32;
+    let y_rot = degrees(movement.z, movement.x) + 90.0;
+    let x_rot = degrees(movement.x.hypot(movement.z), movement.y) - 90.0;
+    while x_rot - e.prev_x_rot < -180.0 {
+        e.prev_x_rot -= 360.0;
+    }
+    while x_rot - e.prev_x_rot >= 180.0 {
+        e.prev_x_rot += 360.0;
+    }
+    while y_rot - e.prev_y_rot < -180.0 {
+        e.prev_y_rot -= 360.0;
+    }
+    while y_rot - e.prev_y_rot >= 180.0 {
+        e.prev_y_rot += 360.0;
+    }
+    e.x_rot = glam::FloatExt::lerp(e.prev_x_rot, x_rot, speed);
+    e.y_rot = glam::FloatExt::lerp(e.prev_y_rot, y_rot, speed);
+}
+
 /// `FireworkRocketEntity.tick`'s free flight; an attached rocket isn't drawn.
 // TODO: its FIREWORK spark trail.
 fn tick_firework(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
@@ -1661,6 +1712,24 @@ mod tests {
         }
         assert_eq!(store.tick(&world), [1]);
         assert!(store.take_smoke().is_empty());
+    }
+
+    /// `ShulkerBullet.tick`: it moves by its velocity, turns halfway towards
+    /// it, and asks for an `END_ROD` where it was, a little above.
+    #[test]
+    fn a_shulker_bullet_drifts_turns_and_leaves_a_spark() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let start = DVec3::new(0.5, 64.0, 0.5);
+        let mut store = spawn(EntityKind::ShulkerBullet, start, 0);
+        store.set_motion(1, DVec3::new(0.0, 0.0, 0.15));
+        store.tick(&world);
+        let e = store.get(1).unwrap();
+        assert!((e.position.z - 0.65).abs() < 1e-9);
+        // Yaw 180 is a half turn from 0, so the previous one wraps to 360.
+        assert_eq!(e.y_rot, 270.0);
+        assert!(e.x_rot.abs() < 1e-4);
+        assert_eq!(store.take_end_rod(), [start + DVec3::Y * 0.15]);
     }
 
     /// The origin chunk with one stone block.
