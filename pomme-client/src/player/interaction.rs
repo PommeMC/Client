@@ -84,6 +84,14 @@ pub enum HitResult {
     Entity(EntityHitResult),
 }
 
+/// A click that fuelled a furnace minecart, which `MinecartFurnace.interact`
+/// shrinks the clicking hand's stack for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FuelClick {
+    pub entity_id: i32,
+    pub hand: InteractionHand,
+}
+
 /// What a right click on an entity reads beyond the player's own state.
 #[derive(Clone, Copy)]
 pub struct EntityUse<'a> {
@@ -235,6 +243,7 @@ pub struct InteractionState {
     carried_slot: u8,
     last_teleport_seq: u32,
     pending_predictions: HashMap<BlockPos, ServerVerifiedState>,
+    fuel_clicks: Vec<FuelClick>,
     is_destroying: bool,
     destroy_pos: BlockPos,
     /// Held stack captured when the break started, vanilla `destroyingItem`;
@@ -271,6 +280,7 @@ impl InteractionState {
             carried_slot: 0,
             last_teleport_seq: 0,
             pending_predictions: HashMap::new(),
+            fuel_clicks: Vec::new(),
             is_destroying: false,
             destroy_pos: BlockPos {
                 x: -1,
@@ -926,6 +936,12 @@ impl InteractionState {
                     };
                     let taken = match entity_use.entities.living.get(&hit.entity_id) {
                         None => entity_use.non_living.get(hit.entity_id).and_then(|entity| {
+                            if entity_interact::furnace_takes_fuel(entity, held.stack) {
+                                self.fuel_clicks.push(FuelClick {
+                                    entity_id: hit.entity_id,
+                                    hand,
+                                });
+                            }
                             entity_interact::non_living_interact(
                                 entity,
                                 held.stack,
@@ -1077,6 +1093,11 @@ impl InteractionState {
             dirty_chunks,
         );
         UseResult::Success { swing: true }
+    }
+
+    /// The clicks that fuelled a furnace minecart since the last call.
+    pub fn take_fuel_clicks(&mut self) -> Vec<FuelClick> {
+        std::mem::take(&mut self.fuel_clicks)
     }
 
     /// Vanilla `MultiPlayerGameMode.useItem` + `Item.use`: sends

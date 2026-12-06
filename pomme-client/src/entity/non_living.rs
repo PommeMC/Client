@@ -719,6 +719,13 @@ impl NonLivingStore {
         self.entities.get(&id)
     }
 
+    /// `MinecartFurnace.addFuel` for a click the player made.
+    pub fn add_fuel(&mut self, id: i32) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.minecart.add_fuel();
+        }
+    }
+
     pub fn pickups(&self) -> &[NonLivingPickup] {
         &self.pickups
     }

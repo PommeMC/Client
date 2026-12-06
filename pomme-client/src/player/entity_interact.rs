@@ -197,14 +197,21 @@ pub fn non_living_interact(
     swing_if(is_item_frame(entity.kind) && (entity.item.is_some() || held.is_some()))
 }
 
+/// Whether a click with `held` on `entity` makes `MinecartFurnace.addFuel`
+/// take an item: a fuel with room for it in the cart.
+pub fn furnace_takes_fuel(entity: &NonLivingEntity, held: Option<&ItemStackData>) -> bool {
+    entity.kind == EntityKind::FurnaceMinecart
+        && entity.minecart.has_room_for_fuel()
+        && held.is_some_and(|stack| tags::items::FURNACE_MINECART_FUEL.contains(&stack.kind))
+}
+
 /// `Minecart.interact` seats a sneaking-free player in an empty cart
 /// (`CONSUME` on the client); a furnace cart (`MinecartFurnace.interact`)
 /// and the container carts (`interactWithContainerVehicle`) always take the
 /// click, and a command block cart one from a game master
 /// (`MinecartCommandBlock.interact`); the rest pass.
-// TODO: a furnace cart's fuel (`addFuel`, which also shrinks the held stack)
-// and a command block cart's edit screen (`openMinecartCommandBlock`) need
-// the client-side inventory prediction and command block screens pomme lacks.
+// TODO: a command block cart's edit screen (`openMinecartCommandBlock`)
+// needs the command block screens pomme lacks.
 fn minecart_interact(kind: EntityKind, click: NonLivingClick) -> Option<Taken> {
     match kind {
         EntityKind::Minecart => quiet_if(!click.sneaking && click.passengers == 0),
@@ -642,6 +649,26 @@ mod tests {
         assert_eq!(click(&stand, None), QUIET);
         assert_eq!(click(&stand, Some(I::DiamondHelmet)), QUIET);
         assert_eq!(click(&stand, Some(I::NameTag)), None);
+    }
+
+    /// `MinecartFurnace.addFuel` takes coal while the cart has room for 3600
+    /// more, which a cart whose client fuel is 0 has for eight items.
+    #[test]
+    fn a_furnace_cart_takes_eight_fuels_and_no_other_item() {
+        let mut store = non_living(&[E::FurnaceMinecart, E::Minecart]);
+        let coal = ItemStackData::new(I::Coal, 1);
+        let takes = |store: &crate::entity::non_living::NonLivingStore, id, held| {
+            furnace_takes_fuel(store.get(id).unwrap(), held)
+        };
+        for _ in 0..8 {
+            assert!(takes(&store, 1, Some(&coal)));
+            store.add_fuel(1);
+        }
+        assert!(!takes(&store, 1, Some(&coal)));
+        assert!(!takes(&store, 1, None));
+        assert!(!takes(&store, 2, Some(&coal)));
+        let fresh = non_living(&[E::FurnaceMinecart]);
+        assert!(!takes(&fresh, 1, Some(&ItemStackData::new(I::Stick, 1))));
     }
 
     /// A store holding `kinds` as ids 1, 2, ...

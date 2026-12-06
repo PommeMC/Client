@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
-    ClientCommand, GamePacket, Input, MoveFlags, PlayerCommand, ResourcePackAction,
+    ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
@@ -4808,6 +4808,15 @@ impl AppCore {
             },
             &mut effects,
         );
+        for click in game.interaction.take_fuel_clicks() {
+            game.non_living_store.add_fuel(click.entity_id);
+            if !creative {
+                game.player.inventory.consume_from_hand(
+                    input.selected_slot(),
+                    click.hand == InteractionHand::OffHand,
+                );
+            }
+        }
         Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
         game.interaction.tick_using_item(
             hand_stacks,

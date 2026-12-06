@@ -22,6 +22,10 @@ pub const LEGACY_PRIME_FUSE_EVENT: i8 = 10;
 pub const PRIMED_FUSE: i32 = 80;
 /// `AbstractMinecart.animateHurt` and `VehicleEntity.hurtServer`.
 pub const HURT_TIME: i32 = 10;
+/// `MinecartFurnace.addFuel`'s fuel per item.
+const FUEL_PER_ITEM: i32 = 3600;
+/// `MinecartFurnace.addFuel`'s cap.
+const MAX_FUEL: i32 = 32000;
 
 /// `AbstractMinecart`'s subclasses.
 pub const MINECART_KINDS: [EntityKind; 7] = [
@@ -53,6 +57,9 @@ pub struct MinecartState {
     pub display_offset: i32,
     /// `MinecartFurnace.DATA_ID_FUEL`.
     pub has_fuel: bool,
+    /// `MinecartFurnace.fuel`, which only the server loads: the client's
+    /// is what its own clicks added.
+    fuel: i32,
     /// Whether the data arrived in the layout before the custom display
     /// block became optional: the block's state id at 11, whether it shows
     /// at 13, and the furnace's fuel after both.
@@ -70,10 +77,21 @@ impl MinecartState {
             custom_display: None,
             display_offset: default_display_offset(kind),
             has_fuel: false,
+            fuel: 0,
             legacy_layout: false,
             legacy_block: 0,
             legacy_custom: false,
         }
+    }
+
+    /// `MinecartFurnace.addFuel`'s room check.
+    pub fn has_room_for_fuel(&self) -> bool {
+        self.fuel + FUEL_PER_ITEM <= MAX_FUEL
+    }
+
+    /// `MinecartFurnace.addFuel`'s `fuel += 3600`.
+    pub fn add_fuel(&mut self) {
+        self.fuel += FUEL_PER_ITEM;
     }
 
     /// `AbstractMinecart.animateHurt`.
