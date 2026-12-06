@@ -187,6 +187,7 @@ fn push_entity(
             push_shadow(out, e, position, BLOCK_SHADOW);
         }
         kind if is_minecart(kind) => {
+            let position = minecart_render_position(e, position, partial);
             minecart(out, renderer, frame, e, position, partial, light(), outline);
             push_shadow(out, e, position, MINECART_SHADOW);
         }
@@ -373,24 +374,18 @@ fn offset_jitter(id: i32) -> Vec3 {
     Vec3::new(axis(16), axis(20), axis(24)) * OFFSET_SCALE
 }
 
-/// `AbstractMinecartRenderer.submit` with the old behaviour: the cart on its
-/// rails, wobbling when hurt, with its block inside; a TNT cart's block
-/// swells and flashes (`TntMinecartRenderer`).
-#[allow(clippy::too_many_arguments)]
-fn minecart(
-    out: &mut NonLivingRenders,
-    renderer: &mut Renderer,
+/// `AbstractMinecartRenderer.oldRender`: the cart snapped onto the rail
+/// under it and turned along it.
+fn old_render_pose(
     frame: &Frame<'_>,
     e: &NonLivingEntity,
     position: Position,
     partial: f32,
-    light: LightLevels,
-    outline_color: Option<u32>,
-) {
+) -> Mat4 {
     let table = frame.block_render.block_state_table();
     let mut y_rot = e.lerped_y_rot(partial);
     let mut x_rot = e.lerped_x_rot(partial);
-    let mut pose = Mat4::from_translation(offset_jitter(e.id));
+    let mut pose = Mat4::IDENTITY;
     if let Some(rails) = rail_points(frame.world_light.chunks, table, *position) {
         let lift = DVec3::new(
             rails.on_rail.x - position.x,
@@ -405,9 +400,49 @@ fn minecart(
             x_rot = (direction.y.atan() * SLOPE_DEGREES) as f32;
         }
     }
-    pose *= Mat4::from_translation(Vec3::new(0.0, RAIL_LIFT, 0.0))
+    pose * Mat4::from_translation(Vec3::new(0.0, RAIL_LIFT, 0.0))
         * Mat4::from_rotation_y((180.0 - y_rot).to_radians())
-        * Mat4::from_rotation_z((-x_rot).to_radians());
+        * Mat4::from_rotation_z((-x_rot).to_radians())
+}
+
+/// `AbstractMinecartRenderer.getRenderOffset`: a cart under the new
+/// behaviour is drawn where its steps lerp it to.
+fn minecart_render_position(e: &NonLivingEntity, position: Position, partial: f32) -> Position {
+    match e.minecart.lerp.as_ref().filter(|lerp| lerp.has_lerp()) {
+        Some(lerp) => Position::from(lerp.position(partial)),
+        None => position,
+    }
+}
+
+/// `AbstractMinecartRenderer.submit`: the cart on its rails (or, under the
+/// new behaviour, where its steps put it), wobbling when hurt, with its block
+/// inside; a TNT cart's block swells and flashes (`TntMinecartRenderer`).
+#[allow(clippy::too_many_arguments)]
+fn minecart(
+    out: &mut NonLivingRenders,
+    renderer: &mut Renderer,
+    frame: &Frame<'_>,
+    e: &NonLivingEntity,
+    position: Position,
+    partial: f32,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
+    let table = frame.block_render.block_state_table();
+    let mut pose = Mat4::from_translation(offset_jitter(e.id));
+    if let Some(lerp) = &e.minecart.lerp {
+        // `newRender`.
+        let (y_rot, x_rot) = if lerp.has_lerp() {
+            (lerp.y_rot(partial), lerp.x_rot(partial))
+        } else {
+            (e.y_rot, e.x_rot)
+        };
+        pose *= Mat4::from_rotation_y(y_rot.to_radians())
+            * Mat4::from_rotation_z((-x_rot).to_radians())
+            * Mat4::from_translation(Vec3::new(0.0, RAIL_LIFT, 0.0));
+    } else {
+        pose *= old_render_pose(frame, e, position, partial);
+    }
     let hurt = e.minecart.hurt_time as f32 - partial;
     if hurt > 0.0 {
         let damage = (e.minecart.damage - partial).max(0.0);

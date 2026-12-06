@@ -5,6 +5,7 @@ use glam::DVec3;
 use pomme_block::BlockState;
 use pomme_registry::builtin::EntityKind;
 
+use super::minecart_lerp::MinecartLerp;
 use crate::world::block::BlockStateTable;
 use crate::world::chunk::ChunkStore;
 
@@ -22,6 +23,8 @@ pub const LEGACY_PRIME_FUSE_EVENT: i8 = 10;
 pub const PRIMED_FUSE: i32 = 80;
 /// `AbstractMinecart.animateHurt` and `VehicleEntity.hurtServer`.
 pub const HURT_TIME: i32 = 10;
+/// How far under the cart `getCurrentBlockPosOrRailBelow` looks for a rail.
+const NEW_RAIL_DEPTH: f64 = 0.1 + 1.0E-5_f32 as f64;
 /// `MinecartFurnace.addFuel`'s fuel per item.
 const FUEL_PER_ITEM: i32 = 3600;
 /// `MinecartFurnace.addFuel`'s cap.
@@ -66,6 +69,11 @@ pub struct MinecartState {
     pub legacy_layout: bool,
     legacy_block: u32,
     legacy_custom: bool,
+    /// The server's track steps, when it runs `minecart_improvements`
+    /// (`NewMinecartBehavior`).
+    pub lerp: Option<MinecartLerp>,
+    /// `AbstractMinecart.isOnRails`.
+    pub on_rails: bool,
 }
 
 impl MinecartState {
@@ -81,6 +89,8 @@ impl MinecartState {
             legacy_layout: false,
             legacy_block: 0,
             legacy_custom: false,
+            lerp: None,
+            on_rails: false,
         }
     }
 
@@ -239,6 +249,16 @@ pub fn rail_shape_at(
     .then(|| data.properties().get("shape"))
     .flatten()
     .and_then(RailShape::from_name)
+}
+
+/// `isRail(level.getBlockState(getCurrentBlockPosOrRailBelow()))` under
+/// `NewMinecartBehavior`, which looks a tenth of a block lower.
+pub fn is_on_rails(chunks: &ChunkStore, table: BlockStateTable, pos: DVec3) -> bool {
+    let (x, z) = (pos.x.floor() as i32, pos.z.floor() as i32);
+    let below = (pos.y - NEW_RAIL_DEPTH).floor() as i32;
+    [below, pos.y.floor() as i32]
+        .into_iter()
+        .any(|y| rail_shape_at(chunks, table, [x, y, z]).is_some())
 }
 
 /// The rail cell `OldMinecartBehavior.getPos` and `getPosOffs` start from:

@@ -11,6 +11,7 @@ pub mod guardian;
 pub mod illusioner;
 pub mod light;
 pub mod minecart;
+pub mod minecart_lerp;
 pub mod non_living;
 pub mod shadow;
 pub mod villager;

@@ -446,14 +446,20 @@ pub(crate) fn tick_elytra_winds(audio: &crate::audio::AudioEngine, game: &mut Ga
 /// player rides (`SoundEngine.tick`), stopping those whose cart is gone or
 /// whose rider left.
 pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
+    // A cart off its rails is silent under `NewMinecartBehavior`.
     let speed_of = |id: i32| {
-        game.non_living_store
-            .get(id)
-            .map(|cart| (cart.position, cart.velocity.x.hypot(cart.velocity.z) as f32))
+        game.non_living_store.get(id).map(|cart| {
+            let plays = cart.minecart.on_rails || cart.minecart.lerp.is_none();
+            (
+                cart.position,
+                cart.velocity.x.hypot(cart.velocity.z) as f32,
+                plays,
+            )
+        })
     };
     let runs_normally = game.tick_rate.runs_normally();
     game.minecart_sounds.retain(|&id, sound| {
-        let Some((pos, speed)) = speed_of(id) else {
+        let Some((pos, speed, plays)) = speed_of(id) else {
             sound.stop(audio);
             return false;
         };
@@ -462,18 +468,19 @@ pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut
             pos,
             speed,
             game.silent_entities.contains(&id),
-            runs_normally,
+            runs_normally && plays,
         );
         true
     });
     let (riding, underwater) = (game.riding_vehicle_id, game.player.eyes_in_water);
     game.riding_minecart_sounds.retain(|sound| {
-        let Some((pos, speed)) = speed_of(sound.vehicle).filter(|_| riding == Some(sound.vehicle))
+        let Some((pos, speed, plays)) =
+            speed_of(sound.vehicle).filter(|_| riding == Some(sound.vehicle))
         else {
             sound.stop(audio);
             return false;
         };
-        sound.tick(audio, pos, speed, underwater);
+        sound.tick(audio, pos, if plays { speed } else { 0.0 }, underwater);
         true
     });
 }
@@ -3471,6 +3478,15 @@ impl AppCore {
                 }
                 NetworkEvent::TickingState { frozen } => {
                     game.tick_rate.set_frozen(frozen);
+                }
+                NetworkEvent::EnabledFeatures {
+                    minecart_improvements,
+                } => {
+                    game.non_living_store
+                        .set_experimental_minecarts(minecart_improvements);
+                }
+                NetworkEvent::MinecartSteps { id, steps } => {
+                    game.non_living_store.add_minecart_steps(id, &steps);
                 }
                 NetworkEvent::TickingStep { ticks } => {
                     game.tick_rate.set_frozen_ticks_to_run(ticks);

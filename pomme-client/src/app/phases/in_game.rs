@@ -804,7 +804,7 @@ impl GameState {
     /// Where passenger `id` (a `kind`) of `vehicle_id` rides: its feet, for
     /// a rider facing `rider_yaw`, and how a boat turns it.
     // TODO: the vehicles whose `positionRider` adds more (horses rearing,
-    // camels, striders, minecarts on rails).
+    // camels, striders, `Minecart.positionRider`'s `rotateWithMinecart` turn).
     fn seat(&self, vehicle_id: i32, id: i32, kind: EntityKind, rider_yaw: f32) -> Option<Seat> {
         let passengers = self.vehicle_passengers.get(&vehicle_id)?;
         let index = passengers.iter().position(|&p| p == id)?;
@@ -3202,6 +3202,18 @@ fn detached_distance(own: f32, mount: Option<f32>) -> f32 {
 }
 
 /// Vanilla `LivingEntity.getBedOrientation` for a sleeper's bed.
+/// `Camera.alignWithEntity` for a rider of a `Minecart` under the new
+/// behaviour: the eye is carried by the cart's lerped position rather than
+/// by the player's own.
+// TODO: the eye height's own lerp between `eyeHeightOld` and `eyeHeight`.
+fn riding_cart_eye(game: &GameState, partial_tick: f32) -> Option<Position> {
+    let cart = game.non_living_store.get(game.riding_vehicle_id?)?;
+    let lerp = cart.minecart.lerp.as_ref().filter(|lerp| lerp.has_lerp())?;
+    (cart.kind == EntityKind::Minecart).then(|| {
+        Position::from(lerp.position(partial_tick) + (*game.player.eye_pos() - *cart.position))
+    })
+}
+
 fn bed_orientation(
     game: &GameState,
     sleeping_pos: Option<crate::position::BlockPos>,
@@ -3682,10 +3694,11 @@ pub fn update_game(
     let camera_pivot = match spectated {
         Some(e) => e.eye_position(partial_tick),
         None => {
-            game.player
-                .prev_eye_pos()
-                .lerp(game.player.eye_pos(), partial_tick as f64)
-                + glam::dvec3(0.0, first_person_lift, 0.0)
+            riding_cart_eye(game, partial_tick).unwrap_or_else(|| {
+                game.player
+                    .prev_eye_pos()
+                    .lerp(game.player.eye_pos(), partial_tick as f64)
+            }) + glam::dvec3(0.0, first_person_lift, 0.0)
         }
     };
     gfx.renderer.sync_camera_pos(camera_pivot);

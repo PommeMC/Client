@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use glam::DVec3;
 use pomme_item::ItemStackData;
+use pomme_protocol::entity::MinecartStep;
 use pomme_registry::builtin::{EntityKind, ItemKind};
 use pomme_registry::tags;
 
@@ -18,8 +19,9 @@ use super::MetaValue;
 use super::components::Position;
 use super::dimensions::EntityDimensions;
 use super::minecart::{
-    LEGACY_PRIME_FUSE_EVENT, MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart,
+    LEGACY_PRIME_FUSE_EVENT, MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart, is_on_rails,
 };
+use super::minecart_lerp::MinecartLerp;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
@@ -568,6 +570,9 @@ impl NonLivingEntity {
     /// `LinearInterpolationHandler`, a display's `posRotInterpolationDuration`,
     /// none for the rest.
     fn interpolation_steps(&self) -> Option<u32> {
+        if self.minecart.lerp.is_some() {
+            return Some(0);
+        }
         if self.kind == EntityKind::ExperienceOrb || is_minecart(self.kind) {
             return Some(INTERPOLATION_STEPS);
         }
@@ -666,9 +671,26 @@ pub struct NonLivingStore {
     /// Where a furnace minecart asked for a `LARGE_SMOKE` particle, until
     /// [`Self::take_large_smoke`] drains them.
     large_smoke: Vec<DVec3>,
+    /// `AbstractMinecart.useExperimentalMovement`, from the enabled features.
+    experimental_minecarts: bool,
 }
 
 impl NonLivingStore {
+    pub fn set_experimental_minecarts(&mut self, enabled: bool) {
+        self.experimental_minecarts = enabled;
+    }
+
+    /// `handleMinecartAlongTrack`.
+    pub fn add_minecart_steps(&mut self, id: i32, steps: &[MinecartStep]) {
+        if let Some(lerp) = self
+            .entities
+            .get_mut(&id)
+            .and_then(|e| e.minecart.lerp.as_mut())
+        {
+            lerp.push(steps);
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -746,6 +768,9 @@ impl NonLivingStore {
     ) {
         let mut entity = NonLivingEntity::new(kind, uuid, position, velocity, y_rot, x_rot);
         entity.id = id;
+        if self.experimental_minecarts && is_minecart(kind) {
+            entity.minecart.lerp = Some(MinecartLerp::default());
+        }
         if entity.is_hanging() {
             entity.block_pos = BlockPos::containing(*position);
             entity.set_direction(Direction::from_3d(data));
@@ -804,7 +829,7 @@ impl NonLivingStore {
     pub fn rotate(&mut self, id: i32, y_rot: f32, x_rot: f32, on_ground: bool) {
         if let Some(e) = self.entities.get_mut(&id) {
             e.on_ground = on_ground;
-            if is_minecart(e.kind) {
+            if is_minecart(e.kind) && e.minecart.lerp.is_none() {
                 e.rot_interpolation = Some((y_rot, x_rot, INTERPOLATION_STEPS));
             } else if !e.is_hanging() {
                 e.y_rot = y_rot;
@@ -1037,7 +1062,7 @@ impl NonLivingStore {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
                 EntityKind::Tnt => tick_tnt(e, world, smoke),
                 kind if is_minecart(kind) => {
-                    tick_minecart(e, smoke, large_smoke);
+                    tick_minecart(e, world, smoke, large_smoke);
                     true
                 }
                 EntityKind::FallingBlock => tick_falling_block(e, world),
@@ -1630,10 +1655,24 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec
 // TODO: `MinecartTNT`'s fuse-out and fall explosions are the server's, but
 // the client's own `causeFallDamage` and `horizontalCollision` checks have no
 // client effect.
-fn tick_minecart(e: &mut NonLivingEntity, smoke: &mut Vec<DVec3>, large_smoke: &mut Vec<DVec3>) {
+fn tick_minecart(
+    e: &mut NonLivingEntity,
+    world: &TickWorld<'_>,
+    smoke: &mut Vec<DVec3>,
+    large_smoke: &mut Vec<DVec3>,
+) {
     e.minecart.tick();
-    // `OldMinecartBehavior.tick`, once no interpolation is left.
-    if e.interpolation.is_none() && e.rot_interpolation.is_none() {
+    if let Some(lerp) = e.minecart.lerp.as_mut() {
+        // `NewMinecartBehavior.tick`'s client branch.
+        if let Some(cart) = lerp.tick(*e.position, e.velocity, e.y_rot, e.x_rot) {
+            e.position = cart.position.into();
+            e.velocity = cart.movement;
+            e.x_rot = cart.x_rot;
+            e.y_rot = cart.y_rot;
+        }
+        e.minecart.on_rails = is_on_rails(world.chunks, world.block_state_table, *e.position);
+    } else if e.interpolation.is_none() && e.rot_interpolation.is_none() {
+        // `OldMinecartBehavior.tick`, once no interpolation is left.
         e.x_rot %= 360.0;
         e.y_rot %= 360.0;
     }
@@ -1955,6 +1994,39 @@ mod tests {
         assert_eq!(pick.max, DVec3::new(2.0, 66.0, 2.0));
         assert!(interaction.is_pickable());
         assert!(!interaction.can_be_hit_by_projectile());
+    }
+
+    /// Under `minecart_improvements` a teleport snaps the cart, and the
+    /// server's steps wait for the cart's tick.
+    #[test]
+    fn an_experimental_cart_snaps_a_teleport() {
+        let mut store = NonLivingStore::new();
+        store.set_experimental_minecarts(true);
+        store.spawn(
+            1,
+            EntityKind::Minecart,
+            uuid::Uuid::nil(),
+            DVec3::ZERO.into(),
+            DVec3::ZERO,
+            0.0,
+            0.0,
+            0,
+        );
+        store.teleport(1, DVec3::new(10.0, 0.0, 0.0).into(), None);
+        assert_eq!(store.get(1).unwrap().position.x, 10.0);
+        assert_eq!(store.get(1).unwrap().interpolation, None);
+        store.add_minecart_steps(
+            1,
+            &[MinecartStep {
+                position: DVec3::new(11.0, 0.0, 0.0),
+                movement: DVec3::ZERO,
+                y_rot: 0.0,
+                x_rot: 0.0,
+                weight: 1.0,
+            }],
+        );
+        let lerp = store.get(1).unwrap().minecart.lerp.clone().unwrap();
+        assert!(!lerp.has_lerp());
     }
 
     /// An interaction seats its passengers at its feet until a pose or size
