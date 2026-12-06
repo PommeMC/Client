@@ -192,6 +192,12 @@ fn handle(
                 },
             );
         }
+        LifecyclePacket::TickingState { frozen, .. } => {
+            send_ordered(event_tx, NetworkEvent::TickingState { frozen });
+        }
+        LifecyclePacket::TickingStep(ticks) => {
+            send_ordered(event_tx, NetworkEvent::TickingStep { ticks });
+        }
         LifecyclePacket::SimulationDistance(distance) => {
             send_ordered(
                 event_tx,

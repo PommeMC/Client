@@ -149,6 +149,8 @@ import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerTeamPacket;
 import net.minecraft.network.protocol.game.ClientboundSetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetSimulationDistancePacket;
+import net.minecraft.network.protocol.game.ClientboundTickingStatePacket;
+import net.minecraft.network.protocol.game.ClientboundTickingStepPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
@@ -817,6 +819,10 @@ public final class CodecOracle {
         encode("set_time/two_clocks", ClientboundSetTimePacket.STREAM_CODEC::encode, new ClientboundSetTimePacket(12000L, updates));
         encode("set_simulation_distance/twelve", ClientboundSetSimulationDistancePacket.STREAM_CODEC::encode,
                 new ClientboundSetSimulationDistancePacket(12));
+        encode("ticking_state/frozen", ClientboundTickingStatePacket.STREAM_CODEC::encode,
+                new ClientboundTickingStatePacket(12.5f, true));
+        encode("ticking_step/five", ClientboundTickingStepPacket.STREAM_CODEC::encode,
+                new ClientboundTickingStepPacket(5));
     }
 
     /**

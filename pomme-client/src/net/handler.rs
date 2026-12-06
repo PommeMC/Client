@@ -345,8 +345,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "store_cookie",
     "tag_query",
     "test_instance_block_status",
-    "ticking_state",
-    "ticking_step",
     "transfer",
 ];
 

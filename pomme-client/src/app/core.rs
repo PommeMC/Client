@@ -451,12 +451,19 @@ pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut
             .get(id)
             .map(|cart| (cart.position, cart.velocity.x.hypot(cart.velocity.z) as f32))
     };
+    let runs_normally = game.tick_rate.runs_normally();
     game.minecart_sounds.retain(|&id, sound| {
         let Some((pos, speed)) = speed_of(id) else {
             sound.stop(audio);
             return false;
         };
-        sound.tick(audio, pos, speed, game.silent_entities.contains(&id));
+        sound.tick(
+            audio,
+            pos,
+            speed,
+            game.silent_entities.contains(&id),
+            runs_normally,
+        );
         true
     });
     let (riding, underwater) = (game.riding_vehicle_id, game.player.eyes_in_water);
@@ -3461,6 +3468,12 @@ impl AppCore {
                 }
                 NetworkEvent::ServerViewDistance { distance } => {
                     game.set_server_view_distance(distance)
+                }
+                NetworkEvent::TickingState { frozen } => {
+                    game.tick_rate.set_frozen(frozen);
+                }
+                NetworkEvent::TickingStep { ticks } => {
+                    game.tick_rate.set_frozen_ticks_to_run(ticks);
                 }
                 NetworkEvent::ServerSimulationDistance { distance } => {
                     tracing::info!("Server simulation distance: {distance}");

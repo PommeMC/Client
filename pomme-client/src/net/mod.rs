@@ -495,6 +495,12 @@ pub enum NetworkEvent {
     ServerSimulationDistance {
         distance: u32,
     },
+    TickingState {
+        frozen: bool,
+    },
+    TickingStep {
+        ticks: i32,
+    },
     EntitySpawned {
         id: i32,
         uuid: uuid::Uuid,

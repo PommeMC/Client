@@ -65,6 +65,7 @@ use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::tick_rate::TickRateManager;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
 /// those skipped as occluded (the per-section occlusion win). Kept as each
@@ -423,6 +424,7 @@ pub struct GameState {
     client_information_sent: bool,
     pub server_render_distance: u32,
     pub server_simulation_distance: u32,
+    pub tick_rate: TickRateManager,
     pub item_entity_store: ItemEntityStore,
     pub non_living_store: crate::entity::non_living::NonLivingStore,
     pub particle_store: crate::particle::ParticleStore,
@@ -610,6 +612,7 @@ impl GameState {
             client_information_sent: false,
             server_render_distance: 0,
             server_simulation_distance: 0,
+            tick_rate: TickRateManager::default(),
             item_entity_store: ItemEntityStore::new(),
             non_living_store: crate::entity::non_living::NonLivingStore::new(),
             particle_store: {
@@ -3362,6 +3365,7 @@ fn run_ticks(
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
         crate::app::core::tick_elytra_winds(&core.audio, game);
+        game.tick_rate.tick();
         crate::app::core::tick_minecart_sounds(&core.audio, game);
         game.title.tick();
         tick_tool_highlight(core, game);

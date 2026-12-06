@@ -36,10 +36,15 @@ impl MinecartSound {
 
     /// `tick`: follows the cart, louder and higher the faster it rolls; a
     /// silent cart (`canPlaySound`) makes none.
-    // TODO: it also falls silent while the tick rate is frozen
-    // (`TickRateManager.runsNormally`).
-    pub fn tick(&mut self, audio: &AudioEngine, pos: Position, speed: f32, silent: bool) {
-        let (pitch, volume) = pitch_and_volume(self.pitch, speed);
+    pub fn tick(
+        &mut self,
+        audio: &AudioEngine,
+        pos: Position,
+        speed: f32,
+        silent: bool,
+        runs_normally: bool,
+    ) {
+        let (pitch, volume) = pitch_and_volume(self.pitch, speed, runs_normally);
         self.pitch = pitch;
         let volume = if silent { 0.0 } else { volume };
         audio.update_sound(&self.sound, pos, volume, pitch);
@@ -51,9 +56,10 @@ impl MinecartSound {
 }
 
 /// The pitch and volume a cart at `speed` has after a tick, from its
-/// `pitch` before it.
-fn pitch_and_volume(pitch: f32, speed: f32) -> (f32, f32) {
-    if speed >= MIN_SPEED {
+/// `pitch` before it; a frozen game (`TickRateManager.runsNormally`) is
+/// silent.
+fn pitch_and_volume(pitch: f32, speed: f32, runs_normally: bool) -> (f32, f32) {
+    if speed >= MIN_SPEED && runs_normally {
         (
             (pitch + PITCH_DELTA).clamp(0.0, 1.0),
             speed.clamp(0.0, LOUDEST_SPEED) * VOLUME_MAX / LOUDEST_SPEED,
@@ -114,10 +120,11 @@ mod tests {
 
     #[test]
     fn a_still_cart_is_silent_and_a_rolling_one_climbs_in_pitch() {
-        assert_eq!(pitch_and_volume(0.4, 0.005), (0.0, 0.0));
-        let (pitch, volume) = pitch_and_volume(0.4, 0.25);
+        assert_eq!(pitch_and_volume(0.4, 0.005, true), (0.0, 0.0));
+        assert_eq!(pitch_and_volume(0.4, 0.25, false), (0.0, 0.0));
+        let (pitch, volume) = pitch_and_volume(0.4, 0.25, true);
         assert!((pitch - 0.4025).abs() < 1e-6 && (volume - 0.35).abs() < 1e-6);
-        assert_eq!(pitch_and_volume(1.0, 2.0), (1.0, VOLUME_MAX));
+        assert_eq!(pitch_and_volume(1.0, 2.0, true), (1.0, VOLUME_MAX));
     }
 
     #[test]
