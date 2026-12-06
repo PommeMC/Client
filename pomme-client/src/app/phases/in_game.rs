@@ -3201,19 +3201,25 @@ fn detached_distance(own: f32, mount: Option<f32>) -> f32 {
     mount.map_or(own, |mount| own.max(mount))
 }
 
-/// Vanilla `LivingEntity.getBedOrientation` for a sleeper's bed.
 /// `Camera.alignWithEntity` for a rider of a `Minecart` under the new
 /// behaviour: the eye is carried by the cart's lerped position rather than
 /// by the player's own.
-// TODO: the eye height's own lerp between `eyeHeightOld` and `eyeHeight`.
 fn riding_cart_eye(game: &GameState, partial_tick: f32) -> Option<Position> {
     let cart = game.non_living_store.get(game.riding_vehicle_id?)?;
     let lerp = cart.minecart.lerp.as_ref().filter(|lerp| lerp.has_lerp())?;
     (cart.kind == EntityKind::Minecart).then(|| {
-        Position::from(lerp.position(partial_tick) + (*game.player.eye_pos() - *cart.position))
+        let player = &game.player;
+        let eye_height =
+            player.prev_eye_height + (player.eye_height - player.prev_eye_height) * partial_tick;
+        Position::from(
+            lerp.position(partial_tick)
+                + (*player.position - *cart.position)
+                + glam::dvec3(0.0, f64::from(eye_height), 0.0),
+        )
     })
 }
 
+/// Vanilla `LivingEntity.getBedOrientation` for a sleeper's bed.
 fn bed_orientation(
     game: &GameState,
     sleeping_pos: Option<crate::position::BlockPos>,
