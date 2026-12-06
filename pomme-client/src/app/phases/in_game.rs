@@ -23,7 +23,6 @@ use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
 use crate::entity::{EntityStore, ItemEntityStore, lerp_angle};
 use crate::net::connection::ConnectionHandle;
-use crate::particle::ServerParticleKind;
 use crate::player::LocalPlayer;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
@@ -3303,13 +3302,13 @@ fn run_ticks(
         core.remove_entities(&mut gfx.renderer, game, &discarded);
         game.position_non_living_riders();
         let camera_pos = gfx.renderer.camera_render_position();
-        // `PrimedTnt.tick`'s `SMOKE`, added during `tickEntities`.
-        for pos in game.non_living_store.take_smoke() {
+        // The particles entities add during `tickEntities`.
+        for particle in game.non_living_store.take_particles() {
             game.particle_store.add_server_particle(
-                ServerParticleKind::Smoke,
+                particle.kind,
                 false,
-                pos,
-                glam::DVec3::ZERO,
+                particle.pos,
+                particle.velocity,
                 camera_pos,
             );
         }

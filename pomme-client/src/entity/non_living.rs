@@ -17,6 +17,7 @@ use pomme_registry::tags;
 use super::MetaValue;
 use super::components::Position;
 use super::dimensions::EntityDimensions;
+use crate::particle::ServerParticleKind;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
@@ -621,9 +622,27 @@ pub struct TridentOwner {
 pub struct NonLivingStore {
     entities: HashMap<i32, NonLivingEntity>,
     pickups: Vec<NonLivingPickup>,
-    /// Where lit TNT asked for a `SMOKE` particle this tick, until
-    /// [`Self::take_smoke`] drains them.
-    smoke: Vec<DVec3>,
+    /// The particles entities asked for this tick, until
+    /// [`Self::take_particles`] drains them.
+    particles: Vec<EntityParticle>,
+}
+
+/// A particle an entity's tick adds to the level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityParticle {
+    pub kind: ServerParticleKind,
+    pub pos: DVec3,
+    pub velocity: DVec3,
+}
+
+impl EntityParticle {
+    fn at_rest(kind: ServerParticleKind, pos: DVec3) -> Self {
+        Self {
+            kind,
+            pos,
+            velocity: DVec3::ZERO,
+        }
+    }
 }
 
 impl NonLivingStore {
@@ -643,9 +662,9 @@ impl NonLivingStore {
             .count()
     }
 
-    /// The `SMOKE` particles lit TNT asked for since the last call.
-    pub fn take_smoke(&mut self) -> Vec<DVec3> {
-        std::mem::take(&mut self.smoke)
+    /// The particles entities asked for since the last call.
+    pub fn take_particles(&mut self) -> Vec<EntityParticle> {
+        std::mem::take(&mut self.particles)
     }
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
@@ -933,7 +952,7 @@ impl NonLivingStore {
     /// spent TNT, a falling block of air).
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
-        let smoke = &mut self.smoke;
+        let particles = &mut self.particles;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -951,10 +970,10 @@ impl NonLivingStore {
             e.tick_count += 1;
             let alive = match e.kind {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
-                EntityKind::Tnt => tick_tnt(e, world, smoke),
+                EntityKind::Tnt => tick_tnt(e, world, particles),
                 EntityKind::FallingBlock => tick_falling_block(e, world),
                 kind if thrown_item_style(kind).is_some() || is_wind_charge(kind) => {
-                    tick_thrown(e, id, world);
+                    tick_thrown(e, id, world, particles);
                     true
                 }
                 EntityKind::FireworkRocket => {
@@ -1354,12 +1373,30 @@ fn update_in_water(e: &mut NonLivingEntity, world: &TickWorld<'_>, pushed: bool)
     }
 }
 
+/// `ThrowableProjectile.applyInertia`'s bubbles a tick in water.
+const BUBBLES_IN_WATER: usize = 4;
+
 /// `ThrowableProjectile.tick`, `AbstractHurtingProjectile.tick` and
 /// `EyeOfEnder.tick` movement; hits are server-side.
-// TODO: the particles they spawn: underwater bubbles, a fireball's
-// `createParticleTrail` smoke and an eye of ender's PORTAL trail.
-fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
+// TODO: an eye of ender's PORTAL trail.
+fn tick_thrown(
+    e: &mut NonLivingEntity,
+    id: i32,
+    world: &TickWorld<'_>,
+    particles: &mut Vec<EntityParticle>,
+) {
     let in_water = e.in_water;
+    if in_water && e.kind != EntityKind::EyeOfEnder {
+        // `applyInertia`: four bubbles trailing the flight.
+        let trail = *e.position - e.velocity * 0.25;
+        for _ in 0..BUBBLES_IN_WATER {
+            particles.push(EntityParticle {
+                kind: ServerParticleKind::Bubble,
+                pos: trail,
+                velocity: e.velocity,
+            });
+        }
+    }
     match e.kind {
         // `EyeOfEnder.tick` runs `baseTick` before it moves.
         EntityKind::EyeOfEnder => update_in_water(e, world, true),
@@ -1395,6 +1432,13 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
     // `super.tick()`: `Projectile.checkLeftOwner`, then `baseTick`.
     check_left_owner(e, id, world);
     update_in_water(e, world, true);
+    // `AbstractHurtingProjectile.createParticleTrail`: smoke half a block up.
+    if matches!(e.kind, EntityKind::Fireball | EntityKind::SmallFireball) {
+        particles.push(EntityParticle::at_rest(
+            ServerParticleKind::Smoke,
+            *e.position + DVec3::Y * 0.5,
+        ));
+    }
 }
 
 /// `FireworkRocketEntity.tick`'s free flight; an attached rocket isn't drawn.
@@ -1523,8 +1567,12 @@ fn tick_falling_block(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
 
 /// `PrimedTnt.tick` as the client runs it; false once the fuse is spent,
 /// when the client discards it. A TNT that lives on asks for a `SMOKE`
-/// particle half a block above it, pushed to `smoke`.
-fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec3>) -> bool {
+/// particle half a block above it, pushed to `particles`.
+fn tick_tnt(
+    e: &mut NonLivingEntity,
+    world: &TickWorld<'_>,
+    particles: &mut Vec<EntityParticle>,
+) -> bool {
     fall(e, world);
     if e.on_ground {
         e.velocity *= DVec3::new(0.7, -0.5, 0.7);
@@ -1534,7 +1582,10 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec
         return false;
     }
     update_in_water(e, world, true);
-    smoke.push(DVec3::new(e.position.x, e.position.y + 0.5, e.position.z));
+    particles.push(EntityParticle::at_rest(
+        ServerParticleKind::Smoke,
+        DVec3::new(e.position.x, e.position.y + 0.5, e.position.z),
+    ));
     true
 }
 
@@ -1672,10 +1723,55 @@ mod tests {
         for _ in 0..2 {
             store.tick(&world);
             let at = store.get(1).unwrap().position;
-            assert_eq!(store.take_smoke(), [DVec3::new(at.x, at.y + 0.5, at.z)]);
+            assert_eq!(
+                store.take_particles(),
+                [EntityParticle::at_rest(
+                    ServerParticleKind::Smoke,
+                    DVec3::new(at.x, at.y + 0.5, at.z)
+                )]
+            );
         }
         assert_eq!(store.tick(&world), [1]);
-        assert!(store.take_smoke().is_empty());
+        assert!(store.take_particles().is_empty());
+    }
+
+    /// `createParticleTrail`: a fireball's smoke half a block above where it
+    /// flew to, and a wind charge's none.
+    #[test]
+    fn a_fireball_trails_smoke_and_a_wind_charge_none() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::Fireball, DVec3::new(0.5, 70.0, 0.5), 0);
+        store.tick(&world);
+        let at = store.get(1).unwrap().position;
+        assert_eq!(
+            store.take_particles(),
+            [EntityParticle::at_rest(
+                ServerParticleKind::Smoke,
+                DVec3::new(at.x, at.y + 0.5, at.z)
+            )]
+        );
+        let mut store = spawn(EntityKind::WindCharge, DVec3::new(0.5, 70.0, 0.5), 0);
+        store.tick(&world);
+        assert!(store.take_particles().is_empty());
+    }
+
+    /// `applyInertia`: four bubbles a tick from the second one in water,
+    /// trailing the flight.
+    #[test]
+    fn a_projectile_in_water_trails_four_bubbles() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let table = BlockStateTable::native();
+        let water = table.find_state("water", &[]);
+        chunks.set_block_state(0, 70, 0, water, table);
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::WindCharge, DVec3::new(0.5, 70.2, 0.5), 0);
+        store.tick(&world);
+        assert!(store.take_particles().is_empty());
+        store.tick(&world);
+        let bubbles = store.take_particles();
+        assert_eq!(bubbles.len(), BUBBLES_IN_WATER);
+        assert!(bubbles.iter().all(|p| p.kind == ServerParticleKind::Bubble));
     }
 
     /// The origin chunk with one stone block.
