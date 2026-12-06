@@ -21,7 +21,8 @@ use crate::benchmark::{
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
-use crate::entity::{EntityStore, ItemEntityStore, lerp_angle};
+use crate::entity::minecart::is_minecart;
+use crate::entity::{EntityStore, ItemEntityStore, is_container_entity, lerp_angle};
 use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
 use crate::player::LocalPlayer;
@@ -64,6 +65,7 @@ use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::tick_rate::TickRateManager;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
 /// those skipped as occluded (the per-section occlusion win). Kept as each
@@ -213,6 +215,10 @@ pub struct GameState {
     pub silent_entities: HashSet<i32>,
     /// The local player's playing `ElytraOnPlayerSoundInstance`s.
     pub elytra_winds: Vec<crate::audio::elytra_wind::ElytraWind>,
+    /// Each minecart's rumble, by entity id.
+    pub minecart_sounds: HashMap<i32, crate::audio::minecart::MinecartSound>,
+    /// The inside rumbles of the cart the local player rides.
+    pub riding_minecart_sounds: Vec<crate::audio::minecart::RidingMinecartSound>,
     pub position_set: bool,
     /// Vanilla `ClientPacketListener.levelLoadTracker`: present from login or
     /// respawn until the level is ready and `player_loaded` has been sent.
@@ -418,6 +424,7 @@ pub struct GameState {
     client_information_sent: bool,
     pub server_render_distance: u32,
     pub server_simulation_distance: u32,
+    pub tick_rate: TickRateManager,
     pub item_entity_store: ItemEntityStore,
     pub non_living_store: crate::entity::non_living::NonLivingStore,
     pub particle_store: crate::particle::ParticleStore,
@@ -591,6 +598,8 @@ impl GameState {
             entity_kinds: HashMap::new(),
             silent_entities: HashSet::new(),
             elytra_winds: Vec::new(),
+            minecart_sounds: HashMap::new(),
+            riding_minecart_sounds: Vec::new(),
             position_set: false,
             level_load: None,
             client_loaded: false,
@@ -603,6 +612,7 @@ impl GameState {
             client_information_sent: false,
             server_render_distance: 0,
             server_simulation_distance: 0,
+            tick_rate: TickRateManager::default(),
             item_entity_store: ItemEntityStore::new(),
             non_living_store: crate::entity::non_living::NonLivingStore::new(),
             particle_store: {
@@ -794,7 +804,7 @@ impl GameState {
     /// Where passenger `id` (a `kind`) of `vehicle_id` rides: its feet, for
     /// a rider facing `rider_yaw`, and how a boat turns it.
     // TODO: the vehicles whose `positionRider` adds more (horses rearing,
-    // camels, striders, minecarts on rails).
+    // camels, striders, `Minecart.positionRider`'s `rotateWithMinecart` turn).
     fn seat(&self, vehicle_id: i32, id: i32, kind: EntityKind, rider_yaw: f32) -> Option<Seat> {
         let passengers = self.vehicle_passengers.get(&vehicle_id)?;
         let index = passengers.iter().position(|&p| p == id)?;
@@ -836,7 +846,7 @@ impl GameState {
             (Some(v), _) => {
                 crate::entity::boat::passenger_attachment(v, index, passengers.len(), animal)
             }
-            (None, Some(v)) => v.passenger_attachment(index),
+            (None, Some(v)) => v.passenger_attachment(index, kind),
             (None, None) => {
                 EntityDimensions::passenger_attachment(vehicle_kind, height, index, yaw)
             }
@@ -976,7 +986,7 @@ impl GameState {
 
     /// Boxes the player collides with (`Level.getEntityCollisions`): boats
     /// other than its own (`AbstractBoat.canBeCollidedWith`).
-    // TODO: shulkers, minecarts and happy ghasts collide too.
+    // TODO: shulkers and happy ghasts collide too.
     pub fn collidable_entity_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
         self.entity_store
             .living
@@ -1028,6 +1038,15 @@ impl GameState {
                 }
             })
             .collect();
+        // `AbstractMinecart.isPushable`.
+        boxes.extend(
+            self.non_living_store
+                .entities()
+                .filter(|&(id, e)| {
+                    is_minecart(e.kind) && !passengers.is_some_and(|p| p.contains(&id))
+                })
+                .map(|(_, e)| EntityDimensions::of(e.kind).make_bounding_box(*e.position)),
+        );
         if let Some(boat) = self.entity_store.living.get(&boat_id) {
             let bounding_box = crate::entity::boat::boat_aabb(boat);
             boxes.extend(
@@ -3132,8 +3151,11 @@ fn spectator_crosshair(game: &GameState) -> bool {
         Some(HitResult::Block(hit)) => crate::player::interaction::interactable_in_spectator(
             block_state_data_at(game, hit.block_pos),
         ),
-        // TODO: container minecarts and chest boats, once the pick ray
-        // reaches non-living entities.
+        // `MenuProvider`: the `ContainerEntity`s.
+        Some(HitResult::Entity(hit)) => game
+            .entity_kinds
+            .get(&hit.entity_id)
+            .is_some_and(|&kind| is_container_entity(kind)),
         _ => false,
     }
 }
@@ -3177,6 +3199,24 @@ fn head_is_carved_pumpkin(player: &LocalPlayer) -> bool {
 /// the player's and a living mount's `camera_distance`.
 fn detached_distance(own: f32, mount: Option<f32>) -> f32 {
     mount.map_or(own, |mount| own.max(mount))
+}
+
+/// `Camera.alignWithEntity` for a rider of a `Minecart` under the new
+/// behaviour: the eye is carried by the cart's lerped position rather than
+/// by the player's own.
+fn riding_cart_eye(game: &GameState, partial_tick: f32) -> Option<Position> {
+    let cart = game.non_living_store.get(game.riding_vehicle_id?)?;
+    let lerp = cart.minecart.lerp.as_ref().filter(|lerp| lerp.has_lerp())?;
+    (cart.kind == EntityKind::Minecart).then(|| {
+        let player = &game.player;
+        let eye_height =
+            player.prev_eye_height + (player.eye_height - player.prev_eye_height) * partial_tick;
+        Position::from(
+            lerp.position(partial_tick)
+                + (*player.position - *cart.position)
+                + glam::dvec3(0.0, f64::from(eye_height), 0.0),
+        )
+    })
 }
 
 /// Vanilla `LivingEntity.getBedOrientation` for a sleeper's bed.
@@ -3313,6 +3353,15 @@ fn run_ticks(
                 camera_pos,
             );
         }
+        for pos in game.non_living_store.take_large_smoke() {
+            game.particle_store.add_server_particle(
+                ServerParticleKind::LargeSmoke,
+                false,
+                pos,
+                glam::DVec3::ZERO,
+                camera_pos,
+            );
+        }
         // `ClientLevel.tick`'s explosion tracker, after the entities.
         game.particle_store.tick_explosions(
             &game.chunk_store,
@@ -3334,6 +3383,8 @@ fn run_ticks(
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
         crate::app::core::tick_elytra_winds(&core.audio, game);
+        game.tick_rate.tick();
+        crate::app::core::tick_minecart_sounds(&core.audio, game);
         game.title.tick();
         tick_tool_highlight(core, game);
         // LocalPlayer.handlePortalTransitionEffect belongs to aiStep, which is
@@ -3649,10 +3700,11 @@ pub fn update_game(
     let camera_pivot = match spectated {
         Some(e) => e.eye_position(partial_tick),
         None => {
-            game.player
-                .prev_eye_pos()
-                .lerp(game.player.eye_pos(), partial_tick as f64)
-                + glam::dvec3(0.0, first_person_lift, 0.0)
+            riding_cart_eye(game, partial_tick).unwrap_or_else(|| {
+                game.player
+                    .prev_eye_pos()
+                    .lerp(game.player.eye_pos(), partial_tick as f64)
+            }) + glam::dvec3(0.0, first_person_lift, 0.0)
         }
     };
     gfx.renderer.sync_camera_pos(camera_pivot);

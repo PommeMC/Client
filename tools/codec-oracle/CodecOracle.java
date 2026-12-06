@@ -112,6 +112,7 @@ import net.minecraft.network.protocol.game.ClientboundLightUpdatePacketData;
 import net.minecraft.network.protocol.game.ClientboundLoginPacket;
 import net.minecraft.network.protocol.game.ClientboundMerchantOffersPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveEntityPacket;
+import net.minecraft.network.protocol.game.ClientboundMoveMinecartPacket;
 import net.minecraft.network.protocol.game.ClientboundMoveVehiclePacket;
 import net.minecraft.network.protocol.game.ClientboundOpenScreenPacket;
 import net.minecraft.network.protocol.game.ClientboundOpenSignEditorPacket;
@@ -149,6 +150,8 @@ import net.minecraft.network.protocol.game.ClientboundSetPlayerInventoryPacket;
 import net.minecraft.network.protocol.game.ClientboundSetPlayerTeamPacket;
 import net.minecraft.network.protocol.game.ClientboundSetScorePacket;
 import net.minecraft.network.protocol.game.ClientboundSetSimulationDistancePacket;
+import net.minecraft.network.protocol.game.ClientboundTickingStatePacket;
+import net.minecraft.network.protocol.game.ClientboundTickingStepPacket;
 import net.minecraft.network.protocol.game.ClientboundSetSubtitleTextPacket;
 import net.minecraft.network.protocol.game.ClientboundSetTimePacket;
 import net.minecraft.network.protocol.game.ClientboundSetTitleTextPacket;
@@ -226,6 +229,7 @@ import net.minecraft.world.entity.Relative;
 import net.minecraft.world.entity.animal.armadillo.Armadillo;
 import net.minecraft.world.entity.animal.golem.CopperGolemState;
 import net.minecraft.world.entity.animal.sniffer.Sniffer;
+import net.minecraft.world.entity.vehicle.minecart.NewMinecartBehavior;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -573,6 +577,12 @@ public final class CodecOracle {
         encode("configuration/clientbound/select_known_packs",
                 net.minecraft.network.protocol.configuration.ClientboundSelectKnownPacks.STREAM_CODEC::encode,
                 new net.minecraft.network.protocol.configuration.ClientboundSelectKnownPacks(packs));
+        encode("configuration/clientbound/update_enabled_features",
+                net.minecraft.network.protocol.configuration.ClientboundUpdateEnabledFeaturesPacket.STREAM_CODEC::encode,
+                new net.minecraft.network.protocol.configuration.ClientboundUpdateEnabledFeaturesPacket(
+                        new LinkedHashSet<>(List.of(
+                                Identifier.withDefaultNamespace("vanilla"),
+                                Identifier.withDefaultNamespace("minecart_improvements")))));
         encode("configuration/clientbound/finish_configuration",
                 net.minecraft.network.protocol.configuration.ClientboundFinishConfigurationPacket.STREAM_CODEC::encode,
                 net.minecraft.network.protocol.configuration.ClientboundFinishConfigurationPacket.INSTANCE);
@@ -817,6 +827,10 @@ public final class CodecOracle {
         encode("set_time/two_clocks", ClientboundSetTimePacket.STREAM_CODEC::encode, new ClientboundSetTimePacket(12000L, updates));
         encode("set_simulation_distance/twelve", ClientboundSetSimulationDistancePacket.STREAM_CODEC::encode,
                 new ClientboundSetSimulationDistancePacket(12));
+        encode("ticking_state/frozen", ClientboundTickingStatePacket.STREAM_CODEC::encode,
+                new ClientboundTickingStatePacket(12.5f, true));
+        encode("ticking_step/five", ClientboundTickingStepPacket.STREAM_CODEC::encode,
+                new ClientboundTickingStepPacket(5));
     }
 
     /**
@@ -1181,6 +1195,13 @@ public final class CodecOracle {
                 ClientboundEntityPositionSyncPacket.STREAM_CODEC::encode,
                 new ClientboundEntityPositionSyncPacket(
                         7, PositionPath.of(position), 45.0f, -10.0f, true));
+        encode("move_minecart_along_track/two_steps",
+                ClientboundMoveMinecartPacket.STREAM_CODEC::encode,
+                new ClientboundMoveMinecartPacket(7, List.of(
+                        new NewMinecartBehavior.MinecartStep(new Vec3(1.5, 64.0625, -2.5),
+                                new Vec3(0.25, 0.0, 0.0), 90.0f, -45.0f, 0.25f),
+                        new NewMinecartBehavior.MinecartStep(new Vec3(1.75, 64.0625, -2.5),
+                                new Vec3(0.25, 0.0, 0.0), 90.0f, 0.0f, 0.25f))));
         encode("set_entity_motion/fast",
                 ClientboundSetEntityMotionPacket.STREAM_CODEC::encode,
                 new ClientboundSetEntityMotionPacket(7, new Vec3(6.0, -1.0, 0.0)));

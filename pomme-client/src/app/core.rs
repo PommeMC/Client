@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
-    ClientCommand, GamePacket, Input, MoveFlags, PlayerCommand, ResourcePackAction,
+    ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
@@ -18,10 +18,12 @@ use crate::app::phases::in_game::GameState;
 use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
+use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
 use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
+use crate::entity::minecart::{LEGACY_PRIME_FUSE_EVENT, is_minecart};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
 use crate::physics::movement;
@@ -440,6 +442,49 @@ pub(crate) fn tick_elytra_winds(audio: &crate::audio::AudioEngine, game: &mut Ga
         .retain_mut(|wind| wind.tick(audio, pos, fall_flying, velocity));
 }
 
+/// Ticks every minecart's rumble and the inside ones of the cart the local
+/// player rides (`SoundEngine.tick`), stopping those whose cart is gone or
+/// whose rider left.
+pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
+    // A cart off its rails is silent under `NewMinecartBehavior`.
+    let speed_of = |id: i32| {
+        game.non_living_store.get(id).map(|cart| {
+            let plays = cart.minecart.on_rails || cart.minecart.lerp.is_none();
+            (
+                cart.position,
+                cart.velocity.x.hypot(cart.velocity.z) as f32,
+                plays,
+            )
+        })
+    };
+    let runs_normally = game.tick_rate.runs_normally();
+    game.minecart_sounds.retain(|&id, sound| {
+        let Some((pos, speed, plays)) = speed_of(id) else {
+            sound.stop(audio);
+            return false;
+        };
+        sound.tick(
+            audio,
+            pos,
+            speed,
+            game.silent_entities.contains(&id),
+            runs_normally && plays,
+        );
+        true
+    });
+    let (riding, underwater) = (game.riding_vehicle_id, game.player.eyes_in_water);
+    game.riding_minecart_sounds.retain(|sound| {
+        let Some((pos, speed, plays)) =
+            speed_of(sound.vehicle).filter(|_| riding == Some(sound.vehicle))
+        else {
+            sound.stop(audio);
+            return false;
+        };
+        sound.tick(audio, pos, if plays { speed } else { 0.0 }, underwater);
+        true
+    });
+}
+
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
 fn block_break_effect(
@@ -485,6 +530,9 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
 fn hurt_entity(game: &mut GameState, id: i32, dir: Option<f32>) {
     if id != game.player.entity_id {
         game.entity_store.mark_hurt(id);
+        if dir.is_some() {
+            game.non_living_store.animate_hurt(id);
+        }
     } else if let Some(yaw) = dir {
         game.player.animate_hurt(yaw);
     } else {
@@ -2689,6 +2737,23 @@ impl AppCore {
                                 game.player.prev_look_dir = look;
                                 renderer.set_camera_look_dir(look);
                             }
+                            if game
+                                .non_living_store
+                                .get(vehicle)
+                                .is_some_and(|cart| is_minecart(cart.kind))
+                            {
+                                let pos = game.player.position;
+                                game.riding_minecart_sounds.extend(
+                                    [true, false].into_iter().filter_map(|underwater| {
+                                        RidingMinecartSound::start(
+                                            &self.audio,
+                                            pos,
+                                            vehicle,
+                                            underwater,
+                                        )
+                                    }),
+                                );
+                            }
                             let key = self.input.key_bindings.key_name(Action::Sneak);
                             let hint = crate::lang::translate("mount.onboard")
                                 .unwrap_or("Press %s to Dismount")
@@ -3411,6 +3476,21 @@ impl AppCore {
                 NetworkEvent::ServerViewDistance { distance } => {
                     game.set_server_view_distance(distance)
                 }
+                NetworkEvent::TickingState { frozen } => {
+                    game.tick_rate.set_frozen(frozen);
+                }
+                NetworkEvent::EnabledFeatures {
+                    minecart_improvements,
+                } => {
+                    game.non_living_store
+                        .set_experimental_minecarts(minecart_improvements);
+                }
+                NetworkEvent::MinecartSteps { id, steps } => {
+                    game.non_living_store.add_minecart_steps(id, &steps);
+                }
+                NetworkEvent::TickingStep { ticks } => {
+                    game.tick_rate.set_frozen_ticks_to_run(ticks);
+                }
                 NetworkEvent::ServerSimulationDistance { distance } => {
                     tracing::info!("Server simulation distance: {distance}");
                     game.server_simulation_distance = distance;
@@ -3531,6 +3611,11 @@ impl AppCore {
                             x_rot_deg,
                             data,
                         );
+                        if is_minecart(entity_type)
+                            && let Some(sound) = MinecartSound::start(&self.audio, position)
+                        {
+                            game.minecart_sounds.insert(id, sound);
+                        }
                         if data == game.player.entity_id
                             || game.entity_store.living.contains_key(&data)
                         {
@@ -3797,6 +3882,8 @@ impl AppCore {
                     }
                 }
                 NetworkEvent::SheepEatStart { id } => {
+                    game.non_living_store
+                        .handle_event(id, LEGACY_PRIME_FUSE_EVENT);
                     game.entity_store.start_sheep_eat(id);
                 }
                 NetworkEvent::FinishUseItem { id } => {
@@ -4034,6 +4121,9 @@ impl AppCore {
                     // The old player is gone, and its glide's wind with it.
                     for wind in game.elytra_winds.drain(..) {
                         wind.stop(&self.audio);
+                    }
+                    for sound in game.riding_minecart_sounds.drain(..) {
+                        sound.stop(&self.audio);
                     }
                     sync_respawn_attributes(&mut game.player, keep_attribute_modifiers);
                     game.interaction.reset_player_transients_for_respawn();
@@ -4326,6 +4416,7 @@ impl AppCore {
     /// The creaking's and warden's entity `event`, and the sound the creaking
     /// then makes (`Creaking.makeSound`).
     fn mob_event(&self, game: &mut GameState, id: i32, event: i8) {
+        game.non_living_store.handle_event(id, event);
         let silent = game.silent_entities.contains(&id);
         if let Some((sound, pos)) = game.entity_store.mob_event(id, event, silent) {
             self.audio.play_world_sound(
@@ -4725,6 +4816,7 @@ impl AppCore {
             legacy_mining,
             crate::player::interaction::EntityUse {
                 spectator: crate::player::is_spectator(game.player.game_mode),
+                game_master: game.player.can_use_game_master_blocks(),
                 entities: &game.entity_store,
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
@@ -4732,6 +4824,15 @@ impl AppCore {
             },
             &mut effects,
         );
+        for click in game.interaction.take_fuel_clicks() {
+            game.non_living_store.add_fuel(click.entity_id);
+            if !creative {
+                game.player.inventory.consume_from_hand(
+                    input.selected_slot(),
+                    click.hand == InteractionHand::OffHand,
+                );
+            }
+        }
         Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
         game.interaction.tick_using_item(
             hand_stacks,

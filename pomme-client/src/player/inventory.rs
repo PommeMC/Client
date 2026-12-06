@@ -154,6 +154,21 @@ impl Inventory {
         }
     }
 
+    /// `ItemStack.consume(1, player)` on a hand's stack.
+    pub fn consume_from_hand(&mut self, selected: u8, offhand: bool) {
+        let index = if offhand {
+            OFFHAND
+        } else {
+            HOTBAR_START + (selected as usize).min(8)
+        };
+        if let ItemStack::Present(data) = &mut self.slots[index] {
+            data.count -= 1;
+            if data.count <= 0 {
+                self.slots[index] = ItemStack::Empty;
+            }
+        }
+    }
+
     /// Remove one item (or the whole stack) from the selected hotbar slot,
     /// vanilla `Inventory.removeFromSelected`. Returns whether anything was
     /// removed; the server spawns the dropped item entity.
@@ -216,6 +231,22 @@ mod tests {
         assert!(with(ARMOR_START, I::Arrow));
         assert!(!with(MAIN_START, I::FireworkRocket));
         assert!(!with(1, I::Arrow));
+    }
+
+    /// `ItemStack.consume(1, player)`: a hand loses one item, and its stack
+    /// when that was the last.
+    #[test]
+    fn consuming_from_a_hand_takes_one_item() {
+        use pomme_registry::builtin::ItemKind as I;
+        let mut inventory = Inventory::new();
+        inventory.set_slot(HOTBAR_START + 2, ItemStack::new(I::Coal, 2));
+        inventory.set_slot(OFFHAND, ItemStack::new(I::Charcoal, 1));
+        inventory.consume_from_hand(2, false);
+        assert_eq!(inventory.held_stack(2).map(|s| s.count), Some(1));
+        inventory.consume_from_hand(2, false);
+        assert!(inventory.held_stack(2).is_none());
+        inventory.consume_from_hand(2, true);
+        assert!(inventory.offhand().as_present().is_none());
     }
 
     #[test]

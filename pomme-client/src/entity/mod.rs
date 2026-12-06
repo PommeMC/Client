@@ -10,6 +10,8 @@ pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
 pub mod light;
+pub mod minecart;
+pub mod minecart_lerp;
 pub mod non_living;
 pub mod shadow;
 pub mod villager;
@@ -3278,6 +3280,12 @@ pub fn is_raft(kind: EntityKind) -> bool {
 pub fn is_chest_boat(kind: EntityKind) -> bool {
     let s = kind.to_str();
     s.ends_with("_chest_boat") || s.ends_with("_chest_raft")
+}
+
+/// Vanilla's `ContainerEntity` implementors, the entities that are a
+/// `MenuProvider`.
+pub fn is_container_entity(kind: EntityKind) -> bool {
+    is_chest_boat(kind) || matches!(kind, EntityKind::ChestMinecart | EntityKind::HopperMinecart)
 }
 
 /// Vanilla's `Animal` subclasses.

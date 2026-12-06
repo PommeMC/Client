@@ -498,6 +498,9 @@ fn third_person_context(right_arm: bool) -> ItemContext {
     ItemContext::new(DisplayContext::hand(false, right_arm), holder)
 }
 
+/// The item model the chest block display borrows.
+const CHEST_MESH: &str = "chest";
+
 impl Renderer {
     /// Brings up the GPU and the splash, and starts loading the block models
     /// and atlas images on another thread; [`Self::finish`] builds the rest.
@@ -2480,6 +2483,17 @@ impl Renderer {
             emitted,
             tints,
         })
+    }
+
+    /// The chest as a block display draws it (`ChestSpecialRenderer`): the
+    /// block-space mesh the chest item uses, latch to the south.
+    pub fn chest_model(&mut self) -> pipelines::item_entity::BlockModel {
+        self.ensure_item_mesh(CHEST_MESH);
+        pipelines::item_entity::BlockModel {
+            mesh: CHEST_MESH.into(),
+            emitted: LightLevels::new(0, 0),
+            tints: Arc::from([]),
+        }
     }
 
     /// `BlockModelResolver.updateForItemFrame`: the frame's model, from its
