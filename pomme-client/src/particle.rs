@@ -20,8 +20,8 @@ use crate::renderer::chunk::mesher::{
     tint_sample_y,
 };
 use crate::renderer::pipelines::particle::MAX_PARTICLE_QUADS as MAX_PARTICLES;
-use crate::world::block::BlockStateTable;
 use crate::world::block::render_assets::{BlockRenderView, Tint};
+use crate::world::block::{BlockStateTable, FluidKind};
 use crate::world::chunk::ChunkStore;
 
 /// Vanilla `ParticleGroup.RESERVOIR_START` — above this, new particles are
@@ -31,6 +31,10 @@ const RESERVOIR_START: usize = 12288;
 const MAX_COLLISION_VELOCITY_SQ: f64 = 10000.0;
 /// Terrain particles use the default 0.2-wide, 0.2-tall bounding box.
 const HALF_WIDTH: f64 = 0.1;
+/// `BubbleParticle`'s `setSize(0.02F, 0.02F)`.
+const BUBBLE_HALF_WIDTH: f64 = 0.01;
+/// `GustParticle.SmallProvider`'s `scale(0.15F)`.
+const GUST_SMALL_SCALE: f32 = 0.15;
 
 enum Kind {
     /// `TerrainParticle` / `BreakingItemParticle`: collision physics,
@@ -51,9 +55,24 @@ enum Kind {
     /// 8-frame animation by age, opaque layer, drifting up on its negative
     /// gravity.
     Poof,
+    /// `BubbleParticle`: a 0.02 box with collision, world-lit, opaque layer,
+    /// rising until it leaves water.
+    Bubble,
+    /// `GustParticle`: no motion, full-bright, a 12-frame animation by age
+    /// (7 for the small one), opaque layer.
+    Gust,
+    SmallGust,
 }
 
 impl Kind {
+    /// Half the width of the particle's bounding box.
+    fn half_width(&self) -> f64 {
+        match self {
+            Kind::Bubble => BUBBLE_HALF_WIDTH,
+            _ => HALF_WIDTH,
+        }
+    }
+
     /// Vanilla `SingleQuadParticle.getLayer`.
     fn translucent(&self) -> bool {
         matches!(self, Kind::EndRod)
@@ -189,6 +208,42 @@ impl Particle {
         p
     }
 
+    /// Vanilla `BubbleParticle`: the spawn velocity at 20% plus up to 0.02 of
+    /// jitter an axis, and a lifetime of `8 / (0.2..1.0)`.
+    fn bubble(pos: DVec3, velocity: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::base(Kind::Bubble, pos, DVec3::ZERO);
+        p.size *= fastrand::f32() * 0.6 + 0.2;
+        let jitter = || f64::from((fastrand::f32() * 2.0 - 1.0) * 0.02);
+        p.vel = velocity * f64::from(0.2f32) + DVec3::new(jitter(), jitter(), jitter());
+        p.lifetime = (8.0 / (f64::from(fastrand::f32()) * 0.8 + 0.2)) as i32;
+        p.set_sprite(region);
+        p
+    }
+
+    /// Vanilla `BubbleParticle.tick`: false once it leaves water.
+    fn tick_bubble(&mut self, chunks: &ChunkStore, block_state_table: BlockStateTable) -> bool {
+        self.age += 1;
+        self.vel.y += 0.002;
+        self.move_with_collision(chunks, block_state_table);
+        self.vel *= f64::from(0.85f32);
+        let at = self.pos.floor().as_ivec3();
+        let fluid = block_state_table
+            .block_state_data(chunks.get_block_state(at.x, at.y, at.z))
+            .fluid();
+        fluid.kind == FluidKind::Water
+    }
+
+    /// Vanilla `GustParticle`: a quad of 1 (0.15 for the small one) that
+    /// lives 12 to 15 ticks.
+    fn gust(pos: DVec3, small: bool, frames: &[AtlasRegion]) -> Self {
+        let kind = if small { Kind::SmallGust } else { Kind::Gust };
+        let mut p = Self::base(kind, pos, DVec3::ZERO);
+        p.lifetime = 12 + fastrand::i32(0..4);
+        p.size = if small { GUST_SMALL_SCALE } else { 1.0 };
+        p.set_sprite(&frames[0]);
+        p
+    }
+
     /// Vanilla `HugeExplosionParticle` as `HugeExplosionParticle.Provider`
     /// makes it: `size` is the spawn call's x argument, which sets the quad
     /// size to `2 * (1 - size * 0.5)`.
@@ -216,7 +271,13 @@ impl Particle {
                     * ((self.age as f32 + partial_tick) / self.lifetime as f32 * 32.0)
                         .clamp(0.0, 1.0)
             }
-            Kind::Terrain | Kind::EndRod | Kind::Explosion | Kind::Poof => self.size,
+            Kind::Terrain
+            | Kind::EndRod
+            | Kind::Explosion
+            | Kind::Poof
+            | Kind::Bubble
+            | Kind::Gust
+            | Kind::SmallGust => self.size,
         }
     }
 
@@ -224,7 +285,7 @@ impl Particle {
     fn light(&self, world: &WorldLight) -> LightLevels {
         match self.kind {
             // `Particle.getLightCoords`: sky light alone outside loaded chunks.
-            Kind::Terrain | Kind::Smoke | Kind::Poof => {
+            Kind::Terrain | Kind::Smoke | Kind::Poof | Kind::Bubble => {
                 let at = self.pos.floor().as_ivec3();
                 let loaded = world
                     .chunks
@@ -236,9 +297,11 @@ impl Particle {
                     LightLevels::new(15, 0)
                 }
             }
-            // `SimpleAnimatedParticle`, and `HugeExplosionParticle`'s
-            // 15728880.
-            Kind::EndRod | Kind::Explosion => LightLevels::FULL_BRIGHT,
+            // `SimpleAnimatedParticle`, `HugeExplosionParticle`'s and
+            // `GustParticle`'s 15728880.
+            Kind::EndRod | Kind::Explosion | Kind::Gust | Kind::SmallGust => {
+                LightLevels::FULL_BRIGHT
+            }
         }
     }
 
@@ -270,6 +333,21 @@ impl Particle {
         if self.age >= self.lifetime {
             return false;
         }
+        match self.kind {
+            Kind::Bubble => return self.tick_bubble(chunks, block_state_table),
+            // `GustParticle.tick`.
+            Kind::Gust => {
+                self.age += 1;
+                self.set_sprite(&sprites.gust[self.sprite_index(sprites.gust.len())]);
+                return true;
+            }
+            Kind::SmallGust => {
+                self.age += 1;
+                self.set_sprite(&sprites.small_gust[self.sprite_index(sprites.small_gust.len())]);
+                return true;
+            }
+            _ => {}
+        }
         self.age += 1;
         self.vel.y -= 0.04 * self.gravity;
         match self.kind {
@@ -279,7 +357,7 @@ impl Particle {
             // EndRodParticle.move() skips collision entirely.
             Kind::EndRod => self.pos += self.vel,
             // `HugeExplosionParticle.tick` never moves.
-            Kind::Explosion => {}
+            Kind::Explosion | Kind::Bubble | Kind::Gust | Kind::SmallGust => {}
         }
         if self.speed_up_when_y_blocked && self.pos.y == self.prev_pos.y {
             self.vel.x *= 1.1;
@@ -291,7 +369,7 @@ impl Particle {
             self.vel.z *= 0.7;
         }
         match self.kind {
-            Kind::Terrain => {}
+            Kind::Terrain | Kind::Bubble | Kind::Gust | Kind::SmallGust => {}
             // `BaseAshSmokeParticle.tick`: `setSpriteFromAge`.
             Kind::Smoke | Kind::Poof => {
                 self.set_sprite(&sprites.generic[self.sprite_index(sprites.generic.len())])
@@ -322,7 +400,8 @@ impl Particle {
         let orig = self.vel;
         let mut delta = orig;
         if delta != DVec3::ZERO && delta.length_squared() < MAX_COLLISION_VELOCITY_SQ {
-            let aabb = Aabb::from_center(self.pos, HALF_WIDTH, HALF_WIDTH);
+            let half = self.kind.half_width();
+            let aabb = Aabb::from_center(self.pos, half, half);
             (delta, _) = resolve_collision(
                 crate::physics::collision::CollisionWorld::new(chunks, block_state_table),
                 aabb,
@@ -376,6 +455,36 @@ pub const GENERIC_SPRITES: [&str; 8] = [
 ];
 
 /// Frame order from `assets/minecraft/particles/explosion.json`.
+/// `assets/minecraft/particles/bubble.json`.
+pub const BUBBLE_SPRITE: &str = "particle/bubble";
+
+/// Frame order from `assets/minecraft/particles/gust.json`.
+pub const GUST_SPRITES: [&str; 12] = [
+    "particle/gust_0",
+    "particle/gust_1",
+    "particle/gust_2",
+    "particle/gust_3",
+    "particle/gust_4",
+    "particle/gust_5",
+    "particle/gust_6",
+    "particle/gust_7",
+    "particle/gust_8",
+    "particle/gust_9",
+    "particle/gust_10",
+    "particle/gust_11",
+];
+
+/// Frame order from `assets/minecraft/particles/small_gust.json`.
+pub const SMALL_GUST_SPRITES: [&str; 7] = [
+    "particle/small_gust_0",
+    "particle/small_gust_1",
+    "particle/small_gust_2",
+    "particle/small_gust_3",
+    "particle/small_gust_4",
+    "particle/small_gust_5",
+    "particle/small_gust_6",
+];
+
 pub const EXPLOSION_SPRITES: [&str; 16] = [
     "particle/explosion_0",
     "particle/explosion_1",
@@ -402,6 +511,9 @@ pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
         END_ROD_SPRITES.as_slice(),
         &GENERIC_SPRITES,
         &EXPLOSION_SPRITES,
+        &[BUBBLE_SPRITE],
+        &GUST_SPRITES,
+        &SMALL_GUST_SPRITES,
     ]
     .into_iter()
     .flatten()
@@ -415,6 +527,9 @@ struct ParticleSprites {
     /// `smoke` and `poof`.
     generic: [AtlasRegion; 8],
     explosion: [AtlasRegion; 16],
+    bubble: AtlasRegion,
+    gust: [AtlasRegion; 12],
+    small_gust: [AtlasRegion; 7],
 }
 
 /// Vanilla `WeightedRandom.getTotalWeight`.
@@ -513,9 +628,58 @@ impl ExplosionEmitter {
     }
 }
 
+/// A `GustSeedParticle.Provider`'s arguments.
+#[derive(Clone, Copy)]
+struct GustEmitterKind {
+    scale: f64,
+    lifetime: i32,
+    tick_delay_in_between: i32,
+}
+
+/// `ParticleResources`: `GUST_EMITTER_LARGE` and `GUST_EMITTER_SMALL`.
+const GUST_EMITTER_LARGE: GustEmitterKind = GustEmitterKind {
+    scale: 3.0,
+    lifetime: 7,
+    tick_delay_in_between: 0,
+};
+const GUST_EMITTER_SMALL: GustEmitterKind = GustEmitterKind {
+    scale: 1.0,
+    lifetime: 3,
+    tick_delay_in_between: 2,
+};
+
+/// Vanilla `GustSeedParticle`: draws nothing, and every
+/// `tickDelayInBetween + 1` ticks scatters 3 gusts across a spread of
+/// `scale`.
+struct GustEmitter {
+    pos: DVec3,
+    age: i32,
+    kind: GustEmitterKind,
+}
+
+impl GustEmitter {
+    fn new(pos: DVec3, kind: GustEmitterKind) -> Self {
+        Self { pos, age: 0, kind }
+    }
+
+    /// One tick: hands each spawn's position to `spawn`. False once the
+    /// emitter is spent.
+    fn tick(&mut self, mut spawn: impl FnMut(DVec3)) -> bool {
+        if self.age % (self.kind.tick_delay_in_between + 1) == 0 {
+            for _ in 0..3 {
+                let offset = || (fastrand::f64() - fastrand::f64()) * self.kind.scale;
+                spawn(self.pos + DVec3::new(offset(), offset(), offset()));
+            }
+        }
+        let spent = self.age == self.kind.lifetime;
+        self.age += 1;
+        !spent
+    }
+}
+
 /// Server-sent particle types pomme implements. `from_id` returning `None`
 /// drops the packet in the network handler, before the event channel.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerParticleKind {
     EndRod,
     /// `ParticleTypes.POOF`.
@@ -526,6 +690,16 @@ pub enum ServerParticleKind {
     Explosion,
     /// `ParticleTypes.EXPLOSION_EMITTER`.
     ExplosionEmitter,
+    /// `ParticleTypes.BUBBLE`.
+    Bubble,
+    /// `ParticleTypes.GUST`.
+    Gust,
+    /// `ParticleTypes.SMALL_GUST`.
+    SmallGust,
+    /// `ParticleTypes.GUST_EMITTER_LARGE`.
+    GustEmitterLarge,
+    /// `ParticleTypes.GUST_EMITTER_SMALL`.
+    GustEmitterSmall,
 }
 
 impl ServerParticleKind {
@@ -533,9 +707,14 @@ impl ServerParticleKind {
     /// 26.3 reference; ids shift between versions).
     pub fn from_id(id: u32) -> Option<Self> {
         match id {
+            3 => Some(Self::Bubble),
             27 => Some(Self::EndRod),
             29 => Some(Self::ExplosionEmitter),
             30 => Some(Self::Explosion),
+            31 => Some(Self::Gust),
+            32 => Some(Self::SmallGust),
+            33 => Some(Self::GustEmitterLarge),
+            34 => Some(Self::GustEmitterSmall),
             69 => Some(Self::Poof),
             72 => Some(Self::Smoke),
             _ => None,
@@ -545,7 +724,9 @@ impl ServerParticleKind {
     /// Vanilla `ParticleType.getOverrideLimiter`.
     fn override_limiter(self) -> bool {
         match self {
-            Self::EndRod | Self::Smoke => false,
+            Self::EndRod | Self::Smoke | Self::Bubble | Self::SmallGust => false,
+            // `ParticleTypes.register("gust", true)`.
+            Self::Gust | Self::GustEmitterLarge | Self::GustEmitterSmall => true,
             // `ParticleTypes.register("poof", true)`.
             Self::Poof => true,
             // `ParticleTypes.register("explosion", true)`.
@@ -563,6 +744,8 @@ pub struct ParticleStore {
     uv_map: AtlasUVMap,
     sprites: ParticleSprites,
     emitters: Vec<ExplosionEmitter>,
+    gust_emitters: Vec<GustEmitter>,
+    pending_gust_emitters: Vec<GustEmitter>,
     /// Emitters spawned this tick, which first tick on the next, like
     /// [`Self::pending`].
     pending_emitters: Vec<ExplosionEmitter>,
@@ -583,6 +766,9 @@ impl ParticleStore {
             end_rod: END_ROD_SPRITES.map(|k| uv_map.get_region(k)),
             generic: GENERIC_SPRITES.map(|k| uv_map.get_region(k)),
             explosion: EXPLOSION_SPRITES.map(|k| uv_map.get_region(k)),
+            bubble: uv_map.get_region(BUBBLE_SPRITE),
+            gust: GUST_SPRITES.map(|k| uv_map.get_region(k)),
+            small_gust: SMALL_GUST_SPRITES.map(|k| uv_map.get_region(k)),
         };
         Self {
             particles: Vec::new(),
@@ -591,6 +777,8 @@ impl ParticleStore {
             sprites,
             emitters: Vec::new(),
             pending_emitters: Vec::new(),
+            gust_emitters: Vec::new(),
+            pending_gust_emitters: Vec::new(),
             explosions: Vec::new(),
             grass_colormap,
             foliage_colormap,
@@ -896,6 +1084,19 @@ impl ParticleStore {
             ServerParticleKind::Smoke => {
                 self.push(Particle::smoke(pos, vel, &self.sprites.generic))
             }
+            ServerParticleKind::Gust => self.push(Particle::gust(pos, false, &self.sprites.gust)),
+            ServerParticleKind::SmallGust => {
+                self.push(Particle::gust(pos, true, &self.sprites.small_gust))
+            }
+            ServerParticleKind::GustEmitterLarge => self
+                .pending_gust_emitters
+                .push(GustEmitter::new(pos, GUST_EMITTER_LARGE)),
+            ServerParticleKind::GustEmitterSmall => self
+                .pending_gust_emitters
+                .push(GustEmitter::new(pos, GUST_EMITTER_SMALL)),
+            ServerParticleKind::Bubble => {
+                self.push(Particle::bubble(pos, vel, &self.sprites.bubble))
+            }
             ServerParticleKind::Explosion => {
                 self.push(Particle::explosion(pos, vel.x, &self.sprites.explosion))
             }
@@ -955,6 +1156,8 @@ impl ParticleStore {
         self.pending.clear();
         self.emitters.clear();
         self.pending_emitters.clear();
+        self.gust_emitters.clear();
+        self.pending_gust_emitters.clear();
         self.explosions.clear();
     }
 
@@ -963,8 +1166,10 @@ impl ParticleStore {
         self.particles
             .retain_mut(|p| p.tick(chunks, block_state_table, sprites));
         self.tick_emitters();
+        self.tick_gust_emitters();
         self.particles.append(&mut self.pending);
         self.emitters.append(&mut self.pending_emitters);
+        self.gust_emitters.append(&mut self.pending_gust_emitters);
     }
 
     /// Vanilla `ClientExplosionTracker.track`: an explosion whose block
@@ -1000,6 +1205,15 @@ impl ParticleStore {
                 self.add_server_particle(kind, false, pos, vel, camera_pos);
             }
         }
+    }
+
+    /// Vanilla `GustSeedParticle.tick`.
+    fn tick_gust_emitters(&mut self) {
+        let mut emitters = std::mem::take(&mut self.gust_emitters);
+        emitters.retain_mut(|emitter| {
+            emitter.tick(|pos| self.push(Particle::gust(pos, false, &self.sprites.gust)))
+        });
+        self.gust_emitters = emitters;
     }
 
     /// Vanilla `HugeExplosionSeedParticle.tick`: 6 explosion particles a
@@ -1127,6 +1341,9 @@ mod tests {
             end_rod: numbered_frames(),
             generic: numbered_frames(),
             explosion: numbered_frames(),
+            bubble: AtlasRegion::UNIT,
+            gust: numbered_frames(),
+            small_gust: numbered_frames(),
         }
     }
 
@@ -1267,6 +1484,89 @@ mod tests {
         let mut p = Particle::smoke(pos, vel, &sprites.generic);
         let chunks = ChunkStore::with_origin_chunk();
         while p.tick(&chunks, BlockStateTable::native(), &sprites) {}
+    }
+
+    /// `BubbleParticle`'s constructor: a fifth of the spawn velocity plus up
+    /// to 0.02 of jitter an axis, a lifetime of at least 8, and the quad scaled
+    /// to 0.2 to 0.8 of the default 0.1 to 0.2.
+    #[test]
+    fn bubble_takes_the_bubble_constructor_values() {
+        for _ in 0..64 {
+            let p = Particle::bubble(DVec3::ZERO, DVec3::new(1.0, 0.0, -1.0), &AtlasRegion::UNIT);
+            assert!((p.vel.x - 0.2).abs() <= 0.02 + 1e-6);
+            assert!(p.vel.y.abs() <= 0.02 + 1e-6);
+            assert!((p.vel.z + 0.2).abs() <= 0.02 + 1e-6);
+            assert!(p.lifetime >= 8);
+            assert!((0.02 - 1e-6..=0.16 + 1e-6).contains(&p.size));
+            assert!(matches!(p.kind, Kind::Bubble) && !p.kind.translucent());
+        }
+    }
+
+    /// The ids `from_id` maps are the registry's.
+    #[test]
+    fn server_particle_ids_are_the_registry_ids() {
+        use pomme_registry::builtin::ParticleKind;
+        let name = |kind: ServerParticleKind| match kind {
+            ServerParticleKind::Bubble => "minecraft:bubble",
+            ServerParticleKind::EndRod => "minecraft:end_rod",
+            ServerParticleKind::ExplosionEmitter => "minecraft:explosion_emitter",
+            ServerParticleKind::Explosion => "minecraft:explosion",
+            ServerParticleKind::Gust => "minecraft:gust",
+            ServerParticleKind::SmallGust => "minecraft:small_gust",
+            ServerParticleKind::GustEmitterLarge => "minecraft:gust_emitter_large",
+            ServerParticleKind::GustEmitterSmall => "minecraft:gust_emitter_small",
+            ServerParticleKind::Poof => "minecraft:poof",
+            ServerParticleKind::Smoke => "minecraft:smoke",
+        };
+        let mapped: Vec<_> = ParticleKind::ALL
+            .iter()
+            .filter_map(|&p| Some((p, ServerParticleKind::from_id(p as u32)?)))
+            .collect();
+        assert_eq!(mapped.len(), 10);
+        for (particle, kind) in mapped {
+            assert_eq!(particle.to_str(), name(kind));
+        }
+    }
+
+    /// `GustParticle`: 12 to 15 ticks, a quad of 1, or 0.15 for the small one.
+    #[test]
+    fn gust_takes_the_gust_constructor_values() {
+        for _ in 0..64 {
+            let gust = Particle::gust(DVec3::ZERO, false, &numbered_frames::<12>());
+            assert!((12..16).contains(&gust.lifetime));
+            assert_eq!(gust.size, 1.0);
+            let small = Particle::gust(DVec3::ZERO, true, &numbered_frames::<7>());
+            assert_eq!(small.size, GUST_SMALL_SCALE);
+        }
+    }
+
+    /// `GustSeedParticle.tick`: three gusts every `delay + 1` ticks, and it
+    /// is spent after tick `lifetime`.
+    #[test]
+    fn gust_emitters_spawn_on_their_delay_until_their_lifetime() {
+        let spawned = |kind: GustEmitterKind| {
+            let mut emitter = GustEmitter::new(DVec3::ZERO, kind);
+            let mut counts = Vec::new();
+            loop {
+                let mut n = 0;
+                let alive = emitter.tick(|_| n += 1);
+                counts.push(n);
+                if !alive {
+                    return counts;
+                }
+            }
+        };
+        assert_eq!(spawned(GUST_EMITTER_LARGE), [3; 8]);
+        assert_eq!(spawned(GUST_EMITTER_SMALL), [3, 0, 0, 3]);
+    }
+
+    /// `BubbleParticle.tick` removes the bubble the tick it is out of water.
+    #[test]
+    fn bubble_pops_outside_water() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let mut p = Particle::bubble(dvec3(0.5, 64.0, 0.5), DVec3::ZERO, &AtlasRegion::UNIT);
+        p.lifetime = 100;
+        assert!(!p.tick(&chunks, BlockStateTable::native(), &sprites()));
     }
 
     /// `BaseAshSmokeParticle`'s constructor, as `SmokeParticle` calls it: a

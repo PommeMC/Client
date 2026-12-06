@@ -1,5 +1,6 @@
 pub mod boat;
 pub mod body_rotation;
+pub mod breeze;
 pub mod components;
 pub mod creaking;
 pub mod dimensions;
@@ -1018,6 +1019,7 @@ pub struct LivingEntity {
     pub guardian: guardian::GuardianSim,
     pub creaking: creaking::CreakingSim,
     pub warden: warden::WardenSim,
+    pub breeze: breeze::BreezeSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
@@ -1355,6 +1357,7 @@ impl LivingEntity {
             guardian: guardian::GuardianSim::default(),
             creaking: creaking::CreakingSim::default(),
             warden: warden::WardenSim::default(),
+            breeze: breeze::BreezeSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
@@ -2758,8 +2761,10 @@ impl EntityStore {
     pub fn set_pose(&mut self, id: i32, pose: u32) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.is_crouching = pose == POSE_CROUCHING;
-            if entity.entity_type == EntityKind::Warden {
-                entity.warden.set_pose(pose as i32, entity.age_in_ticks);
+            match entity.entity_type {
+                EntityKind::Warden => entity.warden.set_pose(pose as i32, entity.age_in_ticks),
+                EntityKind::Breeze => entity.breeze.set_pose(pose, entity.age_in_ticks),
+                _ => {}
             }
         }
     }
@@ -3330,7 +3335,11 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
         || is_guardian(*kind)
         || matches!(
             kind,
-            EntityKind::Giant | EntityKind::Phantom | EntityKind::Creaking | EntityKind::Warden
+            EntityKind::Giant
+                | EntityKind::Phantom
+                | EntityKind::Creaking
+                | EntityKind::Warden
+                | EntityKind::Breeze
         )
         || matches!(
             kind,

@@ -4319,6 +4319,7 @@ impl AppCore {
         super::phantom::tick(&self.audio, game);
         super::guardian::tick(&self.audio, game);
         super::warden::tick(&self.audio, game);
+        super::breeze::tick(&mut self.audio, game, renderer.camera_render_position());
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
     }
