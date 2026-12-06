@@ -1,0 +1,124 @@
+# Breezes: one summoned a second after the other, so their wind and rods sit at
+# different points of their spin, seen from the front and from above, beside a
+# wind charge held still; then a breeze shooting wind charges at a survival
+# player.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
+
+[[step]]
+chat = "/setblock 0 -56 3 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+chat = "/summon minecraft:breeze -1.5 -60 6.5 {NoAI:1b,Rotation:[160f,0f]}"
+
+[[step]]
+expect = { entity = "breeze" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/summon minecraft:breeze 2.5 -60 6.5 {NoAI:1b,Rotation:[200f,0f]}"
+
+[[step]]
+chat = "/summon minecraft:wind_charge 0.5 -59.5 6.5 {NoGravity:1b}"
+
+[[step]]
+expect = { entity = "wind_charge" }
+
+[[step]]
+look_at = [0.5, -59.0, 6.5]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/tp @s 0.5 -55 3.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -55.0, 3.5] } }
+
+[[step]]
+look_at = [0.5, -59.0, 6.5]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/setblock 0 -56 3 minecraft:air"
+
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+chat = "/effect give @s minecraft:resistance infinite 255 true"
+
+[[step]]
+chat = "/gamerule mob_griefing false"
+
+[[step]]
+chat = "/summon minecraft:breeze 0.5 -60 8.5 {Rotation:[180f,0f]}"
+
+[[step]]
+expect = { entity = "breeze" }
+
+[[step]]
+look_at = [0.5, -58.5, 8.5]
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+screenshot = "shooting"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/effect clear @s"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
+
+[[step]]
+chat = "/gamerule mob_griefing true"
+
+[[step]]
+chat = "/gamerule advance_time true"

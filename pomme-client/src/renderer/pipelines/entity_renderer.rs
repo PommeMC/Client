@@ -748,6 +748,8 @@ const HURT_OVERLAY: [f32; 4] = [1.0, 0.0, 0.0, 178.0 / 255.0];
 pub(crate) const NO_OVERLAY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 pub(super) const ENTITY_ALPHA_CUTOFF: f32 = 0.5;
 pub(crate) const ARMOR_ALPHA_CUTOFF: f32 = 0.1;
+/// `ENTITY_TRANSLUCENT` and `BREEZE_WIND`'s `ALPHA_CUTOUT`.
+const TRANSLUCENT_ALPHA_CUTOFF: f32 = 0.1;
 
 pub const WOOL_COLOR_RGBA: [[f32; 4]; 16] = [
     rgb(0xF0F0F0), // 0 white
@@ -4675,6 +4677,10 @@ impl<'a> VariantGroups<'a> {
     fn emit(&self, vis: &[VisEntity], instances: &mut Instances, unlit: bool) -> Vec<DrawRecord> {
         let mut records = Vec::new();
         for (variant, texture_set, members) in &self.groups {
+            let cutoff = match variant.overlay_kind {
+                OverlayKind::BreezeWind | OverlayKind::BodyTranslucent => TRANSLUCENT_ALPHA_CUTOFF,
+                _ => ENTITY_ALPHA_CUTOFF,
+            };
             let own: Option<Vec<Vec<glam::Mat4>>> = variant.own_pivots.then(|| {
                 members
                     .iter()
@@ -4703,7 +4709,7 @@ impl<'a> VariantGroups<'a> {
                             model: model.to_cols_array_2d(),
                             tint: *tint,
                             overlay_color: *overlay,
-                            uv_params: [uv[0], uv[1], ENTITY_ALPHA_CUTOFF, light],
+                            uv_params: [uv[0], uv[1], cutoff, light],
                         },
                     );
                 }
