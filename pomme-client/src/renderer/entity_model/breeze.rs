@@ -1,5 +1,7 @@
 //! Breeze: `BreezeModel`'s body, wind and eyes meshes and its `setupAnim`.
 
+use std::f32::consts::{FRAC_PI_3, FRAC_PI_8, PI};
+
 use glam::Vec3;
 
 use super::breeze_anim::{
@@ -29,15 +31,15 @@ fn breeze_parts() -> Vec<EntityPart> {
         vpart("rods", Some(0), Vec3::new(0.0, 8.0, 0.0), vec![]),
         rotated(
             vpart("rod_1", Some(1), Vec3::new(2.5981, -3.0, 1.5), rod()),
-            Vec3::new(-2.7489, -1.0472, 3.1416),
+            Vec3::new(-7.0 * FRAC_PI_8, -FRAC_PI_3, PI),
         ),
         rotated(
             vpart("rod_2", Some(1), Vec3::new(-2.5981, -3.0, 1.5), rod()),
-            Vec3::new(-2.7489, 1.0472, 3.1416),
+            Vec3::new(-7.0 * FRAC_PI_8, FRAC_PI_3, PI),
         ),
         rotated(
             vpart("rod_3", Some(1), Vec3::new(0.0, -3.0, -3.0), rod()),
-            Vec3::new(0.3927, 0.0, 0.0),
+            Vec3::new(FRAC_PI_8, 0.0, 0.0),
         ),
         vpart("head", Some(0), Vec3::new(0.0, 4.0, 0.0), head()),
         vpart("eyes", Some(5), Vec3::ZERO, head()),

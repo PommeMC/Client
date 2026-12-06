@@ -1,6 +1,8 @@
 //! Wind charge: `WindChargeModel` and its `setupAnim`. `WindChargeRenderer`
 //! has no `scale(-1, -1, 1)`, so it bakes in vanilla's literal space.
 
+use std::f32::consts::FRAC_PI_4;
+
 use glam::Vec3;
 
 use super::{BakedEntityModel, PartAnim, bake_model_y_up, part_index, rotated, vbox, vpart};
@@ -23,7 +25,7 @@ pub fn bake_wind_charge_model() -> BakedEntityModel {
                         vbox((0, 9), (-3.0, -2.0, -3.0), (6.0, 4.0, 6.0)),
                     ],
                 ),
-                Vec3::new(0.0, -0.7854, 0.0),
+                Vec3::new(0.0, -FRAC_PI_4, 0.0),
             ),
             vpart(
                 "wind_charge",
