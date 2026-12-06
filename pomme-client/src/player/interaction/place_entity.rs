@@ -61,7 +61,7 @@ pub(super) fn is_minecart_item(item: &str) -> bool {
 }
 
 pub(super) fn is_boat_item(item: &str) -> bool {
-    item.ends_with("_boat") || item.ends_with("_raft") || item.ends_with("_chest_boat")
+    item.ends_with("_boat") || item.ends_with("_raft")
 }
 
 pub(super) fn is_spawn_egg_item(item: &str) -> bool {
