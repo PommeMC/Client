@@ -23,7 +23,7 @@ use crate::net::sender::PacketSender;
 use crate::particle::ParticleStore;
 use crate::physics::aabb::{self, Aabb, Axis, Face};
 use crate::physics::block_shape::{self, LocalBox};
-use crate::player::entity_interact::{self, Clicker, Taken, Target};
+use crate::player::entity_interact::{self, Clicker, NonLivingClick, Taken, Target};
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::ItemCooldowns;
 use crate::position::BlockPos;
@@ -90,6 +90,8 @@ pub struct EntityUse<'a> {
     /// The local player is a spectator, for whom `MultiPlayerGameMode`'s
     /// `interact` and `useItem` pass.
     pub spectator: bool,
+    /// `Player.canUseGameMasterBlocks`.
+    pub game_master: bool,
     pub entities: &'a EntityStore,
     pub non_living: &'a crate::entity::non_living::NonLivingStore,
     /// Every vehicle's passengers.
@@ -924,7 +926,18 @@ impl InteractionState {
                     };
                     let taken = match entity_use.entities.living.get(&hit.entity_id) {
                         None => entity_use.non_living.get(hit.entity_id).and_then(|entity| {
-                            entity_interact::non_living_interact(entity, held.stack)
+                            entity_interact::non_living_interact(
+                                entity,
+                                held.stack,
+                                NonLivingClick {
+                                    sneaking,
+                                    passengers: entity_use
+                                        .passengers
+                                        .get(&hit.entity_id)
+                                        .map_or(0, Vec::len),
+                                    game_master: entity_use.game_master,
+                                },
+                            )
                         }),
                         Some(entity) => entity_interact::interact_on(
                             Target {

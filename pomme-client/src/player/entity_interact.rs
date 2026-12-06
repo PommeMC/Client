@@ -22,6 +22,7 @@ use pomme_registry::builtin::{EntityKind, ItemKind};
 use pomme_registry::tags;
 
 use super::interaction::can_be_equipped_by;
+use crate::entity::minecart::is_minecart;
 use crate::entity::non_living::{NonLivingEntity, is_item_frame};
 use crate::entity::{LivingEntity, is_ageable_mob, is_boat, is_chest_boat, is_equine, is_llama};
 use crate::recipe::ItemTags;
@@ -163,6 +164,16 @@ pub fn interact_on(target: Target, clicker: Clicker) -> Option<Taken> {
     taken.or_else(|| item_interact(target, clicker))
 }
 
+/// The local player's side of a click on a non-living entity.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct NonLivingClick {
+    pub sneaking: bool,
+    /// How many ride the entity.
+    pub passengers: usize,
+    /// `Player.canUseGameMasterBlocks`.
+    pub game_master: bool,
+}
+
 /// Vanilla `Player.interactOn` for a non-living entity, which tries no held
 /// item on it: `ItemFrame.interact` takes the click when the frame or the
 /// hand holds something (`fixed` isn't synced, so it's never set on the
@@ -171,7 +182,11 @@ pub fn interact_on(target: Target, clicker: Clicker) -> Option<Taken> {
 pub fn non_living_interact(
     entity: &NonLivingEntity,
     held: Option<&ItemStackData>,
+    click: NonLivingClick,
 ) -> Option<Taken> {
+    if is_minecart(entity.kind) {
+        return minecart_interact(entity.kind, click);
+    }
     if entity.kind == EntityKind::Interaction {
         return Some(if entity.interaction_response {
             Taken::Swing
@@ -180,6 +195,25 @@ pub fn non_living_interact(
         });
     }
     swing_if(is_item_frame(entity.kind) && (entity.item.is_some() || held.is_some()))
+}
+
+/// `Minecart.interact` seats a sneaking-free player in an empty cart
+/// (`CONSUME` on the client); a furnace cart (`MinecartFurnace.interact`)
+/// and the container carts (`interactWithContainerVehicle`) always take the
+/// click, and a command block cart one from a game master
+/// (`MinecartCommandBlock.interact`); the rest pass.
+// TODO: a furnace cart's fuel (`addFuel`, which also shrinks the held stack)
+// and a command block cart's edit screen (`openMinecartCommandBlock`) need
+// the client-side inventory prediction and command block screens pomme lacks.
+fn minecart_interact(kind: EntityKind, click: NonLivingClick) -> Option<Taken> {
+    match kind {
+        EntityKind::Minecart => quiet_if(!click.sneaking && click.passengers == 0),
+        EntityKind::FurnaceMinecart | EntityKind::ChestMinecart | EntityKind::HopperMinecart => {
+            SWING
+        }
+        EntityKind::CommandBlockMinecart => swing_if(click.game_master),
+        _ => None,
+    }
 }
 
 /// Vanilla `AbstractBoat.interact` and `AbstractChestBoat.interact`.
@@ -635,12 +669,63 @@ mod tests {
         let mut store = non_living(&[E::ItemFrame, E::Painting]);
         let pearl = ItemStackData::new(I::EnderPearl, 1);
         let frame = store.get(1).unwrap();
-        assert_eq!(non_living_interact(frame, Some(&pearl)), SWING);
-        assert_eq!(non_living_interact(frame, None), None);
+        assert_eq!(
+            non_living_interact(frame, Some(&pearl), NonLivingClick::default()),
+            SWING
+        );
+        assert_eq!(
+            non_living_interact(frame, None, NonLivingClick::default()),
+            None
+        );
         let painting = store.get(2).unwrap();
-        assert_eq!(non_living_interact(painting, Some(&pearl)), None);
+        assert_eq!(
+            non_living_interact(painting, Some(&pearl), NonLivingClick::default()),
+            None
+        );
         store.set_item(1, 9, Some(ItemStackData::new(I::Diamond, 1)));
-        assert_eq!(non_living_interact(store.get(1).unwrap(), None), SWING);
+        assert_eq!(
+            non_living_interact(store.get(1).unwrap(), None, NonLivingClick::default()),
+            SWING
+        );
+    }
+
+    /// `Minecart.interact` seats the player in an empty cart without a
+    /// swing; the container carts and the furnace always swing, and the command
+    /// block cart only for a game master.
+    #[test]
+    fn minecarts_answer_a_click_by_kind() {
+        let store = non_living(&[
+            E::Minecart,
+            E::ChestMinecart,
+            E::FurnaceMinecart,
+            E::CommandBlockMinecart,
+            E::SpawnerMinecart,
+            E::TntMinecart,
+        ]);
+        let click =
+            |id, click: NonLivingClick| non_living_interact(store.get(id).unwrap(), None, click);
+        let plain = NonLivingClick::default();
+        assert_eq!(click(1, plain), QUIET);
+        let sneaking = NonLivingClick {
+            sneaking: true,
+            ..plain
+        };
+        assert_eq!(click(1, sneaking), None);
+        let ridden = NonLivingClick {
+            passengers: 1,
+            ..plain
+        };
+        assert_eq!(click(1, ridden), None);
+        assert_eq!(click(2, sneaking), SWING);
+        assert_eq!(click(3, plain), SWING);
+        assert_eq!(click(4, plain), None);
+        let master = NonLivingClick {
+            game_master: true,
+            ..plain
+        };
+        assert_eq!(click(4, master), SWING);
+        assert_eq!(click(5, plain), None);
+        assert_eq!(click(6, plain), None);
     }
 
     /// `Interaction.interact` takes every click, swinging only when it
@@ -650,11 +735,18 @@ mod tests {
         let mut store = non_living(&[E::Interaction]);
         let pearl = ItemStackData::new(I::EnderPearl, 1);
         assert_eq!(
-            non_living_interact(store.get(1).unwrap(), Some(&pearl)),
+            non_living_interact(
+                store.get(1).unwrap(),
+                Some(&pearl),
+                NonLivingClick::default()
+            ),
             QUIET
         );
         store.apply_entity_data(1, 10, crate::entity::MetaValue::Bool(true));
-        assert_eq!(non_living_interact(store.get(1).unwrap(), None), SWING);
+        assert_eq!(
+            non_living_interact(store.get(1).unwrap(), None, NonLivingClick::default()),
+            SWING
+        );
     }
 
     #[test]

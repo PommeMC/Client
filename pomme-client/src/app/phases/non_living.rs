@@ -11,6 +11,7 @@ use pomme_registry::builtin::EntityKind;
 use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
+use crate::entity::minecart::{is_minecart, rail_points};
 use crate::entity::non_living::{self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame};
 use crate::position::BlockPos;
 use crate::renderer::Renderer;
@@ -42,6 +43,17 @@ const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
 /// `TntRenderer`'s, `FallingBlockRenderer`'s and `EndCrystalRenderer`'s
 /// `shadowRadius`, and the default `shadowStrength`.
 const BLOCK_SHADOW: (f32, f32) = (0.5, 1.0);
+/// `AbstractMinecartRenderer`'s `shadowRadius`, at the default strength.
+const MINECART_SHADOW: (f32, f32) = (0.7, 1.0);
+/// `AbstractMinecartRenderer.submit`'s per-axis offset scale.
+const OFFSET_SCALE: f32 = 0.004;
+/// The scale and base offset of the block inside the cart.
+const DISPLAY_SCALE: f32 = 0.75;
+const DISPLAY_BASE: i32 = 8;
+/// `oldRender`'s lift onto the rails.
+const RAIL_LIFT: f32 = 0.375;
+/// `oldRender`'s slope scale: `atan(slope) * 73`.
+const SLOPE_DEGREES: f64 = 73.0;
 
 pub struct Frame<'a> {
     pub world_light: &'a WorldLight<'a>,
@@ -174,6 +186,10 @@ fn push_entity(
             tnt(out, renderer, frame, e, relative, partial, light(), outline);
             push_shadow(out, e, position, BLOCK_SHADOW);
         }
+        kind if is_minecart(kind) => {
+            minecart(out, renderer, frame, e, position, partial, light(), outline);
+            push_shadow(out, e, position, MINECART_SHADOW);
+        }
         EntityKind::FallingBlock => {
             falling_block(out, frame, e, position);
             push_shadow(out, e, position, BLOCK_SHADOW);
@@ -242,9 +258,17 @@ pub(super) fn push_shadow(
 /// `shouldRenderAtSqrDistance` reach (at the default entity distance), and
 /// its box, grown half a block, in the frustum.
 fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> bool {
-    let aabb = e
+    let mut aabb = e
         .bounding_box()
         .unwrap_or_else(|| e.dimensions_box(position));
+    // `AbstractMinecartRenderer.getBoundingBoxForCulling`.
+    if is_minecart(e.kind)
+        && e.minecart
+            .display_state(e.kind, frame.block_render.block_state_table())
+            .is_some()
+    {
+        aabb.max.y += f64::from(e.minecart.display_offset as f32 * DISPLAY_SCALE / 16.0);
+    }
     let size = (aabb.max - aabb.min).element_sum() / 3.0;
     let reach = match e.kind {
         // `ItemFrame`'s fixed size 16, `FireworkRocketEntity`'s 64 blocks.
@@ -335,6 +359,108 @@ fn push_ground_item(
         light,
         overlay: NO_OVERLAY,
     });
+}
+
+/// `AbstractMinecartRenderer.submit`'s jitter: three bits of the id's seed
+/// a step each, so carts sharing a rail don't z-fight.
+fn offset_jitter(id: i32) -> Vec3 {
+    let seed = i64::from(id).wrapping_mul(493_286_711);
+    let seed = seed
+        .wrapping_mul(seed)
+        .wrapping_mul(4_392_167_121)
+        .wrapping_add(seed.wrapping_mul(98_761));
+    let axis = |shift: u32| (((seed >> shift) & 7) as f32 + 0.5) / 8.0 - 0.5;
+    Vec3::new(axis(16), axis(20), axis(24)) * OFFSET_SCALE
+}
+
+/// `AbstractMinecartRenderer.submit` with the old behaviour: the cart on its
+/// rails, wobbling when hurt, with its block inside; a TNT cart's block
+/// swells and flashes (`TntMinecartRenderer`).
+#[allow(clippy::too_many_arguments)]
+fn minecart(
+    out: &mut NonLivingRenders,
+    renderer: &mut Renderer,
+    frame: &Frame<'_>,
+    e: &NonLivingEntity,
+    position: Position,
+    partial: f32,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
+    let table = frame.block_render.block_state_table();
+    let mut y_rot = e.lerped_y_rot(partial);
+    let mut x_rot = e.lerped_x_rot(partial);
+    let mut pose = Mat4::from_translation(offset_jitter(e.id));
+    if let Some(rails) = rail_points(frame.world_light.chunks, table, *position) {
+        let lift = DVec3::new(
+            rails.on_rail.x - position.x,
+            (rails.front.y + rails.back.y) / 2.0 - position.y,
+            rails.on_rail.z - position.z,
+        );
+        pose *= Mat4::from_translation(lift.as_vec3());
+        let direction = rails.back - rails.front;
+        if direction.length() != 0.0 {
+            let direction = direction.normalize();
+            y_rot = direction.z.atan2(direction.x).to_degrees() as f32;
+            x_rot = (direction.y.atan() * SLOPE_DEGREES) as f32;
+        }
+    }
+    pose *= Mat4::from_translation(Vec3::new(0.0, RAIL_LIFT, 0.0))
+        * Mat4::from_rotation_y((180.0 - y_rot).to_radians())
+        * Mat4::from_rotation_z((-x_rot).to_radians());
+    let hurt = e.minecart.hurt_time as f32 - partial;
+    if hurt > 0.0 {
+        let damage = (e.minecart.damage - partial).max(0.0);
+        let wobble = hurt.sin() * hurt * damage / 10.0 * e.minecart.hurt_dir as f32;
+        pose *= Mat4::from_rotation_x(wobble.to_radians());
+    }
+    let relative = (*position - frame.anchor).as_vec3();
+    out.entities.push(EntityRenderInfo {
+        position,
+        entity_kind: e.kind,
+        body_y_rot_deg: 180.0,
+        body_transform: Some(crate::renderer::entity_model::minecart_body_transform(pose)),
+        outline_color,
+        light,
+        ..Default::default()
+    });
+    let Some(state) = e.minecart.display_state(e.kind, table) else {
+        return;
+    };
+    let block = if table.block_state_data(state).id() == "chest" {
+        renderer.chest_model()
+    } else if let Some(block) = renderer.block_model(frame.block_render, state) {
+        block
+    } else {
+        return;
+    };
+    let mut block_pose = Mat4::from_translation(relative)
+        * pose
+        * Mat4::from_scale(Vec3::splat(DISPLAY_SCALE))
+        * Mat4::from_translation(Vec3::new(
+            -0.5,
+            (e.minecart.display_offset - DISPLAY_BASE) as f32 / 16.0,
+            0.5,
+        ))
+        * Mat4::from_rotation_y(90.0f32.to_radians());
+    let mut overlay = NO_OVERLAY;
+    if e.kind == EntityKind::TntMinecart {
+        let fuse = if e.fuse > -1 {
+            e.fuse as f32 - partial + 1.0
+        } else {
+            -1.0
+        };
+        if fuse > -1.0 && fuse < 10.0 {
+            let swell = tnt_swell_amount(fuse);
+            block_pose *= Mat4::from_translation(Vec3::new(-swell * 0.5, 0.0, -swell * 0.5))
+                * Mat4::from_scale(Vec3::splat(1.0 + swell));
+        }
+        if tnt_is_lit(fuse) {
+            overlay = white_overlay(1.0);
+        }
+    }
+    out.items
+        .push(block.submit(block_pose, light, overlay, outline_color));
 }
 
 /// `TntRenderer.submit`: the block, swelling over the fuse's last 10 ticks

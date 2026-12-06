@@ -1,6 +1,7 @@
 mod decoder;
 pub mod elytra_wind;
 pub mod embedded_openal;
+pub mod minecart;
 mod openal;
 mod sounds;
 
