@@ -498,6 +498,15 @@ pub enum NetworkEvent {
     TickingState {
         frozen: bool,
     },
+    /// `ClientboundUpdateEnabledFeaturesPacket`, as far as the client reads
+    /// it.
+    EnabledFeatures {
+        minecart_improvements: bool,
+    },
+    MinecartSteps {
+        id: i32,
+        steps: Vec<pomme_protocol::entity::MinecartStep>,
+    },
     TickingStep {
         ticks: i32,
     },
