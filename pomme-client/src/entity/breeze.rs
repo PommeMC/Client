@@ -22,6 +22,10 @@ pub const IDLE_PARTICLES_AMOUNT: u32 = 1;
 pub const JUMP_TRAIL_PARTICLES_AMOUNT: u32 = 3;
 /// `WHIRL_SOUND_FREQUENCY_MAX`.
 const WHIRL_SOUND_FREQUENCY_MAX: u32 = 80;
+/// `Mob.getAmbientSoundInterval`.
+const AMBIENT_SOUND_INTERVAL: i32 = 80;
+/// The bound of `Mob.baseTick`'s ambient roll.
+const AMBIENT_ROLL_BOUND: i32 = 1000;
 
 /// What a tick asks the app to spawn or play.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,6 +51,7 @@ pub struct BreezeSim {
     long_jump_start: Option<u32>,
     jump_trail_started_tick: u32,
     sound_tick: u32,
+    ambient_sound_time: i32,
 }
 
 /// `AnimationState.startIfStopped`.
@@ -99,6 +104,19 @@ impl BreezeSim {
         };
         out.whirl = self.sound_tick == 0;
         out
+    }
+
+    /// `Mob.baseTick`'s ambient roll, run after `tick`: whether
+    /// `playAmbientSound` fires. `Breeze` plays it locally, so the client
+    /// rolls it itself; its `getTarget` is empty here, so it always plays.
+    pub fn ambient(&mut self, alive: bool) -> bool {
+        let roll = alive && fastrand::i32(0..AMBIENT_ROLL_BOUND) < self.ambient_sound_time;
+        self.ambient_sound_time = if roll {
+            -AMBIENT_SOUND_INTERVAL
+        } else {
+            self.ambient_sound_time + 1
+        };
+        roll
     }
 
     /// `idle`'s start tick.
@@ -181,6 +199,21 @@ mod tests {
         assert_eq!(sim.tick(8).ground_particles, IDLE_PARTICLES_AMOUNT);
         sim.set_pose(POSE_LONG_JUMPING, 9);
         assert!(sim.tick(9).jump_trail);
+    }
+
+    /// The idle sound rolls more likely each tick, and waits out its
+    /// interval after sounding; a dead breeze makes none.
+    #[test]
+    fn the_idle_sound_waits_out_its_interval() {
+        let mut sim = BreezeSim::default();
+        let idles: Vec<u32> = (1..=2000).filter(|_| sim.ambient(true)).collect();
+        assert!(idles.len() >= 2);
+        assert!(
+            idles
+                .windows(2)
+                .all(|w| w[1] - w[0] >= AMBIENT_SOUND_INTERVAL as u32)
+        );
+        assert!(!BreezeSim::default().ambient(false));
     }
 
     /// The whirl sounds once every 1 to 80 ticks.

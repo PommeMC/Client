@@ -65,6 +65,7 @@ pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DV
         let tick_count = e.age_in_ticks.wrapping_sub(1);
         let (feet, velocity) = (DVec3::from(e.position), e.velocity);
         let out = e.breeze.tick(tick_count);
+        let ambient = e.breeze.ambient(e.health > 0.0).then_some(e.on_ground);
         let state = ground_state(game, feet);
         if out.ground_particles > 0
             && !is_passenger
@@ -80,6 +81,23 @@ pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DV
                 state,
                 JUMP_TRAIL_PARTICLES_AMOUNT,
                 camera_pos,
+            );
+        }
+        if let Some(on_ground) = ambient {
+            let event = if on_ground {
+                "entity.breeze.idle_ground"
+            } else {
+                "entity.breeze.idle_air"
+            };
+            super::core::play_entity_sound(
+                audio,
+                game,
+                id,
+                &SoundRef::event(event),
+                CATEGORY_HOSTILE,
+                1.0,
+                1.0,
+                fastrand::u64(..),
             );
         }
         if out.whirl {
