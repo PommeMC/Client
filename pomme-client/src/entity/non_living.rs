@@ -606,6 +606,8 @@ pub struct HitTarget {
     /// Its `hurtClient` takes an arrow's hit: a hanging entity's or a
     /// vehicle's, so a non-piercing arrow goes.
     pub takes_arrow: bool,
+    /// `Entity.deflection` isn't `NONE` for an arrow: a breeze's.
+    pub deflects_arrows: bool,
 }
 
 /// What `ThrownTrident.tick` reads off its owner.
@@ -1201,10 +1203,12 @@ fn step_move_and_hit(
             return true;
         };
         e.position = Position::from(location);
-        // `hitTargetsOrDeflectSelf`.
-        // TODO: an entity's own `deflection` (a breeze's, a shield's), which
-        // ends the step.
+        // `hitTargetsOrDeflectSelf`: a deflection ends the step, with no hit
+        // (the server turns the arrow).
         for (target, _) in &hits {
+            if target.deflects_arrows {
+                return true;
+            }
             if !arrow_hit_entity(e, target) {
                 return false;
             }
@@ -1774,6 +1778,26 @@ mod tests {
         assert!(bubbles.iter().all(|p| p.kind == ServerParticleKind::Bubble));
     }
 
+    /// `hitTargetsOrDeflectSelf`: an arrow that meets a breeze is deflected
+    /// (by the server): it neither hits nor stops.
+    #[test]
+    fn an_arrow_a_breeze_deflects_neither_hits_nor_stops() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let frame = [HitTarget {
+            takes_arrow: true,
+            deflects_arrows: true,
+            ..pig_at(3, 2.0)
+        }];
+        let world = TickWorld {
+            targets: &frame,
+            ..quiet_world(&chunks)
+        };
+        let mut store = flying(EntityKind::Arrow, 1);
+        assert!(store.tick(&world).is_empty());
+        assert!(store.contains(1));
+        assert!(!store.get(1).unwrap().in_ground);
+    }
+
     /// The origin chunk with one stone block.
     fn stone_at(x: i32, y: i32, z: i32) -> ChunkStore {
         let chunks = ChunkStore::with_origin_chunk();
@@ -1806,6 +1830,7 @@ mod tests {
             root: id,
             is_player: false,
             takes_arrow: false,
+            deflects_arrows: false,
         }
     }
 

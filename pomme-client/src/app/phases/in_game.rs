@@ -7,6 +7,7 @@ use glam::FloatExt as _;
 use pomme_item::components::EquipmentSlot;
 use pomme_protocol::serverbound::{ContainerClick, GamePacket};
 use pomme_registry::builtin::{BlockEntityKind, EntityKind};
+use pomme_registry::tags::entities::DEFLECTS_PROJECTILES;
 
 use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
 use crate::app::input::{Action, InputKey, KeyBindings};
@@ -8211,6 +8212,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
             root: root(game.player.entity_id),
             is_player: true,
             takes_arrow: false,
+            deflects_arrows: false,
         });
     }
     for (&id, e) in &game.entity_store.living {
@@ -8224,6 +8226,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
                 is_player: e.entity_type == EntityKind::Player,
                 // `VehicleEntity.hurtClient` and `RemotePlayer.hurtClient`.
                 takes_arrow: boat || e.entity_type == EntityKind::Player,
+                deflects_arrows: DEFLECTS_PROJECTILES.contains(&e.entity_type),
             });
         }
     }
@@ -8239,6 +8242,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
                 is_player: false,
                 // `BlockAttachedEntity.hurtClient`.
                 takes_arrow: e.is_hanging(),
+                deflects_arrows: false,
             });
         }
     }
@@ -8251,6 +8255,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
             root: root(id),
             is_player: false,
             takes_arrow: false,
+            deflects_arrows: false,
         });
     }
     targets

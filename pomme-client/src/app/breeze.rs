@@ -49,8 +49,6 @@ fn add_block_particles(
 
 /// Runs after the living entities tick, so ages are the post-increment
 /// `tickCount` and the sim takes the pre-increment one `Breeze.tick` sees.
-// TODO: `emitGroundParticles` skips a passenger (no client-side vehicle
-// tracking for other entities yet).
 pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DVec3) {
     let breezes: Vec<i32> = game
         .entity_store
@@ -60,6 +58,7 @@ pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DV
         .map(|(&id, _)| id)
         .collect();
     for id in breezes {
+        let is_passenger = game.vehicle_passengers.values().any(|p| p.contains(&id));
         let Some(e) = game.entity_store.living.get_mut(&id) else {
             continue;
         };
@@ -67,7 +66,10 @@ pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DV
         let (feet, velocity) = (DVec3::from(e.position), e.velocity);
         let out = e.breeze.tick(tick_count);
         let state = ground_state(game, feet);
-        if out.ground_particles > 0 && !game.block_registry.block_state_data(state).is_invisible() {
+        if out.ground_particles > 0
+            && !is_passenger
+            && !game.block_registry.block_state_data(state).is_invisible()
+        {
             add_block_particles(game, feet, state, out.ground_particles, camera_pos);
         }
         if out.jump_trail {
