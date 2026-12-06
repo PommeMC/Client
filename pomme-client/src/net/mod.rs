@@ -50,6 +50,7 @@ use pomme_block::BlockState;
 use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::builtin::{BlockEntityKind, EntityKind};
 use simdnbt::owned::NbtCompound;
 
@@ -714,6 +715,7 @@ pub enum NetworkEvent {
     },
     EntitySwing {
         id: i32,
+        hand: InteractionHand,
     },
     EntityDamaged {
         id: i32,

@@ -3899,8 +3899,12 @@ impl AppCore {
                 NetworkEvent::EntityCustomName { id, name, spans } => {
                     game.entity_store.set_custom_name(id, name, spans);
                 }
-                NetworkEvent::EntitySwing { id } => {
-                    game.entity_store.start_swing(id);
+                NetworkEvent::EntitySwing { id, hand } => {
+                    if id == game.player.entity_id {
+                        game.interaction.start_swing(hand);
+                    } else {
+                        game.entity_store.start_swing(id);
+                    }
                 }
                 NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
@@ -4729,6 +4733,7 @@ impl AppCore {
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
                 item_tags: game.recipe_book.item_tags(),
+                is_spectator: &|e| game.tab_list.is_spectator(e),
             },
             &mut effects,
         );

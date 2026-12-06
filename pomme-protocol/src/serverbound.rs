@@ -271,6 +271,18 @@ pub enum InteractionHand {
     OffHand,
 }
 
+impl InteractionHand {
+    /// The hand of an ordinal off the wire; any non-zero one is the off hand,
+    /// as vanilla's `InteractionHand.values()` lookup clamps.
+    pub fn from_ordinal(ordinal: u32) -> Self {
+        if ordinal == 0 {
+            Self::MainHand
+        } else {
+            Self::OffHand
+        }
+    }
+}
+
 /// `BlockHitResult` as `FriendlyByteBuf.writeBlockHitResult` sends it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockHit {
