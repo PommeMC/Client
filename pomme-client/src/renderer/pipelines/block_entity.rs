@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use pomme_registry::builtin::BlockEntityKind;
 
 use crate::position::BlockPos;
+use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::entity_model::{BakedEntityModel, EntityVertex, ModelConvention, PartAnim};
@@ -32,6 +33,8 @@ pub struct BlockEntityRenderInfo {
     /// `yaw`.
     pub placement: Option<(u32, glam::Mat4)>,
     pub banner: Option<BannerRender>,
+    /// A skull's `SkullBlockRenderState.animationProgress`.
+    pub skull_animation: Option<f32>,
 }
 
 /// A banner's sway and the layers drawn over its flag.
@@ -121,6 +124,18 @@ pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
 /// Where the banner pattern textures are, `Sheets.BANNER_MAPPER`'s
 /// `entity/banner` under `textures/`.
 const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
+/// `SkullBlockRenderer.SKIN_BY_TYPE`, in `SkullKind::ALL` order.
+// TODO: `SkullBlockRenderer.resolveSkullRenderType`'s player head skin from its
+// `profile`, and the crumbling overlay while it is broken.
+const SKULL_TEXTURES: &[&[ResourceId]] = &[
+    &[SkullKind::Skeleton.texture()],
+    &[SkullKind::WitherSkeleton.texture()],
+    &[SkullKind::Player.texture()],
+    &[SkullKind::Zombie.texture()],
+    &[SkullKind::Creeper.texture()],
+    &[SkullKind::Piglin.texture()],
+    &[SkullKind::Dragon.texture()],
+];
 const HANGING_SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("hanging/");
 
 /// A texture only the assets from before 26.2 have. From 26.2 a sign is a
@@ -271,11 +286,13 @@ fn push_part(
     pass.set_push_constants(rhi::ShaderStages::VERTEX, 0, &bytes);
 }
 
-/// The parts' pose: a chest's or shulker box's lid, or a banner's flag.
+/// The parts' pose: a chest's or shulker box's lid, a banner's flag, or a
+/// skull's jaw or ears.
 fn part_anim(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> PartAnim {
-    match &info.banner {
-        Some(banner) => flag_anim(model, banner.phase),
-        None => lid_anim(info.kind, info.lid_open),
+    match (&info.banner, info.skull_animation) {
+        (Some(banner), _) => flag_anim(model, banner.phase),
+        (None, Some(animation)) => block_entity_model::skull_pose(model, animation),
+        (None, None) => lid_anim(info.kind, info.lid_open),
     }
 }
 
@@ -359,6 +376,7 @@ pub fn variant_for_block(
             crate::world::block_entity::SignBlock::of(name, props)
                 .map_or(0, |sign| sign.wood as u32)
         }
+        BlockEntityKind::Skull => SkullKind::from_block(name).map_or(0, |(kind, _)| kind.index()),
         _ => 0,
     }
 }
@@ -464,6 +482,14 @@ fn base_kind_definitions() -> Vec<KindDef> {
             kind: BlockEntityKind::ShulkerBox,
             models: vec![block_entity_model::bake_shulker_box_model()],
             tex_variants: SHULKER_TEXTURES,
+            tex_size: 64,
+        },
+        KindDef {
+            kind: BlockEntityKind::Skull,
+            models: SkullKind::ALL
+                .map(block_entity_model::bake_skull_model)
+                .into(),
+            tex_variants: SKULL_TEXTURES,
             tex_size: 64,
         },
         KindDef {

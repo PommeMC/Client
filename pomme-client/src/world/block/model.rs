@@ -1129,7 +1129,13 @@ pub fn bake_item_models(
     );
 
     for kind in SkullKind::ALL {
-        let (name, texture) = kind.item_and_texture();
+        let name = kind.item_name();
+        let texture = kind.texture();
+        let texture = texture
+            .path()
+            .strip_prefix("textures/")
+            .and_then(|path| path.strip_suffix(".png"))
+            .unwrap_or_default();
         // The item's `base` in `items/<name>.json`.
         let base = if kind == SkullKind::Dragon {
             "item/dragon_head"
