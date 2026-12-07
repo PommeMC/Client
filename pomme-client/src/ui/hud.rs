@@ -682,6 +682,7 @@ pub fn build_hud(
     health: f32,
     absorption: f32,
     max_health: f32,
+    hardcore: bool,
     food: u32,
     armor: u32,
     // Gated to survival by the caller.
@@ -901,6 +902,7 @@ pub fn build_hud(
             &layout,
             health,
             absorption_halves,
+            hardcore,
             &mut hud_rng,
             gs,
         );
@@ -1547,6 +1549,7 @@ fn build_hearts(
     layout: &HeartLayout,
     health: f32,
     absorption_halves: i32,
+    hardcore: bool,
     rng: &mut crate::util::JavaRandom,
     gs: f32,
 ) {
@@ -1572,27 +1575,33 @@ fn build_hearts(
                 tint: WHITE,
             });
         };
-        // TODO: blinking container / hardcore variants.
-        push(SpriteId::HeartContainer);
+        // TODO: blinking container variants.
+        push(if hardcore {
+            SpriteId::HeartContainerHardcore
+        } else {
+            SpriteId::HeartContainer
+        });
         let halves = i * 2;
         if i >= layout.health_containers {
             // TODO: WITHERED replaces ABSORBING under the wither effect.
             let ah = halves - max_health_halves;
             if ah < absorption_halves {
-                push(if ah + 1 == absorption_halves {
-                    SpriteId::HeartAbsorbingHalf
-                } else {
-                    SpriteId::HeartAbsorbingFull
+                push(match (hardcore, ah + 1 == absorption_halves) {
+                    (false, true) => SpriteId::HeartAbsorbingHalf,
+                    (false, false) => SpriteId::HeartAbsorbingFull,
+                    (true, true) => SpriteId::HeartAbsorbingHardcoreHalf,
+                    (true, false) => SpriteId::HeartAbsorbingHardcoreFull,
                 });
             }
         }
-        // TODO: blinking old-health overlay; poisoned/withered/frozen/hardcore
-        // heart types.
+        // TODO: blinking old-health overlay; poisoned/withered/frozen heart
+        // types.
         if halves < current_health {
-            push(if halves + 1 == current_health {
-                SpriteId::HeartHalf
-            } else {
-                SpriteId::HeartFull
+            push(match (hardcore, halves + 1 == current_health) {
+                (false, true) => SpriteId::HeartHalf,
+                (false, false) => SpriteId::HeartFull,
+                (true, true) => SpriteId::HeartHardcoreHalf,
+                (true, false) => SpriteId::HeartHardcoreFull,
             });
         }
     }
@@ -1816,6 +1825,48 @@ fn facing(y_rot_deg: f32) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn heart_sprites(hardcore: bool, health: f32, absorption_halves: i32) -> Vec<SpriteId> {
+        let layout = heart_layout(20.0, health, absorption_halves);
+        let mut elements = Vec::new();
+        let mut rng = crate::util::JavaRandom::new(0);
+        build_hearts(
+            &mut elements,
+            0.0,
+            0.0,
+            &layout,
+            health,
+            absorption_halves,
+            hardcore,
+            &mut rng,
+            1.0,
+        );
+        elements
+            .into_iter()
+            .filter_map(|e| match e {
+                MenuElement::Image { sprite, .. } => Some(sprite),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hardcore_hearts_use_hardcore_sprites() {
+        let sprites = heart_sprites(true, 19.0, 2);
+        for expected in [
+            SpriteId::HeartContainerHardcore,
+            SpriteId::HeartHardcoreFull,
+            SpriteId::HeartHardcoreHalf,
+            SpriteId::HeartAbsorbingHardcoreFull,
+        ] {
+            assert!(sprites.contains(&expected), "{expected:?}");
+        }
+        assert!(!sprites.contains(&SpriteId::HeartContainer));
+        assert!(!sprites.contains(&SpriteId::HeartFull));
+        let normal = heart_sprites(false, 19.0, 2);
+        assert!(normal.contains(&SpriteId::HeartContainer));
+        assert!(!normal.contains(&SpriteId::HeartContainerHardcore));
+    }
 
     #[test]
     fn facing_angles_wrap_like_vanilla() {
