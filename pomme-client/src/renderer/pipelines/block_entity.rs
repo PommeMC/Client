@@ -239,7 +239,7 @@ struct Mipmapped {
 /// after another, each level a strip of its frames' levels: the bytes and
 /// how many levels.
 fn mip_chain(pixels: Vec<u8>, width: u32, height: u32, frame_height: u32) -> (Vec<u8>, u32) {
-    let frame_height = if height > frame_height && height % frame_height == 0 {
+    let frame_height = if height > frame_height && height.is_multiple_of(frame_height) {
         frame_height
     } else {
         height

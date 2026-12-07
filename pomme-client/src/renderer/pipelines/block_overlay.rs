@@ -242,7 +242,7 @@ pub(crate) fn push_model_triangles(
     matrix: Mat4,
     origin: [f32; 3],
 ) {
-    for triangle in model.chunks_exact(3) {
+    for triangle in model.as_chunks::<3>().0 {
         let [x, y, z, _] = triangle[0].normal;
         let normal = Vec3::new(f32::from(x), f32::from(y), f32::from(z)) / 127.0;
         let dir = Direction::approximate_nearest(matrix.transform_vector3(normal).as_dvec3());

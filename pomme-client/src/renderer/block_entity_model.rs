@@ -142,7 +142,7 @@ pub fn bake_conduit_models() -> [BakedEntityModel; 4] {
     let part = |name, origin, size, deformation, tex: (u32, u32)| {
         let mut cube = cube(origin, size, (0, 0));
         cube.deformation = deformation;
-        let mut model = bake_literal(&[(name, Vec3::ZERO, 0.0, cube.clone())], tex, FACE_ALL);
+        let mut model = bake_literal(&[(name, Vec3::ZERO, 0.0, cube)], tex, FACE_ALL);
         model.parts[0].cubes = vec![cube];
         model
     };
