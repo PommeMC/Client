@@ -1,0 +1,44 @@
+# The distance fog over flat ground at the smallest render distance and at 8
+# chunks, looking at the horizon.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+screenshot = "rd2"
+
+[[step]]
+option = { render_distance = 8 }
+
+[[step]]
+wait_ms = 4000
+
+[[step]]
+screenshot = "rd8"
+
+[[step]]
+option = { render_distance = 2 }
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -57 0.5 0 50"
+
+[[step]]
+wait_ms = 4000
+
+[[step]]
+screenshot = "down"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -58 0 minecraft:air"

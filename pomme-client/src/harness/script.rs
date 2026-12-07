@@ -551,10 +551,12 @@ fn parse(source: &str) -> Result<Parsed, String> {
 }
 
 /// What a script runs on its first frame in game: the smallest render
-/// distance (a script that needs more sets it), then its switches.
+/// distance and no chunk fade-in (a script that needs more sets them), then
+/// its switches.
 fn start_commands(deterministic: bool, hide_chat: bool) -> Vec<Command> {
     let mut start = vec![Command::Option(OptionSet {
         render_distance: Some(MIN_RENDER_DISTANCE),
+        chunk_fade: Some(0.0),
         ..OptionSet::default()
     })];
     if deterministic {
@@ -1438,6 +1440,7 @@ wait_ms = 1"
             start_commands(false, false),
             [Command::Option(OptionSet {
                 render_distance: Some(MIN_RENDER_DISTANCE),
+                chunk_fade: Some(0.0),
                 ..OptionSet::default()
             })]
         );

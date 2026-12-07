@@ -127,7 +127,8 @@ They also start with the chat overlay undrawn (`hide_chat`; messages are still
 received, so `expect = { chat }` works), so a command's reply never needs a
 wait to fade before a shot. A script that shows chat sets `hide_chat = false`
 above its first step, or uses the `hide_chat` step. The render distance starts
-at its minimum (2 chunks); a script that needs more sets it with `option`.
+at its minimum (2 chunks) and the chunk fade-in off; a script that needs
+other values sets them with `option`.
 The world's game rules are the same in pomme's runner and in Comparator:
 mob spawning off, time frozen at noon, clear weather and random ticks off (`random_tick_speed 0`);
 a script that needs others sets them with `/gamerule`.
