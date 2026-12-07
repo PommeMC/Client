@@ -1,0 +1,41 @@
+# Evoker fangs mid-bite, from the front and above.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 3.5 180 20"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 3.5] } }
+
+[[step]]
+chat = "/summon minecraft:evoker_fangs 0.5 -60 1.5 {Warmup:0,Rotation:[30f,0f]}"
+
+[[step]]
+expect = { entity = "evoker_fangs" }
+
+# Chat fades after 10 seconds, past the fangs' own lifetime.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/gamerule advance_time true"

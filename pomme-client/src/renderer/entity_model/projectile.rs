@@ -1,15 +1,28 @@
 //! Arrows and the thrown trident: `ArrowModel` and `TridentModel`. Neither
 //! renderer flips the model (`ArrowRenderer` and `ThrownTridentRenderer`
 //! submit it straight after their two rotations), so both bake in vanilla's
-//! literal y-up space.
+//! literal y-up space. Evoker fangs (`EvokerFangsModel`) flip it like a mob's.
 
-use std::f32::consts::FRAC_PI_4;
+use std::f32::consts::{FRAC_PI_4, PI};
 
 use glam::Vec3;
 
 use super::{
-    BakedEntityModel, EntityPart, ModelCube, PartAnim, bake_model_y_up, mirrored, vbox, vpart,
+    BakedEntityModel, EntityPart, ModelCube, PartAnim, bake_model, bake_model_y_up, find_part,
+    mirrored, rotated, vbox, vpart,
 };
+use crate::physics::movement::mth_sin;
+
+/// `EvokerFangsModel.setupAnim`: how far the jaws close, in turns of half
+/// a circle, and how far the base rises per unit of progress.
+const FANGS_JAW_CLOSE: f32 = 0.35;
+const FANGS_RISE: f32 = 7.2;
+/// The progress past which `EvokerFangsModel.setupAnim` shrinks the fangs.
+const FANGS_SHRINK_FROM: f32 = 0.9;
+/// `EvokerFangsModel`'s root height with no shrink, and how far the shrink
+/// lowers it.
+const FANGS_ROOT_Y: f32 = 24.0;
+const FANGS_ROOT_DROP: f32 = 20.0;
 
 /// `CubeListBuilder.addBox`'s texture scale: `part`'s V divisor scaled by
 /// `v_scale`.
@@ -93,6 +106,63 @@ pub fn bake_trident_model() -> BakedEntityModel {
     bake_model_y_up(parts, 32, 32)
 }
 
+/// Vanilla `EvokerFangsModel.createBodyLayer`, 64x32, under a cubeless
+/// root.
+pub fn bake_evoker_fangs_model() -> BakedEntityModel {
+    let jaw = || vec![vbox((40, 0), (0.0, 0.0, 0.0), (4.0, 14.0, 8.0))];
+    bake_model(
+        vec![
+            vpart("root", None, Vec3::ZERO, vec![]),
+            vpart(
+                "base",
+                Some(0),
+                Vec3::new(-5.0, 24.0, -5.0),
+                vec![vbox((0, 0), (0.0, 0.0, 0.0), (10.0, 12.0, 10.0))],
+            ),
+            rotated(
+                vpart("upper_jaw", Some(1), Vec3::new(6.5, 0.0, 1.0), jaw()),
+                Vec3::new(0.0, 0.0, 2.042_035),
+            ),
+            rotated(
+                vpart("lower_jaw", Some(1), Vec3::new(3.5, 0.0, 9.0), jaw()),
+                Vec3::new(0.0, PI, 4.241_150_4),
+            ),
+        ],
+        64,
+        32,
+    )
+}
+
+/// Vanilla `EvokerFangsModel.setupAnim`: the jaws snap shut, the base rises
+/// and the whole model shrinks away over the last tenth.
+pub fn compute_evoker_fangs_anim(model: &BakedEntityModel, bite_progress: f32) -> PartAnim {
+    let mut anim = PartAnim::default();
+    let open = 1.0 - (bite_progress * 2.0).min(1.0).powi(3);
+    let jaw_close = open * FANGS_JAW_CLOSE * PI;
+    for (name, z) in [("upper_jaw", PI - jaw_close), ("lower_jaw", PI + jaw_close)] {
+        if let Some(i) = find_part(&model.parts, name) {
+            let rest = model.parts[i].default_rotation;
+            anim.rotation.push((i, Vec3::new(rest.x, rest.y, z)));
+        }
+    }
+    if let Some(i) = find_part(&model.parts, "base") {
+        let rise = (bite_progress + mth_sin(bite_progress * 2.7)) * FANGS_RISE;
+        anim.translation.push((i, Vec3::new(0.0, -rise, 0.0)));
+    }
+    let mut pre_scale = 1.0;
+    if bite_progress > FANGS_SHRINK_FROM {
+        pre_scale *= (1.0 - bite_progress) / (1.0 - FANGS_SHRINK_FROM);
+    }
+    if let Some(i) = find_part(&model.parts, "root") {
+        anim.translation.push((
+            i,
+            Vec3::new(0.0, FANGS_ROOT_Y - FANGS_ROOT_DROP * pre_scale, 0.0),
+        ));
+        anim.scale.push((i, Vec3::splat(pre_scale)));
+    }
+    anim
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +178,27 @@ mod tests {
             .map(|v| f32::from(v.tex_coords[1]) / 65535.0)
             .fold(0.0, f32::max);
         assert!((max_v - 4.0 / 25.6).abs() < 1e-3, "{max_v}");
+    }
+
+    /// The jaws start open, close over the first half, and the fangs shrink
+    /// to nothing at the end.
+    #[test]
+    fn fangs_snap_shut_and_shrink_away() {
+        let model = bake_evoker_fangs_model();
+        let jaw_z = |anim: &PartAnim, name| anim.rotation_of(&model, name).z;
+        let start = compute_evoker_fangs_anim(&model, 0.0);
+        assert!((jaw_z(&start, "upper_jaw") - 2.042_035).abs() < 1e-5);
+        assert!((jaw_z(&start, "lower_jaw") - 4.241_150_4).abs() < 1e-5);
+        let shut = compute_evoker_fangs_anim(&model, 0.5);
+        assert!((jaw_z(&shut, "upper_jaw") - PI).abs() < 1e-5);
+        assert!((jaw_z(&shut, "lower_jaw") - PI).abs() < 1e-5);
+        let end = compute_evoker_fangs_anim(&model, 1.0);
+        assert_eq!(end.scale, vec![(0, Vec3::ZERO)]);
+        assert_eq!(start.scale, vec![(0, Vec3::ONE)]);
+        assert_eq!(
+            start.translation_of(&model, "root"),
+            Vec3::new(0.0, 4.0, 0.0)
+        );
     }
 
     #[test]

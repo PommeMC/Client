@@ -3882,6 +3882,7 @@ impl AppCore {
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
                     self.mob_event(game, id, 4);
+                    self.start_fangs_attack(game, id);
                 }
                 NetworkEvent::MobEvent { id, event } => self.mob_event(game, id, event),
                 NetworkEvent::GolemOfferFlower { id, offering } => {
@@ -4321,6 +4322,24 @@ impl AppCore {
         super::warden::tick(&self.audio, game);
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
+    }
+
+    /// `EvokerFangs.handleEntityEvent`'s event 4: the bite and its sound, a
+    /// local one at the fangs unless they're silent.
+    fn start_fangs_attack(&self, game: &mut GameState, id: i32) {
+        let Some(pos) = game.non_living_store.start_fangs_attack(id) else {
+            return;
+        };
+        if !game.silent_entities.contains(&id) {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event("entity.evoker_fangs.attack"),
+                crate::audio::CATEGORY_NEUTRAL,
+                pos,
+                1.0,
+                fastrand::f32() * 0.2 + 0.85,
+                fastrand::u64(..),
+            );
+        }
     }
 
     /// The creaking's and warden's entity `event`, and the sound the creaking
