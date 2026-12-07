@@ -786,6 +786,18 @@ impl BlendState {
         color: BlendComponent::PREMULTIPLIED_OVER,
         alpha: BlendComponent::PREMULTIPLIED_OVER,
     };
+    /// Vanilla `BlendFunction.LIGHTNING`: the source scaled by its alpha,
+    /// added to the target.
+    pub const LIGHTNING: Self = Self {
+        color: BlendComponent {
+            src: BlendFactor::SrcAlpha,
+            dst: BlendFactor::One,
+        },
+        alpha: BlendComponent {
+            src: BlendFactor::SrcAlpha,
+            dst: BlendFactor::One,
+        },
+    };
     pub const OVERLAY: Self = Self {
         color: BlendComponent {
             src: BlendFactor::SrcAlpha,
