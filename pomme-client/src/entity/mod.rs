@@ -2572,6 +2572,7 @@ impl EntityStore {
             }
             (k, 16, Bool(b)) if is_baby_kind(k) => entity.is_baby = b,
             (k, 17, Bool(b)) if is_ageable_mob(k) => entity.age_locked = b,
+            (EntityKind::Tadpole, 17, Bool(b)) => entity.age_locked = b,
             // Skeleton: powder-snow stray conversion; drives the vanilla
             // `isShaking` body jitter.
             (EntityKind::Skeleton, 16, Bool(b)) => entity.is_converting = b,
@@ -3349,6 +3350,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::CaveSpider
                 | EntityKind::Silverfish
                 | EntityKind::Endermite
+                | EntityKind::Tadpole
                 | EntityKind::Villager
                 | EntityKind::Enderman
                 | EntityKind::Slime
@@ -3424,6 +3426,7 @@ fn probes_water(kind: &EntityKind) -> bool {
             | EntityKind::Panda
             | EntityKind::Turtle
             | EntityKind::Axolotl
+            | EntityKind::Tadpole
     ) || is_guardian(*kind)
 }
 
@@ -3936,6 +3939,15 @@ mod tests {
         let happy = &store.living[&2];
         assert!(happy.is_baby && happy.is_leash_holder);
         assert_eq!(living_entity_dimensions(happy).width, 4.0 * 0.2375);
+    }
+
+    /// `Tadpole.AGE_LOCKED` (17), past `AbstractFish.FROM_BUCKET`.
+    #[test]
+    fn a_tadpole_locks_its_age_at_index_17() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Tadpole, Position::default());
+        store.apply_entity_data(1, 17, MetaValue::Bool(true));
+        assert!(store.living[&1].age_locked);
     }
 
     /// `Blaze.DATA_FLAGS_ID` (16): bit 1 is `isCharged`, which `Blaze.isOnFire`
