@@ -142,7 +142,9 @@ pub fn bake_conduit_models() -> [BakedEntityModel; 4] {
     let part = |name, origin, size, deformation, tex: (u32, u32)| {
         let mut cube = cube(origin, size, (0, 0));
         cube.deformation = deformation;
-        bake_literal(&[(name, Vec3::ZERO, 0.0, cube)], tex, FACE_ALL)
+        let mut model = bake_literal(&[(name, Vec3::ZERO, 0.0, cube.clone())], tex, FACE_ALL);
+        model.parts[0].cubes = vec![cube];
+        model
     };
     [
         part("shell", [-3.0; 3], [6.0; 3], 0.0, (32, 16)),
@@ -456,6 +458,7 @@ mod tests {
     #[test]
     fn the_conduit_has_a_part_for_each_of_its_models() {
         let [shell, cage, wind, eye] = bake_conduit_models();
+        assert!(shell.parts[0].cubes.len() == 1);
         for model in [&shell, &cage, &wind, &eye] {
             assert_eq!(model.part_ranges.len(), 1);
             assert!(model.part_ranges[0].1 > 0);
