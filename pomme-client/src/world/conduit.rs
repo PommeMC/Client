@@ -163,14 +163,21 @@ impl ConduitTarget {
             .living
             .values()
             .find(|entity| entity.uuid == uuid)?;
-        let dimensions = EntityDimensions::of(entity.entity_type);
+        let kind = entity.entity_type;
+        let (dimensions, eye_height) = if entity.is_baby {
+            (
+                EntityDimensions::of(kind).baby(kind),
+                EntityDimensions::baby_eye_height(kind),
+            )
+        } else {
+            (
+                EntityDimensions::of(kind),
+                EntityDimensions::eye_height(kind),
+            )
+        };
         let position = *entity.position;
         Some(Self {
-            eye: dvec3(
-                position.x,
-                position.y + f64::from(EntityDimensions::eye_height(entity.entity_type)),
-                position.z,
-            ),
+            eye: dvec3(position.x, position.y + f64::from(eye_height), position.z),
             width: dimensions.width,
             height: dimensions.height,
         })

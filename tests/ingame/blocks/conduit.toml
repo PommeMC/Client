@@ -14,7 +14,13 @@ chat = "/gamerule advance_time false"
 chat = "/time set noon"
 
 [[step]]
-chat = "/tp @s 1552.5 -57 13 180 0"
+chat = "/setblock 1549 -59 5 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1555 -59 5 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 1549.5 -58 5.5 180 0"
 
 [[step]]
 expect = { block = "grass_block", at = [1551, -61, 0] }
@@ -56,7 +62,19 @@ expect = { block = "conduit", at = [1555, -58, 0] }
 wait_ms = 11000
 
 [[step]]
-screenshot = "conduit"
+screenshot = "active"
+
+[[step]]
+chat = "/tp @s 1555.5 -58 5.5 180 0"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "inactive"
 
 [[step]]
 chat = "/fill 1547 -60 -2 1557 -56 2 minecraft:air"
+
+[[step]]
+chat = "/fill 1549 -59 5 1555 -59 5 minecraft:air"
