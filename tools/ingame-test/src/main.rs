@@ -140,7 +140,12 @@ fn run(
         let version = versions[0];
         let server = server_jar(&version)?;
         let java = java(server.java_major)?;
-        let mut server = Server::start(&java, &server.jar, &server.dir, "")?;
+        let extra = scripts
+            .iter()
+            .filter(|_| !names.is_empty())
+            .map(|script| script_properties(script))
+            .collect::<Result<String, _>>()?;
+        let mut server = Server::start(&java, &server.jar, &server.dir, &extra)?;
         println!(
             "Vanilla {} server ready on {HOST}:{}",
             version.name, server.port
@@ -204,11 +209,15 @@ fn run_version(
     let failed = Mutex::new(Vec::new());
     let run = |script: &Path, server: &mut Server, game_dir: &Path| -> Result<(), String> {
         let pack = ServerPack::start(script)?;
-        let mut own = pack
+        let extra = pack
             .as_ref()
-            .map(|pack| {
+            .map(ServerPack::properties)
+            .unwrap_or_default()
+            + &script_properties(script)?;
+        let mut own = (!extra.is_empty())
+            .then(|| {
                 let dir = server.dir.join("server-pack");
-                Server::start(&java, &jar.jar, &dir, &pack.properties())
+                Server::start(&java, &jar.jar, &dir, &extra)
             })
             .transpose()?;
         let server = own.as_mut().unwrap_or(server);
@@ -302,6 +311,32 @@ fn script_name(root: &Path, script: &Path) -> String {
         .with_extension("")
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+/// A script's `server_properties`: a table of server.properties keys and
+/// their values, as lines.
+fn script_properties(script: &Path) -> Result<String, String> {
+    let invalid = || {
+        format!(
+            "{}: server_properties must be a table of strings, booleans or integers",
+            script.display()
+        )
+    };
+    let Some(value) = script_table(script)?.remove("server_properties") else {
+        return Ok(String::new());
+    };
+    let toml::Value::Table(table) = value else {
+        return Err(invalid());
+    };
+    table
+        .into_iter()
+        .map(|(key, value)| match value {
+            toml::Value::String(value) => Ok(format!("{key}={value}\n")),
+            toml::Value::Boolean(value) => Ok(format!("{key}={value}\n")),
+            toml::Value::Integer(value) => Ok(format!("{key}={value}\n")),
+            _ => Err(invalid()),
+        })
+        .collect()
 }
 
 /// Whether `script` runs on `version`: its optional top-level `min_version`

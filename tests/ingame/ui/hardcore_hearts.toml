@@ -1,0 +1,33 @@
+# A hardcore world draws its hearts with the hardcore sprites: full, half,
+# absorption and the empty containers.
+server_properties = { hardcore = true }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+option = { gui_scale = 3 }
+
+[[step]]
+chat = "/damage @s 5 minecraft:generic"
+
+[[step]]
+expect = { player = { health = 15 } }
+
+[[step]]
+chat = "/effect give @s minecraft:absorption 1000 0 true"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "hearts"
+
+[[step]]
+chat = "/effect clear @s"
+
+[[step]]
+chat = "/effect give @s minecraft:instant_health 1 5 true"
