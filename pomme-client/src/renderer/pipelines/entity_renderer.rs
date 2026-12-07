@@ -2867,6 +2867,12 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
         ),
+        // `WitherSkullRenderer`.
+        single(
+            EntityKind::WitherSkull,
+            AnimationType::Static,
+            opaque(entity_model::bake_wither_skull_model(), WITHER_TEX, 64),
+        ),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
