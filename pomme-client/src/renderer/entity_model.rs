@@ -40,6 +40,7 @@ mod silverfish;
 mod sniffer_anim;
 mod strider;
 mod turtle;
+mod vex;
 mod warden;
 mod warden_anim;
 mod wither;
@@ -73,6 +74,7 @@ pub use projectile::*;
 pub use silverfish::*;
 pub use strider::*;
 pub use turtle::*;
+pub use vex::*;
 pub use warden::*;
 pub use wither::*;
 
