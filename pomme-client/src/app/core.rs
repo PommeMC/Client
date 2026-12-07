@@ -5214,7 +5214,7 @@ const DEFAULT_PAINTING: pomme_protocol::entity_data::PaintingVariant =
 /// block, facing and contents set.
 fn sync_hanging_position(game: &mut GameState, id: i32) {
     if let Some(e) = game.non_living_store.get(id)
-        && e.is_hanging()
+        && e.is_block_anchored()
     {
         game.entity_positions.insert(id, e.position);
     }

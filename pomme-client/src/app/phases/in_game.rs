@@ -8214,7 +8214,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
                 root: root(id),
                 is_player: false,
                 // `BlockAttachedEntity.hurtClient`.
-                takes_arrow: e.is_hanging(),
+                takes_arrow: e.is_block_anchored(),
             });
         }
     }

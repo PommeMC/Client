@@ -1,0 +1,71 @@
+# A leash knot on a fence post from the side, then from above with the player
+# on a barrier. The knot is frozen with /tick.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/setblock 0 -60 2 oak_fence"
+
+[[step]]
+chat = "/tp @s 0.5 -59.2 3.3 180 10"
+
+[[step]]
+expect = { player = { position = [0.5, -59.2, 3.3] } }
+
+[[step]]
+chat = "/summon leash_knot 0 -60 2"
+
+[[step]]
+expect = { entity = "leash_knot" }
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "side"
+
+[[step]]
+chat = "/setblock 0 -59 3 barrier"
+
+[[step]]
+chat = "/tp @s 0.5 -57.5 3.1 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -57.5, 3.1] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/setblock 0 -59 3 air"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/setblock 0 -60 2 air"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/gamerule advance_time true"
+
+[[step]]
+chat = "/tick unfreeze"
