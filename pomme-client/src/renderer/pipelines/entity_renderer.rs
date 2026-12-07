@@ -2769,6 +2769,10 @@ fn mob_definitions() -> Vec<MobDef> {
         "lime_cushion", "pink_cushion", "gray_cushion", "light_gray_cushion", "cyan_cushion",
         "purple_cushion", "blue_cushion", "brown_cushion", "green_cushion", "red_cushion",
         "black_cushion");
+    const LEASH_KNOT_TEX: &[&[ResourceId]] = &[&[
+        resource_id!("minecraft:textures/entity/lead_knot/lead_knot.png"),
+        resource_id!("minecraft:textures/entity/lead_knot.png"),
+    ]];
     const PILLAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "pillager");
     const VINDICATOR_TEX: &[&[ResourceId]] = tex_table!("illager" => "vindicator");
     const EVOKER_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker");
@@ -2940,6 +2944,12 @@ fn mob_definitions() -> Vec<MobDef> {
             )],
             baby_overlays: vec![],
         },
+        // `LeashKnotRenderer`.
+        single(
+            EntityKind::LeashKnot,
+            AnimationType::Static,
+            opaque(entity_model::bake_leash_knot_model(), LEASH_KNOT_TEX, 32),
+        ),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
