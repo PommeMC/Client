@@ -679,15 +679,6 @@ impl BlockEntityPipeline {
             let Some(entry) = self.entries.get(&info.kind) else {
                 continue;
             };
-            if let Some(conduit) = &info.conduit {
-                if bound_entry != entry as *const KindEntry {
-                    pass.set_vertex_buffer(0, entry.vertex_buffer.handle());
-                    bound_entry = entry;
-                }
-                self.draw_conduit(pass, frame, anchor, entry, info, conduit);
-                bound_set = rhi::backend::BindGroup::default();
-                continue;
-            }
             let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
             let slot = &entry.textures[variant_idx];
 
@@ -696,6 +687,11 @@ impl BlockEntityPipeline {
                 pass.set_vertex_buffer(0, entry.vertex_buffer.handle());
                 bound_entry = entry_ptr;
                 bound_set = rhi::backend::BindGroup::default();
+            }
+            if let Some(conduit) = &info.conduit {
+                self.draw_conduit(pass, frame, anchor, entry, info, conduit);
+                bound_set = rhi::backend::BindGroup::default();
+                continue;
             }
             if bound_set != slot.set {
                 self.bind_texture(pass, frame, slot.set);
