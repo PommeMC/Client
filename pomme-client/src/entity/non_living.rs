@@ -95,6 +95,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
         || matches!(
             kind,
             EntityKind::FireworkRocket
+                | EntityKind::LlamaSpit
                 | EntityKind::ExperienceOrb
                 | EntityKind::Painting
                 | EntityKind::Tnt
@@ -111,6 +112,8 @@ const SHAKE_TIME: i32 = 7;
 /// `AbstractArrow.ID_FLAGS`' crit and no-physics bits.
 const FLAG_CRIT: u8 = 1;
 const FLAG_NO_PHYSICS: u8 = 2;
+/// `LlamaSpit.getDefaultGravity`.
+const LLAMA_SPIT_GRAVITY: f64 = 0.06;
 /// `LinearInterpolationHandler`'s default step count.
 const INTERPOLATION_STEPS: u32 = 3;
 /// `ItemPickupParticle.LIFE_TIME`.
@@ -948,6 +951,7 @@ impl NonLivingStore {
                     tick_firework(e, world);
                     true
                 }
+                EntityKind::LlamaSpit => tick_llama_spit(e, id, world),
                 EntityKind::ExperienceOrb => {
                     tick_orb(e, world);
                     true
@@ -1382,6 +1386,42 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
     update_in_water(e, world, true);
 }
 
+/// `LlamaSpit.tick` as the client runs it: false once it touches no air or
+/// water, which it discards; hits are the server's.
+// TODO: its SPIT particles on spawn (`recreateFromPacket`).
+fn tick_llama_spit(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) -> bool {
+    check_left_owner(e, id, world);
+    update_in_water(e, world, true);
+    let movement = e.velocity;
+    update_rotation(e);
+    if e.in_water || touches_no_air(e, world) {
+        return false;
+    }
+    e.velocity = movement * f64::from(0.99f32);
+    if !e.no_gravity {
+        e.velocity.y -= LLAMA_SPIT_GRAVITY;
+    }
+    e.position += movement;
+    true
+}
+
+/// `level.findBlocksIn(box).filterState(isAir).noneMatched()`: every block
+/// the entity's box touches is solid or fluid.
+fn touches_no_air(e: &NonLivingEntity, world: &TickWorld<'_>) -> bool {
+    let aabb = e.dimensions_box(*e.position);
+    let (min, max) = (
+        BlockPos::containing(aabb.min),
+        BlockPos::containing(aabb.max),
+    );
+    let is_air = |x, y, z| {
+        let state = world.chunks.get_block_state(x, y, z);
+        world.block_state_table.block_state_data(state).is_air()
+    };
+    !(min.x..=max.x)
+        .flat_map(|x| (min.y..=max.y).flat_map(move |y| (min.z..=max.z).map(move |z| (x, y, z))))
+        .any(|(x, y, z)| is_air(x, y, z))
+}
+
 /// `FireworkRocketEntity.tick`'s free flight; an attached rocket isn't drawn.
 // TODO: its FIREWORK spark trail.
 fn tick_firework(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
@@ -1408,8 +1448,12 @@ fn tick_firework(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
     let (x_collision, z_collision) = horizontal_collisions(movement, delta);
     e.horizontal_collision = x_collision || z_collision;
     e.velocity = movement;
-    // `Projectile.updateRotation`.
-    let (x_rot, y_rot) = movement_angles(movement);
+    update_rotation(e);
+}
+
+/// `Projectile.updateRotation`.
+fn update_rotation(e: &mut NonLivingEntity) {
+    let (x_rot, y_rot) = movement_angles(e.velocity);
     e.x_rot = lerp_rotation(e.prev_x_rot, x_rot);
     e.y_rot = lerp_rotation(e.prev_y_rot, y_rot);
 }
