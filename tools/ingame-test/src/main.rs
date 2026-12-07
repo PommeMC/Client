@@ -539,7 +539,13 @@ fn offline_uuid(name: &str) -> uuid::Uuid {
     uuid::Builder::from_md5_bytes(digest.into()).into_uuid()
 }
 
+/// Set to run the `target/debug` client as it is, e.g. one built elsewhere.
+const NOBUILD_VAR: &str = "INGAME_TEST_NOBUILD";
+
 fn build_client() -> Result<(), String> {
+    if std::env::var_os(NOBUILD_VAR).is_some() {
+        return Ok(());
+    }
     let status = Command::new(env!("CARGO"))
         .args(["build", "-p", "pomme-client", "--features", "test-harness"])
         .status()
