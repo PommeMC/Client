@@ -177,7 +177,7 @@ impl EnderDragonSim {
             self.growl_time -= 1;
             if self.growl_time < 0 {
                 sounds.growl = true;
-                self.growl_time = 200 + fastrand::i32(..200);
+                self.growl_time = 200 + fastrand::i32(0..200);
             }
         }
         self.prev_flap_time = self.flap_time;
@@ -409,6 +409,27 @@ mod tests {
         let mut growl = || dragon.tick(AT, 0.0, DVec3::ZERO, false, false, false).growl;
         assert!((0..100).all(|_| !growl()));
         assert!(growl());
+    }
+
+    #[test]
+    fn growls_are_ten_to_twenty_seconds_apart() {
+        let mut dragon = flying();
+        let mut ticks_between = Vec::new();
+        let mut since = 0;
+        for _ in 0..20_000 {
+            since += 1;
+            if dragon.tick(AT, 0.0, DVec3::ZERO, false, false, false).growl {
+                ticks_between.push(since);
+                since = 0;
+            }
+        }
+        assert!(ticks_between.len() > 2);
+        assert!(
+            ticks_between
+                .iter()
+                .skip(1)
+                .all(|t| (201..=400).contains(t))
+        );
     }
 
     #[test]
