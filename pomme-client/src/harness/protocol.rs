@@ -97,6 +97,11 @@ pub enum Command {
     /// bobbing and the autosave indicator, so two runs of a script draw the
     /// same frames.
     Deterministic,
+    /// Leaves the closed-chat overlay undrawn (messages are still received,
+    /// so `chat` checks and `chat_log` keep working), or draws it again.
+    HideChat {
+        hide: bool,
+    },
     /// Holds incoming packets unhandled until released, as a slow connection
     /// would.
     HoldPackets {
@@ -143,8 +148,11 @@ pub struct Click {
     pub op: ClickKind,
 }
 
+/// The smallest Render Distance, in chunks, the slider and the harness allow.
+pub const MIN_RENDER_DISTANCE: u32 = 2;
+
 /// Client options to change; fields left out keep their value.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OptionSet {
     pub main_hand: Option<Hand>,

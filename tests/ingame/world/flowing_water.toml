@@ -13,17 +13,6 @@ wait_ms = 2000
 chat = "/gamemode spectator"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-# Water over grass would turn it to dirt on a random tick at a different moment
-# in each client.
-[[step]]
-chat = "/gamerule random_tick_speed 0"
-
-[[step]]
 chat = "/tp @s 1508.5 -48 0.5 0 90"
 
 [[step]]
@@ -248,10 +237,4 @@ expect = { block = "air", at = [1508, -60, 0] }
 
 [[step]]
 chat = "/gamemode survival"
-
-[[step]]
-chat = "/gamerule random_tick_speed 3"
-
-[[step]]
-chat = "/gamerule advance_time true"
 

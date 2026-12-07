@@ -11,12 +11,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 500.5 -60 489.5 0 10"
 
 [[step]]
@@ -100,10 +94,6 @@ expect = { entity = "armor_stand", name = "Hologram" }
 [[step]]
 look_at = [500.5, -58.0, 499.5]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "decorations"
 
@@ -126,5 +116,3 @@ chat = "/fill 493 -60 500 507 -54 500 minecraft:air"
 [[step]]
 expect = { gone = "armor_stand" }
 
-[[step]]
-chat = "/gamerule advance_time true"

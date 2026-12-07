@@ -9,12 +9,6 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode creative"
 
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
 # A pillar to look down from.
 
 [[step]]
@@ -34,11 +28,6 @@ look_at = [0.5, -60.0, 4.5]
 
 [[step]]
 press = { action = "key.toggleGui" }
-
-# Chat fades after 10 seconds.
-
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "still"
@@ -670,5 +659,3 @@ chat = "/kill @e[type=pig]"
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"

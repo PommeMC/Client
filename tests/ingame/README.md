@@ -120,6 +120,15 @@ still and compare alike. A script about that noise itself (animated textures,
 particles) sets `deterministic = false` above its first step, and can turn it
 on later with the step.
 
+They also start with the chat overlay undrawn (`hide_chat`; messages are still
+received, so `expect = { chat }` works), so a command's reply never needs a
+wait to fade before a shot. A script that shows chat sets `hide_chat = false`
+above its first step, or uses the `hide_chat` step. The render distance starts
+at its minimum (2 chunks); a script that needs more sets it with `option`.
+The world's game rules are the same in pomme's runner and in Comparator:
+mob spawning off, time frozen at noon, clear weather and random ticks off (`random_tick_speed 0`);
+a script that needs others sets them with `/gamerule`.
+
 Each step has exactly one action:
 
 ```toml
@@ -204,6 +213,10 @@ option = { main_hand = "left" }               # sets client options, as the
                                               # in fixtures/resourcepacks to
                                               # select as the pack screen does,
                                               # "-name" to deselect)
+[[step]]
+hide_chat = true                              # the closed chat overlay undrawn
+                                              # (false draws it again)
+
 [[step]]
 deterministic = true                          # holds flicker, particles,
                                               # animated textures, clouds, view

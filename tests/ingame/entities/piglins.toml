@@ -9,12 +9,6 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode creative"
 
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
 # A pillar to look out from.
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
@@ -52,10 +46,6 @@ expect = { entity = "piglin_brute" }
 [[step]]
 look_at = [0.0, -59.0, 7.0]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "piglins"
 
@@ -73,10 +63,6 @@ expect = { entity = "zombified_piglin", baby = true }
 
 [[step]]
 look_at = [0.0, -59.0, 5.5]
-
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "zombified_piglins"
 
@@ -92,5 +78,3 @@ chat = "/kill @e[type=item]"
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"

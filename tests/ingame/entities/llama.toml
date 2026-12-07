@@ -8,12 +8,6 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode creative"
 
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
 # A pillar to look down from.
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
@@ -42,10 +36,6 @@ expect = { entity = "llama", baby = false }
 
 [[step]]
 look_at = [0.0, -59.0, 6.5]
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "llamas"
@@ -80,10 +70,6 @@ expect = { entity = "trader_llama", baby = true }
 [[step]]
 expect = { entity = "llama", baby = true }
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "trader_llamas"
 
@@ -99,5 +85,3 @@ chat = "/kill @e[type=item]"
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"

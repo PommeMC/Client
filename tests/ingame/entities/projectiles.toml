@@ -14,12 +14,6 @@ wait_ms = 2000
 chat = "/gamemode spectator"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 600.5 -58 597.5 0 10"
 
 [[step]]
@@ -104,10 +98,6 @@ expect = { entity = "experience_orb" }
 [[step]]
 look_at = [600.5, -58.5, 605.0]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "projectiles"
 
@@ -133,5 +123,3 @@ chat = "/fill 594 -60 607 607 -55 607 minecraft:air"
 [[step]]
 expect = { gone = "experience_orb" }
 
-[[step]]
-chat = "/gamerule advance_time true"

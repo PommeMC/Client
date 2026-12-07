@@ -89,6 +89,10 @@ pub fn run(command: &Command, core: &mut AppCore, phase: &mut AppPhase) -> Outco
             game.block_light_flicker = 0.0;
             Ok(Value::Null)
         }
+        Command::HideChat { hide } => {
+            game.hide_chat = *hide;
+            Ok(Value::Null)
+        }
         Command::ChunkArenas(arenas) => {
             if gfx
                 .renderer
@@ -303,7 +307,10 @@ fn set_options(core: &mut AppCore, options: &protocol::OptionSet) -> Result<Valu
         core.menu.shader_pack = (!pack.is_empty()).then(|| pack.clone());
     }
     if let Some(chunks) = options.render_distance {
-        core.menu.render_distance = chunks.clamp(2, core.menu.render_distance_max());
+        core.menu.render_distance = chunks.clamp(
+            protocol::MIN_RENDER_DISTANCE,
+            core.menu.render_distance_max(),
+        );
     }
     if let Some(chunks) = options.distant_terrain {
         core.menu.set_distant_terrain(chunks);

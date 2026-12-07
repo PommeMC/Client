@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::exec::{self, Outcome};
-use super::protocol::{self, Click, Command, CreativeSetSlot, Mouse};
+use super::protocol::{
+    self, Click, Command, CreativeSetSlot, MIN_RENDER_DISTANCE, Mouse, OptionSet,
+};
 use crate::app::core::AppCore;
 use crate::app::phases::AppPhase;
 
@@ -28,6 +30,10 @@ struct ScriptFile {
     /// about that noise itself turns it off.
     #[serde(default = "starts_deterministic")]
     deterministic: bool,
+    /// Whether the script starts with the chat overlay undrawn, so its
+    /// messages need no wait to fade before a screenshot.
+    #[serde(default = "starts_hiding_chat")]
+    hide_chat: bool,
     /// Whether the steps start on the connect screen rather than in the
     /// world, for a screen the join raises (a server pack's prompt).
     #[serde(default)]
@@ -68,6 +74,7 @@ struct StepFile {
     bind: Option<protocol::Bind>,
     option: Option<protocol::OptionSet>,
     deterministic: Option<bool>,
+    hide_chat: Option<bool>,
     hold_packets: Option<bool>,
     chunk_arenas: Option<protocol::ChunkArenas>,
     hover: Option<protocol::Hover>,
@@ -455,6 +462,9 @@ impl StepFile {
         if self.deterministic == Some(true) {
             steps.push(Step::Run(Command::Deterministic));
         }
+        if let Some(hide) = self.hide_chat {
+            steps.push(Step::Run(Command::HideChat { hide }));
+        }
         if let Some(hold) = self.hold_packets {
             steps.push(Step::Run(Command::HoldPackets { hold }));
         }
@@ -511,11 +521,16 @@ fn starts_deterministic() -> bool {
     true
 }
 
+fn starts_hiding_chat() -> bool {
+    true
+}
+
 /// A script's steps and its top-level switches.
 #[derive(Debug)]
 struct Parsed {
     steps: Vec<Step>,
     deterministic: bool,
+    hide_chat: bool,
     starts_connecting: bool,
 }
 
@@ -530,8 +545,25 @@ fn parse(source: &str) -> Result<Parsed, String> {
     Ok(Parsed {
         steps,
         deterministic: file.deterministic,
+        hide_chat: file.hide_chat,
         starts_connecting: file.starts_connecting,
     })
+}
+
+/// What a script runs on its first frame in game: the smallest render
+/// distance (a script that needs more sets it), then its switches.
+fn start_commands(deterministic: bool, hide_chat: bool) -> Vec<Command> {
+    let mut start = vec![Command::Option(OptionSet {
+        render_distance: Some(MIN_RENDER_DISTANCE),
+        ..OptionSet::default()
+    })];
+    if deterministic {
+        start.push(Command::Deterministic);
+    }
+    if hide_chat {
+        start.push(Command::HideChat { hide: true });
+    }
+    start
 }
 
 #[derive(Serialize)]
@@ -616,9 +648,9 @@ struct Report<'a> {
 pub struct Script {
     name: String,
     steps: Vec<Step>,
-    /// Holds the frame's noise still from the first frame in game, as the
-    /// `deterministic` step does, until applied.
-    deterministic: bool,
+    /// Run on the first frame in game: the defaults every script starts
+    /// under, then the switches it turns on.
+    start: Vec<Command>,
     starts_connecting: bool,
     out_dir: PathBuf,
     started: Instant,
@@ -641,6 +673,7 @@ impl Script {
         let Parsed {
             steps,
             deterministic,
+            hide_chat,
             starts_connecting,
         } = parse(&source).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path
@@ -650,7 +683,7 @@ impl Script {
         Ok(Self {
             name,
             steps,
-            deterministic,
+            start: start_commands(deterministic, hide_chat),
             starts_connecting,
             out_dir,
             started: Instant::now(),
@@ -713,8 +746,10 @@ impl Script {
                 return None;
             }
         }
-        if matches!(phase, AppPhase::InGame { .. }) && std::mem::take(&mut self.deterministic) {
-            exec::run(&Command::Deterministic, core, phase);
+        if matches!(phase, AppPhase::InGame { .. }) {
+            for command in std::mem::take(&mut self.start) {
+                exec::run(&command, core, phase);
+            }
         }
         let Some(step) = self.steps.get(self.next) else {
             return Some(self.finish(true));
@@ -1384,6 +1419,27 @@ wait_ms = 1"
             !parse("deterministic = false\n[[step]]\nwait_ms = 1")
                 .unwrap()
                 .deterministic
+        );
+    }
+
+    #[test]
+    fn scripts_start_with_the_chat_hidden_unless_turned_off() {
+        assert!(parse("[[step]]\nwait_ms = 1").unwrap().hide_chat);
+        assert!(
+            !parse("hide_chat = false\n[[step]]\nwait_ms = 1")
+                .unwrap()
+                .hide_chat
+        );
+    }
+
+    #[test]
+    fn scripts_start_at_the_smallest_render_distance() {
+        assert_eq!(
+            start_commands(false, false),
+            [Command::Option(OptionSet {
+                render_distance: Some(MIN_RENDER_DISTANCE),
+                ..OptionSet::default()
+            })]
         );
     }
 

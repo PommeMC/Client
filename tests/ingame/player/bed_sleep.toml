@@ -20,6 +20,10 @@ chat = "/give @s minecraft:iron_axe"
 [[step]]
 expect = { slot = 36, item = "iron_axe" }
 
+# Skipping the night needs time to advance.
+[[step]]
+chat = "/gamerule advance_time true"
+
 [[step]]
 chat = "/time set 18000"
 

@@ -9,12 +9,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 300.5 -60 0.5 0 20"
 
 [[step]]
@@ -52,10 +46,6 @@ expect = { entity = "spruce_chest_boat", y_rot = -30.0 }
 
 [[step]]
 expect = { entity = "bamboo_raft", y_rot = 0.0 }
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "boats"
@@ -145,5 +135,3 @@ chat = "/fill 290 -63 2 320 -61 40 minecraft:grass_block"
 [[step]]
 chat = "/fill 290 -63 2 320 -62 40 minecraft:dirt"
 
-[[step]]
-chat = "/gamerule advance_time true"

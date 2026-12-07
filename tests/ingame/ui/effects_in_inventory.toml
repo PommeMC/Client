@@ -8,12 +8,6 @@ wait_ms = 2000
 chat = "/gamemode survival"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/effect give @s minecraft:speed infinite 4"
 
 [[step]]
@@ -61,10 +55,6 @@ screenshot = "creative"
 
 [[step]]
 close_menu = true
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "hud"

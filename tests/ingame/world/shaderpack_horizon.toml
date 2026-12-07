@@ -8,13 +8,7 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
 chat = "/gamemode creative"
-
-[[step]]
-chat = "/time set 6000"
 
 [[step]]
 chat = "/setblock 0 -21 0 minecraft:barrier"
@@ -67,5 +61,3 @@ chat = "/setblock 0 -21 0 minecraft:air"
 [[step]]
 chat = "/gamemode survival"
 
-[[step]]
-chat = "/gamerule advance_time true"

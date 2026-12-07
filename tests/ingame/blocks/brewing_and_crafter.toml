@@ -58,7 +58,7 @@ expect = { slot = 0, item = "potion", count = 1 }
 [[step]]
 expect = { slot = 4, item = "blaze_powder", count = 1 }
 
-# Chat fades after 10 seconds; brewing takes 20.
+# Brewing takes 20 seconds.
 [[step]]
 wait_ms = 11000
 
@@ -123,10 +123,6 @@ expect = { slot = 0, item = "oak_planks", count = 1 }
 # The result slot comes after the hotbar.
 [[step]]
 expect = { slot = 45, item = "crafting_table", count = 1 }
-
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "crafter"
 
@@ -156,10 +152,6 @@ chat = "/data get block 44 -60 7 disabled_slots"
 
 [[step]]
 expect = { chat = "[I; 2]" }
-
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "crafter_toggled"
 

@@ -6,13 +6,7 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
 chat = "/gamemode creative"
-
-[[step]]
-chat = "/time set 6000"
 
 [[step]]
 chat = "/tp @s 60.5 -60 50.5 0 15"
@@ -195,5 +189,3 @@ press = { action = "key.toggleGui" }
 [[step]]
 chat = "/gamemode survival"
 
-[[step]]
-chat = "/gamerule advance_time true"

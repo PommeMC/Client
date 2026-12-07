@@ -10,12 +10,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/fill -3 -61 7 3 -61 7 minecraft:obsidian"
 
 [[step]]
@@ -39,10 +33,6 @@ expect = { entity = "end_crystal" }
 [[step]]
 look_at = [0.5, -58.0, 7.5]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "crystals"
 
@@ -55,20 +45,12 @@ expect = { entity = "ender_dragon" }
 
 [[step]]
 look_at = [0.5, -54.0, 12.0]
-
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "dragon_beam"
 
 # A dragon takes 200 ticks to die; wait it out before clearing its orbs.
 [[step]]
 chat = "/kill @e[type=ender_dragon]"
-
-[[step]]
-wait_ms = 11000
-
 [[step]]
 chat = "/kill @e[type=!player]"
 
@@ -106,5 +88,3 @@ expect = { chat = "crystal gone" }
 [[step]]
 chat = "/fill -3 -61 7 3 -61 7 minecraft:grass_block"
 
-[[step]]
-chat = "/gamerule advance_time true"

@@ -6,10 +6,6 @@ wait_ms = 2000
 [[step]]
 expect = { player = { dimension = "overworld" } }
 
-# Frozen, so the clock reads exactly what was set.
-[[step]]
-chat = "/gamerule advance_time false"
-
 [[step]]
 chat = "/time set 6000"
 
@@ -61,9 +57,6 @@ expect = { player = { dimension = "overworld", position = [0.5, -60.0, 0.5] } }
 
 [[step]]
 chat = "/gamemode survival"
-
-[[step]]
-chat = "/gamerule advance_time true"
 
 [[step]]
 chat = "/time set day"

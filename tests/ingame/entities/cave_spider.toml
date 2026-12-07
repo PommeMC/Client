@@ -9,12 +9,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tick freeze"
 
 [[step]]
@@ -72,9 +66,6 @@ wait_ms = 1500
 
 [[step]]
 chat = "/kill @e[type=item]"
-
-[[step]]
-chat = "/gamerule advance_time true"
 
 [[step]]
 chat = "/tick unfreeze"
