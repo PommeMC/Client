@@ -335,6 +335,10 @@ pub struct GameState {
     pub riding_vehicle_id: Option<i32>,
     /// Every vehicle's passengers, in `SetPassengers` order.
     pub vehicle_passengers: HashMap<i32, Vec<i32>>,
+    /// Each leashed entity's holder, from `set_entity_link` (vanilla
+    /// `Leashable.LeashData.delayedLeashHolderId`); the holder may spawn
+    /// after the link.
+    pub leash_holders: HashMap<i32, i32>,
     /// The yaw the local player's vehicle turned it by this tick, eased in by
     /// the camera (vanilla's `yRotO` to `yRot`).
     pub rider_yaw_turn: f32,
@@ -689,6 +693,7 @@ impl GameState {
             controlled_vehicle_id: None,
             riding_vehicle_id: None,
             vehicle_passengers: HashMap::new(),
+            leash_holders: HashMap::new(),
             rider_yaw_turn: 0.0,
             vignette_brightness: 1.0,
             interaction: InteractionState::new(),
@@ -5697,6 +5702,21 @@ pub fn update_game(
                 info.light,
             );
         }
+    }
+    if !benchmark_running {
+        super::leash::push_ropes(
+            &mut custom_quads,
+            &super::leash::View {
+                game,
+                world_light: &world_light,
+                partial: partial_tick,
+                main_hand_right: core.menu.main_hand_right(),
+                first_person: gfx.renderer.is_first_person(),
+                camera: gfx.renderer.camera_render_position(),
+                frustum: gfx.renderer.frustum_planes(),
+                anchor,
+            },
+        );
     }
     let mut shadow_casters = if core.menu.entity_shadows && !benchmark_running {
         shadow_casters(

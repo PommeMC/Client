@@ -138,6 +138,7 @@ import net.minecraft.network.protocol.game.ClientboundSetChunkCacheRadiusPacket;
 import net.minecraft.network.protocol.game.ClientboundSetCursorItemPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityLinkPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundSetExperiencePacket;
@@ -1216,6 +1217,10 @@ public final class CodecOracle {
                 ClientboundEntityEventPacket.STREAM_CODEC::encode,
                 withFields(ClientboundEntityEventPacket.class,
                         Map.of("entityId", 300, "eventId", (byte) 34)));
+        encode("set_entity_link/leashed",
+                ClientboundSetEntityLinkPacket.STREAM_CODEC::encode,
+                withFields(ClientboundSetEntityLinkPacket.class,
+                        Map.of("sourceId", 7, "destId", 9)));
         encode("set_passengers/two",
                 ClientboundSetPassengersPacket.STREAM_CODEC::encode,
                 withFields(ClientboundSetPassengersPacket.class,

@@ -580,6 +580,7 @@ impl GameState {
         self.entity_positions.clear();
         self.entity_kinds.clear();
         self.vehicle_passengers.clear();
+        self.leash_holders.clear();
         self.silent_entities.clear();
     }
 
@@ -2118,6 +2119,7 @@ impl AppCore {
         }
         for id in ids {
             game.vehicle_passengers.remove(id);
+            game.leash_holders.remove(id);
         }
         for (vehicle, passengers) in &mut game.vehicle_passengers {
             passengers.retain(|p| !ids.contains(p));
@@ -2716,6 +2718,15 @@ impl AppCore {
                         e.is_vehicle = !passengers.is_empty();
                     }
                     game.vehicle_passengers.insert(vehicle, passengers);
+                }
+                NetworkEvent::EntityLeashed { source, holder } => {
+                    if game.entity_store.living.contains_key(&source) {
+                        if holder == 0 {
+                            game.leash_holders.remove(&source);
+                        } else {
+                            game.leash_holders.insert(source, holder);
+                        }
+                    }
                 }
                 NetworkEvent::EntityEquipment { entity_id, slots } => {
                     if let Some(e) = game.entity_store.living.get_mut(&entity_id) {

@@ -1,0 +1,100 @@
+# A pig and a sheep leashed to a knot, then a horse leashed to a happy ghast.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/setblock 0 -60 2 oak_fence"
+
+[[step]]
+chat = "/tp @s 0.5 -59.2 5.3 180 10"
+
+[[step]]
+expect = { player = { position = [0.5, -59.2, 5.3] } }
+
+[[step]]
+chat = "/summon leash_knot 0 -60 2"
+
+[[step]]
+expect = { entity = "leash_knot" }
+
+[[step]]
+chat = "/summon pig 2.5 -60 0.5 {NoAI:1b,Rotation:[20f,0f],leash:[I;0,-60,2]}"
+
+[[step]]
+chat = "/summon sheep -1.5 -60 0.5 {NoAI:1b,Rotation:[-20f,0f],leash:[I;0,-60,2]}"
+
+[[step]]
+expect = { entity = "pig" }
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "side"
+
+[[step]]
+chat = "/setblock 0 -59 1 barrier"
+
+[[step]]
+chat = "/tp @s 0.5 -56.5 1.1 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -56.5, 1.1] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/setblock 0 -59 1 air"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/tp @s 0.5 -59.2 12.5 180 -5"
+
+[[step]]
+expect = { player = { position = [0.5, -59.2, 12.5] } }
+
+[[step]]
+chat = "/summon happy_ghast 0.5 -57 1.5 {NoAI:1b,UUID:[I;1,2,3,4]}"
+
+[[step]]
+expect = { entity = "happy_ghast" }
+
+[[step]]
+chat = "/summon horse 0.5 -60 7.5 {NoAI:1b,Rotation:[0f,0f],leash:{UUID:[I;1,2,3,4]}}"
+
+[[step]]
+expect = { entity = "horse" }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "ghast"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/setblock 0 -60 2 air"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/gamerule advance_time true"
