@@ -8,6 +8,7 @@ use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, MoveFlags, PlayerCommand, ResourcePackAction,
 };
+use pomme_registry::builtin::{EntityKind, ItemKind};
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Fullscreen, Window};
@@ -151,6 +152,9 @@ enum InlineObjectContent {
 }
 
 /// Vanilla `PlayerSkinRenderCache.CACHE_DURATION`.
+/// `ThrownEgg.handleEntityEvent`'s per-axis velocity range.
+const EGG_BREAK_SPREAD: f64 = 0.08;
+
 const GLYPH_CACHE_DURATION: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// How long a frame spends on chunk packets before the rest wait for the
 /// next.
@@ -352,6 +356,30 @@ fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
         "item/{}",
         crate::player::inventory::item_resource_name(held.kind)
     ))
+}
+
+/// `ThrownEgg` and `Snowball`'s `handleEntityEvent(3)`: the item-break puff.
+fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
+    let Some(e) = game.non_living_store.get(id) else {
+        return;
+    };
+    let (spread, fallback) = match e.kind {
+        EntityKind::Egg => (EGG_BREAK_SPREAD, None),
+        EntityKind::Snowball => (0.0, Some(ItemKind::Snowball)),
+        _ => return,
+    };
+    let Some(kind) = e.item.as_ref().map(|item| item.kind).or(fallback) else {
+        return;
+    };
+    game.particle_store.add_thrown_item_break_particles(
+        &format!(
+            "item/{}",
+            crate::player::inventory::item_resource_name(kind)
+        ),
+        e.position.into(),
+        spread,
+        camera_pos,
+    );
 }
 
 /// The client half of `Panda.addEatingParticles`, flagged by the entity tick
@@ -3920,6 +3948,7 @@ impl AppCore {
                         );
                     }
                     game.entity_store.mark_dead(id);
+                    thrown_item_break(game, id, renderer.camera_render_position());
                 }
                 NetworkEvent::ItemPickedUp {
                     item_id,

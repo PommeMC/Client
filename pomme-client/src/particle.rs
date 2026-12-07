@@ -772,6 +772,32 @@ impl ParticleStore {
         }
     }
 
+    /// Vanilla `handleEntityEvent(3)` on a `ThrownEgg` or `Snowball`: eight
+    /// item particles at the projectile, each with up to `spread` of random
+    /// velocity per axis (the egg's, zero for the snowball's).
+    pub fn add_thrown_item_break_particles(
+        &mut self,
+        texture: &str,
+        pos: DVec3,
+        spread: f64,
+        camera_pos: DVec3,
+    ) {
+        let Some(region) = self.item_region(texture) else {
+            return;
+        };
+        if beyond_particle_range(camera_pos, pos) {
+            return;
+        }
+        for _ in 0..8 {
+            let velocity = dvec3(
+                (f64::from(fastrand::f32()) - 0.5) * spread,
+                (f64::from(fastrand::f32()) - 0.5) * spread,
+                (f64::from(fastrand::f32()) - 0.5) * spread,
+            );
+            self.push(Particle::breaking_item(pos, velocity, region));
+        }
+    }
+
     /// Vanilla `Fox.handleEntityEvent(45)`: eight crumbs of the food in its
     /// mouth, half its look vector ahead of its feet.
     pub fn add_fox_eating_particles(
