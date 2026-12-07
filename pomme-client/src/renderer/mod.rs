@@ -35,7 +35,7 @@ use chunk::mesher::{ChunkMeshData, TerrainFormat};
 use chunk::moving_blocks::{MovingBlockBuffers, MovingBlockRender};
 use glam::dvec3;
 use pipelines::block_entity::BlockEntityPipeline;
-pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo};
+pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo, ConduitRender};
 use pipelines::block_outline::BlockOutlinePipeline;
 use pipelines::block_overlay::BlockOverlayPipeline;
 use pipelines::book_preview::BookPreviewPipeline;

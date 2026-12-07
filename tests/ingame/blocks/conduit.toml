@@ -1,0 +1,62 @@
+# An active conduit inside a prismarine frame, its cage, wind and eye, and an
+# inactive one in plain water, its shell.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set noon"
+
+[[step]]
+chat = "/tp @s 1552.5 -57 13 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1551, -61, 0] }
+
+[[step]]
+chat = "/fill 1547 -60 -2 1551 -56 2 minecraft:glass hollow"
+
+[[step]]
+chat = "/fill 1553 -60 -2 1557 -56 2 minecraft:glass hollow"
+
+[[step]]
+chat = "/fill 1548 -59 -1 1550 -57 1 minecraft:water"
+
+[[step]]
+chat = "/fill 1554 -59 -1 1556 -57 1 minecraft:water"
+
+[[step]]
+chat = "/fill 1547 -56 0 1551 -56 0 minecraft:prismarine"
+
+[[step]]
+chat = "/fill 1549 -56 -2 1549 -56 2 minecraft:prismarine"
+
+[[step]]
+chat = "/fill 1547 -60 0 1551 -60 0 minecraft:prismarine"
+
+[[step]]
+chat = "/fill 1549 -60 -2 1549 -60 2 minecraft:prismarine"
+
+[[step]]
+chat = "/setblock 1549 -58 0 minecraft:conduit[waterlogged=true]"
+
+[[step]]
+chat = "/setblock 1555 -58 0 minecraft:conduit[waterlogged=true]"
+
+[[step]]
+expect = { block = "conduit", at = [1555, -58, 0] }
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "conduit"
+
+[[step]]
+chat = "/fill 1547 -60 -2 1557 -56 2 minecraft:air"

@@ -32,6 +32,40 @@ pub struct BlockEntityRenderInfo {
     /// `yaw`.
     pub placement: Option<(u32, glam::Mat4)>,
     pub banner: Option<BannerRender>,
+    pub conduit: Option<ConduitRender>,
+}
+
+/// `ConduitRenderState`, with the camera the eye faces and the tick the wind
+/// animates by.
+pub struct ConduitRender {
+    pub is_active: bool,
+    /// `activeRotation`, in radians.
+    pub active_rotation: f32,
+    pub anim_time: f32,
+    pub tick_count: i32,
+    pub is_hunting: bool,
+    pub game_time: i64,
+    pub camera_orientation: glam::Mat3,
+}
+
+/// The textures of the conduit's entry, by `TextureSlot` index.
+#[derive(Clone, Copy)]
+enum ConduitTexture {
+    Shell,
+    Cage,
+    Wind,
+    VerticalWind,
+    ClosedEye,
+    OpenEye,
+}
+
+/// The models of the conduit's entry, by index.
+#[derive(Clone, Copy)]
+enum ConduitModel {
+    Shell,
+    Cage,
+    Wind,
+    Eye,
 }
 
 /// A banner's sway and the layers drawn over its flag.
@@ -106,6 +140,21 @@ macro_rules! sign_textures {
         ]
     };
 }
+
+const CONDUIT_TEXTURES: &[&[ResourceId]] = &[
+    &[resource_id!("minecraft:textures/entity/conduit/base.png")],
+    &[resource_id!("minecraft:textures/entity/conduit/cage.png")],
+    &[resource_id!("minecraft:textures/entity/conduit/wind.png")],
+    &[resource_id!(
+        "minecraft:textures/entity/conduit/wind_vertical.png"
+    )],
+    &[resource_id!(
+        "minecraft:textures/entity/conduit/closed_eye.png"
+    )],
+    &[resource_id!(
+        "minecraft:textures/entity/conduit/open_eye.png"
+    )],
+];
 
 const SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("");
 
@@ -261,8 +310,24 @@ fn push_part(
     tint: [f32; 4],
     light: LightLevels,
 ) {
+    push_scrolled_part(pass, matrix, tint, light, [0.0, 0.0]);
+}
+
+/// [`push_part`] with the texture scrolled by `uv_scroll`.
+fn push_scrolled_part(
+    pass: &mut rhi::backend::RenderPassEncoder,
+    matrix: glam::Mat4,
+    tint: [f32; 4],
+    light: LightLevels,
+    uv_scroll: [f32; 2],
+) {
     let no_overlay = [0.0f32, 0.0, 0.0, 1.0];
-    let uv_params = [0.0f32, 0.0, ENTITY_ALPHA_CUTOFF, light.lane()];
+    let uv_params = [
+        uv_scroll[0],
+        uv_scroll[1],
+        ENTITY_ALPHA_CUTOFF,
+        light.lane(),
+    ];
     let mut bytes = [0u8; 112];
     bytes[..64].copy_from_slice(bytemuck::cast_slice(&matrix.to_cols_array()));
     bytes[64..80].copy_from_slice(bytemuck::cast_slice(&tint));
@@ -467,6 +532,12 @@ fn base_kind_definitions() -> Vec<KindDef> {
             tex_size: 64,
         },
         KindDef {
+            kind: BlockEntityKind::Conduit,
+            models: block_entity_model::bake_conduit_models().into(),
+            tex_variants: CONDUIT_TEXTURES,
+            tex_size: 16,
+        },
+        KindDef {
             kind: BlockEntityKind::Banner,
             models: block_entity_model::bake_banner_models().into(),
             tex_variants: BANNER_TEXTURES,
@@ -608,6 +679,15 @@ impl BlockEntityPipeline {
             let Some(entry) = self.entries.get(&info.kind) else {
                 continue;
             };
+            if let Some(conduit) = &info.conduit {
+                if bound_entry != entry as *const KindEntry {
+                    pass.set_vertex_buffer(0, entry.vertex_buffer.handle());
+                    bound_entry = entry;
+                }
+                self.draw_conduit(pass, frame, anchor, entry, info, conduit);
+                bound_set = rhi::backend::BindGroup::default();
+                continue;
+            }
             let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
             let slot = &entry.textures[variant_idx];
 
@@ -633,6 +713,99 @@ impl BlockEntityPipeline {
             }
         }
         self.draw_banner_patterns(pass, frame, anchor, items);
+    }
+
+    /// `ConduitRenderer.submit`.
+    fn draw_conduit(
+        &self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        anchor: glam::DVec3,
+        entry: &KindEntry,
+        info: &BlockEntityRenderInfo,
+        conduit: &ConduitRender,
+    ) {
+        use std::f32::consts::{FRAC_PI_2, PI};
+
+        use crate::physics::movement::mth_sin;
+
+        let block = glam::Mat4::from_translation(
+            (glam::DVec3::new(info.pos.x as f64, info.pos.y as f64, info.pos.z as f64) - anchor)
+                .as_vec3(),
+        );
+        let center = glam::Vec3::splat(0.5);
+        let mut draw =
+            |model: ConduitModel, texture: ConduitTexture, matrix: glam::Mat4, uv_scroll| {
+                let (start, count) = entry.models[model as usize].part_ranges[0];
+                self.bind_texture(pass, frame, entry.textures[texture as usize].set);
+                push_scrolled_part(pass, block * matrix, WHITE_TINT, info.light, uv_scroll);
+                pass.draw(count, 1, start, 0);
+            };
+        if !conduit.is_active {
+            let turn = glam::Mat4::from_rotation_y(conduit.active_rotation.to_radians());
+            draw(
+                ConduitModel::Shell,
+                ConduitTexture::Shell,
+                glam::Mat4::from_translation(center) * turn,
+                [0.0, 0.0],
+            );
+            return;
+        }
+        let mut bob = mth_sin(conduit.anim_time * 0.1) / 2.0 + 0.5;
+        bob = bob * bob + bob;
+        let float_center = glam::Vec3::new(0.5, 0.3 + bob * 0.2, 0.5);
+        let axis = glam::Vec3::new(0.5, 1.0, 0.5).normalize();
+        draw(
+            ConduitModel::Cage,
+            ConduitTexture::Cage,
+            glam::Mat4::from_translation(float_center)
+                * glam::Mat4::from_axis_angle(axis, conduit.active_rotation),
+            [0.0, 0.0],
+        );
+
+        let phase = conduit.tick_count / 66 % 3;
+        let (wind_texture, wind_turn) = match phase {
+            1 => (
+                ConduitTexture::VerticalWind,
+                glam::Mat4::from_rotation_x(FRAC_PI_2),
+            ),
+            2 => (ConduitTexture::Wind, glam::Mat4::from_rotation_z(FRAC_PI_2)),
+            _ => (ConduitTexture::Wind, glam::Mat4::IDENTITY),
+        };
+        let frames = i64::from(block_entity_model::CONDUIT_WIND_FRAMES);
+        let wind_frame = conduit.game_time / block_entity_model::CONDUIT_WIND_FRAME_TICKS % frames;
+        let wind_scroll = [0.0, wind_frame as f32 / frames as f32];
+        draw(
+            ConduitModel::Wind,
+            wind_texture,
+            glam::Mat4::from_translation(center) * wind_turn,
+            wind_scroll,
+        );
+        draw(
+            ConduitModel::Wind,
+            wind_texture,
+            glam::Mat4::from_translation(center)
+                * glam::Mat4::from_scale(glam::Vec3::splat(0.875))
+                * glam::Mat4::from_quat(glam::Quat::from_euler(glam::EulerRot::XYZ, PI, 0.0, PI)),
+            wind_scroll,
+        );
+
+        let eye_texture = if conduit.is_hunting {
+            ConduitTexture::OpenEye
+        } else {
+            ConduitTexture::ClosedEye
+        };
+        draw(
+            ConduitModel::Eye,
+            eye_texture,
+            glam::Mat4::from_translation(float_center)
+                * glam::Mat4::from_scale(glam::Vec3::splat(0.5))
+                * glam::Mat4::from_quat(glam::Quat::from_mat3(&conduit.camera_orientation))
+                * glam::Mat4::from_rotation_z(PI)
+                * glam::Mat4::from_rotation_y(PI)
+                * glam::Mat4::from_scale(glam::Vec3::splat(4.0 / 3.0)),
+            [0.0, 0.0],
+        );
     }
 
     /// `BannerRenderer.submitPatterns`: each layer redraws the flag in its

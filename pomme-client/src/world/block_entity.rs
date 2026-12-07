@@ -7,6 +7,7 @@ use simdnbt::owned::NbtCompound;
 use crate::chat_component::{Component, list_elements};
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::BlockStateData;
+use crate::world::conduit::ConduitState;
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -18,6 +19,7 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    pub conduit: Option<ConduitState>,
 }
 
 impl StoredBlockEntity {
@@ -25,11 +27,13 @@ impl StoredBlockEntity {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        let conduit = (kind == BlockEntityKind::Conduit).then(|| ConduitState::from_nbt(&nbt));
         Self {
             kind,
             nbt,
             sign,
             gateway,
+            conduit,
         }
     }
 
@@ -38,6 +42,11 @@ impl StoredBlockEntity {
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
+        }
+        if let (Some(conduit), Some(old)) =
+            (&mut self.conduit, old.and_then(|old| old.conduit.as_ref()))
+        {
+            *conduit = std::mem::take(conduit).load_over(old);
         }
         self
     }
@@ -112,6 +121,7 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
         "end_portal" => Some(BlockEntityKind::EndPortal),
         "end_gateway" => Some(BlockEntityKind::EndGateway),
+        "conduit" => Some(BlockEntityKind::Conduit),
         _ => None,
     }
 }
@@ -151,6 +161,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::EnderChest
             | BlockEntityKind::ShulkerBox
             | BlockEntityKind::Banner
+            | BlockEntityKind::Conduit
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
     )
@@ -222,6 +233,15 @@ impl BlockEntities {
                 gateway.tick();
             }
         }
+    }
+
+    pub fn conduit_positions(&self) -> Vec<BlockPos> {
+        self.columns
+            .values()
+            .flatten()
+            .filter(|(_, entity)| entity.conduit.is_some())
+            .map(|(pos, _)| *pos)
+            .collect()
     }
 
     /// The block entities of every column within `blocks` of `center` on X
