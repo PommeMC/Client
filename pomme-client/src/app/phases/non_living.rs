@@ -229,8 +229,6 @@ fn push_entity(
             ..Default::default()
         }),
         // `LeashKnotRenderer`: no shadow.
-        // TODO: `LeashFenceKnotEntity.getRopeHoldPosition`: no lead is drawn
-        // to a knot, since nothing is leashed.
         EntityKind::LeashKnot => out.entities.push(EntityRenderInfo {
             position: (*position).into(),
             entity_kind: e.kind,

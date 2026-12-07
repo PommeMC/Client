@@ -369,7 +369,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "select_advancements_tab",
     "server_data",
     "set_default_spawn_position",
-    "set_entity_link",
     "store_cookie",
     "tag_query",
     "test_instance_block_status",
