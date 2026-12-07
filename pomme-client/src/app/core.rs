@@ -22,8 +22,11 @@ use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
+use crate::entity::dimensions::EntityDimensions;
+use crate::entity::ravager;
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
+use crate::particle::{ServerParticleKind, next_gaussian};
 use crate::physics::movement;
 use crate::player::LocalPlayer;
 use crate::player::skin::{self, SkinData};
@@ -373,6 +376,44 @@ fn panda_eating_particles(game: &mut GameState, camera_pos: glam::DVec3) {
             e.body_y_rot_deg,
             camera_pos,
         );
+    }
+}
+
+/// `Ravager.handleEntityEvent(69)`: the roar's poof cloud at the ravager's
+/// centre and `applyRoarKnockbackClient` on the local player, the one entity
+/// the client is authoritative for.
+// TODO: a boat or mount the local player rides is authoritative too
+// (`LivingEntity.isLocalInstanceAuthoritative`).
+fn ravager_roar(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
+    let Some(ravager) = game.entity_store.living.get(&id) else {
+        return;
+    };
+    let pos = glam::DVec3::from(ravager.position);
+    let hull = EntityDimensions::of(ravager.entity_type).make_bounding_box(pos);
+    let center = hull.center();
+    for _ in 0..ravager::ROAR_PARTICLES {
+        let vel = dvec3(
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+        );
+        game.particle_store.add_server_particle(
+            ServerParticleKind::Poof,
+            false,
+            center,
+            vel,
+            camera_pos,
+        );
+    }
+    if game.player.health > 0.0
+        && let Some(kick) = ravager::roar_knockback(
+            pos,
+            hull,
+            game.player.position.into(),
+            &game.player.bounding_box(),
+        )
+    {
+        *game.player.velocity += kick;
     }
 }
 
@@ -3884,6 +3925,9 @@ impl AppCore {
                     self.mob_event(game, id, 4);
                 }
                 NetworkEvent::MobEvent { id, event } => self.mob_event(game, id, event),
+                NetworkEvent::RavagerRoar { id } => {
+                    ravager_roar(game, id, renderer.camera_render_position());
+                }
                 NetworkEvent::GolemOfferFlower { id, offering } => {
                     game.entity_store.set_golem_offering_flower(id, offering);
                 }

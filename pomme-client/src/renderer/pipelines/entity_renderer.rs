@@ -305,6 +305,7 @@ pub struct EntityRenderInfo {
     pub turtle: entity_model::TurtleAnims,
     pub piglin: entity_model::PiglinAnims,
     pub illager: entity_model::IllagerAnims,
+    pub ravager: entity_model::RavagerAnims,
     pub guardian: entity_model::GuardianAnims,
     pub creaking: entity_model::CreakingAnims,
     pub warden: entity_model::WardenAnims,
@@ -445,6 +446,7 @@ impl Default for EntityRenderInfo {
             turtle: entity_model::TurtleAnims::default(),
             piglin: entity_model::PiglinAnims::default(),
             illager: entity_model::IllagerAnims::default(),
+            ravager: entity_model::RavagerAnims::default(),
             guardian: entity_model::GuardianAnims::default(),
             creaking: entity_model::CreakingAnims::default(),
             warden: entity_model::WardenAnims::default(),
@@ -1170,6 +1172,7 @@ enum AnimationType {
     Goat,
     /// Hoglin and zoglin.
     Hoglin,
+    Ravager,
     EnderDragon,
     Wither,
     /// Ghast and happy ghast tentacles, plus the happy ghast's harness poses.
@@ -1539,6 +1542,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const SPIDER_EYES_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider_eyes");
     const CAVE_SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "cave_spider");
     const SILVERFISH_TEX: &[&[ResourceId]] = tex_table!("silverfish" => "silverfish");
+    const RAVAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "ravager");
     const ENDERMITE_TEX: &[&[ResourceId]] = tex_table!("endermite" => "endermite");
     const DRAGON_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon");
     const DRAGON_EYES_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon_eyes");
@@ -2238,6 +2242,15 @@ fn mob_definitions() -> Vec<MobDef> {
                 SILVERFISH_TEX,
                 64,
             )],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        // Vanilla `RavagerRenderer`: no layers.
+        MobDef {
+            kind: EntityKind::Ravager,
+            anim: AnimationType::Ravager,
+            adult: vec![opaque(entity_model::bake_ravager_model(), RAVAGER_TEX, 128)],
             baby: None,
             adult_overlays: vec![],
             baby_overlays: vec![],
@@ -3567,6 +3580,14 @@ impl EntityRenderer {
                 info.walk_anim_speed,
                 info.is_baby,
                 info.golem_attack_ticks as i32,
+            ),
+            AnimationType::Ravager => entity_model::compute_ravager_anim(
+                model,
+                info.head_x_rot_deg,
+                local_head_y,
+                info.walk_anim_pos,
+                info.walk_anim_speed,
+                &info.ravager,
             ),
             AnimationType::Goat => entity_model::compute_goat_anim(
                 model,

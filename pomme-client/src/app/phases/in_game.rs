@@ -5449,6 +5449,7 @@ pub fn update_game(
                     turtle: extras.turtle,
                     piglin: extras.piglin,
                     illager: extras.illager,
+                    ravager: extras.ravager,
                     guardian: guardian_anims(e, partial_tick, game, camera_eye),
                     creaking: extras.creaking,
                     warden: extras.warden,
@@ -6743,6 +6744,7 @@ struct EntityExtras {
     turtle: crate::renderer::entity_model::TurtleAnims,
     piglin: crate::renderer::entity_model::PiglinAnims,
     illager: crate::renderer::entity_model::IllagerAnims,
+    ravager: crate::renderer::entity_model::RavagerAnims,
     creaking: crate::renderer::entity_model::CreakingAnims,
     warden: crate::renderer::entity_model::WardenAnims,
     golem_attack_ticks: f32,
@@ -6963,6 +6965,15 @@ fn entity_extras(
         // `AbstractHoglinRenderer.extractRenderState`.
         EntityKind::Hoglin | EntityKind::Zoglin => EntityExtras {
             golem_attack_ticks: e.golem_attack_ticks.into(),
+            ..Default::default()
+        },
+        // `RavagerRenderer.extractRenderState`.
+        EntityKind::Ravager => EntityExtras {
+            ravager: crate::renderer::entity_model::RavagerAnims {
+                stunned_ticks: remaining_ticks(e.ravager.stunned_ticks(), alpha),
+                attack_ticks: remaining_ticks(e.golem_attack_ticks, alpha),
+                roar_animation: e.ravager.roar_animation(alpha),
+            },
             ..Default::default()
         },
         EntityKind::EnderDragon => ender_dragon_extras(e, alpha),
@@ -7653,6 +7664,15 @@ fn cube_size_and_squish(e: &crate::entity::LivingEntity, alpha: f32, squishes: b
     glam::Mat4::from_scale(glam::Vec3::new(w * size, size / w, w * size))
 }
 
+/// A countdown's remaining ticks at `alpha`, zero once it has run out.
+fn remaining_ticks(ticks: u8, alpha: f32) -> f32 {
+    if ticks > 0 {
+        f32::from(ticks) - alpha
+    } else {
+        0.0
+    }
+}
+
 /// Iron golem: `IronGolemRenderer.setupRotations` body sway, the punch /
 /// flower countdowns, and the `IronGolemCrackinessLayer` health overlay.
 fn golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
@@ -7666,11 +7686,7 @@ fn golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
     };
     let (overlay_tints, overlay_variants) = slot0_overlay(crack_level);
     EntityExtras {
-        golem_attack_ticks: if e.golem_attack_ticks > 0 {
-            e.golem_attack_ticks as f32 - alpha
-        } else {
-            0.0
-        },
+        golem_attack_ticks: remaining_ticks(e.golem_attack_ticks, alpha),
         golem_offer_flower_ticks: e.golem_offer_flower_ticks as u32,
         // +-6.5 degree roll in step with the walk cycle.
         body_transform: (e.walk_speed(alpha) >= 0.01).then(|| {
