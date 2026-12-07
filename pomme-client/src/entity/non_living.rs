@@ -403,6 +403,13 @@ impl NonLivingEntity {
         self.kind == EntityKind::Painting || is_item_frame(self.kind)
     }
 
+    /// `Entity.hurtClient` for a projectile's hit: true for a hanging
+    /// `BlockAttachedEntity` and a `ShulkerBullet`, so the projectile is spent.
+    // TODO: `EndCrystal` and `Cushion` take a player's projectile too.
+    pub fn hurt_client(&self) -> bool {
+        self.is_hanging() || self.kind == EntityKind::ShulkerBullet
+    }
+
     /// `AbstractArrow.setInGround`: the client's own `set`, which fires
     /// `onSyncedDataUpdated` only for a change.
     fn set_in_ground(&mut self, in_ground: bool) {
@@ -1038,23 +1045,32 @@ fn inside_collision(world: &TickWorld<'_>, pos: DVec3) -> bool {
 
 /// `Projectile.lerpRotation`: a fifth of the way along the short arc.
 fn lerp_rotation(from: f32, to: f32) -> f32 {
-    let mut from = from;
+    let from = wrap_towards(from, to);
+    from + (to - from) * 0.2
+}
+
+/// `from` moved by whole turns to within half a turn of `to`.
+fn wrap_towards(mut from: f32, to: f32) -> f32 {
     while to - from < -180.0 {
         from -= 360.0;
     }
     while to - from >= 180.0 {
         from += 360.0;
     }
-    from + (to - from) * 0.2
+    from
+}
+
+/// `atan2` in degrees, with vanilla's radians-to-degrees constant.
+fn atan2_degrees(y: f64, x: f64) -> f32 {
+    (y.atan2(x) * 57.295_776_367_187_5) as f32
 }
 
 /// The pitch and yaw `movement` points along (`Projectile.updateRotation`'s
-/// targets), with vanilla's radians-to-degrees constant.
+/// targets).
 fn movement_angles(movement: DVec3) -> (f32, f32) {
-    let degrees = |y: f64, x: f64| (y.atan2(x) * 57.295_776_367_187_5) as f32;
     (
-        degrees(movement.y, movement.x.hypot(movement.z)),
-        degrees(movement.x, movement.z),
+        atan2_degrees(movement.y, movement.x.hypot(movement.z)),
+        atan2_degrees(movement.x, movement.z),
     )
 }
 
@@ -1414,21 +1430,10 @@ fn rotate_towards_movement(e: &mut NonLivingEntity, speed: f32) {
     if movement.length_squared() == 0.0 {
         return;
     }
-    let degrees = |y: f64, x: f64| (y.atan2(x) * 57.295_776_367_187_5) as f32;
-    let y_rot = degrees(movement.z, movement.x) + 90.0;
-    let x_rot = degrees(movement.x.hypot(movement.z), movement.y) - 90.0;
-    while x_rot - e.prev_x_rot < -180.0 {
-        e.prev_x_rot -= 360.0;
-    }
-    while x_rot - e.prev_x_rot >= 180.0 {
-        e.prev_x_rot += 360.0;
-    }
-    while y_rot - e.prev_y_rot < -180.0 {
-        e.prev_y_rot -= 360.0;
-    }
-    while y_rot - e.prev_y_rot >= 180.0 {
-        e.prev_y_rot += 360.0;
-    }
+    let y_rot = atan2_degrees(movement.z, movement.x) + 90.0;
+    let x_rot = atan2_degrees(movement.x.hypot(movement.z), movement.y) - 90.0;
+    e.prev_x_rot = wrap_towards(e.prev_x_rot, x_rot);
+    e.prev_y_rot = wrap_towards(e.prev_y_rot, y_rot);
     e.x_rot = glam::FloatExt::lerp(e.prev_x_rot, x_rot, speed);
     e.y_rot = glam::FloatExt::lerp(e.prev_y_rot, y_rot, speed);
 }
@@ -1730,6 +1735,15 @@ mod tests {
         assert_eq!(e.y_rot, 270.0);
         assert!(e.x_rot.abs() < 1e-4);
         assert_eq!(store.take_end_rod(), [start + DVec3::Y * 0.15]);
+    }
+
+    /// `ShulkerBullet.hurtClient`: an arrow that hits a bullet is spent.
+    #[test]
+    fn a_shulker_bullet_takes_the_hit() {
+        let store = spawn(EntityKind::ShulkerBullet, DVec3::ZERO, 0);
+        assert!(store.get(1).unwrap().hurt_client());
+        let store = spawn(EntityKind::Tnt, DVec3::ZERO, 0);
+        assert!(!store.get(1).unwrap().hurt_client());
     }
 
     /// The origin chunk with one stone block.

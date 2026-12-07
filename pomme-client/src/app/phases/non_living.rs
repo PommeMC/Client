@@ -272,14 +272,7 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
         .bounding_box()
         .unwrap_or_else(|| e.dimensions_box(position));
     let size = (aabb.max - aabb.min).element_sum() / 3.0;
-    let reach = match e.kind {
-        // `ItemFrame`'s fixed size 16, `FireworkRocketEntity`'s 64 blocks.
-        kind if is_item_frame(kind) => 16.0 * 64.0,
-        EntityKind::FireworkRocket => 64.0,
-        // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
-        kind if non_living::thrown_item_style(kind).is_some() => size * 4.0 * 64.0,
-        _ => size * 64.0,
-    };
+    let reach = render_reach(e.kind, size);
     if position.distance_squared(frame.camera) >= reach * reach {
         return false;
     }
@@ -295,6 +288,21 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
         }
     }
     in_frustum(frame, aabb.min, aabb.max)
+}
+
+/// `shouldRenderAtSqrDistance`: how far off an entity of this kind and
+/// average box `size` still draws.
+fn render_reach(kind: EntityKind, size: f64) -> f64 {
+    match kind {
+        // `ItemFrame`'s fixed size 16, `FireworkRocketEntity`'s 64 blocks,
+        // `ShulkerBullet`'s 128.
+        kind if is_item_frame(kind) => 16.0 * 64.0,
+        EntityKind::FireworkRocket => 64.0,
+        EntityKind::ShulkerBullet => 128.0,
+        // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
+        kind if non_living::thrown_item_style(kind).is_some() => size * 4.0 * 64.0,
+        _ => size * 64.0,
+    }
 }
 
 /// `shouldRender`'s frustum test: the culling box from `min` to `max`,
@@ -669,6 +677,13 @@ fn painting(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shulker bullet draws out to 128 blocks, not the 20 its size gives.
+    #[test]
+    fn a_shulker_bullet_draws_out_to_128_blocks() {
+        assert_eq!(render_reach(EntityKind::ShulkerBullet, 0.3125), 128.0);
+        assert_eq!(render_reach(EntityKind::EndCrystal, 0.3125), 20.0);
+    }
 
     #[test]
     fn lit_tnt_swells_over_its_last_ten_ticks() {
