@@ -74,7 +74,37 @@ wait_ms = 1000
 screenshot = "inactive"
 
 [[step]]
-chat = "/fill 1547 -60 -2 1557 -56 2 minecraft:air"
+chat = "/setblock 1561 -58 0 minecraft:conduit[waterlogged=false]"
+
+[[step]]
+chat = "/setblock 1561 -59 3 minecraft:stone"
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/tp @s 1561.5 -58 3.5 180 20"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "breaking"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/fill 1547 -60 -2 1561 -56 3 minecraft:air"
 
 [[step]]
 chat = "/fill 1549 -59 5 1555 -59 5 minecraft:air"

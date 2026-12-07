@@ -3043,6 +3043,12 @@ impl Renderer {
                     let anchor = self.camera.anchor();
 
                     if let Some((block_pos, stage, state)) = destroy_info {
+                        let block_entity_vertices = block_entities
+                            .camera()
+                            .iter()
+                            .find(|info| info.pos == *block_pos)
+                            .map(|info| pipelines::block_entity::conduit_crumbling(info, anchor))
+                            .unwrap_or_default();
                         self.block_overlay_pipeline.draw(
                             &mut pass,
                             frame,
@@ -3051,6 +3057,7 @@ impl Renderer {
                             block_pos,
                             anchor,
                             *stage,
+                            &block_entity_vertices,
                         );
                     }
                     let ent_frustum = self.camera.frustum_planes();

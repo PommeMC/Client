@@ -155,6 +155,7 @@ pub fn bake_conduit_models() -> [BakedEntityModel; 4] {
 /// `entity/conduit/wind`: `frametime` ticks a 64x32 frame down its strip.
 pub const CONDUIT_WIND_TEXTURE: (u32, u32) = (64, 704);
 pub const CONDUIT_WIND_FRAMES: u32 = 22;
+pub const CONDUIT_WIND_FRAME_HEIGHT: u32 = 32;
 pub const CONDUIT_WIND_FRAME_TICKS: i64 = 3;
 
 /// `BannerFlagModel`'s waving part, the one the pattern layers draw over.
