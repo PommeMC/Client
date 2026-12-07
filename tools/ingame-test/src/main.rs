@@ -677,6 +677,8 @@ impl Server {
         server.command("forceload add -48 -48 47 47");
         // Mobs spawning at night attack and push the test player mid-script.
         server.gamerule(["spawn_mobs", "doMobSpawning"], false);
+        // Killed mobs would leave their loot on the ground in later shots.
+        server.gamerule(["mob_drops", "doMobLoot"], false);
         server.reset_world();
         Ok(server)
     }

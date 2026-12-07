@@ -66,6 +66,9 @@ look_at = [0.0, -59.5, 4.0]
 wait_ms = 1000
 
 [[step]]
+wait_ticks = 40
+
+[[step]]
 screenshot = "world"
 
 # The stick whose `item_model` is removed draws nothing in hand, and no arm;
@@ -116,6 +119,9 @@ look_at = [0.0, -59.5, 4.0]
 
 [[step]]
 wait_ms = 1000
+
+[[step]]
+wait_ticks = 40
 
 [[step]]
 screenshot = "holders"

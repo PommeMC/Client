@@ -54,6 +54,9 @@ chat = "/kill @e[type=!player,tag=!lit]"
 wait_ms = 500
 
 [[step]]
+wait_ticks = 60
+
+[[step]]
 screenshot = "midnight"
 
 # A sealed stone room lit by one torch.
@@ -93,6 +96,9 @@ expect = { entity = "cow" }
 
 [[step]]
 wait_ms = 1500
+
+[[step]]
+wait_ticks = 40
 
 [[step]]
 screenshot = "torch"

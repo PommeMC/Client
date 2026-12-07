@@ -71,6 +71,9 @@ chat = "/time set 18000"
 wait_ms = 1000
 
 [[step]]
+wait_ticks = 60
+
+[[step]]
 screenshot = "night"
 
 [[step]]

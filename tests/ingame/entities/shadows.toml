@@ -51,6 +51,9 @@ expect = { item_entity = "diamond", count = 16 }
 look_at = [0.5, -60.0, 5.0]
 
 [[step]]
+wait_ticks = 40
+
+[[step]]
 screenshot = "day"
 
 [[step]]
@@ -58,6 +61,9 @@ chat = "/time set 18000"
 # Monsters that spawned in the dark, out of the shot.
 [[step]]
 chat = "/kill @e[type=!player,type=!pig,type=!item]"
+
+[[step]]
+wait_ticks = 60
 
 [[step]]
 screenshot = "night"

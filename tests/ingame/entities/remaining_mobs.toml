@@ -37,6 +37,9 @@ expect = { entity = "phantom" }
 look_at = [0.5, -54.0, 30.5]
 
 [[step]]
+wait_ticks = 60
+
+[[step]]
 screenshot = "giant_and_phantoms"
 
 [[step]]

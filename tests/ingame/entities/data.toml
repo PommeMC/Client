@@ -16,4 +16,10 @@ chat = '/summon minecraft:item ~ ~1 ~2 {Item:{id:"minecraft:diamond",count:3},Pi
 expect = { item_entity = "diamond", count = 3 }
 
 [[step]]
+wait_ticks = 40
+
+[[step]]
 screenshot = "entities"
+
+[[step]]
+chat = "/kill @e[type=!player]"

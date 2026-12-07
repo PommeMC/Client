@@ -58,6 +58,9 @@ mouse_up = "right"
 expect = { hud = { chat_open = true, action_bar = "Sleeping through this night" } }
 
 [[step]]
+wait_ticks = 60
+
+[[step]]
 screenshot = "sleeping"
 
 # One sleeper skips the night after 100 ticks and wakes.
