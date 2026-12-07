@@ -7,6 +7,7 @@ use simdnbt::owned::NbtCompound;
 use crate::chat_component::{Component, list_elements};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::block_entity_model::SkullKind;
+use crate::ui::common::HeadProfile;
 use crate::world::block::BlockStateData;
 
 #[derive(Clone)]
@@ -21,6 +22,8 @@ pub struct StoredBlockEntity {
     pub gateway: Option<GatewayBeam>,
     /// A skull's mouth and ear animation.
     pub skull: Option<SkullAnimation>,
+    /// A skull's owner, whose skin a player head draws.
+    pub owner: Option<HeadProfile>,
 }
 
 impl StoredBlockEntity {
@@ -29,12 +32,14 @@ impl StoredBlockEntity {
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
         let skull = (kind == BlockEntityKind::Skull).then(SkullAnimation::default);
+        let owner = skull.and_then(|_| HeadProfile::of_skull_nbt(&nbt));
         Self {
             kind,
             nbt,
             sign,
             gateway,
             skull,
+            owner,
         }
     }
 

@@ -44,6 +44,12 @@ chat = "/setblock 1556 -60 1 minecraft:piglin_head[rotation=8,powered=true]"
 chat = "/setblock 1551 -60 -1 minecraft:dragon_head[rotation=8,powered=true]"
 
 [[step]]
+chat = '/setblock 1549 -60 3 minecraft:player_head[rotation=8]{profile:{texture:"minecraft:entity/player/wide/ari"}}'
+
+[[step]]
+chat = '/setblock 1552 -60 3 minecraft:player_head[rotation=8]{profile:"LiteApp"}'
+
+[[step]]
 chat = "/setblock 1547 -58 -1 minecraft:creeper_wall_head[facing=south]"
 
 [[step]]
@@ -71,7 +77,7 @@ wait_ms = 1000
 screenshot = "skulls_above"
 
 [[step]]
-chat = "/fill 1545 -60 -2 1557 -57 1 minecraft:air"
+chat = "/fill 1545 -60 -2 1557 -57 3 minecraft:air"
 
 [[step]]
 chat = "/gamemode creative"

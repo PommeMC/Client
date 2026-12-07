@@ -32,6 +32,7 @@ use crate::player::inventory::held_stack;
 use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
 use crate::position::{BlockPos, ChunkPos};
+use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::buffer::section_bit;
 use crate::renderer::chunk::mesh_columns::MeshColumns;
@@ -5782,6 +5783,13 @@ pub fn update_game(
                     .chunk_section_shows_block_entities(column, section)
             })
     };
+    if !benchmark_running {
+        for (_, be) in game.chunk_store.block_entities.near(eye, 64.0) {
+            if let Some(owner) = &be.owner {
+                core.request_head(owner.clone());
+            }
+        }
+    }
     let (block_entity_renders, camera_block_entities) = if benchmark_running {
         (Vec::new(), 0)
     } else {
@@ -5806,6 +5814,14 @@ pub fn update_game(
                 let props = block_state_data.properties();
                 let banner = crate::world::block_entity::BannerBlock::of(id, props);
                 let skull = crate::world::block_entity::SkullBlock::of(id, props);
+                let head_skin = skull
+                    .filter(|skull| skull.kind == SkullKind::Player)
+                    .and(be.owner.as_ref())
+                    .and_then(|owner| {
+                        owner
+                            .skin_keys()
+                            .find(|key| gfx.renderer.has_block_entity_head_skin(key))
+                    });
                 let banner_render = |banner: crate::world::block_entity::BannerBlock,
                                      be: &crate::world::block_entity::StoredBlockEntity,
                                      pos: BlockPos| {
@@ -5876,6 +5892,7 @@ pub fn update_game(
                         skull_animation: skull
                             .and(be.skull)
                             .map(|animation| animation.value(partial_tick)),
+                        head_skin,
                     },
                 ))
             })

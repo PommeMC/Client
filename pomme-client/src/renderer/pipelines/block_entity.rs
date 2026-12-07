@@ -35,6 +35,8 @@ pub struct BlockEntityRenderInfo {
     pub banner: Option<BannerRender>,
     /// A skull's `SkullBlockRenderState.animationProgress`.
     pub skull_animation: Option<f32>,
+    /// The key of the owner's skin a player head draws with.
+    pub head_skin: Option<String>,
 }
 
 /// A banner's sway and the layers drawn over its flag.
@@ -125,8 +127,7 @@ pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
 /// `entity/banner` under `textures/`.
 const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
 /// `SkullBlockRenderer.SKIN_BY_TYPE`, in `SkullKind::ALL` order.
-// TODO: `SkullBlockRenderer.resolveSkullRenderType`'s player head skin from its
-// `profile`, and the crumbling overlay while it is broken.
+// TODO: the crumbling overlay while a skull is broken.
 const SKULL_TEXTURES: &[&[ResourceId]] = &[
     &[SkullKind::Skeleton.texture()],
     &[SkullKind::WitherSkeleton.texture()],
@@ -519,6 +520,8 @@ pub struct BlockEntityPipeline {
     entries: HashMap<BlockEntityKind, KindEntry>,
     /// Banner pattern textures by `asset_id`.
     banner_patterns: HashMap<String, TextureSlot>,
+    /// Player heads' skins by head key, drawn in place of the default skin.
+    head_skins: HashMap<String, TextureSlot>,
 }
 
 impl BlockEntityPipeline {
@@ -603,6 +606,48 @@ impl BlockEntityPipeline {
             texture_sampler,
             entries,
             banner_patterns,
+            head_skins: HashMap::new(),
+        }
+    }
+
+    pub fn has_head_skin(&self, key: &str) -> bool {
+        self.head_skins.contains_key(key)
+    }
+
+    /// Uploads the 64x64 skins of `heads` not held yet and frees the ones no
+    /// longer among them.
+    pub fn sync_head_skins<'a>(
+        &mut self,
+        device: &rhi::backend::Device,
+        heads: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) {
+        let mut wanted = std::collections::HashSet::new();
+        for (key, pixels) in heads {
+            wanted.insert(key);
+            if self.head_skins.contains_key(key) {
+                continue;
+            }
+            let texture =
+                util::create_sampled_texture(device, "block_entity_head_skin", pixels, 64, 64);
+            let set = util::create_texture_group(
+                device,
+                self.texture_layout,
+                texture.handle(),
+                self.texture_sampler,
+            );
+            self.head_skins
+                .insert(key.to_owned(), TextureSlot { texture, set });
+        }
+        let dropped: Vec<TextureSlot> = self
+            .head_skins
+            .extract_if(|key, _| !wanted.contains(key.as_str()))
+            .map(|(_, slot)| slot)
+            .collect();
+        if !dropped.is_empty() {
+            device.wait_idle();
+        }
+        for mut slot in dropped {
+            slot.destroy(device);
         }
     }
 
@@ -635,7 +680,11 @@ impl BlockEntityPipeline {
                 continue;
             };
             let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
-            let slot = &entry.textures[variant_idx];
+            let slot = info
+                .head_skin
+                .as_ref()
+                .and_then(|key| self.head_skins.get(key))
+                .unwrap_or(&entry.textures[variant_idx]);
 
             let entry_ptr: *const KindEntry = entry;
             if bound_entry != entry_ptr {
@@ -745,6 +794,7 @@ impl BlockEntityPipeline {
         for slot in self.banner_patterns.values_mut() {
             slot.destroy(device);
         }
+        self.sync_head_skins(device, []);
 
         self.pipeline.destroy(device);
         self.pattern_pipeline.destroy(device);

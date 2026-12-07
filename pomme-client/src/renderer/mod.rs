@@ -2261,13 +2261,20 @@ impl Renderer {
             .update_favicon_atlas(&self.ctx.device, favicons);
     }
 
-    /// Holds the skins player head items are drawn with, by head key.
+    pub fn has_block_entity_head_skin(&self, key: &str) -> bool {
+        self.block_entity_pipeline.has_head_skin(key)
+    }
+
+    /// Holds the skins player heads are drawn with, by head key.
     pub fn sync_head_skins<'a>(
         &mut self,
         heads: impl IntoIterator<Item = (&'a str, &'a [u8])>,
         invalidate_cached_items: bool,
     ) {
+        let heads: Vec<_> = heads.into_iter().collect();
         self.gui_item_pipeline
+            .sync_head_skins(&self.ctx.device, heads.iter().copied());
+        self.block_entity_pipeline
             .sync_head_skins(&self.ctx.device, heads);
         if invalidate_cached_items {
             self.gui_item_atlas.invalidate_all();
