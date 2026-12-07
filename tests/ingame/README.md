@@ -23,6 +23,9 @@ just ingame-test --version 1.21.1         # against another version (repeatable)
 just ingame-test --versions all world     # every tested version, one folder
 ```
 
+`INGAME_TEST_NOBUILD=1` skips building the client and runs the `target/debug`
+one as it is, such as a binary built on another machine.
+
 `--versions all` is one version per joinable protocol, its newest patch
 (`pomme_protocol::version::tested_versions`, 26.3 down to 1.20.1). A full
 sweep takes a while: each version downloads its server jar once, and the client
