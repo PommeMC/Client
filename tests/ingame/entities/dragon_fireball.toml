@@ -1,0 +1,53 @@
+# A dragon fireball held still, from the front and above.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 3.5 180 20"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 3.5] } }
+
+[[step]]
+chat = "/summon minecraft:dragon_fireball 0.5 -60 1.5 {NoGravity:1b,Motion:[0.0,0.0,0.0]}"
+
+[[step]]
+expect = { entity = "dragon_fireball" }
+
+# Chat fades after 10 seconds.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/tp @s 0.5 -57 1.5 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 1.5] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/gamerule advance_time true"

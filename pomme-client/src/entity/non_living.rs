@@ -80,7 +80,10 @@ fn default_item(kind: EntityKind) -> Option<ItemKind> {
 pub fn is_hurting_projectile(kind: EntityKind) -> bool {
     matches!(
         kind,
-        EntityKind::Fireball | EntityKind::SmallFireball | EntityKind::WitherSkull
+        EntityKind::Fireball
+            | EntityKind::SmallFireball
+            | EntityKind::WitherSkull
+            | EntityKind::DragonFireball
     )
 }
 
@@ -1382,8 +1385,8 @@ fn update_in_water(e: &mut NonLivingEntity, world: &TickWorld<'_>, pushed: bool)
 
 /// `ThrowableProjectile.tick`, `AbstractHurtingProjectile.tick` and
 /// `EyeOfEnder.tick` movement; hits are server-side.
-// TODO: the particles they spawn: underwater bubbles and an eye of ender's
-// PORTAL trail.
+// TODO: the particles they spawn: underwater bubbles, a dragon fireball's
+// DRAGON_BREATH trail and an eye of ender's PORTAL trail.
 fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>, smoke: &mut Vec<DVec3>) {
     let in_water = e.in_water;
     match e.kind {
@@ -1427,7 +1430,7 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>, smoke: &
     check_left_owner(e, id, world);
     update_in_water(e, world, true);
     // `createParticleTrail`.
-    if is_hurting_projectile(e.kind) {
+    if is_hurting_projectile(e.kind) && e.kind != EntityKind::DragonFireball {
         smoke.push(DVec3::new(e.position.x, e.position.y + 0.5, e.position.z));
     }
 }

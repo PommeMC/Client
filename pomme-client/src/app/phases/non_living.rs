@@ -40,6 +40,8 @@ pub struct NonLivingRenders {
     pub text_displays: Vec<crate::renderer::pipelines::text_display::TextDisplayRenderInfo>,
 }
 
+/// `DragonFireballRenderer.submit`'s scale.
+const DRAGON_FIREBALL_SCALE: f32 = 2.0;
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
 const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
 /// `TntRenderer`'s, `FallingBlockRenderer`'s and `EndCrystalRenderer`'s
@@ -136,8 +138,8 @@ fn push_entity(
             );
         }
     };
-    // TODO: a glowing painting's or orb's outline; the custom geometry has no
-    // outline pass.
+    // TODO: a glowing painting's, orb's or dragon fireball's outline; the custom
+    // geometry has no outline pass.
     if let Some(style) = non_living::thrown_item_style(e.kind) {
         // `ThrowableProjectile.shouldRenderAtSqrDistance`'s first two ticks,
         // and `Fireball`'s and `EyeOfEnder`'s copies of it, from the current
@@ -159,6 +161,10 @@ fn push_entity(
         EntityKind::WitherSkull => {
             out.entities
                 .push(wither_skull(e, position, partial, outline, light()))
+        }
+        EntityKind::DragonFireball => {
+            out.quads
+                .push(dragon_fireball(relative, frame.orientation, light()));
         }
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
@@ -342,6 +348,34 @@ fn wither_skull(
         outline_color,
         light,
         ..Default::default()
+    }
+}
+
+/// `DragonFireballRenderer.submit`: a camera-facing quad of the texture,
+/// doubled, its middle a quarter block above the entity's feet.
+fn dragon_fireball(relative: Vec3, orientation: Mat3, light: LightLevels) -> CustomQuad {
+    let pose = Mat4::from_translation(relative)
+        * Mat4::from_scale(Vec3::splat(DRAGON_FIREBALL_SCALE))
+        * Mat4::from_mat3(orientation);
+    let normal = crate::renderer::entity_model::pack_normal(orientation * Vec3::Y);
+    let vertex = |x: f32, y: f32, u: f32, v: f32| CustomVertex {
+        position: pose
+            .transform_point3(Vec3::new(x - 0.5, y - 0.25, 0.0))
+            .into(),
+        uv: [u, v],
+        color: [255; 4],
+        normal,
+        light: light.lane(),
+    };
+    CustomQuad {
+        texture: CustomTexture::DragonFireball,
+        render: CustomRender::CutoutNoCull,
+        corners: [
+            vertex(0.0, 0.0, 0.0, 1.0),
+            vertex(1.0, 0.0, 1.0, 1.0),
+            vertex(1.0, 1.0, 1.0, 0.0),
+            vertex(0.0, 1.0, 0.0, 0.0),
+        ],
     }
 }
 
@@ -693,6 +727,19 @@ mod tests {
             .collect();
         assert_eq!(lit, [true, true, false, false, true, true]);
         assert!(!tnt_is_lit(-0.5));
+    }
+
+    #[test]
+    fn a_dragon_fireball_is_a_doubled_quad_a_quarter_block_up() {
+        let quad = dragon_fireball(
+            Vec3::new(1.0, 2.0, 3.0),
+            Mat3::IDENTITY,
+            LightLevels::FULL_BRIGHT,
+        );
+        assert_eq!(quad.corners[0].position, [0.0, 1.5, 3.0]);
+        assert_eq!(quad.corners[2].position, [2.0, 3.5, 3.0]);
+        assert_eq!(quad.corners[0].uv, [0.0, 1.0]);
+        assert_eq!(quad.corners[2].uv, [1.0, 0.0]);
     }
 
     /// The orb's sheet cells: column `icon % 4`, row `icon / 4`.
