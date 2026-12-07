@@ -92,7 +92,7 @@ wait_ms = 1000
 mouse_down = "left"
 
 [[step]]
-wait_ms = 1500
+wait_ms = 3000
 
 [[step]]
 screenshot = "breaking"
