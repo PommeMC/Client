@@ -23,8 +23,10 @@ use crate::benchmark::{
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
+use crate::entity::minecart::is_minecart;
 use crate::entity::{
-    EntityStore, ItemEntityStore, LivingEntity, is_living_mob, lerp_angle, living_entity_dimensions,
+    EntityStore, ItemEntityStore, LivingEntity, is_container_entity, is_living_mob, lerp_angle,
+    living_entity_dimensions,
 };
 use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
@@ -70,6 +72,7 @@ use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::tick_rate::TickRateManager;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
 /// those skipped as occluded (the per-section occlusion win). Kept as each
@@ -219,6 +222,10 @@ pub struct GameState {
     pub silent_entities: HashSet<i32>,
     /// The local player's playing `ElytraOnPlayerSoundInstance`s.
     pub elytra_winds: Vec<crate::audio::elytra_wind::ElytraWind>,
+    /// Each minecart's rumble, by entity id.
+    pub minecart_sounds: HashMap<i32, crate::audio::minecart::MinecartSound>,
+    /// The inside rumbles of the cart the local player rides.
+    pub riding_minecart_sounds: Vec<crate::audio::minecart::RidingMinecartSound>,
     pub position_set: bool,
     /// Vanilla `ClientPacketListener.levelLoadTracker`: present from login or
     /// respawn until the level is ready and `player_loaded` has been sent.
@@ -424,6 +431,7 @@ pub struct GameState {
     client_information_sent: bool,
     pub server_render_distance: u32,
     pub server_simulation_distance: u32,
+    pub tick_rate: TickRateManager,
     pub item_entity_store: ItemEntityStore,
     pub non_living_store: crate::entity::non_living::NonLivingStore,
     pub particle_store: crate::particle::ParticleStore,
@@ -597,6 +605,8 @@ impl GameState {
             entity_kinds: HashMap::new(),
             silent_entities: HashSet::new(),
             elytra_winds: Vec::new(),
+            minecart_sounds: HashMap::new(),
+            riding_minecart_sounds: Vec::new(),
             position_set: false,
             level_load: None,
             client_loaded: false,
@@ -609,6 +619,7 @@ impl GameState {
             client_information_sent: false,
             server_render_distance: 0,
             server_simulation_distance: 0,
+            tick_rate: TickRateManager::default(),
             item_entity_store: ItemEntityStore::new(),
             non_living_store: crate::entity::non_living::NonLivingStore::new(),
             particle_store: {
@@ -800,7 +811,7 @@ impl GameState {
     /// Where passenger `id` (a `kind`) of `vehicle_id` rides: its feet, for
     /// a rider facing `rider_yaw`, and how a boat turns it.
     // TODO: the vehicles whose `positionRider` adds more (horses rearing,
-    // camels, striders, minecarts on rails).
+    // camels, striders, `Minecart.positionRider`'s `rotateWithMinecart` turn).
     fn seat(&self, vehicle_id: i32, id: i32, kind: EntityKind, rider_yaw: f32) -> Option<Seat> {
         let passengers = self.vehicle_passengers.get(&vehicle_id)?;
         let index = passengers.iter().position(|&p| p == id)?;
@@ -842,7 +853,7 @@ impl GameState {
             (Some(v), _) => {
                 crate::entity::boat::passenger_attachment(v, index, passengers.len(), animal)
             }
-            (None, Some(v)) => v.passenger_attachment(index),
+            (None, Some(v)) => v.passenger_attachment(index, kind),
             (None, None) => {
                 EntityDimensions::passenger_attachment(vehicle_kind, height, index, yaw)
             }
@@ -892,6 +903,15 @@ impl GameState {
             .iter()
             .flat_map(|(&vehicle, riders)| riders.iter().map(move |&rider| (rider, vehicle)))
             .collect()
+    }
+
+    /// [`Self::rider_vehicles`] with the local player's vehicle in it.
+    pub(crate) fn every_rider_vehicle(&self) -> HashMap<i32, i32> {
+        let mut vehicle_of = self.rider_vehicles();
+        if let Some(vehicle) = self.riding_vehicle_id {
+            vehicle_of.insert(self.player.entity_id, vehicle);
+        }
+        vehicle_of
     }
 
     /// The passengers other than the local player, each with its vehicle,
@@ -982,7 +1002,7 @@ impl GameState {
 
     /// Boxes the player collides with (`Level.getEntityCollisions`): boats
     /// other than its own (`AbstractBoat.canBeCollidedWith`).
-    // TODO: shulkers, minecarts and happy ghasts collide too.
+    // TODO: shulkers and happy ghasts collide too.
     pub fn collidable_entity_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
         self.entity_store
             .living
@@ -1035,6 +1055,15 @@ impl GameState {
                 }
             })
             .collect();
+        // `AbstractMinecart.isPushable`.
+        boxes.extend(
+            self.non_living_store
+                .entities()
+                .filter(|&(id, e)| {
+                    is_minecart(e.kind) && !passengers.is_some_and(|p| p.contains(&id))
+                })
+                .map(|(_, e)| EntityDimensions::of(e.kind).make_bounding_box(*e.position)),
+        );
         if let Some(boat) = self.entity_store.living.get(&boat_id) {
             let bounding_box = crate::entity::boat::boat_aabb(boat);
             boxes.extend(
@@ -1125,6 +1154,7 @@ impl GameState {
                 sw,
                 cursor,
                 &self.player.effects,
+                self.tick_rate.tick_rate(),
                 spans_width_fn,
             )
         });
@@ -3130,8 +3160,11 @@ fn spectator_crosshair(game: &GameState) -> bool {
         Some(HitResult::Block(hit)) => crate::player::interaction::interactable_in_spectator(
             block_state_data_at(game, hit.block_pos),
         ),
-        // TODO: container minecarts and chest boats, once the pick ray
-        // reaches non-living entities.
+        // `MenuProvider`: the `ContainerEntity`s.
+        Some(HitResult::Entity(hit)) => game
+            .entity_kinds
+            .get(&hit.entity_id)
+            .is_some_and(|&kind| is_container_entity(kind)),
         _ => false,
     }
 }
@@ -3175,6 +3208,24 @@ fn head_is_carved_pumpkin(player: &LocalPlayer) -> bool {
 /// the player's and a living mount's `camera_distance`.
 fn detached_distance(own: f32, mount: Option<f32>) -> f32 {
     mount.map_or(own, |mount| own.max(mount))
+}
+
+/// `Camera.alignWithEntity` for a rider of a `Minecart` under the new
+/// behaviour: the eye is carried by the cart's lerped position rather than
+/// by the player's own.
+fn riding_cart_eye(game: &GameState, partial_tick: f32) -> Option<Position> {
+    let cart = game.non_living_store.get(game.riding_vehicle_id?)?;
+    let lerp = cart.minecart.lerp.as_ref().filter(|lerp| lerp.has_lerp())?;
+    (cart.kind == EntityKind::Minecart).then(|| {
+        let player = &game.player;
+        let eye_height =
+            player.prev_eye_height + (player.eye_height - player.prev_eye_height) * partial_tick;
+        Position::from(
+            lerp.at(partial_tick).position
+                + (*player.position - *cart.position)
+                + glam::dvec3(0.0, f64::from(eye_height), 0.0),
+        )
+    })
 }
 
 /// Vanilla `LivingEntity.getBedOrientation` for a sleeper's bed.
@@ -3261,6 +3312,10 @@ fn run_ticks(
     }
     for _ in 0..ticks {
         game.tick_count = game.tick_count.wrapping_add(1);
+        // `Minecraft.tick`: first, unless a singleplayer game is paused.
+        if !(game.singleplayer && game.paused) {
+            game.tick_rate.tick();
+        }
         if !game.deterministic {
             game.block_light_flicker = tick_block_light_flicker(game.block_light_flicker);
         }
@@ -3311,6 +3366,15 @@ fn run_ticks(
                 camera_pos,
             );
         }
+        for pos in game.non_living_store.take_large_smoke() {
+            game.particle_store.add_server_particle(
+                ServerParticleKind::LargeSmoke,
+                false,
+                pos,
+                glam::DVec3::ZERO,
+                camera_pos,
+            );
+        }
         // `ShulkerBullet.tick`'s `END_ROD`.
         for pos in game.non_living_store.take_end_rod() {
             game.particle_store.add_server_particle(
@@ -3343,6 +3407,7 @@ fn run_ticks(
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
         crate::app::core::tick_elytra_winds(&core.audio, game);
+        crate::app::core::tick_minecart_sounds(&core.audio, game);
         game.title.tick();
         tick_tool_highlight(core, game);
         // LocalPlayer.handlePortalTransitionEffect belongs to aiStep, which is
@@ -3658,10 +3723,11 @@ pub fn update_game(
     let camera_pivot = match spectated {
         Some(e) => e.eye_position(partial_tick),
         None => {
-            game.player
-                .prev_eye_pos()
-                .lerp(game.player.eye_pos(), partial_tick as f64)
-                + glam::dvec3(0.0, first_person_lift, 0.0)
+            riding_cart_eye(game, partial_tick).unwrap_or_else(|| {
+                game.player
+                    .prev_eye_pos()
+                    .lerp(game.player.eye_pos(), partial_tick as f64)
+            }) + glam::dvec3(0.0, first_person_lift, 0.0)
         }
     };
     gfx.renderer.sync_camera_pos(camera_pivot);
@@ -7287,9 +7353,7 @@ fn entity_extras(
                 // the boat is under water.
                 overlay_tints: slot0_tints(!boat.is_under_water()),
                 body_transform: Some(crate::renderer::entity_model::boat_body_transform(
-                    boat.hurt_time as f32 - alpha,
-                    boat.hurt_dir,
-                    (boat.damage - alpha).max(0.0),
+                    boat.hurt.wobble_degrees(alpha),
                     boat.bubble_angle(alpha),
                     boat.is_under_water(),
                 )),
@@ -8404,6 +8468,11 @@ pub(crate) fn pickup_target(
     Some(feet.lerp(eye, 0.5))
 }
 
+/// `Entity.getRootVehicle`: the bottom of `id`'s stack, or `id` itself.
+pub(crate) fn root_vehicle(vehicle_of: &HashMap<i32, i32>, id: i32) -> i32 {
+    vehicle_chain(vehicle_of, id).last().unwrap_or(id)
+}
+
 /// The vehicles `id` rides, nearest first, bounded against a malformed loop.
 fn vehicle_chain(vehicle_of: &HashMap<i32, i32>, mut id: i32) -> impl Iterator<Item = i32> + '_ {
     std::iter::from_fn(move || {
@@ -8417,12 +8486,8 @@ fn vehicle_chain(vehicle_of: &HashMap<i32, i32>, mut id: i32) -> impl Iterator<I
 /// alive, pickable entity, with the vehicle it rides at the root.
 fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
     use crate::entity::non_living::HitTarget;
-    let mut vehicle_of = game.rider_vehicles();
-    if let Some(vehicle) = game.riding_vehicle_id {
-        vehicle_of.insert(game.player.entity_id, vehicle);
-    }
-    // `getRootVehicle`.
-    let root = |id: i32| vehicle_chain(&vehicle_of, id).last().unwrap_or(id);
+    let vehicle_of = game.every_rider_vehicle();
+    let root = |id: i32| root_vehicle(&vehicle_of, id);
     let mut targets = Vec::new();
     if !crate::player::is_spectator(game.player.game_mode) && !game.dead {
         targets.push(HitTarget {

@@ -16,6 +16,7 @@ use super::{
     BlockHitResult, ChunkStore, InteractionState, UseResult, clip_shape, item_resource_name,
 };
 use crate::entity::dimensions::EntityDimensions;
+use crate::entity::minecart::{adjusted_to_rails, rail_shape_at};
 use crate::entity::{EntityStore, LivingEntity, boat, is_boat, is_pushable, living_entity_aabb};
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::{self, CollisionContext, LocalBox};
@@ -113,23 +114,34 @@ impl InteractionState {
         UseResult::Success { swing: survives }
     }
 
-    /// `MinecartItem.useOn`.
-    // TODO: with `minecart_improvements` on, another minecart in the way fails
-    // it; the enabled features aren't kept.
+    /// `MinecartItem.useOn`: a rail takes the cart, unless under
+    /// `minecart_improvements` another cart is in the way.
     pub(super) fn minecart_use_on(&self, world: &PlaceWorld, hit: BlockHitResult) -> UseResult {
-        if world
+        let pos = hit.block_pos;
+        if !world
             .block_tags
-            .contains("minecraft:rails", world.block_id(hit.block_pos))
+            .contains("minecraft:rails", world.block_id(pos))
         {
-            UseResult::Success { swing: true }
-        } else {
-            UseResult::Fail
+            return UseResult::Fail;
         }
+        if world.non_living.experimental_minecarts() {
+            let shape = rail_shape_at(world.chunks, world.table, [pos.x, pos.y, pos.z]);
+            let spawn = adjusted_to_rails(pos, shape);
+            let cart = EntityDimensions::of(EntityKind::Minecart).make_bounding_box(spawn);
+            if world
+                .non_living
+                .minecart_boxes()
+                .any(|other| other.intersects(&cart))
+            {
+                return UseResult::Fail;
+            }
+        }
+        UseResult::Success { swing: true }
     }
 
     /// `BoatItem.use`.
-    // TODO: minecarts (not tracked yet) and happy ghasts (whose still timeout
-    // isn't synced) block the boat too.
+    // TODO: happy ghasts (whose still timeout isn't synced) block the boat
+    // too.
     pub(super) fn boat_use(
         &self,
         world: &PlaceWorld,
@@ -243,7 +255,8 @@ fn pickable_boxes<'a>(world: &'a PlaceWorld) -> impl Iterator<Item = Aabb> + 'a 
 }
 
 /// What a new boat collides with (`AbstractBoat.canVehicleCollide`): other
-/// boats, shulkers (`canBeCollidedWith`), pushable mobs and the player.
+/// boats, shulkers (`canBeCollidedWith`), pushable mobs, minecarts and the
+/// player.
 fn boat_colliders<'a>(world: &'a PlaceWorld) -> impl Iterator<Item = Aabb> + 'a {
     let entities = world.entities.living.values().filter_map(|entity| {
         if is_boat(entity.entity_type) {
@@ -257,5 +270,7 @@ fn boat_colliders<'a>(world: &'a PlaceWorld) -> impl Iterator<Item = Aabb> + 'a 
         }
     });
     let player = (!world.spectator).then_some(world.player_aabb);
-    entities.chain(player)
+    entities
+        .chain(world.non_living.minecart_boxes())
+        .chain(player)
 }

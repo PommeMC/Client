@@ -124,6 +124,7 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             on_ground,
         },
         EntityPacket::Motion { id, velocity } => NetworkEvent::EntityMotion { id, velocity },
+        EntityPacket::MoveMinecart { id, steps } => NetworkEvent::MinecartSteps { id, steps },
         EntityPacket::RotateHead { id, y_head_rot } => NetworkEvent::EntityHeadRotation {
             id,
             head_y_rot_deg: y_head_rot,
@@ -199,7 +200,7 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
         },
         63 => NetworkEvent::SnifferDigging { id },
         64 => NetworkEvent::ArmadilloPeek { id },
-        61 | 62 | 66 => NetworkEvent::MobEvent { id, event },
+        61 | 62 | 66 | 70 => NetworkEvent::MobEvent { id, event },
         _ => return None,
     })
 }

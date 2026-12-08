@@ -11,12 +11,15 @@ use std::collections::HashMap;
 
 use glam::DVec3;
 use pomme_item::ItemStackData;
+use pomme_protocol::entity::MinecartStep;
 use pomme_registry::builtin::{EntityKind, ItemKind};
 use pomme_registry::tags;
 
 use super::MetaValue;
 use super::components::Position;
 use super::dimensions::EntityDimensions;
+use super::minecart::{MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart, is_on_rails};
+use super::minecart_lerp::MinecartLerp;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
@@ -104,9 +107,14 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::Cushion
                 | EntityKind::ShulkerBullet
         )
+        || is_minecart(kind)
         || super::display::is_display(kind)
 }
 
+/// `MinecartFurnace.tick`'s `LARGE_SMOKE` height.
+const FURNACE_SMOKE_HEIGHT: f64 = 0.8;
+/// `MinecartTNT.tick`'s `SMOKE` height.
+const TNT_SMOKE_HEIGHT: f64 = 0.5;
 /// `AbstractArrow.SHAKE_TIME`.
 const SHAKE_TIME: i32 = 7;
 /// `AbstractArrow.ID_FLAGS`' crit and no-physics bits.
@@ -119,6 +127,7 @@ const PICKUP_LIFE: u32 = 3;
 
 #[derive(Clone)]
 pub struct NonLivingEntity {
+    pub id: i32,
     pub kind: EntityKind,
     pub uuid: uuid::Uuid,
     pub position: Position,
@@ -176,8 +185,10 @@ pub struct NonLivingEntity {
     pub xp_value: i32,
     /// `ExperienceOrb.followingPlayer`'s id.
     following_player: Option<i32>,
-    /// `LinearInterpolationHandler`'s target and remaining steps.
-    interpolation: Option<(DVec3, u32)>,
+    /// `LinearInterpolationHandler.interpolationData`, while active.
+    interpolation: Option<Interpolation>,
+    // Minecarts.
+    pub minecart: MinecartState,
     // Paintings and item frames.
     block_pos: BlockPos,
     pub direction: Direction,
@@ -224,6 +235,7 @@ impl NonLivingEntity {
     ) -> Self {
         let item = default_item(kind).map(|kind| ItemStackData::new(kind, 1));
         Self {
+            id: 0,
             kind,
             uuid,
             position,
@@ -260,11 +272,16 @@ impl NonLivingEntity {
             xp_value: 0,
             following_player: None,
             interpolation: None,
+            minecart: MinecartState::new(kind),
             block_pos: BlockPos::new(0, 0, 0),
             direction: Direction::South,
             painting: None,
             frame_rotation: 0,
-            fuse: 80,
+            fuse: if kind == EntityKind::TntMinecart {
+                -1
+            } else {
+                80
+            },
             block_state: None,
             start_pos: BlockPos::new(0, 0, 0),
             crystal_time: if kind == EntityKind::EndCrystal {
@@ -281,6 +298,21 @@ impl NonLivingEntity {
             interaction_resized: false,
             color: 0,
         }
+    }
+
+    /// `AbstractMinecart`'s, `MinecartFurnace`'s synched data; whether
+    /// `index` was one of them.
+    fn apply_minecart_data(&mut self, index: u8, value: &MetaValue) -> bool {
+        match (index, value) {
+            (8..=10, value) => return self.minecart.hurt.apply_data(index, value),
+            (11, MetaValue::OptionalBlockState(state)) => self.minecart.custom_display = *state,
+            (12, MetaValue::Int(offset)) => self.minecart.display_offset = *offset,
+            (13, MetaValue::Bool(fuel)) if self.kind == EntityKind::FurnaceMinecart => {
+                self.minecart.has_fuel = *fuel;
+            }
+            _ => return false,
+        }
+        true
     }
 
     pub fn is_invisible(&self) -> bool {
@@ -404,10 +436,11 @@ impl NonLivingEntity {
     }
 
     /// `Entity.hurtClient` for a projectile's hit: true for a hanging
-    /// `BlockAttachedEntity` and a `ShulkerBullet`, so the projectile is spent.
+    /// `BlockAttachedEntity`, a `VehicleEntity` and a `ShulkerBullet`, so the
+    /// projectile is spent.
     // TODO: `EndCrystal` and `Cushion` take a player's projectile too.
     pub fn hurt_client(&self) -> bool {
-        self.is_hanging() || self.kind == EntityKind::ShulkerBullet
+        self.is_hanging() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
     }
 
     /// `AbstractArrow.setInGround`: the client's own `set`, which fires
@@ -445,16 +478,18 @@ impl NonLivingEntity {
 
     /// The pickable kinds whose box is just their dimensions: the end
     /// crystal, the interaction, lit TNT, the falling block and the cushion
-    /// (a `BlockAttachedEntity` that keeps `makeBoundingBox`).
+    /// (a `BlockAttachedEntity` that keeps `makeBoundingBox`), and the
+    /// minecarts (`isPickable`).
     fn picks_by_its_box(&self) -> bool {
-        matches!(
-            self.kind,
-            EntityKind::EndCrystal
-                | EntityKind::Interaction
-                | EntityKind::Cushion
-                | EntityKind::Tnt
-                | EntityKind::FallingBlock
-        )
+        is_minecart(self.kind)
+            || matches!(
+                self.kind,
+                EntityKind::EndCrystal
+                    | EntityKind::Interaction
+                    | EntityKind::Cushion
+                    | EntityKind::Tnt
+                    | EntityKind::FallingBlock
+            )
     }
 
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
@@ -488,7 +523,13 @@ impl NonLivingEntity {
 
     /// Where its `seat`th passenger rides (`getPassengerRidingPosition`),
     /// from its `dimensions`.
-    pub fn passenger_attachment(&self, seat: usize) -> DVec3 {
+    pub fn passenger_attachment(&self, seat: usize, rider: EntityKind) -> DVec3 {
+        // `AbstractMinecart.getPassengerAttachmentPoint`.
+        if is_minecart(self.kind)
+            && matches!(rider, EntityKind::Villager | EntityKind::WanderingTrader)
+        {
+            return DVec3::ZERO;
+        }
         let height = if self.interaction_resized {
             self.interaction_size.1
         } else {
@@ -512,25 +553,49 @@ impl NonLivingEntity {
             self.interpolation = None;
             self.prev_position = position;
             self.position = position;
-        } else if let Some(steps) = self.interpolation_steps() {
-            // `AbstractInterpolationHandler.interpolateTo`, which keeps an
-            // interpolation already heading there.
-            // TODO: a display's yaw and pitch ease the same way; these snap.
-            if self
-                .interpolation
-                .is_none_or(|(target, _)| target != *position)
-            {
-                self.interpolation = Some((*position, steps));
-            }
+        } else if self.interpolation_steps().is_some() {
+            self.interpolate_to(Some(*position), None);
         } else {
             self.position = position;
         }
     }
 
-    /// The steps a move eases over: an orb's `LinearInterpolationHandler`,
-    /// a display's `posRotInterpolationDuration`, none for the rest.
+    /// `AbstractInterpolationHandler.interpolateTo` with steps to ease over:
+    /// what the move leaves out stays the target under way, else the
+    /// entity's own, and an interpolation already heading there is kept.
+    fn interpolate_to(&mut self, position: Option<DVec3>, rotation: Option<(f32, f32)>) {
+        let Some(steps) = self.interpolation_steps() else {
+            return;
+        };
+        let current = self.interpolation.unwrap_or(Interpolation {
+            position: *self.position,
+            y_rot: self.y_rot,
+            x_rot: self.x_rot,
+            steps,
+        });
+        let (y_rot, x_rot) = rotation.unwrap_or((current.y_rot, current.x_rot));
+        let target = Interpolation {
+            position: position.unwrap_or(current.position),
+            y_rot,
+            x_rot,
+            steps,
+        };
+        if self
+            .interpolation
+            .is_none_or(|active| !active.heads_to(&target))
+        {
+            self.interpolation = Some(target);
+        }
+    }
+
+    /// The steps a move eases over: an orb's or a minecart's
+    /// `LinearInterpolationHandler`, a display's `posRotInterpolationDuration`,
+    /// none for the rest.
     fn interpolation_steps(&self) -> Option<u32> {
-        if self.kind == EntityKind::ExperienceOrb {
+        if self.minecart.lerp.is_some() {
+            return Some(0);
+        }
+        if self.kind == EntityKind::ExperienceOrb || is_minecart(self.kind) {
             return Some(INTERPOLATION_STEPS);
         }
         Some(self.display.as_ref()?.pos_rot_duration.max(0) as u32)
@@ -540,6 +605,23 @@ impl NonLivingEntity {
     /// snaps a move, its rotation and the last tick's to it.
     fn snaps_moves(&self) -> bool {
         self.interpolation_steps() == Some(0)
+    }
+}
+
+/// `LinearInterpolationHandler.InterpolationData`: where a move eases to and
+/// the ticks left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Interpolation {
+    position: DVec3,
+    y_rot: f32,
+    x_rot: f32,
+    steps: u32,
+}
+
+impl Interpolation {
+    /// `PositionAndRotation.is`.
+    fn heads_to(&self, other: &Self) -> bool {
+        (self.position, self.y_rot, self.x_rot) == (other.position, other.y_rot, other.x_rot)
     }
 }
 
@@ -625,12 +707,44 @@ pub struct NonLivingStore {
     /// Where lit TNT asked for a `SMOKE` particle this tick, until
     /// [`Self::take_smoke`] drains them.
     smoke: Vec<DVec3>,
+    /// Where a furnace minecart asked for a `LARGE_SMOKE` particle, until
+    /// [`Self::take_large_smoke`] drains them.
+    large_smoke: Vec<DVec3>,
+    /// `AbstractMinecart.useExperimentalMovement`, from the enabled features.
+    experimental_minecarts: bool,
     /// Where a shulker bullet asked for an `END_ROD` particle this tick,
     /// until [`Self::take_end_rod`] drains them.
     end_rod: Vec<DVec3>,
 }
 
 impl NonLivingStore {
+    pub fn set_experimental_minecarts(&mut self, enabled: bool) {
+        self.experimental_minecarts = enabled;
+    }
+
+    pub fn experimental_minecarts(&self) -> bool {
+        self.experimental_minecarts
+    }
+
+    /// The minecarts' boxes.
+    pub fn minecart_boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
+        self.entities
+            .values()
+            .filter(|e| is_minecart(e.kind))
+            .map(|e| e.dimensions_box(*e.position))
+    }
+
+    /// `handleMinecartAlongTrack`.
+    pub fn add_minecart_steps(&mut self, id: i32, steps: &[MinecartStep]) {
+        if let Some(lerp) = self
+            .entities
+            .get_mut(&id)
+            .and_then(|e| e.minecart.lerp.as_mut())
+        {
+            lerp.push(steps);
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -652,6 +766,31 @@ impl NonLivingStore {
         std::mem::take(&mut self.smoke)
     }
 
+    /// The `LARGE_SMOKE` particles furnace minecarts asked for since the
+    /// last call.
+    pub fn take_large_smoke(&mut self) -> Vec<DVec3> {
+        std::mem::take(&mut self.large_smoke)
+    }
+
+    /// `AbstractMinecart.animateHurt`, from a hurt animation packet.
+    pub fn animate_hurt(&mut self, id: i32) {
+        if let Some(e) = self.entities.get_mut(&id)
+            && is_minecart(e.kind)
+        {
+            e.minecart.hurt.animate();
+        }
+    }
+
+    /// `MinecartTNT.handleEntityEvent`: the event that primes the fuse.
+    pub fn handle_event(&mut self, id: i32, event: i8) {
+        if let Some(e) = self.entities.get_mut(&id)
+            && e.kind == EntityKind::TntMinecart
+            && event == PRIME_FUSE_EVENT
+        {
+            e.fuse = PRIMED_FUSE;
+        }
+    }
+
     /// The `END_ROD` particles shulker bullets asked for since the last call.
     pub fn take_end_rod(&mut self) -> Vec<DVec3> {
         std::mem::take(&mut self.end_rod)
@@ -659,6 +798,13 @@ impl NonLivingStore {
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
         self.entities.get(&id)
+    }
+
+    /// `MinecartFurnace.addFuel` for a click the player made.
+    pub fn add_fuel(&mut self, id: i32) {
+        if let Some(e) = self.entities.get_mut(&id) {
+            e.minecart.add_fuel();
+        }
     }
 
     pub fn pickups(&self) -> &[NonLivingPickup] {
@@ -680,6 +826,10 @@ impl NonLivingStore {
         data: i32,
     ) {
         let mut entity = NonLivingEntity::new(kind, uuid, position, velocity, y_rot, x_rot);
+        entity.id = id;
+        if self.experimental_minecarts && is_minecart(kind) {
+            entity.minecart.lerp = Some(MinecartLerp::default());
+        }
         if entity.is_hanging() {
             entity.block_pos = BlockPos::containing(*position);
             entity.set_direction(Direction::from_3d(data));
@@ -738,13 +888,16 @@ impl NonLivingStore {
     pub fn rotate(&mut self, id: i32, y_rot: f32, x_rot: f32, on_ground: bool) {
         if let Some(e) = self.entities.get_mut(&id) {
             e.on_ground = on_ground;
-            if !e.is_hanging() {
+            if e.snaps_moves() {
                 e.y_rot = y_rot;
                 e.x_rot = x_rot;
-            }
-            if e.snaps_moves() {
                 e.prev_y_rot = y_rot;
                 e.prev_x_rot = x_rot;
+            } else if e.interpolation_steps().is_some() {
+                e.interpolate_to(None, Some((y_rot, x_rot)));
+            } else if !e.is_hanging() {
+                e.y_rot = y_rot;
+                e.x_rot = x_rot;
             }
         }
     }
@@ -833,6 +986,7 @@ impl NonLivingStore {
             // `ItemFrame.DATA_ROTATION`.
             (10, MetaValue::Int(rotation)) if is_item_frame(e.kind) => e.frame_rotation = rotation,
             (8, MetaValue::Int(fuse)) if e.kind == EntityKind::Tnt => e.fuse = fuse,
+            (index, value) if is_minecart(e.kind) && e.apply_minecart_data(index, &value) => {}
             (9, MetaValue::BlockState(state)) if e.kind == EntityKind::Tnt => {
                 e.block_state = Some(state);
             }
@@ -942,7 +1096,7 @@ impl NonLivingStore {
     /// spent TNT, a falling block of air).
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
-        let smoke = &mut self.smoke;
+        let (smoke, large_smoke) = (&mut self.smoke, &mut self.large_smoke);
         let end_rod = &mut self.end_rod;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
@@ -953,15 +1107,25 @@ impl NonLivingStore {
             e.prev_position = e.position;
             e.prev_y_rot = e.y_rot;
             e.prev_x_rot = e.x_rot;
-            if let Some((target, steps)) = e.interpolation {
+            if let Some(target) = e.interpolation.as_mut() {
                 // `LinearInterpolationHandler.doInterpolate`.
-                e.position = e.position.lerp(Position::from(target), 1.0 / steps as f64);
-                e.interpolation = (steps > 1).then_some((target, steps - 1));
+                let alpha = 1.0 / target.steps as f64;
+                e.position = e.position.lerp(Position::from(target.position), alpha);
+                e.y_rot = super::lerp_angle(e.y_rot, target.y_rot, alpha as f32);
+                e.x_rot = glam::FloatExt::lerp(e.x_rot, target.x_rot, alpha as f32);
+                target.steps -= 1;
+                if target.steps == 0 {
+                    e.interpolation = None;
+                }
             }
             e.tick_count += 1;
             let alive = match e.kind {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
                 EntityKind::Tnt => tick_tnt(e, world, smoke),
+                kind if is_minecart(kind) => {
+                    tick_minecart(e, world, smoke, large_smoke);
+                    true
+                }
                 EntityKind::FallingBlock => tick_falling_block(e, world),
                 kind if thrown_item_style(kind).is_some() => {
                     tick_thrown(e, id, world);
@@ -1514,9 +1678,9 @@ fn move_self(e: &mut NonLivingEntity, world: &TickWorld<'_>, size: f64) {
     let movement = e.velocity;
     let (delta, _) = move_with_collision(e, world, size, movement);
     e.position += delta;
-    if let Some((target, steps)) = e.interpolation {
+    if let Some(target) = e.interpolation.as_mut() {
         // `AbstractInterpolationHandler.applyPredictedMovement`.
-        e.interpolation = Some((target + delta, steps));
+        target.position += delta;
     }
     // `Entity.move`, whose `delta` is the asked movement (`movement` here):
     // the vertical state only updates when it asked to move vertically, as
@@ -1581,6 +1745,43 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec
     update_in_water(e, world, true);
     smoke.push(DVec3::new(e.position.x, e.position.y + 0.5, e.position.z));
     true
+}
+
+/// `AbstractMinecart.tick` and its subclasses' as the client runs it: the
+/// hurt countdowns, a lit furnace's `LARGE_SMOKE` and a primed TNT's `SMOKE`;
+/// the movement is the server's.
+fn tick_minecart(
+    e: &mut NonLivingEntity,
+    world: &TickWorld<'_>,
+    smoke: &mut Vec<DVec3>,
+    large_smoke: &mut Vec<DVec3>,
+) {
+    e.minecart.hurt.tick();
+    if let Some(lerp) = e.minecart.lerp.as_mut() {
+        // `NewMinecartBehavior.tick`'s client branch.
+        if let Some(cart) = lerp.tick(*e.position, e.velocity, e.y_rot, e.x_rot) {
+            e.position = cart.position.into();
+            e.velocity = cart.movement;
+            e.x_rot = cart.x_rot;
+            e.y_rot = cart.y_rot;
+        }
+        e.minecart.on_rails = is_on_rails(world.chunks, world.block_state_table, *e.position);
+    } else if e.interpolation.is_none() {
+        // `OldMinecartBehavior.tick`, once no interpolation is left.
+        e.x_rot %= 360.0;
+        e.y_rot %= 360.0;
+    }
+    let at = |y: f64| DVec3::new(e.position.x, e.position.y + y, e.position.z);
+    match e.kind {
+        EntityKind::FurnaceMinecart if e.minecart.has_fuel && fastrand::i32(0..4) == 0 => {
+            large_smoke.push(at(FURNACE_SMOKE_HEIGHT));
+        }
+        EntityKind::TntMinecart if e.fuse > 0 => {
+            e.fuse -= 1;
+            smoke.push(at(TNT_SMOKE_HEIGHT));
+        }
+        _ => {}
+    }
 }
 
 /// `ExperienceOrb.tick` as the client runs it: merging, unsticking and
@@ -1723,6 +1924,110 @@ mod tests {
         assert!(store.take_smoke().is_empty());
     }
 
+    /// `AbstractMinecart.animateHurt` flips the direction and starts the
+    /// wobble, which ticks down with its damage.
+    #[test]
+    fn a_hurt_minecart_wobbles_then_settles() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::Minecart, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.animate_hurt(1);
+        let cart = &store.get(1).unwrap().minecart;
+        assert_eq!((cart.hurt.time, cart.hurt.dir), (10, -1));
+        store.tick(&world);
+        assert_eq!(store.get(1).unwrap().minecart.hurt.time, 9);
+        for _ in 0..9 {
+            store.tick(&world);
+        }
+        assert_eq!(store.get(1).unwrap().minecart.hurt.time, 0);
+    }
+
+    /// `MinecartTNT.handleEntityEvent` primes the fuse, which then smokes
+    /// half a block above the cart each tick it lasts.
+    #[test]
+    fn a_primed_tnt_minecart_counts_down_and_smokes() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::TntMinecart, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.tick(&world);
+        assert_eq!(store.get(1).unwrap().fuse, -1);
+        assert!(store.take_smoke().is_empty());
+        store.handle_event(1, PRIME_FUSE_EVENT);
+        assert_eq!(store.get(1).unwrap().fuse, PRIMED_FUSE);
+        store.tick(&world);
+        let at = store.get(1).unwrap().position;
+        assert_eq!(store.get(1).unwrap().fuse, PRIMED_FUSE - 1);
+        assert_eq!(store.take_smoke(), [DVec3::new(at.x, at.y + 0.5, at.z)]);
+    }
+
+    /// `MinecartFurnace.tick`: a lit one puffs `LARGE_SMOKE` 0.8 above
+    /// itself now and then, a dark one never does.
+    #[test]
+    fn a_fuelled_furnace_minecart_puffs_large_smoke() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::FurnaceMinecart, DVec3::new(0.5, 64.0, 0.5), 0);
+        for _ in 0..200 {
+            store.tick(&world);
+        }
+        assert!(store.take_large_smoke().is_empty());
+        store.apply_entity_data(1, 13, MetaValue::Bool(true));
+        for _ in 0..200 {
+            store.tick(&world);
+        }
+        let puffs = store.take_large_smoke();
+        assert!(!puffs.is_empty() && puffs.len() < 200);
+        let at = store.get(1).unwrap().position;
+        assert!(
+            puffs
+                .iter()
+                .all(|p| *p == DVec3::new(at.x, at.y + 0.8, at.z))
+        );
+    }
+
+    /// A move turns a minecart over three ticks, the way it moves.
+    #[test]
+    fn a_minecart_eases_into_its_new_heading() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::Minecart, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.rotate(1, 90.0, 0.0, true);
+        store.tick(&world);
+        assert!((store.get(1).unwrap().y_rot - 30.0).abs() < 1e-3);
+        store.tick(&world);
+        store.tick(&world);
+        assert!((store.get(1).unwrap().y_rot - 90.0).abs() < 1e-3);
+    }
+
+    /// Once settled, a heading past a full turn is wrapped.
+    #[test]
+    fn a_settled_minecart_keeps_its_heading_within_a_turn() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::Minecart, DVec3::new(0.5, 64.0, 0.5), 0);
+        store.rotate(1, 400.0, 0.0, true);
+        for _ in 0..3 {
+            store.tick(&world);
+        }
+        assert!((store.get(1).unwrap().y_rot - 40.0).abs() < 1e-3);
+    }
+
+    /// `AbstractMinecart.getPassengerAttachmentPoint` lowers a villager's
+    /// seat to the cart's origin.
+    #[test]
+    fn a_minecart_seats_a_villager_lower() {
+        let store = spawn(EntityKind::Minecart, DVec3::ZERO, 0);
+        let cart = store.get(1).unwrap();
+        assert_eq!(
+            cart.passenger_attachment(0, EntityKind::Villager),
+            DVec3::ZERO
+        );
+        assert_eq!(
+            cart.passenger_attachment(0, EntityKind::Player),
+            DVec3::new(0.0, 0.1875, 0.0)
+        );
+    }
+
     /// `ShulkerBullet.tick`: it moves by its velocity, turns halfway towards
     /// it, and asks for an `END_ROD` where it was, a little above.
     #[test]
@@ -1748,6 +2053,13 @@ mod tests {
         assert!(store.get(1).unwrap().hurt_client());
         let store = spawn(EntityKind::Tnt, DVec3::ZERO, 0);
         assert!(!store.get(1).unwrap().hurt_client());
+    }
+
+    /// `VehicleEntity.hurtClient`: an arrow that hits a minecart is spent.
+    #[test]
+    fn a_minecart_takes_the_hit() {
+        let store = spawn(EntityKind::ChestMinecart, DVec3::ZERO, 0);
+        assert!(store.get(1).unwrap().hurt_client());
     }
 
     /// `PrimedTnt.isPickable` and `FallingBlockEntity.isPickable`: both can be
@@ -1827,19 +2139,55 @@ mod tests {
         assert!(!interaction.can_be_hit_by_projectile());
     }
 
+    /// Under `minecart_improvements` a teleport snaps the cart, and the
+    /// server's steps wait for the cart's tick.
+    #[test]
+    fn an_experimental_cart_snaps_a_teleport() {
+        let mut store = NonLivingStore::new();
+        store.set_experimental_minecarts(true);
+        store.spawn(
+            1,
+            EntityKind::Minecart,
+            uuid::Uuid::nil(),
+            DVec3::ZERO.into(),
+            DVec3::ZERO,
+            0.0,
+            0.0,
+            0,
+        );
+        store.teleport(1, DVec3::new(10.0, 0.0, 0.0).into(), None);
+        assert_eq!(store.get(1).unwrap().position.x, 10.0);
+        assert_eq!(store.get(1).unwrap().interpolation, None);
+        store.add_minecart_steps(
+            1,
+            &[MinecartStep {
+                position: DVec3::new(11.0, 0.0, 0.0),
+                movement: DVec3::ZERO,
+                y_rot: 0.0,
+                x_rot: 0.0,
+                weight: 1.0,
+            }],
+        );
+        let lerp = store.get(1).unwrap().minecart.lerp.clone().unwrap();
+        assert!(!lerp.has_lerp());
+    }
+
     /// An interaction seats its passengers at its feet until a pose or size
     /// arrives, then on its height.
     #[test]
     fn an_interaction_seats_on_its_height_once_sized() {
         let mut store = spawn(EntityKind::Interaction, DVec3::ZERO, 0);
-        assert_eq!(store.get(1).unwrap().passenger_attachment(0), DVec3::ZERO);
+        let seat = |store: &NonLivingStore| {
+            store
+                .get(1)
+                .unwrap()
+                .passenger_attachment(0, EntityKind::Player)
+        };
+        assert_eq!(seat(&store), DVec3::ZERO);
         store.set_pose(1);
-        assert_eq!(store.get(1).unwrap().passenger_attachment(0), DVec3::Y);
+        assert_eq!(seat(&store), DVec3::Y);
         store.apply_entity_data(1, 9, MetaValue::Float(2.0));
-        assert_eq!(
-            store.get(1).unwrap().passenger_attachment(0),
-            DVec3::Y * 2.0
-        );
+        assert_eq!(seat(&store), DVec3::Y * 2.0);
     }
 
     fn spawn(kind: EntityKind, at: DVec3, data: i32) -> NonLivingStore {
@@ -2004,7 +2352,11 @@ mod tests {
         store.teleport(1, Position::from(DVec3::X), None);
         let orb = store.get(1).unwrap();
         assert_eq!(*orb.position, DVec3::ZERO);
-        assert_eq!(orb.interpolation, Some((DVec3::X, INTERPOLATION_STEPS)));
+        let target = orb.interpolation.unwrap();
+        assert_eq!(
+            (target.position, target.steps),
+            (DVec3::X, INTERPOLATION_STEPS)
+        );
     }
 
     /// A display eases a move over its `teleport_duration`, keeping an
@@ -2016,11 +2368,22 @@ mod tests {
         assert_eq!(*store.get(1).unwrap().position, DVec3::X);
         store.apply_entity_data(1, 10, MetaValue::Int(5));
         store.teleport(1, Position::from(DVec3::Y), None);
-        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        let target = |store: &NonLivingStore| {
+            let target = store.get(1).unwrap().interpolation.unwrap();
+            (target.position, target.steps)
+        };
+        store
+            .entities
+            .get_mut(&1)
+            .unwrap()
+            .interpolation
+            .as_mut()
+            .unwrap()
+            .steps = 2;
         store.teleport(1, Position::from(DVec3::Y), None);
-        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Y, 2)));
+        assert_eq!(target(&store), (DVec3::Y, 2));
         store.teleport(1, Position::from(DVec3::Z), None);
-        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Z, 5)));
+        assert_eq!(target(&store), (DVec3::Z, 5));
     }
 
     /// With no `teleport_duration` a display snaps a move and its turn,
@@ -2028,7 +2391,12 @@ mod tests {
     #[test]
     fn a_display_without_a_duration_snaps() {
         let mut store = spawn(EntityKind::TextDisplay, DVec3::ZERO, 0);
-        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        store.entities.get_mut(&1).unwrap().interpolation = Some(Interpolation {
+            position: DVec3::Y,
+            y_rot: 0.0,
+            x_rot: 0.0,
+            steps: 2,
+        });
         store.teleport(1, Position::from(DVec3::X), None);
         store.rotate(1, 90.0, 10.0, false);
         let display = store.get(1).unwrap();
@@ -2126,6 +2494,22 @@ mod tests {
         assert_eq!(orb.position.x, 100.0);
         assert_eq!(orb.prev_position.x, 100.0);
         assert_eq!(orb.interpolation, None);
+    }
+
+    /// `LinearInterpolationHandler` eases a cart's move and turn together: a
+    /// turn keeps the move's target, a move keeps the turn's.
+    #[test]
+    fn a_cart_eases_its_move_and_turn_together() {
+        let mut store = spawn(EntityKind::Minecart, DVec3::ZERO, 0);
+        let target = |store: &NonLivingStore| {
+            let target = store.get(1).unwrap().interpolation.unwrap();
+            (target.position, target.y_rot)
+        };
+        store.teleport(1, Position::from(DVec3::X), None);
+        store.rotate(1, 90.0, 0.0, false);
+        assert_eq!(target(&store), (DVec3::X, 90.0));
+        store.teleport(1, Position::from(DVec3::Z), None);
+        assert_eq!(target(&store), (DVec3::Z, 90.0));
     }
 
     /// `handleMoveEntity` eases however far the move goes.

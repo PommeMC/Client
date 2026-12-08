@@ -10,8 +10,11 @@ pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
 pub mod light;
+pub mod minecart;
+pub mod minecart_lerp;
 pub mod non_living;
 pub mod shadow;
+pub mod vehicle;
 pub mod villager;
 pub mod warden;
 pub mod wither;
@@ -2728,9 +2731,9 @@ impl EntityStore {
             (_, 3, Bool(b)) => entity.custom_name_visible = b,
             (k, 5, Bool(b)) if is_boat(k) => entity.boat_sim.no_gravity = b,
             // Boats aren't living: `VehicleEntity` 8-10, `AbstractBoat` 11-13.
-            (k, 8, Int(t)) if is_boat(k) => entity.boat_sim.hurt_time = t,
-            (k, 9, Int(d)) if is_boat(k) => entity.boat_sim.hurt_dir = d,
-            (k, 10, Float(d)) if is_boat(k) => entity.boat_sim.damage = d,
+            (k, 8..=10, value) if is_boat(k) => {
+                entity.boat_sim.hurt.apply_data(index, &value);
+            }
             (k, 11, Bool(b)) if is_boat(k) => entity.boat_sim.paddle_state[0] = b,
             (k, 12, Bool(b)) if is_boat(k) => entity.boat_sim.paddle_state[1] = b,
             (k, 13, Int(t)) if is_boat(k) => entity.boat_sim.bubble_time = t,
@@ -3446,6 +3449,12 @@ pub fn is_raft(kind: EntityKind) -> bool {
 pub fn is_chest_boat(kind: EntityKind) -> bool {
     let s = kind.to_str();
     s.ends_with("_chest_boat") || s.ends_with("_chest_raft")
+}
+
+/// Vanilla's `ContainerEntity` implementors, the entities that are a
+/// `MenuProvider`.
+pub fn is_container_entity(kind: EntityKind) -> bool {
+    is_chest_boat(kind) || matches!(kind, EntityKind::ChestMinecart | EntityKind::HopperMinecart)
 }
 
 /// Vanilla's `Animal` subclasses.

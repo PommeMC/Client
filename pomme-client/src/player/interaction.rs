@@ -91,12 +91,22 @@ pub enum HitResult {
     Entity(EntityHitResult),
 }
 
+/// A click that fuelled a furnace minecart, which `MinecartFurnace.interact`
+/// shrinks the clicking hand's stack for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FuelClick {
+    pub entity_id: i32,
+    pub hand: InteractionHand,
+}
+
 /// What a right click on an entity reads beyond the player's own state.
 #[derive(Clone, Copy)]
 pub struct EntityUse<'a> {
     /// The local player is a spectator, for whom `MultiPlayerGameMode`'s
     /// `interact` and `useItem` pass.
     pub spectator: bool,
+    /// `Player.canUseGameMasterBlocks`.
+    pub game_master: bool,
     pub entities: &'a EntityStore,
     pub non_living: &'a crate::entity::non_living::NonLivingStore,
     /// Every vehicle's passengers.
@@ -244,6 +254,7 @@ pub struct InteractionState {
     carried_slot: u8,
     last_teleport_seq: u32,
     pending_predictions: HashMap<BlockPos, ServerVerifiedState>,
+    fuel_clicks: Vec<FuelClick>,
     is_destroying: bool,
     destroy_pos: BlockPos,
     /// Held stack captured when the break started, vanilla `destroyingItem`;
@@ -281,6 +292,7 @@ impl InteractionState {
             carried_slot: 0,
             last_teleport_seq: 0,
             pending_predictions: HashMap::new(),
+            fuel_clicks: Vec::new(),
             is_destroying: false,
             destroy_pos: BlockPos {
                 x: -1,
@@ -488,6 +500,7 @@ impl InteractionState {
         entities: &EntityStore,
         non_living: &crate::entity::non_living::NonLivingStore,
         is_spectator: &dyn Fn(&crate::entity::LivingEntity) -> bool,
+        same_root_vehicle: &dyn Fn(i32) -> bool,
         attributes: &AttributeMap,
         creative: bool,
         held_item: Option<&str>,
@@ -515,7 +528,14 @@ impl InteractionState {
             .unwrap_or(max_dist * max_dist);
         let to = from + dir.as_dvec3() * block_dist_sq.sqrt();
 
-        if let Some(hit) = nearest_entity_hit(from, to, entities, non_living, is_spectator) {
+        if let Some(hit) = nearest_entity_hit(
+            from,
+            to,
+            entities,
+            non_living,
+            is_spectator,
+            same_root_vehicle,
+        ) {
             let dist_sq = hit.location.distance_squared(from);
             if dist_sq < block_dist_sq {
                 self.target =
@@ -947,28 +967,33 @@ impl InteractionState {
                         h.stack
                             .is_some_and(|stack| stack.kind == ItemKind::GoldenDandelion)
                     };
+                    let passengers = entity_use
+                        .passengers
+                        .get(&hit.entity_id)
+                        .map_or(0, Vec::len);
+                    let clicker = Clicker {
+                        held: held.stack,
+                        hand,
+                        item_tags: entity_use.item_tags,
+                        sneaking,
+                        holding_golden_dandelion: hands.iter().any(golden_dandelion),
+                        position: player_pos,
+                        thundering: entity_use.entities.thundering,
+                        game_master: entity_use.game_master,
+                    };
                     let taken = match entity_use.entities.living.get(&hit.entity_id) {
                         None => entity_use.non_living.get(hit.entity_id).and_then(|entity| {
-                            entity_interact::non_living_interact(entity, held.stack)
+                            if entity_interact::furnace_takes_fuel(entity, held.stack) {
+                                self.fuel_clicks.push(FuelClick {
+                                    entity_id: hit.entity_id,
+                                    hand,
+                                });
+                            }
+                            entity_interact::non_living_interact(entity, passengers, clicker)
                         }),
-                        Some(entity) => entity_interact::interact_on(
-                            Target {
-                                entity,
-                                passengers: entity_use
-                                    .passengers
-                                    .get(&hit.entity_id)
-                                    .map_or(0, Vec::len),
-                            },
-                            Clicker {
-                                held: held.stack,
-                                hand,
-                                item_tags: entity_use.item_tags,
-                                sneaking,
-                                holding_golden_dandelion: hands.iter().any(golden_dandelion),
-                                position: player_pos,
-                                thundering: entity_use.entities.thundering,
-                            },
-                        ),
+                        Some(entity) => {
+                            entity_interact::interact_on(Target { entity, passengers }, clicker)
+                        }
                     };
                     match taken {
                         Some(taken) => UseResult::Success {
@@ -1149,6 +1174,11 @@ impl InteractionState {
             dirty_chunks,
         );
         UseResult::Success { swing: true }
+    }
+
+    /// The clicks that fuelled a furnace minecart since the last call.
+    pub fn take_fuel_clicks(&mut self) -> Vec<FuelClick> {
+        std::mem::take(&mut self.fuel_clicks)
     }
 
     /// Vanilla `Item.useOn` for the items whose client-side result is a
@@ -2491,15 +2521,16 @@ pub fn raycast(
 /// ray origin counts as distance zero, and the last such box wins; a box hit
 /// after one of those replaces it, as vanilla's loop does. Vanilla walks the
 /// entities in the order they entered their section; ascending id stands in
-/// for that, so equally near entities don't resolve at random.
-// TODO: vanilla skips the player's own vehicle unless the ray starts inside
-// a box.
+/// for that, so equally near entities don't resolve at random. An entity
+/// riding with the player (`same_root_vehicle`) is hit only where the ray
+/// started inside a box.
 fn nearest_entity_hit(
     from: DVec3,
     to: DVec3,
     entities: &EntityStore,
     non_living: &crate::entity::non_living::NonLivingStore,
     is_spectator: &dyn Fn(&crate::entity::LivingEntity) -> bool,
+    same_root_vehicle: &dyn Fn(i32) -> bool,
 ) -> Option<EntityHitResult> {
     // (id, box, position, `canBePickedFromInside`, is a dragon part).
     let living = entities
@@ -2556,10 +2587,17 @@ fn nearest_entity_hit(
     let mut nearest_dist_sq = f64::MAX;
     let mut nearest = None;
     for (hit, dist_sq, _) in touched {
-        if dist_sq == 0.0 || dist_sq < nearest_dist_sq || nearest_dist_sq == 0.0 {
-            nearest_dist_sq = dist_sq;
-            nearest = Some(hit);
+        if dist_sq != 0.0 && dist_sq >= nearest_dist_sq && nearest_dist_sq != 0.0 {
+            continue;
         }
+        if dist_sq != 0.0 && same_root_vehicle(hit.entity_id) {
+            if nearest_dist_sq == 0.0 {
+                nearest = Some(hit);
+            }
+            continue;
+        }
+        nearest_dist_sq = dist_sq;
+        nearest = Some(hit);
     }
     nearest
 }
@@ -2761,6 +2799,7 @@ fn torch_placement(
 
 #[cfg(test)]
 mod tests {
+    use crate::entity::non_living::NonLivingStore;
     #[test]
     fn every_menu_block_ends_the_use_click() {
         for id in [
@@ -3279,7 +3318,7 @@ mod tests {
             hit_point: dvec3(1.5, 64.5625, 1.5),
         };
         let entities = EntityStore::new();
-        let non_living = crate::entity::non_living::NonLivingStore::new();
+        let non_living = NonLivingStore::new();
         let player_aabb = Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2));
         let block_tags = place_tags(table);
         let world = PlaceWorld {
@@ -3392,11 +3431,6 @@ mod tests {
 
     /// As [`boat_over`], with a living `kind` standing at the boat's spot.
     fn boat_over_with(name: &str, kind: Option<EntityKind>) -> UseResult {
-        let block_registry = BlockRegistry::native();
-        let chunks = ChunkStore::with_origin_chunk();
-        let table = block_registry.block_state_table();
-        let state = table.state_with(name, &[]).expect("block state");
-        chunks.set_block_state(1, 64, 1, state, table);
         let mut entities = EntityStore::new();
         if let Some(kind) = kind {
             let mut entity = crate::entity::LivingEntity::new(
@@ -3408,26 +3442,92 @@ mod tests {
             entity.health = 10.0;
             entities.living.insert(1, entity);
         }
-        let non_living = crate::entity::non_living::NonLivingStore::new();
+        boat_over_in(name, &entities, &NonLivingStore::new())
+    }
+
+    /// As [`boat_over`], among `entities` and `non_living`.
+    fn boat_over_in(name: &str, entities: &EntityStore, non_living: &NonLivingStore) -> UseResult {
+        place_world(name, entities, non_living, |world| {
+            let mut state = InteractionState::new();
+            state.block_range = 4.5;
+            state.boat_use(
+                world,
+                &ItemStackData::new(ItemKind::OakBoat, 1),
+                dvec3(1.5, 66.0, 1.5),
+                dvec3(0.0, -1.0, 0.0),
+            )
+        })
+    }
+
+    /// Runs `f` in a world whose (1, 64, 1) holds `name`, with the player
+    /// out of the way.
+    fn place_world<T>(
+        name: &str,
+        entities: &EntityStore,
+        non_living: &NonLivingStore,
+        f: impl FnOnce(&PlaceWorld) -> T,
+    ) -> T {
+        let chunks = ChunkStore::with_origin_chunk();
+        let table = BlockRegistry::native().block_state_table();
+        let state = table.state_with(name, &[]).expect("block state");
+        chunks.set_block_state(1, 64, 1, state, table);
         let block_tags = place_tags(table);
-        let world = PlaceWorld {
+        f(&PlaceWorld {
             chunks: &chunks,
             table,
             block_tags: &block_tags,
-            entities: &entities,
-            non_living: &non_living,
+            entities,
+            non_living,
             is_spectator: &|_| false,
             spectator: false,
             player_aabb: Aabb::new(dvec3(10.0, 64.0, 10.0), dvec3(10.6, 65.8, 10.6)),
+        })
+    }
+
+    /// A store with a minecart over (1, 64, 1), its feet at `y`.
+    fn cart_over_the_target(y: f64) -> NonLivingStore {
+        let mut non_living = NonLivingStore::new();
+        non_living.spawn(
+            2,
+            EntityKind::Minecart,
+            uuid::Uuid::nil(),
+            Position::new(1.5, y, 1.5),
+            DVec3::ZERO,
+            0.0,
+            0.0,
+            0,
+        );
+        non_living
+    }
+
+    /// `MinecartItem.useOn` under `minecart_improvements` fails where a cart
+    /// already stands; without it the rail takes another.
+    #[test]
+    fn a_minecart_fails_on_another_under_minecart_improvements() {
+        let hit = BlockHitResult {
+            block_pos: BlockPos::new(1, 64, 1),
+            face: Direction::Up,
+            hit_point: dvec3(1.5, 64.0625, 1.5),
         };
-        let mut state = InteractionState::new();
-        state.block_range = 4.5;
-        state.boat_use(
-            &world,
-            &ItemStackData::new(ItemKind::OakBoat, 1),
-            dvec3(1.5, 66.0, 1.5),
-            dvec3(0.0, -1.0, 0.0),
-        )
+        let mut non_living = cart_over_the_target(64.1);
+        let place = |non_living: &NonLivingStore| {
+            place_world("rail", &EntityStore::new(), non_living, |world| {
+                InteractionState::new().minecart_use_on(world, hit)
+            })
+        };
+        assert_eq!(place(&non_living), UseResult::Success { swing: true });
+        non_living.set_experimental_minecarts(true);
+        assert_eq!(place(&non_living), UseResult::Fail);
+    }
+
+    /// `AbstractBoat.canVehicleCollide`: a pushable minecart blocks a boat.
+    #[test]
+    fn a_boat_fails_on_a_minecart() {
+        let carts = cart_over_the_target(65.0);
+        assert_eq!(
+            boat_over_in("stone", &EntityStore::new(), &carts),
+            UseResult::Fail
+        );
     }
 
     #[test]
@@ -3511,7 +3611,7 @@ mod tests {
     /// grown by a pick radius of 1.
     #[test]
     fn a_fireball_is_picked_within_its_pick_radius() {
-        let mut store = crate::entity::non_living::NonLivingStore::new();
+        let mut store = NonLivingStore::new();
         for (id, kind, x) in [
             (4, EntityKind::Fireball, 0.0),
             (5, EntityKind::Snowball, 3.0),
@@ -3534,6 +3634,7 @@ mod tests {
                 &EntityStore::new(),
                 &store,
                 &|_| false,
+                &|_| false,
             )
             .map(|hit| hit.entity_id)
         };
@@ -3545,7 +3646,7 @@ mod tests {
 
     #[test]
     fn item_frames_are_picked() {
-        let mut hanging = crate::entity::non_living::NonLivingStore::new();
+        let mut hanging = NonLivingStore::new();
         // Facing south (3), on the block at z = 2: its box sits at z 2.0..2.0625.
         hanging.spawn(
             4,
@@ -3564,8 +3665,45 @@ mod tests {
             &EntityStore::new(),
             &hanging,
             &|_| false,
+            &|_| false,
         );
         assert_eq!(hit.map(|hit| hit.entity_id), Some(4));
+    }
+
+    /// `ProjectileUtil.getEntityHitResult`: the ray passes the cart the
+    /// player rides, but takes it when it started inside another box.
+    #[test]
+    fn the_players_own_vehicle_is_passed() {
+        let mut carts = NonLivingStore::new();
+        for (id, z) in [(4, 0.0), (5, 2.0)] {
+            carts.spawn(
+                id,
+                EntityKind::Minecart,
+                uuid::Uuid::nil(),
+                Position::new(0.5, 1.0, z + 0.5),
+                DVec3::ZERO,
+                0.0,
+                0.0,
+                0,
+            );
+        }
+        let pick = |from: DVec3, ridden: i32| {
+            nearest_entity_hit(
+                from,
+                from + DVec3::Z * 5.0,
+                &EntityStore::new(),
+                &carts,
+                &|_| false,
+                &|id| id == ridden,
+            )
+            .map(|hit| hit.entity_id)
+        };
+        let outside = DVec3::new(0.5, 1.3, -1.0);
+        assert_eq!(pick(outside, 4), Some(5));
+        assert_eq!(pick(outside, 5), Some(4));
+        // Once the ray starts inside cart 4, the ridden cart 5 after it
+        // takes the hit.
+        assert_eq!(pick(DVec3::new(0.5, 1.3, 0.5), 5), Some(5));
     }
 
     /// `Player.isPickable`: a spectator lets the ray through.
@@ -3579,10 +3717,11 @@ mod tests {
             LookDirection::default(),
             uuid::Uuid::nil(),
         );
-        let none = crate::entity::non_living::NonLivingStore::new();
+        let none = NonLivingStore::new();
         let (from, to) = (DVec3::new(0.0, 1.0, 0.0), DVec3::new(0.0, 1.0, 6.0));
         let pick = |spectating: bool| {
-            nearest_entity_hit(from, to, &entities, &none, &|_| spectating).map(|h| h.entity_id)
+            nearest_entity_hit(from, to, &entities, &none, &|_| spectating, &|_| false)
+                .map(|h| h.entity_id)
         };
         assert_eq!(pick(false), Some(2));
         assert_eq!(pick(true), None);
@@ -3606,13 +3745,14 @@ mod tests {
         dragon
             .ender_dragon
             .tick(*position, 0.0, DVec3::ZERO, false, false, false);
-        let none = crate::entity::non_living::NonLivingStore::new();
+        let none = NonLivingStore::new();
         let pick = |x: f64, y: f64| {
             nearest_entity_hit(
                 DVec3::new(x, y, 0.0),
                 DVec3::new(x, y, 20.0),
                 &entities,
                 &none,
+                &|_| false,
                 &|_| false,
             )
             .map(|hit| hit.entity_id)
@@ -3635,7 +3775,14 @@ mod tests {
             uuid::Uuid::nil(),
         );
         let inside = DVec3::new(0.0, 65.0, 9.5);
-        let hit = nearest_entity_hit(inside, inside + DVec3::Z, &entities, &none, &|_| false);
+        let hit = nearest_entity_hit(
+            inside,
+            inside + DVec3::Z,
+            &entities,
+            &none,
+            &|_| false,
+            &|_| false,
+        );
         assert_eq!(hit.map(|hit| hit.entity_id), Some(13));
     }
 
@@ -3651,12 +3798,13 @@ mod tests {
                 uuid::Uuid::nil(),
             );
         }
-        let none = crate::entity::non_living::NonLivingStore::new();
+        let none = NonLivingStore::new();
         let hit = nearest_entity_hit(
             DVec3::new(0.0, 1.0, 0.0),
             DVec3::new(0.0, 1.0, 6.0),
             &entities,
             &none,
+            &|_| false,
             &|_| false,
         );
         assert_eq!(hit.map(|hit| hit.entity_id), Some(3));
@@ -3664,8 +3812,15 @@ mod tests {
         // From inside their boxes the last one wins.
         let inside = DVec3::new(0.0, 0.2, 3.0);
         let pick = |entities: &EntityStore| {
-            nearest_entity_hit(inside, inside + DVec3::Z, entities, &none, &|_| false)
-                .map(|hit| hit.entity_id)
+            nearest_entity_hit(
+                inside,
+                inside + DVec3::Z,
+                entities,
+                &none,
+                &|_| false,
+                &|_| false,
+            )
+            .map(|hit| hit.entity_id)
         };
         assert_eq!(pick(&entities), Some(12));
 

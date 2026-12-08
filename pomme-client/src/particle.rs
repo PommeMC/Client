@@ -180,9 +180,10 @@ impl Particle {
     }
 
     /// Vanilla `SmokeParticle` as `SmokeParticle.Provider` makes it (scale
-    /// 1): `BaseAshSmokeParticle` over the 7-argument `Particle`
+    /// 1, or 2.5 for `LargeSmokeParticle`): `BaseAshSmokeParticle` over the
+    /// 7-argument `Particle`
     /// constructor, its velocity scaled to 10% plus the spawn velocity.
-    fn smoke(pos: DVec3, velocity: DVec3, frames: &[AtlasRegion; 8]) -> Self {
+    fn smoke(pos: DVec3, velocity: DVec3, frames: &[AtlasRegion; 8], scale: f32) -> Self {
         let vel = Self::jittered_velocity(DVec3::ZERO) * 0.1 + velocity;
         let mut p = Self::base(Kind::Smoke, pos, vel);
         p.gravity = f64::from(-0.1f32);
@@ -190,8 +191,9 @@ impl Particle {
         p.speed_up_when_y_blocked = true;
         let grey = fastrand::f32() * 0.3;
         p.color = [grey; 3];
-        p.size *= 0.75;
-        p.lifetime = ((8.0 / (f64::from(fastrand::f32()) * 0.8 + 0.2)) as i32).max(1);
+        p.size *= 0.75 * scale;
+        p.lifetime =
+            ((8.0 / (f64::from(fastrand::f32()) * 0.8 + 0.2) * f64::from(scale)) as i32).max(1);
         p.set_sprite(&frames[p.sprite_index(frames.len())]);
         p
     }
@@ -567,15 +569,20 @@ impl ExplosionEmitter {
     }
 }
 
+/// `LargeSmokeParticle`'s scale over `SmokeParticle.Provider`'s.
+const LARGE_SMOKE_SCALE: f32 = 2.5;
+
 /// Server-sent particle types pomme implements. `from_id` returning `None`
 /// drops the packet in the network handler, before the event channel.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServerParticleKind {
     EndRod,
     /// `ParticleTypes.POOF`.
     Poof,
     /// `ParticleTypes.SMOKE`.
     Smoke,
+    /// `ParticleTypes.LARGE_SMOKE`.
+    LargeSmoke,
     /// `ParticleTypes.FLAME`.
     Flame,
     /// `ParticleTypes.EXPLOSION`: its x speed is the particle's size.
@@ -592,6 +599,7 @@ impl ServerParticleKind {
             27 => Some(Self::EndRod),
             29 => Some(Self::ExplosionEmitter),
             30 => Some(Self::Explosion),
+            65 => Some(Self::LargeSmoke),
             69 => Some(Self::Poof),
             39 => Some(Self::Flame),
             72 => Some(Self::Smoke),
@@ -602,7 +610,7 @@ impl ServerParticleKind {
     /// Vanilla `ParticleType.getOverrideLimiter`.
     fn override_limiter(self) -> bool {
         match self {
-            Self::EndRod | Self::Smoke | Self::Flame => false,
+            Self::EndRod | Self::Smoke | Self::LargeSmoke | Self::Flame => false,
             // `ParticleTypes.register("poof", true)`.
             Self::Poof => true,
             // `ParticleTypes.register("explosion", true)`.
@@ -960,8 +968,14 @@ impl ParticleStore {
             }
             ServerParticleKind::Poof => self.push(Particle::poof(pos, vel, &self.sprites.generic)),
             ServerParticleKind::Smoke => {
-                self.push(Particle::smoke(pos, vel, &self.sprites.generic))
+                self.push(Particle::smoke(pos, vel, &self.sprites.generic, 1.0))
             }
+            ServerParticleKind::LargeSmoke => self.push(Particle::smoke(
+                pos,
+                vel,
+                &self.sprites.generic,
+                LARGE_SMOKE_SCALE,
+            )),
             ServerParticleKind::Flame => self.push(Particle::flame(pos, vel, &self.sprites.flame)),
             ServerParticleKind::Explosion => {
                 self.push(Particle::explosion(pos, vel.x, &self.sprites.explosion))
@@ -1173,7 +1187,7 @@ mod tests {
         assert_eq!(terrain.light(&world), LightLevels::new(15, 0));
         let end_rod = Particle::end_rod(DVec3::ZERO, DVec3::ZERO, &[region; 8]);
         assert_eq!(end_rod.light(&world), LightLevels::FULL_BRIGHT);
-        let smoke = Particle::smoke(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8]);
+        let smoke = Particle::smoke(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8], 1.0);
         assert_eq!(smoke.light(&world), LightLevels::new(15, 0));
         let poof = Particle::poof(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8]);
         assert_eq!(poof.light(&world), LightLevels::new(15, 0));
@@ -1363,9 +1377,47 @@ mod tests {
         let (_, pos, vel) = explosion.roll_particle(|_| true).unwrap();
         assert!(vel.is_nan());
         let sprites = sprites();
-        let mut p = Particle::smoke(pos, vel, &sprites.generic);
+        let mut p = Particle::smoke(pos, vel, &sprites.generic, 1.0);
         let chunks = ChunkStore::with_origin_chunk();
         while p.tick(&chunks, BlockStateTable::native(), &sprites) {}
+    }
+
+    /// `ParticleTypes`' registration order names the ids the server sends.
+    #[test]
+    fn the_server_particle_ids_name_their_kinds() {
+        use pomme_protocol::registries::{ClientRegistry, RegistryTable};
+        let named = |name: &str| {
+            RegistryTable::native()
+                .id_of(ClientRegistry::ParticleType, name)
+                .and_then(ServerParticleKind::from_id)
+        };
+        assert_eq!(named("large_smoke"), Some(ServerParticleKind::LargeSmoke));
+        assert_eq!(named("smoke"), Some(ServerParticleKind::Smoke));
+        assert_eq!(named("flame"), Some(ServerParticleKind::Flame));
+        assert_eq!(named("end_rod"), Some(ServerParticleKind::EndRod));
+        assert_eq!(named("poof"), Some(ServerParticleKind::Poof));
+        assert_eq!(named("explosion"), Some(ServerParticleKind::Explosion));
+        assert_eq!(
+            named("explosion_emitter"),
+            Some(ServerParticleKind::ExplosionEmitter)
+        );
+    }
+
+    /// `LargeSmokeParticle`: the smoke at 2.5 times the size, living as
+    /// much longer.
+    #[test]
+    fn large_smoke_is_smoke_two_and_a_half_times_over() {
+        for _ in 0..200 {
+            let p = Particle::smoke(
+                DVec3::ZERO,
+                DVec3::ZERO,
+                &numbered_frames(),
+                LARGE_SMOKE_SCALE,
+            );
+            assert!((20..=100).contains(&p.lifetime), "{}", p.lifetime);
+            let size = 0.75 * LARGE_SMOKE_SCALE;
+            assert!(p.size >= 0.1 * 0.5 * 2.0 * size && p.size <= 0.1 * 2.0 * size);
+        }
     }
 
     /// `BaseAshSmokeParticle`'s constructor, as `SmokeParticle` calls it: a
@@ -1374,7 +1426,7 @@ mod tests {
     #[test]
     fn smoke_takes_the_ash_constructor_values() {
         for _ in 0..200 {
-            let p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &numbered_frames());
+            let p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &numbered_frames(), 1.0);
             assert!(p.color[0] <= 0.3 && p.color.iter().all(|&c| c == p.color[0]));
             assert!((8..=40).contains(&p.lifetime), "{}", p.lifetime);
             assert!(p.size >= 0.1 * 0.5 * 2.0 * 0.75 && p.size <= 0.1 * 2.0 * 0.75);
@@ -1394,7 +1446,7 @@ mod tests {
     #[test]
     fn smoke_walks_through_its_frames_by_age() {
         let sprites = sprites();
-        let mut p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &sprites.generic);
+        let mut p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &sprites.generic, 1.0);
         p.lifetime = 16;
         let chunks = ChunkStore::new(8);
         let table = BlockStateTable::native();
@@ -1410,7 +1462,7 @@ mod tests {
     /// `BaseAshSmokeParticle.getQuadSize`: full size from 1/32 of its life.
     #[test]
     fn smoke_grows_in_over_its_first_thirty_second() {
-        let mut p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &numbered_frames());
+        let mut p = Particle::smoke(DVec3::ZERO, DVec3::ZERO, &numbered_frames(), 1.0);
         (p.size, p.lifetime, p.age) = (0.2, 32, 0);
         assert_eq!(p.quad_size(0.0), 0.0);
         assert_eq!(p.quad_size(0.5), 0.1);
@@ -1427,7 +1479,7 @@ mod tests {
         let table = BlockStateTable::native();
         let sprites = sprites();
         let rise = |chunks: &ChunkStore| {
-            let mut p = Particle::smoke(dvec3(0.5, 64.8, 0.5), DVec3::ZERO, &sprites.generic);
+            let mut p = Particle::smoke(dvec3(0.5, 64.8, 0.5), DVec3::ZERO, &sprites.generic, 1.0);
             p.lifetime = 100;
             p.vel = dvec3(0.01, 0.0, 0.0);
             assert!(p.tick(chunks, table, &sprites));

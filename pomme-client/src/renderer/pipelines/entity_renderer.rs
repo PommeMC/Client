@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 use crate::entity::components::Position;
 use crate::entity::dimensions;
+use crate::entity::minecart::MINECART_KINDS;
 use crate::player::default_skin;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::block_lighter::{LightLevels, UNLIT_LANE};
@@ -2709,6 +2710,7 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
+    const MINECART_TEX: &[&[ResourceId]] = tex_table!("minecart" => "minecart");
     const SHULKER_BULLET_TEX: &[&[ResourceId]] = tex_table!("shulker" => "spark");
     // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
     const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
@@ -2910,6 +2912,16 @@ fn mob_definitions() -> Vec<MobDef> {
             )
         },
     ]);
+    // `MinecartRenderer` and `TntMinecartRenderer`: one model, baked once; the
+    // non-living pass draws the contents.
+    let minecart = entity_model::bake_minecart_model();
+    defs.extend(MINECART_KINDS.into_iter().map(|kind| {
+        single(
+            kind,
+            AnimationType::Static,
+            opaque(minecart.clone(), MINECART_TEX, 64),
+        )
+    }));
     defs.extend(BOATS.into_iter().map(|(kind, tex)| {
         let (model, water_patch) = entity_model::bake_boat(kind);
         let tex_size = if crate::entity::is_chest_boat(kind) {

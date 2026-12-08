@@ -496,6 +496,22 @@ pub enum NetworkEvent {
     ServerSimulationDistance {
         distance: u32,
     },
+    TickingState {
+        tick_rate: f32,
+        frozen: bool,
+    },
+    /// `ClientboundUpdateEnabledFeaturesPacket`, as far as the client reads
+    /// it.
+    EnabledFeatures {
+        minecart_improvements: bool,
+    },
+    MinecartSteps {
+        id: i32,
+        steps: Vec<pomme_protocol::entity::MinecartStep>,
+    },
+    TickingStep {
+        ticks: i32,
+    },
     EntitySpawned {
         id: i32,
         uuid: uuid::Uuid,

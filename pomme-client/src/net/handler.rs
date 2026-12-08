@@ -360,7 +360,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "low_disk_space_warning",
     "map_item_data",
     "mount_screen_open",
-    "move_minecart_along_track",
     "open_book",
     "player_combat_end",
     "player_combat_enter",
@@ -374,8 +373,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "store_cookie",
     "tag_query",
     "test_instance_block_status",
-    "ticking_state",
-    "ticking_step",
     "transfer",
 ];
 

@@ -33,7 +33,7 @@ use chunk::buffer::{ChunkBufferStore, Layer, View};
 use chunk::mesh_source::MeshSource;
 use chunk::mesher::{ChunkMeshData, TerrainFormat};
 use chunk::moving_blocks::{MovingBlockBuffers, MovingBlockRender};
-use glam::dvec3;
+use glam::{Mat4, Vec3, dvec3};
 use pipelines::block_entity::BlockEntityPipeline;
 pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo};
 use pipelines::block_outline::BlockOutlinePipeline;
@@ -497,6 +497,9 @@ fn third_person_context(right_arm: bool) -> ItemContext {
     let holder = Some(ItemHolder::RIGHT_HANDED);
     ItemContext::new(DisplayContext::hand(false, right_arm), holder)
 }
+
+/// The item model the chest block display borrows.
+const CHEST_MESH: &str = "chest";
 
 impl Renderer {
     /// Brings up the GPU and the splash, and starts loading the block models
@@ -2452,13 +2455,25 @@ impl Renderer {
     }
 
     /// `BlockModelResolver.update`: `state`'s model as an entity draws it,
-    /// picked as from seed 42; `None` for a state without one.
+    /// picked as from seed 42, or its `BuiltInBlockModels` one; `None` for a
+    /// state without one.
+    // TODO: the other built-in models: the trapped, ender and copper chests,
+    // a double chest's halves, shulker boxes, beds, banners, signs, heads,
+    // conduits and decorated pots draw nothing.
     pub fn block_model(
         &mut self,
         view: BlockRenderView<'_>,
         state: pomme_block::BlockState,
     ) -> Option<pipelines::item_entity::BlockModel> {
         let table = view.block_state_table();
+        let data = table.block_state_data(state);
+        if data.id() == "chest" && data.properties().get("type") == Some("single") {
+            let y_rot = pipelines::block_entity::yaw_for_block(
+                pomme_registry::builtin::BlockEntityKind::Chest,
+                data.properties(),
+            );
+            return Some(self.chest_model(y_rot));
+        }
         let mesh: Arc<str> = format!("block_state/{}/{}", table.version(), state.id()).into();
         let seed = crate::world::block::render_assets::ModelSeed::Fixed(42);
         let quads = view.model_quads(state, seed)?;
@@ -2469,7 +2484,6 @@ impl Renderer {
             &self.atlas.uv_map,
         );
         let tints = view.display_tints(state, &quads).into();
-        let data = table.block_state_data(state);
         let emitted = if data.render().emissive_rendering {
             LightLevels::FULL_BRIGHT
         } else {
@@ -2479,7 +2493,24 @@ impl Renderer {
             mesh,
             emitted,
             tints,
+            transform: Mat4::IDENTITY,
         })
+    }
+
+    /// `BuiltInBlockModels.createChest` for a single chest facing `y_rot`:
+    /// the chest item's mesh (`ChestSpecialRenderer`, latch to the south),
+    /// turned by `ChestRenderer.modelTransformation`.
+    fn chest_model(&mut self, y_rot: f32) -> pipelines::item_entity::BlockModel {
+        self.ensure_item_mesh(CHEST_MESH);
+        let center = Vec3::new(0.5, 0.0, 0.5);
+        pipelines::item_entity::BlockModel {
+            mesh: CHEST_MESH.into(),
+            emitted: LightLevels::new(0, 0),
+            tints: Arc::from([]),
+            transform: Mat4::from_translation(center)
+                * Mat4::from_rotation_y((-y_rot).to_radians())
+                * Mat4::from_translation(-center),
+        }
     }
 
     /// `BlockModelResolver.updateForItemFrame`: the frame's model, from its
@@ -2492,6 +2523,7 @@ impl Renderer {
             mesh: mesh.into(),
             emitted: LightLevels::new(0, 0),
             tints: Arc::from([]),
+            transform: Mat4::IDENTITY,
         }
     }
 
