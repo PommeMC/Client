@@ -11,7 +11,7 @@ pub use pomme_protocol::serverbound::InteractionHand;
 use pomme_protocol::serverbound::{BlockHit, GamePacket, PlayerAction as Action};
 use pomme_protocol::wire;
 use pomme_registry::HolderSet;
-use pomme_registry::builtin::{EntityKind, ItemKind};
+use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
 
 use crate::app::input::{self, InputState};
 use crate::attribute::{AttributeKind, AttributeMap};
@@ -35,6 +35,7 @@ use crate::world::block::model::Direction;
 use crate::world::block::render_assets::BlockRenderView;
 use crate::world::block::sound::{BlockSounds, block_sounds_for_id};
 use crate::world::block::{BlockStateData, BlockStateTable};
+use crate::world::block_entity::{ShelfDisplay, is_shelf};
 use crate::world::chunk::ChunkStore;
 
 const DESTROY_COOLDOWN: u32 = 5;
@@ -1036,6 +1037,13 @@ impl InteractionState {
             {
                 return result;
             }
+            if is_shelf(id)
+                && chunks.block_entities.get(&hit.block_pos).map(|be| be.kind)
+                    == Some(BlockEntityKind::Shelf)
+                && let Some(result) = shelf_use(data, hit, hand, held)
+            {
+                return result;
+            }
             let main_hand = hand == InteractionHand::MainHand;
             if main_hand && use_succeeds(id) {
                 return UseResult::Success { swing: true };
@@ -1878,6 +1886,56 @@ pub(crate) fn interactable_in_spectator(block_state_data: &BlockStateData) -> bo
         "nether_portal" | "end_portal" | "end_gateway" => true,
         id => has_menu_provider(id),
     }
+}
+
+/// Vanilla `ShelfBlock.useItemOn` on the client: a main-hand click on a slot
+/// of the shelf's front consumes the click unswung when the hand holds
+/// something (the server swaps the item), and else passes. `None` leaves the
+/// click to the item.
+fn shelf_use(
+    shelf: &BlockStateData,
+    hit: BlockHitResult,
+    hand: InteractionHand,
+    held: Option<&ItemStackData>,
+) -> Option<UseResult> {
+    if hand != InteractionHand::MainHand {
+        return None;
+    }
+    let facing = Direction::from_str(shelf.properties().get("facing")?)?;
+    selectable_slot(hit, facing, SHELF_ROWS, SHELF_COLUMNS)?;
+    held.map(|_| UseResult::Success { swing: false })
+}
+
+/// `ShelfBlock.getRows`.
+const SHELF_ROWS: usize = 1;
+/// `ShelfBlock.getColumns`.
+const SHELF_COLUMNS: usize = ShelfDisplay::SLOTS;
+
+/// Vanilla `SelectableSlotContainer.getHitSlot`: the slot of a `rows` by
+/// `columns` grid on the `facing` side that a click hit, none for any other
+/// face.
+fn selectable_slot(
+    hit: BlockHitResult,
+    facing: Direction,
+    rows: usize,
+    columns: usize,
+) -> Option<usize> {
+    if facing != hit.face {
+        return None;
+    }
+    let relative = hit.hit_point - (hit.block_pos.corner() + facing.step());
+    let (x, y) = match facing {
+        Direction::North => (1.0 - relative.x, relative.y),
+        Direction::South => (relative.x, relative.y),
+        Direction::West => (relative.z, relative.y),
+        Direction::East => (1.0 - relative.z, relative.y),
+        Direction::Down | Direction::Up => return None,
+    };
+    let section = |coordinate: f32, sections: usize| {
+        let section_size = 16.0 / sections as f32;
+        ((coordinate * 16.0 / section_size).floor().max(0.0) as usize).min(sections - 1)
+    };
+    Some(section(x as f32, columns) + section(1.0 - y as f32, rows) * columns)
 }
 
 fn lectern_has_book(lectern: &BlockStateData) -> bool {
@@ -2961,6 +3019,83 @@ mod tests {
         };
         assert!(matches!(*packet, GamePacket::UseItemOn { .. }));
         assert!(rx.try_recv().is_err());
+    }
+
+    /// A click on the front of a shelf at `x` along it (from the left of the
+    /// player facing it), mid-height.
+    fn shelf_hit(facing: Direction, x: f64) -> BlockHitResult {
+        let at = match facing {
+            Direction::North => dvec3(1.0 - x, 0.5, 0.0),
+            Direction::South => dvec3(x, 0.5, 1.0),
+            Direction::West => dvec3(0.0, 0.5, x),
+            _ => dvec3(1.0, 0.5, 1.0 - x),
+        };
+        BlockHitResult {
+            block_pos: BlockPos::new(3, 64, 5),
+            face: facing,
+            hit_point: at + BlockPos::new(3, 64, 5).corner(),
+        }
+    }
+
+    #[test]
+    fn a_shelf_slot_is_a_third_of_its_front() {
+        for facing in [
+            Direction::North,
+            Direction::South,
+            Direction::West,
+            Direction::East,
+        ] {
+            for (x, slot) in [
+                (0.0, 0),
+                (0.33, 0),
+                (0.34, 1),
+                (0.66, 1),
+                (0.67, 2),
+                (1.0, 2),
+            ] {
+                let hit = shelf_hit(facing, x);
+                let hit = BlockHitResult {
+                    hit_point: hit.hit_point + facing.step() * 0.0,
+                    ..hit
+                };
+                assert_eq!(
+                    selectable_slot(hit, facing, 1, 3),
+                    Some(slot),
+                    "{facing:?} {x}"
+                );
+            }
+        }
+        let side = BlockHitResult {
+            face: Direction::East,
+            ..shelf_hit(Direction::North, 0.5)
+        };
+        assert_eq!(selectable_slot(side, Direction::North, 1, 3), None);
+    }
+
+    #[test]
+    fn a_shelf_consumes_a_main_hand_click_that_holds_something() {
+        let table = BlockRegistry::native().block_state_table();
+        let state = table
+            .state_with("oak_shelf", &[("facing", "north")])
+            .expect("shelf state");
+        let data = BlockRegistry::native().block_state_data(state);
+        let stick = ItemStackData::new(ItemKind::Stick, 1);
+        let hit = shelf_hit(Direction::North, 0.5);
+        let main = InteractionHand::MainHand;
+        assert_eq!(
+            shelf_use(data, hit, main, Some(&stick)),
+            Some(UseResult::Success { swing: false })
+        );
+        assert_eq!(shelf_use(data, hit, main, None), None);
+        assert_eq!(
+            shelf_use(data, hit, InteractionHand::OffHand, Some(&stick)),
+            None
+        );
+        let top = BlockHitResult {
+            face: Direction::Up,
+            ..hit
+        };
+        assert_eq!(shelf_use(data, top, main, Some(&stick)), None);
     }
 
     #[test]

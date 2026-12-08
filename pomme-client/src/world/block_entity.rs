@@ -711,10 +711,15 @@ pub fn banner_layers(
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
 const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
 
+/// Whether a block is a `ShelfBlock`.
+pub fn is_shelf(name: &str) -> bool {
+    name.ends_with("_shelf")
+}
+
 /// A shelf's `-facing.toYRot()` (`ShelfRenderer.submit`), in degrees; none for
 /// a block that isn't a shelf.
 pub fn shelf_y_rot(name: &str, props: &PropMap) -> Option<f32> {
-    if !name.ends_with("_shelf") {
+    if !is_shelf(name) {
         return None;
     }
     Some(match props.get("facing")? {
