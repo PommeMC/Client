@@ -1,0 +1,41 @@
+# A lightning bolt struck close in front. It lives a few ticks, so the shot
+# follows the summon at once; the sky flashes with it.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 8.5 180 -20"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 8.5] } }
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+chat = "/summon lightning_bolt 0.5 -60 2.5"
+
+[[step]]
+expect = { entity = "lightning_bolt" }
+
+[[step]]
+screenshot = "strike"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/gamerule advance_time true"

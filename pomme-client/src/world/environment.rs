@@ -3,8 +3,7 @@
 //! resolved like `EnvironmentAttributeSystem`: the attribute's default, then
 //! the dimension's layer, the biomes around the camera, its timelines' tracks,
 //! and the weather.
-//! TODO: the client's lightning layer (`ClientLevel`'s sky flash, which lifts
-//! the sky colour and the sky light factor).
+//! TODO: `Options.hideLightningFlash`, whose accessibility row is disabled.
 
 use std::ops::{Add, Mul, Sub};
 
@@ -519,7 +518,7 @@ pub struct EnvAttributes {
 /// Every attribute's default, as a dimension without layers has them.
 impl Default for EnvAttributes {
     fn default() -> Self {
-        Environment::default().resolve(0, &BiomeWeights::default(), 0.0, 0.0)
+        Environment::default().resolve(0, &BiomeWeights::default(), 0.0, 0.0, false)
     }
 }
 
@@ -578,6 +577,11 @@ fn wrap_degrees(angle: f32) -> f32 {
     wrapped
 }
 
+/// `ClientLevel.addEnvironmentAttributeLayers`' `flashColor`, which the sky
+/// colour moves `SKY_FLASH_ALPHA` of the way to while the sky flashes.
+const SKY_FLASH_COLOR: Vec3 = Vec3::new(0.8, 0.8, 1.0);
+const SKY_FLASH_ALPHA: f32 = 0.22;
+
 /// `Timelines.NIGHT_SKY_LIGHT_FACTOR`, which rain and thunder blend the sky
 /// light factor toward.
 const NIGHT_SKY_LIGHT_FACTOR: f32 = 0.24;
@@ -619,12 +623,15 @@ impl Environment {
     /// The attributes at whole clock `ticks` among `biomes`, then
     /// `WeatherAttributes`' rain and thunder layers. `rain` and `thunder` are
     /// the level's rain and thunder levels, thunder already scaled by rain.
+    /// `sky_flash` is `ClientLevel.getSkyFlashTime() > 0`, whose layers come
+    /// after the weather's.
     pub fn resolve(
         &self,
         ticks: i64,
         biomes: &BiomeWeights,
         rain: f32,
         thunder: f32,
+        sky_flash: bool,
     ) -> EnvAttributes {
         let mut a = EnvAttributes {
             block_light_tint: self
@@ -680,6 +687,10 @@ impl Environment {
                 a.sunrise_sunset_color = a.sunrise_sunset_color.lerp(sunrise, level);
                 a.star_brightness = a.star_brightness.lerp(0.0, level);
             }
+        }
+        if sky_flash {
+            a.sky_color = a.sky_color.lerp(SKY_FLASH_COLOR, SKY_FLASH_ALPHA);
+            a.sky_light_factor = 1.0;
         }
         // `AttributeRange`'s sanitize.
         a.sky_light_factor = a.sky_light_factor.clamp(0.0, 1.0);
@@ -769,7 +780,7 @@ mod tests {
 
     /// `env`'s attributes away from any biome.
     fn resolve(env: &Environment, ticks: i64, rain: f32, thunder: f32) -> EnvAttributes {
-        env.resolve(ticks, &BiomeWeights::default(), rain, thunder)
+        env.resolve(ticks, &BiomeWeights::default(), rain, thunder, false)
     }
 
     const SUN_EASE: Ease = Ease::CubicBezier([0.362, 0.241, 0.638, 0.759]);
@@ -903,6 +914,20 @@ mod tests {
         assert_eq!(resolve(&env, 24000, 0.0, 0.0).moon_phase, 1);
         assert_eq!(resolve(&env, 7 * 24000 + 100, 0.0, 0.0).moon_phase, 7);
         assert_eq!(resolve(&env, 8 * 24000, 0.0, 0.0).moon_phase, 0);
+    }
+
+    /// A flash lifts the sky light factor to full and the sky colour a bit
+    /// of the way to the flash colour, over any weather.
+    #[test]
+    fn a_sky_flash_lifts_the_light_and_tints_the_sky() {
+        let env = overworld();
+        let flash = |sky_flash| env.resolve(18000, &BiomeWeights::default(), 1.0, 1.0, sky_flash);
+        let (plain, flashed) = (flash(false), flash(true));
+        assert!(plain.sky_light_factor < 1.0);
+        assert_eq!(flashed.sky_light_factor, 1.0);
+        let expected = plain.sky_color.lerp(SKY_FLASH_COLOR, SKY_FLASH_ALPHA);
+        assert!(flashed.sky_color.abs_diff_eq(expected, 1e-6));
+        assert_eq!(flashed.fog_color, plain.fog_color);
     }
 
     #[test]

@@ -13,7 +13,7 @@ use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
 use crate::app::phases::Gfx;
 use crate::app::{TICK_RATE, input};
-use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, SoundRef};
+use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, CATEGORY_WEATHER, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
     UploadHandle, UploadStatus, upload_result,
@@ -384,6 +384,9 @@ pub struct GameState {
     pub environment_probe: crate::world::environment::EnvironmentProbe,
     /// The biomes around the camera, as of the latest tick.
     pub biome_weights: crate::world::environment::BiomeWeights,
+    /// `ClientLevel.skyFlashTime`: the ticks a lightning bolt keeps the sky
+    /// flashing.
+    pub sky_flash_time: i32,
     /// Vanilla `LightmapRenderStateExtractor.blockLightFlicker`.
     pub block_light_flicker: f32,
     /// Set by the test harness's `deterministic` step.
@@ -531,6 +534,7 @@ impl GameState {
             &self.biome_weights,
             sky.rain(),
             sky.thunder(),
+            self.sky_flash_time > 0,
         )
     }
 
@@ -713,6 +717,7 @@ impl GameState {
             environment: Default::default(),
             environment_probe: Default::default(),
             biome_weights: Default::default(),
+            sky_flash_time: 0,
             block_light_flicker: 0.0,
             deterministic: false,
             hold_packets: false,
@@ -3313,6 +3318,25 @@ fn run_ticks(
                 camera_pos,
             );
         }
+        // `LightningBolt.tick`'s sounds and `setSkyFlashTime(2)`.
+        for at in game.non_living_store.take_strikes() {
+            for (event, volume, pitch_base, pitch_range) in [
+                ("entity.lightning_bolt.thunder", 10000.0, 0.8, 0.2),
+                ("entity.lightning_bolt.impact", 2.0, 0.5, 0.2),
+            ] {
+                core.audio.play_world_sound(
+                    &SoundRef::event(event),
+                    CATEGORY_WEATHER,
+                    at,
+                    volume,
+                    pitch_base + fastrand::f32() * pitch_range,
+                    fastrand::u64(..),
+                );
+            }
+        }
+        if game.non_living_store.take_sky_flash() {
+            game.sky_flash_time = SKY_FLASH_TIME;
+        }
         // `ShulkerBullet.tick`'s `END_ROD`.
         for pos in game.non_living_store.take_end_rod() {
             game.particle_store.add_server_particle(
@@ -3499,6 +3523,7 @@ pub fn update_game(
         game.sync_day_time();
         game.sample_biomes(gfx.renderer.camera_render_position());
         game.environment_probe.tick(game.resolve_environment());
+        game.sky_flash_time = (game.sky_flash_time - 1).max(0);
         core.time_tick_accumulator -= TICK_RATE;
     }
 
@@ -6426,6 +6451,8 @@ mod dropped_item_tests {
     }
 }
 
+/// `LightningBolt.tick`'s `setSkyFlashTime` argument.
+const SKY_FLASH_TIME: i32 = 2;
 /// A dropped item, which no living entity holds.
 const DROPPED_ITEM: ItemContext = ItemContext::new(DisplayContext::Ground, None);
 
@@ -8092,7 +8119,7 @@ fn sky_partial_tick(core: &AppCore) -> f32 {
 
 /// Vanilla `LightmapRenderStateExtractor.extract`, which samples the
 /// attribute probe at the frame's partial tick.
-/// TODO: night vision, darkness, boss fog and the lightning and end flashes.
+/// TODO: night vision, darkness, boss fog and the end flash.
 fn lightmap_info(game: &GameState, brightness: f32, partial_tick: f32) -> LightmapInfo {
     let attributes = game.environment_probe.at(partial_tick);
     let with = |rgb: glam::Vec3, w: f32| rgb.extend(w).to_array();

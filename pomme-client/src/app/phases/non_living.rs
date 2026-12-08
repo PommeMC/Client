@@ -8,6 +8,7 @@
 use glam::{DVec3, Mat3, Mat4, Vec3};
 use pomme_registry::builtin::EntityKind;
 
+use super::lightning;
 use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
@@ -194,6 +195,11 @@ fn push_entity(
             light: light(),
             ..Default::default()
         }),
+        EntityKind::LightningBolt => {
+            if let Some(bolt) = &e.lightning {
+                lightning::push(&mut out.quads, relative, bolt.seed);
+            }
+        }
         EntityKind::EndCrystal => {
             out.entities.push(EntityRenderInfo {
                 outline_color: outline,
@@ -276,6 +282,10 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
     if position.distance_squared(frame.camera) >= reach * reach {
         return false;
     }
+    // `LightningBoltRenderer.affectedByCulling`.
+    if e.kind == EntityKind::LightningBolt {
+        return true;
+    }
     // `FallingBlockRenderer.shouldRender`: not over the same block in place.
     if e.kind == EntityKind::FallingBlock {
         let cell = BlockPos::containing(*e.position);
@@ -297,7 +307,8 @@ fn render_reach(kind: EntityKind, size: f64) -> f64 {
         // `ItemFrame`'s fixed size 16, `FireworkRocketEntity`'s 64 blocks,
         // `ShulkerBullet`'s 128.
         kind if is_item_frame(kind) => 16.0 * 64.0,
-        EntityKind::FireworkRocket => 64.0,
+        // `LightningBolt.shouldRenderAtSqrDistance`.
+        EntityKind::FireworkRocket | EntityKind::LightningBolt => 64.0,
         EntityKind::ShulkerBullet => 128.0,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
         kind if non_living::thrown_item_style(kind).is_some() => size * 4.0 * 64.0,
