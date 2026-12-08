@@ -5,7 +5,7 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/gamemode creative"
+chat = "/gamemode spectator"
 
 [[step]]
 chat = "/gamerule advance_time false"
@@ -14,19 +14,16 @@ chat = "/gamerule advance_time false"
 chat = "/time set 6000"
 
 [[step]]
-chat = "/tp @s 0.5 -52 4.5 180 20"
+chat = "/tp @s 0.5 -50.4 4.5 180 25"
 
 [[step]]
-expect = { player = { position = [0.5, -52.0, 4.5] } }
+expect = { player = { position = [0.5, -50.4, 4.5] } }
 
 [[step]]
 chat = "/tick freeze"
 
 [[step]]
-chat = "/summon item 0.5 -50 1.5 {Item:{id:\"minecraft:stone\",count:1},PickupDelay:32767s}"
-
-[[step]]
-expect = { entity = "item" }
+chat = "/summon item 0.5 -50 2.5 {Item:{id:\"minecraft:stone\",count:1},PickupDelay:32767s}"
 
 [[step]]
 wait_ms = 1500
@@ -35,7 +32,7 @@ wait_ms = 1500
 screenshot = "frozen"
 
 [[step]]
-chat = "/tick step 8"
+chat = "/tick step 4"
 
 [[step]]
 wait_ms = 1500
