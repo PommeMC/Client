@@ -4,10 +4,13 @@ use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_registry::builtin::{BlockKind, DataComponentKind};
 use pomme_registry::data::DamageKind;
 use pomme_registry::{HolderSet, Identifier};
+use simdnbt::owned::NbtTag;
 
 use super::Component;
 use super::codec::{
-    Sound, data_entry_value, entries_value, holder_set, holder_set_value, sound, sound_value,
+    Sound, data_entry_value, entries_value, float_range, holder_set, holder_set_value, nbt_bool,
+    nbt_compounds, nbt_count_or, nbt_data_holder_set, nbt_flag, nbt_float, nbt_float_or,
+    nbt_holder_set, nbt_int, nbt_optional, nbt_sound, non_negative, positive, sound, sound_value,
     write_bool, write_f32, write_holder_set, write_list, write_optional, write_sound,
     write_var_i32,
 };
@@ -45,6 +48,32 @@ impl Component for Tool {
             default_mining_speed: r.f32()?,
             damage_per_block: r.var_i32()?,
             can_destroy_blocks_in_creative: r.bool()?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let rules = nbt_compounds(compound.get("rules")?)?;
+        let rules = rules.iter().map(|rule| {
+            Some(ToolRule {
+                blocks: nbt_holder_set(rule.get("blocks")?)?,
+                speed: nbt_optional(rule, "speed", |tag| {
+                    nbt_float(tag).filter(|speed| positive(*speed))
+                })?,
+                correct_for_drops: nbt_optional(rule, "correct_for_drops", nbt_bool)?,
+            })
+        });
+        Some(Self {
+            rules: rules.collect::<Option<_>>()?,
+            default_mining_speed: nbt_float_or(compound, "default_mining_speed", 1.0, |_| true)?,
+            damage_per_block: nbt_count_or(compound, "damage_per_block", 1)?,
+            can_destroy_blocks_in_creative: nbt_flag(
+                compound,
+                "can_destroy_blocks_in_creative",
+                true,
+            )?,
         })
     }
 
@@ -100,6 +129,11 @@ impl Component for MinimumAttackCharge {
         Ok(Self { value })
     }
 
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let value = nbt_float(tag).filter(|value| float_range(*value, 0.0, 1.0))?;
+        Some(Self { value })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_f32(buf, self.value);
     }
@@ -119,6 +153,17 @@ pub struct KineticWeaponCondition {
 }
 
 impl KineticWeaponCondition {
+    fn from_nbt(tag: &NbtTag) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        Some(Self {
+            max_duration_ticks: nbt_int(compound.get("max_duration_ticks")?).filter(|t| *t >= 0)?,
+            min_speed: nbt_float_or(compound, "min_speed", 0.0, |_| true)?,
+            min_relative_speed: nbt_float_or(compound, "min_relative_speed", 0.0, |_| true)?,
+        })
+    }
+
     fn read(r: &mut Reader) -> DecodeResult<Self> {
         Ok(Self {
             max_duration_ticks: r.var_i32()?,
@@ -172,6 +217,24 @@ impl Component for KineticWeapon {
             damage_multiplier: r.f32()?,
             sound: r.optional(sound)?,
             hit_sound: r.optional(sound)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let condition = |key| nbt_optional(compound, key, KineticWeaponCondition::from_nbt);
+        Some(Self {
+            contact_cooldown_ticks: nbt_count_or(compound, "contact_cooldown_ticks", 10)?,
+            delay_ticks: nbt_count_or(compound, "delay_ticks", 0)?,
+            dismount_conditions: condition("dismount_conditions")?,
+            knockback_conditions: condition("knockback_conditions")?,
+            damage_conditions: condition("damage_conditions")?,
+            forward_movement: nbt_float_or(compound, "forward_movement", 0.0, |_| true)?,
+            damage_multiplier: nbt_float_or(compound, "damage_multiplier", 1.0, |_| true)?,
+            sound: nbt_optional(compound, "sound", nbt_sound)?,
+            hit_sound: nbt_optional(compound, "hit_sound", nbt_sound)?,
         })
     }
 
@@ -267,6 +330,64 @@ impl Component for BlocksAttacks {
             bypassed_by: r.optional(holder_set)?,
             block_sound: r.optional(sound)?,
             disabled_sound: r.optional(sound)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, names: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let damage_kinds = |tag: &NbtTag| nbt_data_holder_set(tag, names);
+        let damage_reductions = match compound.get("damage_reductions") {
+            Some(tag) => nbt_compounds(tag)?
+                .iter()
+                .map(|reduction| {
+                    Some(DamageReduction {
+                        horizontal_blocking_angle: nbt_float_or(
+                            reduction,
+                            "horizontal_blocking_angle",
+                            90.0,
+                            positive,
+                        )?,
+                        kind: nbt_optional(reduction, "type", damage_kinds)?,
+                        base: nbt_float(reduction.get("base")?)?,
+                        factor: nbt_float(reduction.get("factor")?)?,
+                    })
+                })
+                .collect::<Option<_>>()?,
+            None => vec![DamageReduction {
+                horizontal_blocking_angle: 90.0,
+                kind: None,
+                base: 0.0,
+                factor: 1.0,
+            }],
+        };
+        let item_damage = match compound.get("item_damage") {
+            Some(NbtTag::Compound(damage)) => ItemDamageFunction {
+                threshold: nbt_float(damage.get("threshold")?).filter(|t| non_negative(*t))?,
+                base: nbt_float(damage.get("base")?)?,
+                factor: nbt_float(damage.get("factor")?)?,
+            },
+            Some(_) => return None,
+            None => ItemDamageFunction {
+                threshold: 1.0,
+                base: 0.0,
+                factor: 1.0,
+            },
+        };
+        Some(Self {
+            block_delay_seconds: nbt_float_or(compound, "block_delay_seconds", 0.0, non_negative)?,
+            disable_cooldown_scale: nbt_float_or(
+                compound,
+                "disable_cooldown_scale",
+                1.0,
+                non_negative,
+            )?,
+            damage_reductions,
+            item_damage,
+            bypassed_by: nbt_optional(compound, "bypassed_by", damage_kinds)?,
+            block_sound: nbt_optional(compound, "block_sound", nbt_sound)?,
+            disabled_sound: nbt_optional(compound, "disabled_sound", nbt_sound)?,
         })
     }
 

@@ -70,6 +70,9 @@ pub enum ConfigPacket {
     FinishConfiguration,
     /// The key of the cookie asked for.
     CookieRequest(String),
+    /// `ClientboundUpdateEnabledFeaturesPacket`: the feature flags the
+    /// server runs with.
+    EnabledFeatures(Vec<String>),
 }
 
 /// `ClientboundRegistryDataPacket`: one synced registry's entries, in
@@ -100,6 +103,9 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<ConfigPacket>> {
         "cookie_request" => r
             .identifier()
             .map(|key| ConfigPacket::CookieRequest(key.to_owned())),
+        "update_enabled_features" => r
+            .list(r.remaining(), |r| r.identifier().map(str::to_owned))
+            .map(ConfigPacket::EnabledFeatures),
         _ => return None,
     })
 }
@@ -199,6 +205,13 @@ mod tests {
         assert_eq!(
             read_case("cookie_request"),
             ConfigPacket::CookieRequest("minecraft:session".into())
+        );
+        assert_eq!(
+            read_case("update_enabled_features"),
+            ConfigPacket::EnabledFeatures(vec![
+                "minecraft:vanilla".into(),
+                "minecraft:minecart_improvements".into()
+            ])
         );
     }
 

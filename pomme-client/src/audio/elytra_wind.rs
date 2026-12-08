@@ -4,7 +4,7 @@
 
 use glam::DVec3;
 
-use super::{AudioEngine, CATEGORY_PLAYERS, PlayingSound, SoundRef};
+use super::{Attenuation, AudioEngine, CATEGORY_PLAYERS, PlayingSound, SoundRef};
 use crate::entity::components::Position;
 
 /// `ElytraOnPlayerSoundInstance.DELAY`.
@@ -24,6 +24,7 @@ impl ElytraWind {
             pos,
             0.1,
             1.0,
+            Attenuation::Linear,
         )?;
         Some(Self { sound, time: 0 })
     }

@@ -1,15 +1,22 @@
-//! Fireworks, beehives and player heads.
+//! Fireworks, beehives, player heads and decorated pots.
 
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_protocol::item::write_template;
 use pomme_protocol::wire::write_utf;
 use pomme_registry::Identifier;
 use pomme_registry::builtin::{DataComponentKind, EntityKind};
+use pomme_registry::data::DecoratedPotPattern;
+use simdnbt::Mutf8Str;
+use simdnbt::owned::NbtTag;
 
-use super::Component;
 use super::codec::{
-    Nbt, compound_value, entry_value, id_enum, identifier, registry, write_bool, write_i32,
-    write_identifier, write_list, write_optional, write_registry, write_var_i32,
+    Nbt, compound_value, data_entry_value, entry_value, id_enum, identifier, nbt_builtin,
+    nbt_color_ints, nbt_compounds, nbt_elements, nbt_flag, nbt_identifier, nbt_int, nbt_optional,
+    nbt_strings, registry, write_bool, write_i32, write_identifier, write_list, write_optional,
+    write_registry, write_var_i32,
 };
+use super::{Component, read_template, template_value};
+use crate::ItemStack;
 use crate::hash::{Names, Record, Value};
 
 id_enum!(
@@ -43,6 +50,23 @@ impl Component for FireworkExplosion {
             fade_colors: r.list(usize::MAX, Reader::i32)?,
             has_trail: r.bool()?,
             has_twinkle: r.bool()?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let colors = |key| match compound.get(key) {
+            Some(tag) => nbt_color_ints(tag),
+            None => Some(Vec::new()),
+        };
+        Some(Self {
+            shape: FireworkExplosionShape::from_name(&compound.string("shape")?.to_str())?,
+            colors: colors("colors")?,
+            fade_colors: colors("fade_colors")?,
+            has_trail: nbt_flag(compound, "has_trail", false)?,
+            has_twinkle: nbt_flag(compound, "has_twinkle", false)?,
         })
     }
 
@@ -99,6 +123,22 @@ impl Component for Bees {
             })
         })?;
         Ok(Self { occupants })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let occupants = nbt_compounds(tag)?;
+        let occupants = occupants.iter().map(|occupant| {
+            let data = occupant.compound("entity_data")?;
+            Some(BeehiveOccupant {
+                entity: nbt_builtin(&data.string("id")?.to_str())?,
+                entity_data: Nbt::compound_without(data, "id")?,
+                ticks_in_hive: nbt_int(occupant.get("ticks_in_hive")?)?,
+                min_ticks_in_hive: nbt_int(occupant.get("min_ticks_in_hive")?)?,
+            })
+        });
+        Some(Self {
+            occupants: occupants.collect::<Option<_>>()?,
+        })
     }
 
     fn write(&self, buf: &mut Vec<u8>) {
@@ -176,6 +216,86 @@ pub enum ProfileContents {
     },
 }
 
+impl ProfileContents {
+    /// `ExtraCodecs.STORED_GAME_PROFILE` when the name and id are both
+    /// there, else the parts that are.
+    fn new(name: Option<String>, id: Option<u128>, properties: Vec<ProfileProperty>) -> Self {
+        match (name, id) {
+            (Some(name), Some(id)) => Self::Full {
+                id,
+                name,
+                properties,
+            },
+            (name, id) => Self::Partial {
+                name,
+                id,
+                properties,
+            },
+        }
+    }
+}
+
+/// `StringUtil.isValidPlayerName`: at most sixteen printable characters.
+fn player_name(name: &Mutf8Str) -> Option<String> {
+    let name = name.to_str();
+    (name.chars().count() <= MAX_PLAYER_NAME && name.chars().all(|c| c > ' ' && c < '\u{7f}'))
+        .then(|| name.into_owned())
+}
+
+/// `UUIDUtil.CODEC`: four ints, most significant first.
+fn nbt_uuid(tag: &NbtTag) -> Option<u128> {
+    let ints = nbt_elements(tag)?
+        .iter()
+        .map(nbt_int)
+        .collect::<Option<Vec<_>>>()?;
+    (ints.len() == 4).then(|| {
+        ints.iter()
+            .fold(0, |id, int| id << 32 | u128::from(*int as u32))
+    })
+}
+
+/// `ExtraCodecs.PROPERTY_MAP`: a list of properties, or a map of each name
+/// to its values.
+fn nbt_properties(tag: &NbtTag) -> Option<Vec<ProfileProperty>> {
+    /// `ExtraCodecs.PROPERTY_MAP`'s most properties.
+    const MAX_PROPERTIES: usize = 16;
+    // `Codec.sizeLimitedString`, which counts UTF-16 units.
+    let text = |tag: &NbtTag, max: usize| {
+        let text = tag.string()?.to_string();
+        (text.encode_utf16().count() <= max).then_some(text)
+    };
+    if let NbtTag::Compound(map) = tag {
+        if map.len() > MAX_PROPERTIES {
+            return None;
+        }
+        let mut properties = Vec::new();
+        for (name, values) in map.iter() {
+            for value in nbt_strings(values)? {
+                properties.push(ProfileProperty {
+                    name: name.to_string(),
+                    value,
+                    signature: None,
+                });
+            }
+        }
+        return Some(properties);
+    }
+    let properties = nbt_compounds(tag)?;
+    if properties.len() > MAX_PROPERTIES {
+        return None;
+    }
+    properties
+        .iter()
+        .map(|property| {
+            Some(ProfileProperty {
+                name: text(property.get("name")?, 64)?,
+                value: text(property.get("value")?, i16::MAX as usize)?,
+                signature: nbt_optional(property, "signature", |tag| text(tag, 1024))?,
+            })
+        })
+        .collect()
+}
+
 /// Vanilla `PlayerSkin.Patch`: textures and a model that replace the
 /// profile's own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -221,6 +341,41 @@ impl Component for Profile {
         Ok(Self {
             contents,
             skin_patch,
+        })
+    }
+
+    /// `ResolvableProfile.CODEC`: a player's name, or the record.
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let compound = match tag {
+            NbtTag::Compound(compound) => compound,
+            tag => {
+                let name = player_name(tag.string()?)?;
+                return Some(Self {
+                    contents: ProfileContents::new(Some(name), None, Vec::new()),
+                    skin_patch: PlayerSkinPatch::default(),
+                });
+            }
+        };
+        let properties = match compound.get("properties") {
+            Some(tag) => nbt_properties(tag)?,
+            None => Vec::new(),
+        };
+        let name = nbt_optional(compound, "name", |tag| player_name(tag.string()?))?;
+        let id = nbt_optional(compound, "id", nbt_uuid)?;
+        let texture = |key| nbt_optional(compound, key, nbt_identifier);
+        let slim = nbt_optional(compound, "model", |tag| match &*tag.string()?.to_str() {
+            "slim" => Some(true),
+            "wide" => Some(false),
+            _ => None,
+        })?;
+        Some(Self {
+            contents: ProfileContents::new(name, id, properties),
+            skin_patch: PlayerSkinPatch {
+                body: texture("texture")?,
+                cape: texture("cape")?,
+                elytra: texture("elytra")?,
+                slim,
+            },
         })
     }
 
@@ -315,5 +470,122 @@ impl Component for Profile {
                 .optional("model", model)
                 .build(),
         )
+    }
+}
+
+/// Vanilla `PotDecorations`: the item on each side of a decorated pot, a
+/// side without one empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PotDecorations {
+    /// Back, left, right, front.
+    pub sides: [ItemStack; 4],
+}
+
+impl Component for PotDecorations {
+    const KIND: DataComponentKind = DataComponentKind::PotDecorations;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        let mut sides = [const { ItemStack::Empty }; 4];
+        for side in &mut sides {
+            *side = r.optional(read_template)?.unwrap_or(ItemStack::Empty);
+        }
+        Ok(Self { sides })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        for side in &self.sides {
+            write_optional(buf, &side.to_wire(), |buf, template| {
+                write_template(buf, template);
+            });
+        }
+    }
+
+    fn value(&self, names: &dyn Names) -> Option<Value> {
+        let mut record = Record::new();
+        for (name, side) in ["back", "left", "right", "front"]
+            .into_iter()
+            .zip(&self.sides)
+        {
+            if side.is_present() {
+                record = record.field(name, template_value(side, names)?);
+            }
+        }
+        Some(record.build())
+    }
+}
+
+/// Vanilla `DataComponents.PROVIDES_POTTERY_PATTERN`: the pattern an item
+/// puts on a decorated pot's side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvidesPotteryPattern {
+    pub pattern: DecoratedPotPattern,
+}
+
+impl Component for ProvidesPotteryPattern {
+    const KIND: DataComponentKind = DataComponentKind::ProvidesPotteryPattern;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        Ok(Self {
+            pattern: registry(r)?,
+        })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        write_registry(buf, &self.pattern);
+    }
+
+    fn value(&self, names: &dyn Names) -> Option<Value> {
+        data_entry_value(&self.pattern, names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pomme_registry::builtin::ItemKind;
+
+    use super::*;
+    use crate::ItemStackData;
+
+    fn side(kind: ItemKind) -> ItemStack {
+        ItemStack::from(ItemStackData::new(kind, 1))
+    }
+
+    /// `component/pot_decorations` as the game wrote it: back, left, right,
+    /// front, the left side empty.
+    #[test]
+    fn pot_decorations_match_vanilla_encoder() {
+        let bytes = pomme_protocol::vanilla_fixtures::case("component/pot_decorations");
+        let decorations = PotDecorations::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            decorations.sides,
+            [
+                side(ItemKind::AnglerPotterySherd),
+                ItemStack::Empty,
+                side(ItemKind::Brick),
+                side(ItemKind::HeartPotterySherd),
+            ]
+        );
+        assert_eq!(*decorations.to_bytes(), bytes[..]);
+    }
+
+    /// A sherd's pattern is its default component, by the game's own ids.
+    #[test]
+    fn a_sherd_provides_its_pattern() {
+        use pomme_registry::data::DecoratedPotPatternKey;
+        use pomme_registry::{DataRegistry, DataRegistryKey};
+
+        let heart = ItemStackData::new(ItemKind::HeartPotterySherd, 1)
+            .component::<ProvidesPotteryPattern>()
+            .unwrap();
+        let id = heart.pattern.protocol_id() as usize;
+        assert_eq!(
+            DecoratedPotPatternKey::ALL[id].clone().into_ident(),
+            Identifier::new("minecraft:heart")
+        );
+        assert!(
+            ItemStackData::new(ItemKind::Brick, 1)
+                .component::<ProvidesPotteryPattern>()
+                .is_none()
+        );
     }
 }
