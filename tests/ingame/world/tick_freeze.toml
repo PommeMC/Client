@@ -1,0 +1,53 @@
+# A dropped item hangs in the air under /tick freeze and falls only the
+# ticks /tick step lets through.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -52 4.5 180 20"
+
+[[step]]
+expect = { player = { position = [0.5, -52.0, 4.5] } }
+
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/summon item 0.5 -50 1.5 {Item:{id:\"minecraft:stone\",count:1},PickupDelay:32767s}"
+
+[[step]]
+expect = { entity = "item" }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "frozen"
+
+[[step]]
+chat = "/tick step 8"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "stepped"
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/gamerule advance_time true"
+
+[[step]]
+chat = "/tick unfreeze"

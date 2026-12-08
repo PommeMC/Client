@@ -1160,7 +1160,6 @@ pub struct AppCore {
     pack_prompt_status: PackPromptStatus,
     pub audio: crate::audio::AudioEngine,
     pub tick_accumulator: f32,
-    pub time_tick_accumulator: f32,
     /// Ticks the loading screen handed to the game phase: the join tick, which
     /// sent `player_loaded`, and the rest of its frame's.
     pub carried_ticks: u32,
@@ -1346,7 +1345,6 @@ impl AppCore {
             pack_prompt_status: PackPromptStatus::Pending,
             audio,
             tick_accumulator: 0.0,
-            time_tick_accumulator: 0.0,
             carried_ticks: 0,
             menu_dpad: RepeatStepper::default(),
             unfocused_since: None,

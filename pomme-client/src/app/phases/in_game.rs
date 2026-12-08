@@ -3414,7 +3414,18 @@ fn run_ticks(
                 camera_pos,
             );
         }
-        // `ClientLevel.tick`'s explosion tracker, after the entities.
+        // `ClientLevel.tick`: the border and the time while the game runs, then the
+        // explosion tracker, after the entities.
+        if !(game.singleplayer && game.paused) {
+            if running {
+                game.world_border.tick();
+                game.sky_state.game_time = game.sky_state.game_time.wrapping_add(1);
+                game.clocks.tick(game.sky_state.game_time);
+                game.sync_day_time();
+            }
+            game.sample_biomes(camera_pos);
+            game.environment_probe.tick(game.resolve_environment());
+        }
         game.particle_store.tick_explosions(
             &game.chunk_store,
             game.block_registry.block_state_table(),
@@ -3584,22 +3595,6 @@ pub fn update_game(
     }
 
     game.drain_and_upload_meshes(&mut gfx.renderer);
-
-    // Sky time ticks unconditionally so it keeps flowing in menus.
-    core.time_tick_accumulator =
-        (core.time_tick_accumulator + dt / game.tick_rate.client_tick_seconds()).min(1.0);
-    while core.time_tick_accumulator >= 1.0 {
-        if game.tick_rate.runs_normally() {
-            // `ClientLevel.tick` moves the border before the time.
-            game.world_border.tick();
-            game.sky_state.game_time = game.sky_state.game_time.wrapping_add(1);
-            game.clocks.tick(game.sky_state.game_time);
-            game.sync_day_time();
-        }
-        game.sample_biomes(gfx.renderer.camera_render_position());
-        game.environment_probe.tick(game.resolve_environment());
-        core.time_tick_accumulator -= 1.0;
-    }
 
     if game.input_live() && game.chunk_load_bench.is_none() {
         gfx.renderer.update_camera(
@@ -8335,7 +8330,7 @@ fn tick_block_light_flicker(flicker: f32) -> f32 {
 /// How far the clock is between its last tick and the next.
 fn sky_partial_tick(core: &AppCore, game: &GameState) -> f32 {
     game.tick_rate
-        .partial_tick(core.time_tick_accumulator.clamp(0.0, 1.0), false)
+        .partial_tick(core.tick_accumulator.clamp(0.0, 1.0), false)
 }
 
 /// Vanilla `LightmapRenderStateExtractor.extract`, which samples the
