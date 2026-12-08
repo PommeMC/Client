@@ -15,6 +15,7 @@ use crate::attribute::{AttributeKind, AttributeMap};
 use crate::entity::HURT_DURATION;
 use crate::entity::components::{LookDirection, Position, Velocity};
 use crate::physics::aabb::Aabb;
+use crate::physics::movement::PistonDeltas;
 use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateTable, BlockTags, Fluid, FluidKind, fluid_flow};
 
@@ -296,8 +297,7 @@ pub struct LocalPlayer {
     pub on_ground_no_blocks: bool,
     /// Vanilla `Entity.pistonDeltas`: this game tick's piston movement per
     /// axis, capped at 0.51.
-    pub piston_deltas: [f64; 3],
-    pub piston_deltas_tick: u64,
+    pub piston_deltas: PistonDeltas,
     /// Vanilla `zza`/`xxa`: the move input the last `aiStep` travelled with.
     pub move_forward: f32,
     pub move_strafe: f32,
@@ -465,8 +465,7 @@ impl LocalPlayer {
             minor_horizontal_collision: false,
             main_supporting_block_pos: None,
             on_ground_no_blocks: false,
-            piston_deltas: [0.0; 3],
-            piston_deltas_tick: 0,
+            piston_deltas: PistonDeltas::default(),
             move_forward: 0.0,
             move_strafe: 0.0,
             sprint_toggle_timer: 0,

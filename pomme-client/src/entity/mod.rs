@@ -43,12 +43,15 @@ use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, no_collision, resolve_collision};
+use crate::physics::movement::{PistonDeltas, push_living_by_moving_piston};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::pipelines::entity_renderer::{
     ARMOR_SLOTS, ArmorRenderInfo, armor_render_info,
 };
+use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateTable, FluidKind};
 use crate::world::chunk::ChunkStore;
+use crate::world::piston::MovingPiston;
 
 /// `Entity.FLAG_ONFIRE` (bit 0) of the shared entity flags byte (index 0).
 const SHARED_FLAG_ON_FIRE: u8 = 0x01;
@@ -1109,6 +1112,7 @@ pub struct LivingEntity {
     /// (`Entity.getPositionCodec`).
     position_base: Position,
     interpolation: Interpolation,
+    pub(crate) piston_deltas: PistonDeltas,
     interp_head_y_rot_deg: f32,
     interp_head_y_rot_steps: i32,
 }
@@ -1593,6 +1597,7 @@ impl LivingEntity {
             tentacle_speed: 1.0 / (fastrand::f32() + 1.0) * 0.2,
             rotate_speed: 0.0,
             position_base: position,
+            piston_deltas: PistonDeltas::default(),
             interpolation: new_interpolation(
                 entity_type,
                 Pose {
@@ -3313,6 +3318,20 @@ impl EntityStore {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// `PistonMovingBlockEntity.tick`'s push of every mob and boat in the way.
+    pub fn push_by_moving_piston(
+        &mut self,
+        world: CollisionWorld<'_>,
+        pos: BlockPos,
+        piston: &MovingPiston,
+        new_progress: f32,
+        tick: u64,
+    ) {
+        for entity in self.living.values_mut() {
+            push_living_by_moving_piston(entity, world, pos, piston, new_progress, tick);
+        }
+    }
+
     pub fn tick_living(
         &mut self,
         chunks: &ChunkStore,
@@ -4627,6 +4646,24 @@ mod tests {
 
     /// A stepped move is walked step by step and decodes against the end of the
     /// path.
+    /// An extending piston carries a mob in its way along, without waiting for
+    /// the server.
+    #[test]
+    fn a_piston_pushes_a_mob_in_its_way() {
+        let mut store = EntityStore::new();
+        spawn(
+            &mut store,
+            1,
+            EntityKind::Pig,
+            Position::new(9.75, 64.0, 8.5),
+        );
+        let stone = BlockStateTable::native().find_state("stone", &[]);
+        let mut piston = MovingPiston::new(stone, Direction::East, true, false);
+        piston.progress = 0.5;
+        store.push_by_moving_piston(world(), BlockPos::new(8, 64, 8), &piston, 1.0, 1);
+        assert!(store.living[&1].position.x > 9.75);
+    }
+
     #[test]
     fn a_stepped_move_walks_its_steps() {
         let mut store = EntityStore::new();

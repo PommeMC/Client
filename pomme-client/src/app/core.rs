@@ -311,17 +311,19 @@ pub(crate) fn tick_moving_pistons(game: &mut GameState) {
     let tick = level.game.tick_count;
     crate::world::piston::tick(&mut level, |level, pos, piston, new_progress| {
         let game = &mut *level.game;
+        // TODO: vanilla's client also moves the items, projectiles and other entities
+        // in the way.
+        let world = crate::physics::collision::CollisionWorld::with_block_entities(
+            &game.chunk_store,
+            game.block_registry.block_state_table(),
+            &game.block_entity_anim,
+        );
+        game.entity_store
+            .push_by_moving_piston(world, pos, piston, new_progress, tick);
         // A passenger moves with its vehicle, which the server moves.
         if game.position_set && game.riding_vehicle_id.is_none() {
-            // TODO: vanilla's client also moves other entities in the way;
-            // the server's position updates do it here.
             let extra_boxes = game.collidable_player_boxes();
-            let world = crate::physics::collision::CollisionWorld::with_block_entities(
-                &game.chunk_store,
-                game.block_registry.block_state_table(),
-                &game.block_entity_anim,
-            )
-            .with_extra_boxes(&extra_boxes);
+            let world = world.with_extra_boxes(&extra_boxes);
             movement::push_by_moving_piston(
                 &mut game.player,
                 world,
