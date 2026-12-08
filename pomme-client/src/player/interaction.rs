@@ -26,6 +26,9 @@ use crate::physics::block_shape::{self, LocalBox};
 use crate::player::entity_interact::{self, Clicker, Taken, Target};
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::ItemCooldowns;
+use crate::player::item_sounds::{
+    BUCKET_EMPTY_POWDER_SNOW, BucketRay, BucketWorld, FireItem, use_bucket, use_fire_item,
+};
 use crate::position::BlockPos;
 use crate::recipe::ItemTags;
 use crate::renderer::pipelines::held_item::{EatAnim, HandRenderSelection, UseAnim};
@@ -95,6 +98,8 @@ pub struct EntityUse<'a> {
     /// Every vehicle's passengers.
     pub passengers: &'a HashMap<i32, Vec<i32>>,
     pub item_tags: &'a ItemTags,
+    /// The dimension's `WATER_EVAPORATES`, which a bucket of water reads.
+    pub water_evaporates: bool,
 }
 
 /// Vanilla `InteractionHand.values()`, the order `startUseItem` tries them.
@@ -226,6 +231,9 @@ struct ConsumeEffects {
 
 pub struct InteractionState {
     pub target: Option<HitResult>,
+    /// The block interaction range the last pick used, which a bucket's own
+    /// ray reaches as far as.
+    block_reach: f64,
     /// The level's border, which `MultiPlayerGameMode` keeps breaking and
     /// using blocks inside of.
     pub world_border: crate::world::border::WorldBorder,
@@ -261,6 +269,7 @@ impl InteractionState {
     pub fn new() -> Self {
         Self {
             target: None,
+            block_reach: 0.0,
             world_border: Default::default(),
             seq: 0,
             // Vanilla `MultiPlayerGameMode.carriedIndex` starts at 0, the slot
@@ -483,6 +492,7 @@ impl InteractionState {
         // interaction range, then filter the winning hit by its own range.
         let (block_reach, entity_reach) =
             interaction_ranges(attributes, creative, block_registry.protocol());
+        self.block_reach = block_reach;
         let max_dist = block_reach.max(entity_reach);
 
         let from: DVec3 = eye_pos.into();
@@ -974,10 +984,29 @@ impl InteractionState {
             // eating at the ground works.
             let result = match (result, held.stack) {
                 (UseResult::Fail, _) => return false,
-                (UseResult::Pass, Some(stack)) if !entity_use.spectator => self.use_item(
-                    sender, audio, player_pos, eye_pos, look, hand, stack, held, food, creative,
-                    effects,
-                ),
+                (UseResult::Pass, Some(stack)) if !entity_use.spectator => {
+                    let bucket_world = BucketWorld {
+                        table: block_registry.block_state_table(),
+                        chunks,
+                        sneaking,
+                        creative,
+                        water_evaporates: entity_use.water_evaporates,
+                    };
+                    self.use_item(
+                        sender,
+                        audio,
+                        player_pos,
+                        eye_pos,
+                        look,
+                        hand,
+                        stack,
+                        held,
+                        food,
+                        creative,
+                        bucket_world,
+                        effects,
+                    )
+                }
                 (result, _) => result,
             };
             if let UseResult::Success { swing } = result {
@@ -1047,8 +1076,19 @@ impl InteractionState {
                 return UseResult::Success { swing: false };
             }
         }
-        // TODO: other `Item.useOn` successes (hoes, flint and steel, bone
-        // meal, ...) pass here and fall through to `useItem`.
+        if let Some(stack) = held
+            && let Some(fire) = FireItem::of(stack.kind)
+            && !self.item_cooldowns.is_on_cooldown(stack)
+        {
+            let table = block_registry.block_state_table();
+            return if use_fire_item(fire, table, chunks, audio, hit) {
+                UseResult::Success { swing: true }
+            } else {
+                UseResult::Fail
+            };
+        }
+        // TODO: other `Item.useOn` successes (hoes, bone meal, ...) pass here
+        // and fall through to `useItem`.
         if place_block.is_none() {
             let placed = held.is_some_and(|stack| {
                 predict_place_sound(
@@ -1098,6 +1138,7 @@ impl InteractionState {
         held: HandItem,
         food: u32,
         creative: bool,
+        bucket_world: BucketWorld,
         effects: &mut BreakEffects,
     ) -> UseResult {
         self.seq += 1;
@@ -1109,6 +1150,20 @@ impl InteractionState {
         });
         if self.item_cooldowns.is_on_cooldown(stack) {
             return UseResult::Pass;
+        }
+
+        let ray = BucketRay {
+            eye: eye_pos,
+            direction: look.as_vec().as_dvec3(),
+            reach: self.block_reach,
+            player_pos,
+        };
+        if let Some(success) = use_bucket(stack.kind, bucket_world, ray, audio) {
+            return if success {
+                UseResult::Success { swing: true }
+            } else {
+                UseResult::Fail
+            };
         }
 
         if stack.kind == ItemKind::Bow {
@@ -2189,14 +2244,33 @@ fn emit_consume_effects(
 
 /// Plays a block sound event at the block centre in the BLOCKS category with a
 /// random variant. No-op for an empty event (a silent `SoundType` slot).
-fn play_block_sound(audio: &AudioEngine, event: &str, pos: BlockPos, volume: f32, pitch: f32) {
+pub(super) fn play_block_sound(
+    audio: &AudioEngine,
+    event: &str,
+    pos: BlockPos,
+    volume: f32,
+    pitch: f32,
+) {
+    let center = Position::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5);
+    play_sound(audio, event, CATEGORY_BLOCKS, center, volume, pitch);
+}
+
+/// A sound event played in the world; an empty event is silent.
+pub(super) fn play_sound(
+    audio: &AudioEngine,
+    event: &str,
+    category: u8,
+    position: Position,
+    volume: f32,
+    pitch: f32,
+) {
     if event.is_empty() {
         return;
     }
     audio.play_world_sound(
         &SoundRef::event(event),
-        CATEGORY_BLOCKS,
-        Position::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5),
+        category,
+        position,
         volume,
         pitch,
         fastrand::u64(..),
@@ -2420,6 +2494,7 @@ fn block_of_item(item: &str) -> &str {
         "pitcher_pod" => "pitcher_crop",
         "sweet_berries" => "sweet_berry_bush",
         "glow_berries" => "cave_vines",
+        "powder_snow_bucket" => "powder_snow",
         _ => item,
     }
 }
@@ -2430,8 +2505,7 @@ fn block_of_item(item: &str) -> &str {
 // TODO: `getStateForPlacement` and `canSurvive` are not ported, so a
 // placement the server refuses for them (a torch on air, a door without room
 // above) still plays the sound. A click on a block of the held item (slab,
-// candle, sea pickle, snow layer) is not stacked, and `SolidBucketItem`'s
-// own place sound is not played.
+// candle, sea pickle, snow layer) is not stacked.
 fn predict_place_sound(
     table: BlockStateTable,
     audio: &AudioEngine,
@@ -2461,7 +2535,12 @@ fn predict_place_sound(
         return false;
     }
     let sounds = block_sounds_for_id(table, name);
-    play_placed_or_broken(audio, &sounds.place_event, sounds, pos);
+    let event = if item == "powder_snow_bucket" {
+        BUCKET_EMPTY_POWDER_SNOW
+    } else {
+        &sounds.place_event
+    };
+    play_placed_or_broken(audio, event, sounds, pos);
     true
 }
 
@@ -2928,6 +3007,7 @@ mod tests {
             "pitcher_pod",
             "sweet_berries",
             "glow_berries",
+            "powder_snow_bucket",
         ] {
             let block = block_of_item(item);
             assert_ne!(block, item);

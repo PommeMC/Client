@@ -4729,6 +4729,7 @@ impl AppCore {
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
                 item_tags: game.recipe_book.item_tags(),
+                water_evaporates: game.environment.water_evaporates,
             },
             &mut effects,
         );

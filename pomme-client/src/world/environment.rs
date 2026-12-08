@@ -485,6 +485,9 @@ pub struct Environment {
     /// `EnvironmentAttributes.PIGLINS_ZOMBIFY`: hoglins and piglins convert
     /// here.
     pub piglins_zombify: bool,
+    /// `EnvironmentAttributes.WATER_EVAPORATES`: a bucket of water dries up
+    /// here.
+    pub water_evaporates: bool,
     pub skybox: Skybox,
     /// The `minecraft:plains` biome's id, which a cell in an unloaded chunk
     /// reads as (`ClientLevel.getUncachedNoiseBiome`).
