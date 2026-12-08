@@ -27,6 +27,7 @@ use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
 use crate::physics::movement;
 use crate::player::LocalPlayer;
+use crate::player::interaction::play_block_sound;
 use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
 use crate::renderer::Renderer;
@@ -53,6 +54,7 @@ use crate::world::block::block_registry::BlockDefinitions;
 use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
+use crate::world::spawner::trial_spawner_event_sound;
 
 /// A server pack's status, as `ServerboundResourcePackPacket`.
 fn send_pack_status(connection: &ConnectionHandle, id: uuid::Uuid, action: ResourcePackAction) {
@@ -3704,6 +3706,12 @@ impl AppCore {
                             game.particle_store
                                 .add_spawner_particles(at, renderer.camera_render_position());
                         }
+                    }
+                    if let Some((sound, volume)) = trial_spawner_event_sound(event_type, data) {
+                        // TODO: `playLocalSound`'s distance delay, and the
+                        // particles of these events.
+                        let pitch = (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
+                        play_block_sound(&self.audio, sound, pos, volume, pitch);
                     }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)

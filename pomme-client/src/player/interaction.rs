@@ -2435,7 +2435,13 @@ fn emit_consume_effects(
 
 /// Plays a block sound event at the block centre in the BLOCKS category with a
 /// random variant. No-op for an empty event (a silent `SoundType` slot).
-fn play_block_sound(audio: &AudioEngine, event: &str, pos: BlockPos, volume: f32, pitch: f32) {
+pub(crate) fn play_block_sound(
+    audio: &AudioEngine,
+    event: &str,
+    pos: BlockPos,
+    volume: f32,
+    pitch: f32,
+) {
     if event.is_empty() {
         return;
     }
