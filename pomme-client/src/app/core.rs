@@ -3684,6 +3684,7 @@ impl AppCore {
                     dx,
                     dy,
                     dz,
+                    steps,
                     on_ground,
                 } => {
                     // Vanilla `handleMoveEntity`: an entity this client moves
@@ -3692,8 +3693,12 @@ impl AppCore {
                     if game.steered_boat() == Some(id) {
                         game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
                     } else {
-                        game.entity_store
-                            .move_living_delta(id, dx, dy, dz, on_ground);
+                        game.entity_store.move_living(
+                            id,
+                            Some((dvec3(dx, dy, dz), &steps)),
+                            None,
+                            on_ground,
+                        );
                         game.item_entity_store.move_delta(id, dx, dy, dz, on_ground);
                         self.move_tracked_entity(game, id, dvec3(dx, dy, dz), on_ground);
                     }
@@ -3703,6 +3708,7 @@ impl AppCore {
                     dx,
                     dy,
                     dz,
+                    steps,
                     y_rot_deg,
                     x_rot_deg,
                     on_ground,
@@ -3710,10 +3716,12 @@ impl AppCore {
                     if game.steered_boat() == Some(id) {
                         game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
                     } else {
-                        game.entity_store
-                            .move_living_delta(id, dx, dy, dz, on_ground);
-                        game.entity_store
-                            .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
+                        game.entity_store.move_living(
+                            id,
+                            Some((dvec3(dx, dy, dz), &steps)),
+                            Some((y_rot_deg, x_rot_deg)),
+                            on_ground,
+                        );
                         game.non_living_store
                             .rotate(id, y_rot_deg, x_rot_deg, on_ground);
                         game.item_entity_store.move_delta(id, dx, dy, dz, on_ground);
@@ -3727,8 +3735,12 @@ impl AppCore {
                     on_ground,
                 } => {
                     if game.steered_boat() != Some(id) {
-                        game.entity_store
-                            .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
+                        game.entity_store.move_living(
+                            id,
+                            None,
+                            Some((y_rot_deg, x_rot_deg)),
+                            on_ground,
+                        );
                         game.non_living_store
                             .rotate(id, y_rot_deg, x_rot_deg, on_ground);
                     }
@@ -3755,6 +3767,7 @@ impl AppCore {
                     id,
                     position,
                     velocity,
+                    steps,
                     y_rot_deg,
                     x_rot_deg,
                     on_ground,
@@ -3765,9 +3778,13 @@ impl AppCore {
                     if velocity.is_none() && game.steered_boat() == Some(id) {
                         game.entity_store.set_living_base(id, position);
                     } else {
-                        game.entity_store.teleport_living(id, position, on_ground);
-                        game.entity_store
-                            .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
+                        game.entity_store.teleport_living(
+                            id,
+                            position,
+                            &steps,
+                            (y_rot_deg, x_rot_deg),
+                            on_ground,
+                        );
                         if let Some(velocity) = velocity {
                             game.entity_store.set_living_motion(id, velocity);
                         }
@@ -4521,6 +4538,7 @@ impl AppCore {
             game.server_simulation_distance,
             game.controlled_vehicle_id,
             &|id| frozen.contains(&id),
+            game.tick_rate.relative_tick_speed(),
         );
         let (me, my_eye) = (game.player.entity_id, *game.player.eye_pos());
         let (positions, kinds) = (&game.entity_positions, &game.entity_kinds);

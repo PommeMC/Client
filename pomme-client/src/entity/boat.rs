@@ -329,7 +329,7 @@ fn interpolate(boat: &mut LivingEntity) {
     boat.prev_position = boat.position;
     boat.prev_look_dir = boat.look_dir;
     boat.prev_body_y_rot_deg = boat.body_y_rot_deg;
-    if boat.interpolate() {
+    if boat.interpolate(1.0) {
         boat.body_y_rot_deg = boat.look_dir.y_rot_deg();
     }
 }

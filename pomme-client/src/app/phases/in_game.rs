@@ -3322,7 +3322,6 @@ fn run_ticks(
 ) {
     // Vanilla `Minecraft.runTick` ticks textures once per frame that runs any
     // ticks, before them, unless the game is frozen.
-    // TODO: vanilla also skips this while singleplayer is paused.
     if ticks == 0 {
         return;
     }

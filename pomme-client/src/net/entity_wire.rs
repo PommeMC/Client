@@ -61,39 +61,44 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             }
         }
         EntityPacket::Remove { ids } => NetworkEvent::EntitiesRemoved { ids },
-        // TODO: a stepped delta is applied as one move, and a stepped path
-        // below jumps to its end; 26.3 walks the entity through the steps
-        // (`VecDelta.Stepped.decode`).
         EntityPacket::Move {
             id,
             delta,
             rotation,
             on_ground,
-        } => match (delta.map(|delta| delta.total()), rotation) {
-            (Some(d), Some((y_rot_deg, x_rot_deg))) => NetworkEvent::EntityMovedRotated {
-                id,
-                dx: d.x,
-                dy: d.y,
-                dz: d.z,
-                y_rot_deg,
-                x_rot_deg,
-                on_ground,
-            },
-            (Some(d), None) => NetworkEvent::EntityMoved {
-                id,
-                dx: d.x,
-                dy: d.y,
-                dz: d.z,
-                on_ground,
-            },
-            (None, Some((y_rot_deg, x_rot_deg))) => NetworkEvent::EntityRotated {
-                id,
-                y_rot_deg,
-                x_rot_deg,
-                on_ground,
-            },
-            (None, None) => return None,
-        },
+        } => {
+            let steps = match &delta {
+                Some(entity::MoveDelta::Stepped(steps)) => steps.clone(),
+                _ => Vec::new(),
+            };
+            match (delta.map(|delta| delta.total()), rotation) {
+                (Some(d), Some((y_rot_deg, x_rot_deg))) => NetworkEvent::EntityMovedRotated {
+                    id,
+                    dx: d.x,
+                    dy: d.y,
+                    dz: d.z,
+                    steps,
+                    y_rot_deg,
+                    x_rot_deg,
+                    on_ground,
+                },
+                (Some(d), None) => NetworkEvent::EntityMoved {
+                    id,
+                    dx: d.x,
+                    dy: d.y,
+                    dz: d.z,
+                    steps,
+                    on_ground,
+                },
+                (None, Some((y_rot_deg, x_rot_deg))) => NetworkEvent::EntityRotated {
+                    id,
+                    y_rot_deg,
+                    x_rot_deg,
+                    on_ground,
+                },
+                (None, None) => return None,
+            }
+        }
         // Unlike a teleport, a position sync doesn't change velocity.
         EntityPacket::PositionSync {
             id,
@@ -105,6 +110,10 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             id,
             position: path.end()?.into(),
             velocity: None,
+            steps: match path {
+                entity::PositionPath::Stepped(steps) => steps,
+                entity::PositionPath::Linear(_) => Vec::new(),
+            },
             y_rot_deg: y_rot,
             x_rot_deg: x_rot,
             on_ground,
@@ -119,6 +128,7 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             id,
             position: change.position.into(),
             velocity: Some(change.delta),
+            steps: Vec::new(),
             y_rot_deg: change.y_rot,
             x_rot_deg: change.x_rot,
             on_ground,

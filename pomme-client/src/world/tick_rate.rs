@@ -60,6 +60,15 @@ impl TickRateManager {
         }
     }
 
+    /// `Level.getRelativeTickSpeed`.
+    pub fn relative_tick_speed(&self) -> f32 {
+        if self.tick_rate > DEFAULT_TICK_RATE {
+            self.tick_rate / DEFAULT_TICK_RATE
+        } else {
+            1.0
+        }
+    }
+
     /// `TickRateManager.isEntityFrozen`.
     pub fn is_entity_frozen(&self, is_player: bool, has_player_passenger: bool) -> bool {
         !self.run_game_elements && !is_player && !has_player_passenger
@@ -113,6 +122,7 @@ mod tests {
         assert_eq!(manager.client_tick_seconds(), 0.1);
         manager.set_state(100.0, false);
         assert_eq!(manager.client_tick_seconds(), TICK_RATE);
+        assert_eq!(manager.relative_tick_speed(), 5.0);
         manager.set_state(10.0, true);
         manager.tick();
         assert_eq!(manager.client_tick_seconds(), TICK_RATE);
