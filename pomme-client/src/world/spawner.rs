@@ -1,6 +1,10 @@
+use std::sync::{Arc, OnceLock};
+
 use glam::DVec3;
 use pomme_registry::builtin::EntityKind;
 use simdnbt::owned::NbtCompound;
+
+use crate::entity::{LivingEntity, saved_int};
 
 const DEFAULT_SPAWN_DELAY: i32 = 20;
 const DEFAULT_MIN_SPAWN_DELAY: i32 = 200;
@@ -10,7 +14,7 @@ const SPIN_SPEED: f32 = 1000.0;
 const SPIN_BASE_DELAY: i32 = 200;
 const SPIN_TO_DEGREES: f32 = 10.0;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone)]
 pub struct Spawner {
     spawn_delay: i32,
     min_spawn_delay: i32,
@@ -19,20 +23,25 @@ pub struct Spawner {
     /// The display entity's whole compound, what `loadEntityRecursive` reads
     /// its state from.
     pub display_data: NbtCompound,
+    /// `BaseSpawner.displayEntity`: built from `display_data` when first
+    /// drawn, and again after each reload.
+    display_entity: OnceLock<Arc<LivingEntity>>,
     spin: f64,
     o_spin: f64,
 }
 
 impl Spawner {
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
-        let short = |key: &str, default: i32| nbt.short(key).map_or(default, i32::from);
+        let int = |key: &str, default: i32| saved_int(nbt, key).unwrap_or(default);
         let entity = display_entity(nbt);
         Self {
-            spawn_delay: short("Delay", DEFAULT_SPAWN_DELAY),
-            min_spawn_delay: short("MinSpawnDelay", DEFAULT_MIN_SPAWN_DELAY),
-            required_player_range: short("RequiredPlayerRange", DEFAULT_REQUIRED_PLAYER_RANGE),
+            // `getShortOr` cuts it to a short.
+            spawn_delay: i32::from(int("Delay", DEFAULT_SPAWN_DELAY) as i16),
+            min_spawn_delay: int("MinSpawnDelay", DEFAULT_MIN_SPAWN_DELAY),
+            required_player_range: int("RequiredPlayerRange", DEFAULT_REQUIRED_PLAYER_RANGE),
             display: entity.and_then(|entity| entity.string("id")?.to_str().parse().ok()),
             display_data: entity.cloned().unwrap_or_default(),
+            display_entity: OnceLock::new(),
             spin: 0.0,
             o_spin: 0.0,
         }
@@ -73,6 +82,11 @@ impl Spawner {
         if id == SPAWN_EVENT {
             self.spawn_delay = self.min_spawn_delay;
         }
+    }
+
+    /// `getOrCreateDisplayEntity`, with `build` making it.
+    pub fn display_entity(&self, build: impl FnOnce() -> LivingEntity) -> &LivingEntity {
+        self.display_entity.get_or_init(|| Arc::new(build()))
     }
 
     pub fn spin_degrees(&self, partial_tick: f32) -> f32 {
@@ -172,6 +186,18 @@ mod tests {
         assert_eq!(spawner.spawn_delay, 20);
         spawner.trigger_event(1);
         assert_eq!(spawner.spawn_delay, 200);
+    }
+
+    #[test]
+    fn reads_its_delays_from_any_number_tag() {
+        let mut nbt = data("zombie", true);
+        nbt.insert("RequiredPlayerRange", NbtTag::Int(4));
+        nbt.insert("MinSpawnDelay", NbtTag::Short(50));
+        nbt.insert("Delay", NbtTag::Int(70_000));
+        let spawner = Spawner::from_nbt(&nbt);
+        assert_eq!(spawner.required_player_range, 4);
+        assert_eq!(spawner.min_spawn_delay, 50);
+        assert_eq!(spawner.spawn_delay, i32::from(70_000_i32 as i16));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::collections::HashMap;
 
 use dimensions::EntityDimensions;
 use glam::DVec3;
-use pomme_item::components::EquipmentSlot;
+use pomme_item::components::{EquipmentSlot, nbt_int};
 use pomme_item::{ItemNbtContext, ItemNbtFormat, ItemStack};
 use pomme_registry::Identifier;
 use pomme_registry::builtin::{EntityKind, ItemKind};
@@ -1128,6 +1128,24 @@ impl CreeperSwell {
     }
 }
 
+/// `ValueInput.getIntOr`: any number under `key`, cut to an int.
+pub(crate) fn saved_int(data: &NbtCompound, key: &str) -> Option<i32> {
+    data.get(key).and_then(nbt_int)
+}
+
+/// `ValueInput.getBooleanOr`: any number under `key` whose byte isn't 0.
+fn saved_flag(data: &NbtCompound, key: &str) -> bool {
+    saved_int(data, key).is_some_and(|value| value as i8 != 0)
+}
+
+/// `DyeColor.LEGACY_ID_CODEC`: a byte, white out of range.
+fn saved_dye(data: &NbtCompound, key: &str) -> u8 {
+    match saved_int(data, key).map(|value| value as i8) {
+        Some(color @ 0..=15) => color as u8,
+        _ => 0,
+    }
+}
+
 const FOX_VARIANTS: [&str; 2] = ["red", "snow"];
 const MOOSHROOM_VARIANTS: [&str; 2] = ["red", "brown"];
 const SALMON_VARIANTS: [&str; 3] = ["small", "medium", "large"];
@@ -1192,7 +1210,7 @@ fn named_slot(data: &NbtCompound, key: &str, names: &[&str]) -> Option<u32> {
 /// What the variant of a `kind` saved in `data` is read as, with the default
 /// for what the codec can't read. `None` for a type with no variant here.
 fn saved_variant(kind: EntityKind, data: &NbtCompound, registries: &RegistryHolder) -> Option<u32> {
-    let int = |key: &str| data.int(key);
+    let int = |key: &str| saved_int(data, key);
     Some(match kind {
         EntityKind::Cow | EntityKind::Chicken | EntityKind::Cat | EntityKind::Wolf => {
             let name = data
@@ -1278,27 +1296,31 @@ impl LivingEntity {
         for (slot, stack) in saved_equipment(data, items) {
             self.set_equipment(slot, stack);
         }
-        let flag = |key: &str| data.byte(key).is_some_and(|b| b != 0);
         let kind = self.entity_type;
         if is_ageable_mob(kind) {
-            self.is_baby = data.int("Age").is_some_and(|age| age < 0);
+            self.is_baby = saved_int(data, "Age").is_some_and(|age| age < 0);
         } else if is_baby_kind(kind) {
-            self.is_baby = flag("IsBaby");
+            self.is_baby = saved_flag(data, "IsBaby");
         }
-        let size = |keys: &[&str]| keys.iter().find_map(|key| data.int(key));
         match kind {
             EntityKind::Slime | EntityKind::MagmaCube => {
-                let size = size(&["Size"]).unwrap_or(0);
+                let size = saved_int(data, "Size").unwrap_or(0);
                 self.slime_size = size.saturating_add(1).clamp(1, 127) as u8;
             }
             EntityKind::Phantom => {
-                self.phantom_size = size(&["size", "Size"]).unwrap_or(0).clamp(0, 64) as u8;
+                // `InlineBlockPosFormatFix` renamed `Size` in 1.21.5.
+                let key = if items.format == ItemNbtFormat::Current {
+                    "size"
+                } else {
+                    "Size"
+                };
+                self.phantom_size = saved_int(data, key).unwrap_or(0).clamp(0, 64) as u8;
             }
             EntityKind::Sheep => {
-                self.wool_color = Some(data.int("Color").map_or(0, |color| color as u8 & 0x0F));
-                self.is_sheared = flag("Sheared");
+                self.wool_color = Some(saved_dye(data, "Color"));
+                self.is_sheared = saved_flag(data, "Sheared");
             }
-            EntityKind::Creeper => self.powered = flag("powered"),
+            EntityKind::Creeper => self.powered = saved_flag(data, "powered"),
             _ => {}
         }
     }
@@ -3661,6 +3683,38 @@ mod tests {
         assert_eq!((sheep.wool_color, sheep.is_sheared), (Some(6), true));
         assert_eq!(mob_with(EntityKind::Sheep, vec![]).wool_color, Some(0));
         assert!(mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Byte(1))]).powered);
+    }
+
+    /// `getIntOr` and `getBooleanOr` read any number, and `DyeColor.byId`
+    /// makes an unknown colour white.
+    #[test]
+    fn spawn_data_reads_any_number_tag() {
+        let wool = |color| mob_with(EntityKind::Sheep, vec![("Color", color)]).wool_color;
+        assert_eq!(wool(NbtTag::Byte(6)), Some(6));
+        assert_eq!(wool(NbtTag::Int(17)), Some(0));
+        assert_eq!(wool(NbtTag::Int(-1)), Some(0));
+        let slime = mob_with(EntityKind::Slime, vec![("Size", NbtTag::Byte(2))]);
+        assert_eq!(slime.slime_size, 3);
+        assert!(mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Int(1))]).powered);
+        assert!(!mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Int(256))]).powered);
+    }
+
+    /// The phantom's size was `Size` before 1.21.5.
+    #[test]
+    fn spawn_data_reads_the_phantom_size_its_version_saved() {
+        let phantom = |format, key| {
+            let fields = vec![(key, NbtTag::Int(5))];
+            mob_in(
+                format,
+                EntityKind::Phantom,
+                fields,
+                &RegistryHolder::default(),
+            )
+            .phantom_size
+        };
+        assert_eq!(phantom(ItemNbtFormat::JsonText, "Size"), 5);
+        assert_eq!(phantom(ItemNbtFormat::Current, "Size"), 0);
+        assert_eq!(phantom(ItemNbtFormat::Current, "size"), 5);
     }
 
     #[test]

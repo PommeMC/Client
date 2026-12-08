@@ -12,10 +12,10 @@ mod nbt;
 
 pub use basic::*;
 pub(crate) use codec::{
-    COMPOUND_ID, END_ID, nbt_builtin, nbt_color_ints, nbt_data_entry, nbt_double, nbt_int,
-    parse_identifier, push_entry, push_header,
+    COMPOUND_ID, END_ID, nbt_builtin, nbt_color_ints, nbt_data_entry, nbt_double, parse_identifier,
+    push_entry, push_header,
 };
-pub use codec::{CustomSound, Nbt, Sound, Text};
+pub use codec::{CustomSound, Nbt, Sound, Text, nbt_int};
 pub use combat::*;
 pub use consume::*;
 pub use equipment::*;

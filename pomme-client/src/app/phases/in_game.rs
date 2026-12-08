@@ -6437,10 +6437,10 @@ mod dropped_item_tests {
     }
 }
 
-/// A dropped item, which no living entity holds.
 /// `BlockEntityRenderer.getViewDistance`'s default.
 const BLOCK_ENTITY_VIEW_DISTANCE: f64 = 64.0;
 
+/// A dropped item, which no living entity holds.
 const DROPPED_ITEM: ItemContext = ItemContext::new(DisplayContext::Ground, None);
 
 /// A stack's item name and data, for drawing it in a hand; `None` when empty.
@@ -6944,6 +6944,8 @@ fn spawner_renders(
         .near(eye, BLOCK_ENTITY_VIEW_DISTANCE)
         .filter_map(|(&pos, be)| {
             let spawner = be.spawner.as_ref()?;
+            // TODO: a spawner showing an entity that isn't a mob (an item,
+            // TNT, a minecart) draws an empty cage.
             let kind = spawner
                 .display
                 .filter(|kind| *kind != EntityKind::Player && is_living_mob(kind))?;
@@ -6954,35 +6956,38 @@ fn spawner_renders(
             if game.block_registry.block_state_data(state).id() != "spawner" {
                 return None;
             }
-            let mut entity = LivingEntity::new(
-                kind,
-                Position::new(0.0, 0.0, 0.0),
-                LookDirection::new(0.0, 0.0),
-                Uuid::nil(),
-            );
-            entity.apply_spawn_data(
-                &spawner.display_data,
-                &SessionNames(&game.registries).item_nbt(),
-                &game.registries,
-            );
+            let entity = spawner.display_entity(|| {
+                let mut entity = LivingEntity::new(
+                    kind,
+                    Position::new(0.0, 0.0, 0.0),
+                    LookDirection::new(0.0, 0.0),
+                    Uuid::nil(),
+                );
+                entity.apply_spawn_data(
+                    &spawner.display_data,
+                    &SessionNames(&game.registries).item_nbt(),
+                    &game.registries,
+                );
+                entity
+            });
             let extras = entity_extras(
                 0,
-                &entity,
+                entity,
                 partial_tick,
                 game.sky_state.game_time as i64,
                 game.recipe_book.item_tags(),
             );
             let pose = spawner::body_transform(
                 spawner.spin_degrees(partial_tick),
-                living_entity_dimensions(&entity),
+                living_entity_dimensions(entity),
             );
             Some(EntityRenderInfo {
                 position: (pos.corner() + spawner::ENTITY_OFFSET).into(),
                 entity_kind: kind,
                 is_baby: entity.is_baby,
                 armor: entity.armor.clone(),
-                main_hand: main_hand_kind(&entity),
-                held_items: held_items(&entity),
+                main_hand: main_hand_kind(entity),
+                held_items: held_items(entity),
                 body_y_rot_deg: 0.0,
                 body_transform: Some(pose * extras.body_transform.unwrap_or(Mat4::IDENTITY)),
                 variant_index: extras.variant_index,

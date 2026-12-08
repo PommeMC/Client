@@ -68,6 +68,10 @@ pub struct Particle {
     kind: Kind,
     /// Bounding-box bottom-center, like vanilla `Particle.setPos`.
     pos: DVec3,
+    /// The bounding box's place while `pos` is off it: `RisingParticle`
+    /// moves the position but not the box, and the first `move` goes on
+    /// from the box.
+    box_pos: Option<DVec3>,
     prev_pos: DVec3,
     vel: DVec3,
     age: i32,
@@ -96,6 +100,7 @@ impl Particle {
         Self {
             kind,
             pos,
+            box_pos: None,
             prev_pos: pos,
             vel,
             age: 0,
@@ -132,11 +137,9 @@ impl Particle {
     fn flame(pos: DVec3, velocity: DVec3, frame: &AtlasRegion) -> Self {
         let vel = Self::jittered_velocity(velocity) * 0.01 + velocity;
         let drift = || f64::from((fastrand::f32() - fastrand::f32()) * 0.05);
-        let mut p = Self::base(
-            Kind::Flame,
-            pos + DVec3::new(drift(), drift(), drift()),
-            vel,
-        );
+        let mut p = Self::base(Kind::Flame, pos, vel);
+        p.box_pos = Some(pos);
+        p.pos += DVec3::new(drift(), drift(), drift());
         p.friction = f64::from(0.96_f32);
         p.lifetime = (8.0 / (f64::from(fastrand::f32()) * 0.8 + 0.2)) as i32 + 4;
         p.set_sprite(frame);
@@ -318,7 +321,9 @@ impl Particle {
             }
             // EndRodParticle.move() and FlameParticle.move() skip collision
             // entirely.
-            Kind::EndRod | Kind::Flame => self.pos += self.vel,
+            Kind::EndRod | Kind::Flame => {
+                self.pos = self.box_pos.take().unwrap_or(self.pos) + self.vel;
+            }
             // `HugeExplosionParticle.tick` never moves.
             Kind::Explosion => {}
         }
@@ -1210,6 +1215,18 @@ mod tests {
         let old = (flame.quad_size(0.0), flame.light_lane(&world, 0.0));
         assert_eq!(old.0, flame.size * 0.5);
         assert_eq!(old.1, LightLevels::new(15, 0).lane() + SMOOTH_LIGHT_MAX);
+    }
+
+    #[test]
+    fn a_flame_loses_its_spawn_nudge_on_its_first_move() {
+        let chunks = ChunkStore::new(8);
+        let sprites = sprites();
+        let start = DVec3::new(0.5, 64.0, 0.5);
+        let mut flame = Particle::flame(start, DVec3::ZERO, &sprites.flame);
+        assert_eq!(flame.prev_pos, start);
+        let vel = flame.vel;
+        flame.tick(&chunks, BlockStateTable::native(), &sprites);
+        assert_eq!(flame.pos, start + vel);
     }
 
     /// `HugeExplosionParticle`'s constructor: a lifetime of 6 to 9, a grey
