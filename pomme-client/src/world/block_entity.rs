@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
-use pomme_item::ItemStackData;
-use pomme_item::components::{ProvidesPotteryPattern, stack_from_nbt};
+use pomme_item::components::ProvidesPotteryPattern;
+use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::{BlockEntityKind, ItemKind};
-use pomme_registry::data::{DecoratedPotPatternKey, Enchantment};
+use pomme_registry::data::DecoratedPotPatternKey;
 use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
@@ -130,15 +131,11 @@ impl VaultDisplay {
     const ROTATION_SPEED: f32 = 10.0;
 
     fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
-        let enchantments = |name: &Identifier| {
-            registries
-                .index_of(&ENCHANTMENT_REGISTRY.into(), name)
-                .map(Enchantment::new_raw)
-        };
         let item = nbt
             .compound("shared_data")
             .and_then(|shared| shared.compound("display_item"))
-            .and_then(|item| stack_from_nbt(item, &enchantments));
+            .and_then(|item| ItemStack::from_nbt(item, &SessionNames(registries)))
+            .and_then(|stack| stack.as_present().cloned());
         Self {
             item,
             ..Self::default()
@@ -663,7 +660,6 @@ pub fn banner_layers(
 }
 
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
-const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
 
 /// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
 /// about the block's center to face `facing`.
@@ -1300,10 +1296,11 @@ mod tests {
     fn vault_display_item_keeps_its_components() {
         use pomme_item::components::StoredEnchantments;
         use pomme_registry::DataRegistry;
+        use pomme_registry::data::Enchantment;
 
         let mut registries = RegistryHolder::default();
         registries.append(
-            ENCHANTMENT_REGISTRY.into(),
+            "minecraft:enchantment".into(),
             vec![
                 ("minecraft:protection".into(), Some(NbtCompound::new())),
                 ("minecraft:sharpness".into(), Some(NbtCompound::new())),

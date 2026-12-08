@@ -4,12 +4,11 @@
 
 use std::sync::OnceLock;
 
-use pomme_item::{ItemNbtContext, ItemNbtFormat, ItemStack, ItemStackData};
+use pomme_item::{ItemStack, ItemStackData};
 use pomme_protocol::{Direction, PacketTable, Phase};
 use pomme_registry::Registry;
 
 use crate::net::registry_holder::RegistryHolder;
-use crate::version::session_protocol;
 
 /// The native clientbound packets the item-gated raw handlers own.
 #[derive(Clone, Copy)]
@@ -46,17 +45,6 @@ pub fn stack_json(
 /// The connection's registries, for the entry names a hash or saved item
 /// holds.
 pub struct SessionNames<'a>(pub &'a RegistryHolder);
-
-impl SessionNames<'_> {
-    /// What reading an item stack's saved NBT needs, in the connection's
-    /// version.
-    pub fn item_nbt(&self) -> ItemNbtContext<'_> {
-        ItemNbtContext {
-            format: ItemNbtFormat::for_protocol(session_protocol()),
-            names: self,
-        }
-    }
-}
 
 impl pomme_item::hash::Names for SessionNames<'_> {
     fn name(&self, registry: &str, id: u32) -> Option<pomme_registry::Identifier> {

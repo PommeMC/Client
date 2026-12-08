@@ -3,16 +3,16 @@
 
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_registry::builtin::DataComponentKind;
-use simdnbt::owned::{NbtList, NbtTag};
+use simdnbt::owned::NbtTag;
 
 use super::Component;
 use super::codec::{
-    Nbt, Text, compound_value, entry_value, id_enum, identifier, nbt_colors, nbt_flag, nbt_float,
-    nbt_int, nbt_numbers, nbt_strings, parse_identifier, registry, string, write_bool, write_f32,
-    write_i32, write_identifier, write_list, write_registry, write_var_i32,
+    Nbt, Text, compound_value, entry_value, id_enum, identifier, nbt_bool, nbt_colors,
+    nbt_elements, nbt_flag, nbt_int, nbt_numbers, nbt_or, nbt_rgb, nbt_strings, parse_identifier,
+    registry, string, write_bool, write_f32, write_i32, write_identifier, write_list,
+    write_registry, write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
-use crate::{ItemNbtContext, ItemNbtFormat};
 
 /// Declares a component that is one var-int, a `ByteBufCodecs.VAR_INT`.
 macro_rules! var_int_component {
@@ -31,7 +31,7 @@ macro_rules! var_int_component {
                 Ok(Self { $field })
             }
 
-            fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+            fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
                 let $field = nbt_int(tag).filter(|value| $range.contains(value))?;
                 Some(Self { $field })
             }
@@ -80,7 +80,7 @@ impl Component for Unbreakable {
 
     fn write(&self, _: &mut Vec<u8>) {}
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         matches!(tag, NbtTag::Compound(_)).then_some(Self)
     }
 
@@ -107,13 +107,9 @@ macro_rules! color_component {
                 Ok(Self { $field })
             }
 
-            /// A bare number, or before 1.21.5 a compound holding it as `rgb`.
-            fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
-                let $field = match tag {
-                    NbtTag::Compound(compound) => nbt_int(compound.get("rgb")?)?,
-                    tag => nbt_int(tag)?,
-                };
-                Some(Self { $field })
+            /// `ExtraCodecs.RGB_COLOR_CODEC`.
+            fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+                Some(Self { $field: nbt_rgb(tag)? })
             }
 
             fn write(&self, buf: &mut Vec<u8>) {
@@ -150,7 +146,7 @@ impl Component for Rarity {
         Self::read_id(r)
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         Self::from_name(&tag.string()?.to_str())
     }
 
@@ -199,7 +195,7 @@ impl Component for Dye {
         Ok(Self { color })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let color = DyeColor::from_name(&tag.string()?.to_str())?;
         Some(Self { color })
     }
@@ -230,8 +226,8 @@ macro_rules! text_component {
                 Ok(Self { name })
             }
 
-            fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
-                let name = Text::from_nbt(tag, ctx.format)?;
+            fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+                let name = Text::from_nbt(tag)?;
                 Some(Self { name })
             }
 
@@ -275,19 +271,11 @@ impl Component for Lore {
         Ok(Self { lines })
     }
 
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
-        let lines: Vec<_> = match tag.list()? {
-            NbtList::Empty => Vec::new(),
-            NbtList::String(lines) => lines
-                .iter()
-                .map(|line| Text::from_string(line, ctx.format))
-                .collect::<Option<_>>()?,
-            NbtList::Compound(lines) if ctx.format == ItemNbtFormat::Current => lines
-                .iter()
-                .map(Text::from_compound)
-                .collect::<Option<_>>()?,
-            _ => return None,
-        };
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let lines: Vec<_> = nbt_elements(tag)?
+            .iter()
+            .map(Text::from_nbt)
+            .collect::<Option<_>>()?;
         (lines.len() <= Self::MAX_LINES).then_some(Self { lines })
     }
 
@@ -307,15 +295,6 @@ pub struct CustomData {
     pub nbt: Nbt,
 }
 
-impl CustomData {
-    /// The compound `write` appends the entries of; `None` when it wrote none.
-    pub(crate) fn from_entries(write: impl FnOnce(&mut Vec<u8>) -> bool) -> Option<Self> {
-        Some(Self {
-            nbt: Nbt::from_entries(write)?,
-        })
-    }
-}
-
 impl Component for CustomData {
     const KIND: DataComponentKind = DataComponentKind::CustomData;
 
@@ -324,7 +303,9 @@ impl Component for CustomData {
         Ok(Self { nbt })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    // TODO: `CustomData.COMPOUND_TAG_CODEC` also reads the compound as an
+    // SNBT string, `TagParser.FLATTENED_CODEC`; pomme has no SNBT parser.
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         matches!(tag, NbtTag::Compound(_)).then(|| Self { nbt: Nbt::new(tag) })
     }
 
@@ -355,14 +336,14 @@ impl Component for TooltipDisplay {
         })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };
         let mut hidden_components = Vec::new();
         if let Some(list) = compound.get("hidden_components") {
-            for name in nbt_strings(list.list()?)? {
-                let kind = DataComponentKind::try_from(&parse_identifier(&name.to_str())?).ok()?;
+            for name in nbt_strings(list)? {
+                let kind = DataComponentKind::try_from(&parse_identifier(&name)?).ok()?;
                 if !hidden_components.contains(&kind) {
                     hidden_components.push(kind);
                 }
@@ -406,7 +387,7 @@ impl Component for ItemModel {
         Ok(Self { id: identifier(r)? })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         Some(Self {
             id: parse_identifier(&tag.string()?.to_str())?,
         })
@@ -442,34 +423,22 @@ impl Component for CustomModelData {
         })
     }
 
-    /// A bare number before 1.21.4, which is its one float.
-    // TODO: `colors` also reads as a list of three floats,
-    // `ExtraCodecs.RGB_COLOR_CODEC`.
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
-            return Some(Self {
-                floats: vec![nbt_float(tag)?],
-                ..Self::default()
-            });
+            return None;
         };
-        let numbers = |key| -> Option<Box<dyn Iterator<Item = f64> + '_>> {
-            match compound.get(key) {
-                Some(tag) => nbt_numbers(tag.list()?),
-                None => Some(Box::new(std::iter::empty())),
-            }
-        };
-        let strings = match compound.get("strings") {
-            Some(tag) => nbt_strings(tag.list()?)?,
-            None => &[],
-        };
+        let numbers = |key| nbt_or(compound, key, Vec::new(), nbt_numbers);
         Some(Self {
-            floats: numbers("floats")?.map(|value| value as f32).collect(),
-            flags: numbers("flags")?.map(|value| value != 0.0).collect(),
-            strings: strings.iter().map(|value| value.to_string()).collect(),
-            colors: match compound.get("colors") {
-                Some(tag) => nbt_colors(tag)?,
-                None => Vec::new(),
-            },
+            floats: numbers("floats")?
+                .iter()
+                .map(|value| *value as f32)
+                .collect(),
+            flags: numbers("flags")?
+                .iter()
+                .map(|value| *value != 0.0)
+                .collect(),
+            strings: nbt_or(compound, "strings", Vec::new(), nbt_strings)?,
+            colors: nbt_or(compound, "colors", Vec::new(), nbt_colors)?,
         })
     }
 
@@ -516,9 +485,9 @@ impl Component for EnchantmentGlintOverride {
         write_bool(buf, self.glint);
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         Some(Self {
-            glint: nbt_int(tag)? != 0,
+            glint: nbt_bool(tag)?,
         })
     }
 

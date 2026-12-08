@@ -20,8 +20,9 @@ use std::collections::HashMap;
 
 use dimensions::EntityDimensions;
 use glam::DVec3;
+use pomme_item::ItemStack;
 use pomme_item::components::{EquipmentSlot, nbt_int};
-use pomme_item::{ItemNbtContext, ItemNbtFormat, ItemStack};
+use pomme_item::hash::Names;
 use pomme_registry::Identifier;
 use pomme_registry::builtin::{EntityKind, ItemKind};
 use simdnbt::owned::NbtCompound;
@@ -30,6 +31,7 @@ use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::net::handler::named_variant_index;
+use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
@@ -1233,49 +1235,24 @@ fn saved_variant(kind: EntityKind, data: &NbtCompound, registries: &RegistryHold
     })
 }
 
-/// `EquipmentFormatFix`: the lists before 1.21.5 in slot order.
-const LEGACY_ARMOR_SLOTS: [EquipmentSlot; 4] = [
-    EquipmentSlot::Feet,
-    EquipmentSlot::Legs,
-    EquipmentSlot::Chest,
-    EquipmentSlot::Head,
-];
-const LEGACY_HAND_SLOTS: [EquipmentSlot; 2] = [EquipmentSlot::Mainhand, EquipmentSlot::Offhand];
-
-/// `LivingEntity.readAdditionalSaveData`'s equipment: the `equipment`
-/// compound, or what `EquipmentFormatFix` made it from. An invalid stack
-/// in the compound leaves the whole of it out, as its codec fails whole.
-fn saved_equipment(data: &NbtCompound, items: &ItemNbtContext) -> Vec<(EquipmentSlot, ItemStack)> {
-    let present =
-        |compound: &NbtCompound| ItemStack::from_nbt(compound, items).filter(ItemStack::is_present);
-    if items.format == ItemNbtFormat::Current {
-        let Some(equipment) = data.compound("equipment") else {
-            return Vec::new();
-        };
-        return equipment
-            .iter()
-            .map(|(key, tag)| {
-                let slot = EquipmentSlot::from_name(&key.to_str())?;
-                Some((slot, present(tag.compound()?)?))
-            })
-            .collect::<Option<_>>()
-            .unwrap_or_default();
-    }
-    let listed = |key: &str, slots: &[EquipmentSlot]| {
-        let stacks = data.list(key).and_then(|list| list.compounds());
-        stacks
-            .into_iter()
-            .flatten()
-            .zip(slots)
-            .filter_map(|(stack, &slot)| Some((slot, present(stack)?)))
-            .collect::<Vec<_>>()
+/// `LivingEntity.readAdditionalSaveData`'s `equipment` compound. An invalid
+/// stack in it leaves the whole of it out, as its codec fails whole.
+// TODO: older servers' spawn data isn't rewritten to this layout yet (see
+// the `net::translate` changelog).
+fn saved_equipment(data: &NbtCompound, names: &dyn Names) -> Vec<(EquipmentSlot, ItemStack)> {
+    let Some(equipment) = data.compound("equipment") else {
+        return Vec::new();
     };
-    let single = |key: &str, slot| Some((slot, present(data.compound(key)?)?));
-    let mut equipment = listed("ArmorItems", &LEGACY_ARMOR_SLOTS);
-    equipment.extend(listed("HandItems", &LEGACY_HAND_SLOTS));
-    equipment.extend(single("body_armor_item", EquipmentSlot::Body));
-    equipment.extend(single("saddle", EquipmentSlot::Saddle));
     equipment
+        .iter()
+        .map(|(key, tag)| {
+            let slot = EquipmentSlot::from_name(&key.to_str())?;
+            let stack =
+                ItemStack::from_nbt(tag.compound()?, names).filter(ItemStack::is_present)?;
+            Some((slot, stack))
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
 }
 
 impl LivingEntity {
@@ -1284,16 +1261,11 @@ impl LivingEntity {
     // villager's `VillagerData`, the panda's genes, and the sitting, sleeping
     // and crouching flags of the fox, wolf, cat and parrot. The pig's, the
     // frog's and the zombie nautilus' variants wait on pomme drawing them.
-    pub(crate) fn apply_spawn_data(
-        &mut self,
-        data: &NbtCompound,
-        items: &ItemNbtContext,
-        registries: &RegistryHolder,
-    ) {
+    pub(crate) fn apply_spawn_data(&mut self, data: &NbtCompound, registries: &RegistryHolder) {
         if let Some(variant) = saved_variant(self.entity_type, data, registries) {
             self.variant = variant;
         }
-        for (slot, stack) in saved_equipment(data, items) {
+        for (slot, stack) in saved_equipment(data, &SessionNames(registries)) {
             self.set_equipment(slot, stack);
         }
         let kind = self.entity_type;
@@ -1308,13 +1280,7 @@ impl LivingEntity {
                 self.slime_size = size.saturating_add(1).clamp(1, 127) as u8;
             }
             EntityKind::Phantom => {
-                // `InlineBlockPosFormatFix` renamed `Size` in 1.21.5.
-                let key = if items.format == ItemNbtFormat::Current {
-                    "size"
-                } else {
-                    "Size"
-                };
-                self.phantom_size = saved_int(data, key).unwrap_or(0).clamp(0, 64) as u8;
+                self.phantom_size = saved_int(data, "size").unwrap_or(0).clamp(0, 64) as u8;
             }
             EntityKind::Sheep => {
                 self.wool_color = Some(saved_dye(data, "Color"));
@@ -3622,9 +3588,8 @@ fn probes_water(kind: &EntityKind) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use pomme_item::hash::Unnamed;
     use pomme_registry::builtin::ItemKind;
-    use simdnbt::owned::{NbtList, NbtTag};
+    use simdnbt::owned::NbtTag;
 
     use super::*;
 
@@ -3637,7 +3602,6 @@ mod tests {
     }
 
     fn mob_in(
-        format: ItemNbtFormat,
         kind: EntityKind,
         fields: Vec<(&str, NbtTag)>,
         registries: &RegistryHolder,
@@ -3648,21 +3612,12 @@ mod tests {
             LookDirection::new(0.0, 0.0),
             uuid::Uuid::nil(),
         );
-        let items = ItemNbtContext {
-            format,
-            names: &Unnamed,
-        };
-        entity.apply_spawn_data(&compound(fields), &items, registries);
+        entity.apply_spawn_data(&compound(fields), registries);
         entity
     }
 
     fn mob_with(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> LivingEntity {
-        mob_in(
-            ItemNbtFormat::Current,
-            kind,
-            fields,
-            &RegistryHolder::default(),
-        )
+        mob_in(kind, fields, &RegistryHolder::default())
     }
 
     fn saved_item(name: &str) -> NbtTag {
@@ -3712,20 +3667,10 @@ mod tests {
 
     /// The phantom's size was `Size` before 1.21.5.
     #[test]
-    fn spawn_data_reads_the_phantom_size_its_version_saved() {
-        let phantom = |format, key| {
-            let fields = vec![(key, NbtTag::Int(5))];
-            mob_in(
-                format,
-                EntityKind::Phantom,
-                fields,
-                &RegistryHolder::default(),
-            )
-            .phantom_size
-        };
-        assert_eq!(phantom(ItemNbtFormat::JsonText, "Size"), 5);
-        assert_eq!(phantom(ItemNbtFormat::Current, "Size"), 0);
-        assert_eq!(phantom(ItemNbtFormat::Current, "size"), 5);
+    fn spawn_data_reads_the_phantom_size() {
+        let phantom = |key| mob_with(EntityKind::Phantom, vec![(key, NbtTag::Int(5))]).phantom_size;
+        assert_eq!(phantom("size"), 5);
+        assert_eq!(phantom("Size"), 0);
     }
 
     #[test]
@@ -3757,47 +3702,6 @@ mod tests {
             )],
         );
         assert!(spoiled.equipment(EquipmentSlot::Mainhand).is_none());
-    }
-
-    #[test]
-    fn spawn_data_equips_the_mob_from_the_lists_before_1_21_5() {
-        let held = |name: &str| {
-            NbtTag::Compound(compound(vec![
-                ("id", NbtTag::String(name.into())),
-                ("Count", NbtTag::Byte(1)),
-            ]))
-        };
-        let list = |stacks: Vec<NbtTag>| {
-            NbtTag::List(NbtList::Compound(
-                stacks
-                    .into_iter()
-                    .map(|stack| stack.compound().cloned().unwrap_or_default())
-                    .collect(),
-            ))
-        };
-        let empty = NbtTag::Compound(NbtCompound::new());
-        let zombie = mob_in(
-            ItemNbtFormat::Legacy,
-            EntityKind::Zombie,
-            vec![
-                (
-                    "ArmorItems",
-                    list(vec![
-                        empty.clone(),
-                        empty.clone(),
-                        empty.clone(),
-                        held("minecraft:iron_helmet"),
-                    ]),
-                ),
-                ("HandItems", list(vec![held("minecraft:iron_sword"), empty])),
-            ],
-            &RegistryHolder::default(),
-        );
-        let kind = |slot| zombie.equipment(slot).map(ItemStack::kind);
-        assert_eq!(kind(EquipmentSlot::Head), Some(ItemKind::IronHelmet));
-        assert_eq!(kind(EquipmentSlot::Mainhand), Some(ItemKind::IronSword));
-        assert_eq!(kind(EquipmentSlot::Feet), None);
-        assert_eq!(kind(EquipmentSlot::Offhand), None);
     }
 
     fn variant_of(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> u32 {
@@ -3868,8 +3772,7 @@ mod tests {
             Identifier::new("minecraft:cow_variant"),
             vec![entry("temperate"), entry("cold"), entry("warm")],
         );
-        let cow =
-            |fields| mob_in(ItemNbtFormat::Current, EntityKind::Cow, fields, &registries).variant;
+        let cow = |fields| mob_in(EntityKind::Cow, fields, &registries).variant;
         assert_eq!(cow(vec![("variant", text("minecraft:warm"))]), 2);
         assert_eq!(cow(vec![("variant", text("cold"))]), 1);
         assert_eq!(cow(vec![("variant", text("minecraft:gone"))]), 0);

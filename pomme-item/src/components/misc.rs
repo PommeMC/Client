@@ -7,17 +7,17 @@ use pomme_registry::Identifier;
 use pomme_registry::builtin::{DataComponentKind, EntityKind};
 use pomme_registry::data::DecoratedPotPattern;
 use simdnbt::Mutf8Str;
-use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
+use simdnbt::owned::NbtTag;
 
 use super::codec::{
     Nbt, compound_value, data_entry_value, entry_value, id_enum, identifier, nbt_builtin,
-    nbt_color_ints, nbt_flag, nbt_identifier, nbt_int, nbt_optional, nbt_strings, registry,
-    write_bool, write_i32, write_identifier, write_list, write_optional, write_registry,
-    write_var_i32,
+    nbt_color_ints, nbt_compounds, nbt_elements, nbt_flag, nbt_identifier, nbt_int, nbt_optional,
+    nbt_strings, registry, write_bool, write_i32, write_identifier, write_list, write_optional,
+    write_registry, write_var_i32,
 };
 use super::{Component, read_template, template_value};
+use crate::ItemStack;
 use crate::hash::{Names, Record, Value};
-use crate::{ItemNbtContext, ItemStack};
 
 id_enum!(
     /// Vanilla `FireworkExplosion.Shape`.
@@ -53,7 +53,7 @@ impl Component for FireworkExplosion {
         })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };
@@ -125,10 +125,8 @@ impl Component for Bees {
         Ok(Self { occupants })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
-        let NbtList::Compound(occupants) = tag.list()? else {
-            return matches!(tag.list()?, NbtList::Empty).then(Self::default);
-        };
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let occupants = nbt_compounds(tag)?;
         let occupants = occupants.iter().map(|occupant| {
             let data = occupant.compound("entity_data")?;
             Some(BeehiveOccupant {
@@ -246,9 +244,10 @@ fn player_name(name: &Mutf8Str) -> Option<String> {
 
 /// `UUIDUtil.CODEC`: four ints, most significant first.
 fn nbt_uuid(tag: &NbtTag) -> Option<u128> {
-    let NbtTag::IntArray(ints) = tag else {
-        return None;
-    };
+    let ints = nbt_elements(tag)?
+        .iter()
+        .map(nbt_int)
+        .collect::<Option<Vec<_>>>()?;
     (ints.len() == 4).then(|| {
         ints.iter()
             .fold(0, |id, int| id << 32 | u128::from(*int as u32))
@@ -258,36 +257,43 @@ fn nbt_uuid(tag: &NbtTag) -> Option<u128> {
 /// `ExtraCodecs.PROPERTY_MAP`: a list of properties, or a map of each name
 /// to its values.
 fn nbt_properties(tag: &NbtTag) -> Option<Vec<ProfileProperty>> {
-    let text = |compound: &NbtCompound, key| Some(compound.string(key)?.to_string());
-    match tag {
-        NbtTag::List(NbtList::Empty) => Some(Vec::new()),
-        NbtTag::List(NbtList::Compound(properties)) => properties
-            .iter()
-            .map(|property| {
-                Some(ProfileProperty {
-                    name: text(property, "name")?,
-                    value: text(property, "value")?,
-                    signature: nbt_optional(property, "signature", |tag| {
-                        Some(tag.string()?.to_string())
-                    })?,
-                })
-            })
-            .collect(),
-        NbtTag::Compound(map) => {
-            let mut properties = Vec::new();
-            for (name, values) in map.iter() {
-                for value in nbt_strings(values.list()?)? {
-                    properties.push(ProfileProperty {
-                        name: name.to_string(),
-                        value: value.to_string(),
-                        signature: None,
-                    });
-                }
-            }
-            Some(properties)
+    /// `ExtraCodecs.PROPERTY_MAP`'s most properties.
+    const MAX_PROPERTIES: usize = 16;
+    // `Codec.sizeLimitedString`, which counts UTF-16 units.
+    let text = |tag: &NbtTag, max: usize| {
+        let text = tag.string()?.to_string();
+        (text.encode_utf16().count() <= max).then_some(text)
+    };
+    if let NbtTag::Compound(map) = tag {
+        if map.len() > MAX_PROPERTIES {
+            return None;
         }
-        _ => None,
+        let mut properties = Vec::new();
+        for (name, values) in map.iter() {
+            for value in nbt_strings(values)? {
+                properties.push(ProfileProperty {
+                    name: name.to_string(),
+                    value,
+                    signature: None,
+                });
+            }
+        }
+        return Some(properties);
     }
+    let properties = nbt_compounds(tag)?;
+    if properties.len() > MAX_PROPERTIES {
+        return None;
+    }
+    properties
+        .iter()
+        .map(|property| {
+            Some(ProfileProperty {
+                name: text(property.get("name")?, 64)?,
+                value: text(property.get("value")?, i16::MAX as usize)?,
+                signature: nbt_optional(property, "signature", |tag| text(tag, 1024))?,
+            })
+        })
+        .collect()
 }
 
 /// Vanilla `PlayerSkin.Patch`: textures and a model that replace the
@@ -306,49 +312,6 @@ pub struct PlayerSkinPatch {
 pub struct Profile {
     pub contents: ProfileContents,
     pub skin_patch: PlayerSkinPatch,
-}
-
-impl Profile {
-    /// A `SkullOwner` as `ItemStackComponentizationFix.fixProfile` makes it
-    /// a profile: an invalid name is left out.
-    pub(crate) fn from_legacy_nbt(tag: &NbtTag) -> Option<Self> {
-        let (name, id, properties) = match tag {
-            NbtTag::String(name) => (player_name(name), None, Vec::new()),
-            NbtTag::Compound(owner) => (
-                owner.string("Name").and_then(player_name),
-                owner.get("Id").and_then(nbt_uuid),
-                owner
-                    .compound("Properties")
-                    .map_or_else(Vec::new, legacy_properties),
-            ),
-            _ => return None,
-        };
-        Some(Self {
-            contents: ProfileContents::new(name, id, properties),
-            skin_patch: PlayerSkinPatch::default(),
-        })
-    }
-}
-
-/// A legacy `Properties` compound: each name with a list of `Value` and
-/// `Signature` records.
-fn legacy_properties(properties: &NbtCompound) -> Vec<ProfileProperty> {
-    let mut out = Vec::new();
-    for (name, values) in properties.iter() {
-        let Some(NbtList::Compound(values)) = values.list() else {
-            continue;
-        };
-        for value in values {
-            out.push(ProfileProperty {
-                name: name.to_string(),
-                value: value
-                    .string("Value")
-                    .map_or_else(String::new, ToString::to_string),
-                signature: value.string("Signature").map(ToString::to_string),
-            });
-        }
-    }
-    out
 }
 
 impl Component for Profile {
@@ -382,7 +345,7 @@ impl Component for Profile {
     }
 
     /// `ResolvableProfile.CODEC`: a player's name, or the record.
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let compound = match tag {
             NbtTag::Compound(compound) => compound,
             tag => {
