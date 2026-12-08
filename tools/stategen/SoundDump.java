@@ -4,6 +4,7 @@ import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
@@ -21,6 +22,9 @@ import java.util.regex.Pattern;
  * Usage: java -cp <server-classes-jar>;<bundled-libs...>;. SoundDump <out.json>
  */
 public final class SoundDump {
+    /** The event an intentionally silent action plays. */
+    private static final String SILENT = "intentionally_empty";
+
     public static void main(String[] args) throws Exception {
         if (args.length != 1) {
             System.err.println("usage: SoundDump <out.json>");
@@ -64,18 +68,14 @@ public final class SoundDump {
                 row = soundSetRow((Optional<?>) state.getClass().getMethod("getSounds").invoke(state));
             } else {
                 Object sound = state.getClass().getMethod("getSoundType").invoke(state);
-                StringBuilder sb = new StringBuilder("[");
-                sb.append(soundType.getMethod("getVolume").invoke(sound)).append(", ");
-                sb.append(soundType.getMethod("getPitch").invoke(sound));
-                for (String event : events) {
-                    Object id = location.invoke(soundType.getMethod(event).invoke(sound));
-                    String path = (String) id.getClass().getMethod("getPath").invoke(id);
-                    sb.append(", \"").append(path).append('"');
+                String[] paths = new String[events.length];
+                for (int i = 0; i < events.length; i++) {
+                    paths[i] = path(location.invoke(soundType.getMethod(events[i]).invoke(sound)));
                 }
-                row = sb.append(']').toString();
+                row = row(soundType.getMethod("getVolume").invoke(sound),
+                        soundType.getMethod("getPitch").invoke(sound), paths);
             }
-            Object key = getKey.invoke(registry, block);
-            entries.put((String) key.getClass().getMethod("getPath").invoke(key), row);
+            entries.put(path(getKey.invoke(registry, block)), row);
         }
         try (BufferedWriter w = Files.newBufferedWriter(Path.of(args[0]))) {
             w.write("{\n");
@@ -91,13 +91,14 @@ public final class SoundDump {
 
     /** The row for a `block_sound_set` key; a block without one is silent. */
     private static String soundSetRow(Optional<?> key) throws Exception {
+        String[] fields = { "break_sound", "step_sound", "place_sound", "hit_sound", "fall_sound" };
+        String[] events = new String[fields.length];
         if (key.isEmpty()) {
-            return "[1.0, 1.0, \"intentionally_empty\", \"intentionally_empty\", "
-                    + "\"intentionally_empty\", \"intentionally_empty\", \"intentionally_empty\"]";
+            Arrays.fill(events, SILENT);
+            return row(1.0f, 1.0f, events);
         }
         Object id = key.get().getClass().getMethod("identifier").invoke(key.get());
-        String path = (String) id.getClass().getMethod("getPath").invoke(id);
-        String resource = "data/minecraft/block_sound_set/" + path + ".json";
+        String resource = "data/minecraft/block_sound_set/" + path(id) + ".json";
         String json;
         try (InputStream in = SoundDump.class.getClassLoader().getResourceAsStream(resource)) {
             if (in == null) {
@@ -105,15 +106,27 @@ public final class SoundDump {
             }
             json = new String(in.readAllBytes(), StandardCharsets.UTF_8);
         }
-        StringBuilder sb = new StringBuilder("[");
-        sb.append(number(json, "volume")).append(", ").append(number(json, "pitch"));
-        for (String field : new String[] { "break_sound", "step_sound", "place_sound", "hit_sound", "fall_sound" }) {
+        for (int i = 0; i < fields.length; i++) {
             // An event is its id, or inline as `{"sound_id": ...}`.
-            Matcher m = Pattern.compile("\"" + field + "\":\\s*(?:\\{\\s*\"sound_id\":\\s*)?\"(?:minecraft:)?([^\"]+)\"")
+            Matcher m = Pattern.compile("\"" + fields[i] + "\":\\s*(?:\\{\\s*\"sound_id\":\\s*)?\"(?:minecraft:)?([^\"]+)\"")
                     .matcher(json);
-            sb.append(", \"").append(m.find() ? m.group(1) : "intentionally_empty").append('"');
+            events[i] = m.find() ? m.group(1) : SILENT;
+        }
+        return row(number(json, "volume"), number(json, "pitch"), events);
+    }
+
+    /** `[volume, pitch, events...]`, the events quoted. */
+    private static String row(Object volume, Object pitch, String[] events) {
+        StringBuilder sb = new StringBuilder("[").append(volume).append(", ").append(pitch);
+        for (String event : events) {
+            sb.append(", \"").append(event).append('"');
         }
         return sb.append(']').toString();
+    }
+
+    /** An `Identifier`'s path, its id without the namespace. */
+    private static String path(Object id) throws Exception {
+        return (String) id.getClass().getMethod("getPath").invoke(id);
     }
 
     /** A top-level number field of a sound set, 1 when absent (its codec's default). */
