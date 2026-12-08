@@ -48,7 +48,6 @@ use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::pipelines::entity_renderer::{
     ARMOR_SLOTS, ArmorRenderInfo, armor_render_info,
 };
-use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateTable, FluidKind};
 use crate::world::chunk::ChunkStore;
 use crate::world::piston::MovingPiston;
@@ -3717,6 +3716,7 @@ mod tests {
     use simdnbt::owned::NbtTag;
 
     use super::*;
+    use crate::world::block::model::Direction;
 
     fn compound(fields: Vec<(&str, NbtTag)>) -> NbtCompound {
         let mut compound = NbtCompound::new();
