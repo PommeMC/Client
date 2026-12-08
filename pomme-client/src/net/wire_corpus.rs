@@ -188,7 +188,7 @@ impl Session {
             Some(t) => t.translate_login_frame(frame.into()),
             None => frame.into(),
         };
-        pomme_protocol::login::read_frame(&frame)
+        pomme_protocol::login::read_frame(pomme_protocol::login::table_for(self.protocol), &frame)
             .map(drop)
             .map_err(|e| e.to_string())
     }

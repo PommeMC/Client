@@ -17,6 +17,11 @@ use super::stream::{NetReader, NetWriter};
 /// How much one read takes off the stream.
 const READ_CHUNK: usize = 64 * 1024;
 
+/// A negative threshold disables compression, per the wire format.
+fn compression_threshold(threshold: i32) -> Option<u32> {
+    u32::try_from(threshold).ok()
+}
+
 pub struct RawReader {
     stream: NetReader,
     /// Accumulates wire bytes until they contain a whole frame; a single read
@@ -67,6 +72,15 @@ impl RawReader {
         }
     }
 
+    /// Decrypts every read from here on.
+    pub fn set_cipher(&mut self, cipher: Decryptor) {
+        self.dec_cipher = Some(cipher);
+    }
+
+    pub fn set_compression_threshold(&mut self, threshold: i32) {
+        self.compression_threshold = compression_threshold(threshold);
+    }
+
     /// Drops the packets already handed out. A burst rarely ends on a frame
     /// boundary, so a join's chunks would otherwise all stay buffered.
     fn compact(&mut self) {
@@ -92,6 +106,15 @@ impl RawReader {
 }
 
 impl RawWriter {
+    /// Encrypts every write from here on.
+    pub fn set_cipher(&mut self, cipher: Encryptor) {
+        self.enc_cipher = Some(cipher);
+    }
+
+    pub fn set_compression_threshold(&mut self, threshold: i32) {
+        self.compression_threshold = compression_threshold(threshold);
+    }
+
     /// Writes one already-encoded packet, compressing and encrypting it.
     pub async fn write(&mut self, packet: &[u8]) -> io::Result<()> {
         let mut wire = frame::pack(packet, self.compression_threshold).map_err(io::Error::other)?;
@@ -167,17 +190,16 @@ impl Conn {
 
     /// A negative threshold disables compression, per the wire format.
     pub fn set_compression_threshold(&mut self, threshold: i32) {
-        let threshold = u32::try_from(threshold).ok();
-        self.reader.compression_threshold = threshold;
-        self.writer.compression_threshold = threshold;
+        self.reader.set_compression_threshold(threshold);
+        self.writer.set_compression_threshold(threshold);
     }
 
     /// Arms both directions. The caller must have flushed the key packet first:
     /// it is the last plaintext frame.
     pub fn set_encryption_key(&mut self, key: [u8; 16]) {
         let (enc_cipher, dec_cipher) = crypt::ciphers(&key);
-        self.reader.dec_cipher = Some(dec_cipher);
-        self.writer.enc_cipher = Some(enc_cipher);
+        self.reader.set_cipher(dec_cipher);
+        self.writer.set_cipher(enc_cipher);
     }
 }
 
