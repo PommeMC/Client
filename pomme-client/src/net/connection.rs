@@ -488,6 +488,7 @@ async fn send_login(
 
 /// `authenticateServer`: tells the session server we're joining the server
 /// `server_id` names.
+// TODO: vanilla logs a failure and carries on for a LAN server.
 async fn join_session(login: &Login<'_>, server_id: &str) -> Result<(), ConnectionError> {
     let access_token = login.access_token.ok_or_else(|| {
         ConnectionError::Auth("server requires authentication but no access token provided".into())

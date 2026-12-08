@@ -179,7 +179,7 @@ impl ConnectionOptions {
 pub struct Finished {
     pub profile: GameProfile,
     pub session_id: u128,
-    /// None before 26.4, which added them.
+    /// Empty before 26.4, which added them.
     pub options: ConnectionOptions,
 }
 
