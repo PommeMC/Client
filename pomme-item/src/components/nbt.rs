@@ -22,14 +22,13 @@ use crate::ItemStackData;
 /// An enchantment by name, which a connection's registry numbers.
 pub type EnchantmentIds<'a> = &'a dyn Fn(&Identifier) -> Option<Enchantment>;
 
-/// A stack from its tag, `None` for an unknown or empty one. `count` is the
-/// 1.21.5 key, `Count` (a byte) the one before.
+/// `ItemStack.CODEC`: a stack from its tag, `None` for an unknown or empty
+/// one.
+// TODO: older servers' forms aren't rewritten to this one yet (the client's
+// `net/translate` changelog lists them).
 pub fn stack_from_nbt(tag: &NbtCompound, enchantments: EnchantmentIds) -> Option<ItemStackData> {
     let kind: ItemKind = tag.string("id")?.to_str().parse().ok()?;
-    let count = tag
-        .int("count")
-        .or_else(|| tag.byte("Count").map(i32::from))
-        .unwrap_or(1);
+    let count = tag.int("count").unwrap_or(1);
     let mut stack = ItemStackData::new(kind, count);
     if stack.is_empty() {
         return None;
@@ -56,10 +55,7 @@ fn read_components(
                 }
             }
             "dyed_color" => {
-                let rgb = value
-                    .int()
-                    .or_else(|| value.compound().and_then(|tag| tag.int("rgb")));
-                if let Some(rgb) = rgb {
+                if let Some(rgb) = value.int() {
                     patch.write(&DyedColor { rgb });
                 }
             }
@@ -120,36 +116,31 @@ fn mob_effect_instance(tag: &NbtCompound) -> Option<MobEffectInstance> {
 }
 
 /// `MobEffectInstance.Details.MAP_CODEC`, whose fields are all optional;
+/// `show_icon` defaults to `show_particles` (`Details.create`), and
 /// `hidden_effect` is the same map again.
 fn mob_effect_details(tag: &NbtCompound) -> MobEffectDetails {
-    let flag = |key, default| tag.byte(key).map_or(default, |value| value != 0);
+    let flag = |key| tag.byte(key).map(|value| value != 0);
+    let show_particles = flag("show_particles").unwrap_or(true);
     MobEffectDetails {
-        amplifier: number(tag, "amplifier").unwrap_or(0),
-        duration: number(tag, "duration").unwrap_or(0),
-        ambient: flag("ambient", false),
-        show_particles: flag("show_particles", true),
-        show_icon: flag("show_icon", true),
+        amplifier: tag
+            .byte("amplifier")
+            .map_or(0, |amplifier| i32::from(amplifier as u8)),
+        duration: tag.int("duration").unwrap_or(0),
+        ambient: flag("ambient").unwrap_or(false),
+        show_particles,
+        show_icon: flag("show_icon").unwrap_or(show_particles),
         hidden_effect: tag
             .compound("hidden_effect")
             .map(|hidden| Box::new(mob_effect_details(hidden))),
     }
 }
 
-/// An integer stored as a byte, short or int, as the codecs' ranges allow.
-fn number(tag: &NbtCompound, key: &str) -> Option<i32> {
-    tag.int(key)
-        .or_else(|| tag.byte(key).map(i32::from))
-        .or_else(|| tag.short(key).map(i32::from))
-}
-
-/// `ItemEnchantments.CODEC`: a map of enchantment to level, which 1.21.4 and
-/// before nest under `levels`. An enchantment the connection doesn't have is
-/// left out.
+/// `ItemEnchantments.CODEC`: a map of enchantment to level. An enchantment
+/// the connection doesn't have is left out.
 fn enchantment_levels(tag: &NbtTag, enchantments: EnchantmentIds) -> Vec<(Enchantment, i32)> {
-    let Some(tag) = tag.compound() else {
+    let Some(levels) = tag.compound() else {
         return Vec::new();
     };
-    let levels = tag.compound("levels").unwrap_or(tag);
     levels
         .iter()
         .filter_map(|(name, level)| {
@@ -161,133 +152,128 @@ fn enchantment_levels(tag: &NbtTag, enchantments: EnchantmentIds) -> Vec<(Enchan
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
+
+    use pomme_protocol::vanilla_fixtures::{case, registry_id};
     use pomme_registry::DataRegistry;
 
     use super::*;
 
-    fn string(text: &str) -> NbtTag {
-        NbtTag::String(text.into())
+    /// The enchantments by the ids the game numbered them with.
+    fn enchantment(name: &Identifier) -> Option<Enchantment> {
+        let id = registry_id("enchantment", &name.to_string());
+        Some(Enchantment::new_raw(id))
     }
 
-    fn compound(entries: Vec<(&str, NbtTag)>) -> NbtCompound {
-        let mut tag = NbtCompound::new();
-        for (key, value) in entries {
-            tag.insert(key, value);
-        }
-        tag
+    fn sharpness() -> Enchantment {
+        enchantment(&Identifier::new("minecraft:sharpness")).unwrap()
     }
 
-    /// Only `minecraft:sharpness` is numbered, as 3.
-    fn sharpness(name: &Identifier) -> Option<Enchantment> {
-        (name.to_string() == "minecraft:sharpness").then(|| Enchantment::new_raw(3))
+    /// The stack the game saved as `saved_item/<name>`.
+    fn saved(name: &str) -> ItemStackData {
+        let bytes = case(&format!("saved_item/{name}"));
+        let NbtTag::Compound(tag) = simdnbt::owned::read_tag(&mut Cursor::new(&bytes[..])).unwrap()
+        else {
+            panic!("saved_item/{name} isn't a compound");
+        };
+        stack_from_nbt(&tag, &enchantment).unwrap()
     }
 
     #[test]
-    fn a_stack_reads_both_count_keys() {
-        let modern = compound(vec![
-            ("id", string("minecraft:diamond")),
-            ("count", NbtTag::Int(3)),
-        ]);
-        let stack = stack_from_nbt(&modern, &sharpness).unwrap();
+    fn a_plain_stack_reads_its_item_and_count() {
+        let stack = saved("plain");
         assert_eq!((stack.kind, stack.count), (ItemKind::Diamond, 3));
-
-        let legacy = compound(vec![
-            ("id", string("minecraft:diamond")),
-            ("Count", NbtTag::Byte(2)),
-        ]);
-        assert_eq!(stack_from_nbt(&legacy, &sharpness).unwrap().count, 2);
-
-        let air = compound(vec![
-            ("id", string("minecraft:air")),
-            ("count", NbtTag::Int(1)),
-        ]);
-        assert!(stack_from_nbt(&air, &sharpness).is_none());
-        let unknown = compound(vec![("id", string("minecraft:nothing"))]);
-        assert!(stack_from_nbt(&unknown, &sharpness).is_none());
+        assert!(stack.component_patch.is_empty());
     }
 
     #[test]
-    fn components_read_into_the_patch() {
-        let components = compound(vec![
-            ("minecraft:damage", NbtTag::Int(165)),
-            (
-                "minecraft:potion_contents",
-                NbtTag::Compound(compound(vec![
-                    ("potion", string("minecraft:poison")),
-                    ("custom_color", NbtTag::Int(0x112233)),
-                ])),
-            ),
-            (
-                "minecraft:enchantments",
-                NbtTag::Compound(compound(vec![
-                    ("minecraft:sharpness", NbtTag::Int(2)),
-                    ("minecraft:unknown", NbtTag::Int(1)),
-                ])),
-            ),
-            ("minecraft:dyed_color", NbtTag::Int(0xff0000)),
-        ]);
-        let tag = compound(vec![
-            ("id", string("minecraft:tipped_arrow")),
-            ("count", NbtTag::Int(8)),
-            ("components", NbtTag::Compound(components)),
-        ]);
-        let stack = stack_from_nbt(&tag, &sharpness).unwrap();
-
+    fn damage_and_enchantments_read_from_the_game_s_save() {
+        let stack = saved("damaged_enchanted");
+        assert_eq!(stack.kind, ItemKind::IronSword);
         assert_eq!(stack.component::<Damage>().unwrap().amount, 165);
-        assert_eq!(stack.component::<DyedColor>().unwrap().rgb, 0xff0000);
-        let potion = stack.component::<PotionContents>().unwrap();
-        assert_eq!(potion.potion, Some(Potion::Poison));
-        assert_eq!(potion.custom_color, Some(0x112233));
-        let enchantments = stack.component::<Enchantments>().unwrap();
-        assert_eq!(enchantments.levels, [(Enchantment::new_raw(3), 2)]);
-    }
-
-    #[test]
-    fn enchantments_nest_under_levels_before_1_21_5() {
-        let tag = NbtTag::Compound(compound(vec![(
-            "levels",
-            NbtTag::Compound(compound(vec![("minecraft:sharpness", NbtTag::Int(5))])),
-        )]));
         assert_eq!(
-            enchantment_levels(&tag, &sharpness),
-            [(Enchantment::new_raw(3), 5)]
+            stack.component::<Enchantments>().unwrap().levels,
+            [(sharpness(), 2)]
         );
     }
 
     #[test]
-    fn custom_potion_effects_read_with_their_hidden_effect() {
-        let hidden = compound(vec![
-            ("amplifier", NbtTag::Byte(1)),
-            ("duration", NbtTag::Int(40)),
-        ]);
-        let effect = compound(vec![
-            ("id", string("minecraft:speed")),
-            ("amplifier", NbtTag::Byte(2)),
-            ("duration", NbtTag::Int(600)),
-            ("show_particles", NbtTag::Byte(0)),
-            ("hidden_effect", NbtTag::Compound(hidden)),
-        ]);
-        let unknown = compound(vec![("id", string("minecraft:nothing"))]);
-        let contents = potion_contents(&NbtTag::Compound(compound(vec![(
-            "custom_effects",
-            NbtTag::List(simdnbt::owned::NbtList::Compound(vec![effect, unknown])),
-        )])))
-        .unwrap();
-
-        assert_eq!(contents.custom_effects.len(), 1);
-        let speed = &contents.custom_effects[0];
-        assert_eq!(speed.id, MobEffect::Speed);
-        assert_eq!(speed.details.amplifier, 2);
-        assert_eq!(speed.details.duration, 600);
-        assert!(!speed.details.show_particles && speed.details.show_icon);
-        let hidden = speed.details.hidden_effect.as_ref().unwrap();
-        assert_eq!((hidden.amplifier, hidden.duration), (1, 40));
-        assert!(hidden.show_particles);
+    fn a_dye_reads_from_the_game_s_save() {
+        assert_eq!(
+            saved("dyed").component::<DyedColor>().unwrap().rgb,
+            0xff0000
+        );
     }
 
     #[test]
-    fn a_potion_is_its_name_alone_or_a_map() {
-        let named = potion_contents(&string("minecraft:poison")).unwrap();
+    fn stored_enchantments_read_from_the_game_s_save() {
+        assert_eq!(
+            saved("enchanted_book")
+                .component::<StoredEnchantments>()
+                .unwrap()
+                .levels,
+            [(sharpness(), 5)]
+        );
+    }
+
+    #[test]
+    fn potion_contents_read_from_the_game_s_save() {
+        let stack = saved("potion");
+        assert_eq!((stack.kind, stack.count), (ItemKind::TippedArrow, 8));
+        let potion = stack.component::<PotionContents>().unwrap();
+        assert_eq!(potion.potion, Some(Potion::Poison));
+        assert_eq!(potion.custom_color, Some(0x112233));
+        assert_eq!(potion.custom_name.as_deref(), Some("custom"));
+        let [speed] = &potion.custom_effects[..] else {
+            panic!("one custom effect");
+        };
+        assert_eq!(speed.id, MobEffect::Speed);
+        let details = &speed.details;
+        assert_eq!((details.amplifier, details.duration), (2, 600));
+        assert!(!details.ambient && !details.show_particles && !details.show_icon);
+        assert!(details.hidden_effect.is_none());
+    }
+
+    /// An empty or unknown item is no stack, and an enchantment the
+    /// connection doesn't number is left out.
+    #[test]
+    fn nothing_unknown_reads() {
+        let item = |id: &str| {
+            let mut tag = NbtCompound::new();
+            tag.insert("id", NbtTag::String(id.into()));
+            tag
+        };
+        assert!(stack_from_nbt(&item("minecraft:air"), &enchantment).is_none());
+        assert!(stack_from_nbt(&item("minecraft:nothing"), &enchantment).is_none());
+        let mut levels = NbtCompound::new();
+        levels.insert("minecraft:sharpness", NbtTag::Int(1));
+        levels.insert("minecraft:nothing", NbtTag::Int(1));
+        let known = |name: &Identifier| (name.to_string() == "minecraft:sharpness").then(sharpness);
+        assert_eq!(
+            enchantment_levels(&NbtTag::Compound(levels), &known),
+            [(sharpness(), 1)]
+        );
+    }
+
+    /// `Details.create`: a missing `show_icon` follows `show_particles`, and
+    /// `hidden_effect` is the same map again. The game always writes
+    /// `show_icon`, so this is by hand.
+    #[test]
+    fn show_icon_defaults_to_show_particles() {
+        let mut hidden = NbtCompound::new();
+        hidden.insert("show_particles", NbtTag::Byte(0));
+        let mut tag = NbtCompound::new();
+        tag.insert("hidden_effect", NbtTag::Compound(hidden));
+        let details = mob_effect_details(&tag);
+        assert!(details.show_icon);
+        assert!(!details.hidden_effect.unwrap().show_icon);
+    }
+
+    /// `PotionContents.CODEC`'s alternative: a potion's name alone, which the
+    /// game reads but never writes.
+    #[test]
+    fn a_potion_can_be_its_name_alone() {
+        let named = potion_contents(&NbtTag::String("minecraft:poison".into())).unwrap();
         assert_eq!(named.potion, Some(Potion::Poison));
         assert!(potion_contents(&NbtTag::Int(1)).is_none());
     }

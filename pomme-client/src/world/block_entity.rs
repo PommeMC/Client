@@ -281,6 +281,8 @@ impl BlockEntities {
 
     /// `Level.tickBlockEntities` for the end gateways and vaults, the only
     /// ones the client ticks here.
+    // TODO: `VaultBlockEntity.Client.tick` also emits the idle flame and
+    // connection particles and plays the ambient sound.
     pub fn tick_client(&mut self) {
         for entity in self.columns.values_mut().flat_map(HashMap::values_mut) {
             if let Some(gateway) = &mut entity.gateway {
@@ -1024,23 +1026,18 @@ mod tests {
         nbt
     }
 
-    /// A vault shows its display item in both stack formats, keeps its spin
-    /// through new data, and shows nothing for an empty or missing item.
+    /// A vault shows its display item, keeps its spin through new data, and
+    /// shows nothing for a missing item.
     #[test]
     fn vault_loads_its_display_item_and_keeps_its_spin() {
-        let item = |count: (&str, NbtTag)| {
-            let mut tag = NbtCompound::default();
-            tag.insert("id", NbtTag::String("minecraft:diamond".into()));
-            tag.insert(count.0, count.1);
-            tag
-        };
+        let mut item = NbtCompound::default();
+        item.insert("id", NbtTag::String("minecraft:diamond".into()));
+        item.insert("count", NbtTag::Int(3));
         let vault = |nbt| StoredBlockEntity::new(BlockEntityKind::Vault, nbt);
 
-        let modern = vault(vault_nbt(item(("count", NbtTag::Int(3)))));
+        let modern = vault(vault_nbt(item));
         let stack = modern.vault.as_ref().unwrap().item.as_ref().unwrap();
         assert_eq!((stack.kind, stack.count), (ItemKind::Diamond, 3));
-        let legacy = vault(vault_nbt(item(("Count", NbtTag::Byte(2)))));
-        assert_eq!(legacy.vault.unwrap().item.unwrap().count, 2);
         assert!(vault(NbtCompound::default()).vault.unwrap().item.is_none());
 
         let mut old = vault(NbtCompound::default());
