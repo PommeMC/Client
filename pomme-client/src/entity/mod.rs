@@ -4655,13 +4655,13 @@ mod tests {
             &mut store,
             1,
             EntityKind::Pig,
-            Position::new(9.75, 64.0, 8.5),
+            Position::new(8.7, 64.0, 8.5),
         );
         let stone = BlockStateTable::native().find_state("stone", &[]);
         let mut piston = MovingPiston::new(stone, Direction::East, true, false);
         piston.progress = 0.5;
         store.push_by_moving_piston(world(), BlockPos::new(8, 64, 8), &piston, 1.0, 1);
-        assert!(store.living[&1].position.x > 9.75);
+        assert!(store.living[&1].position.x > 8.7);
     }
 
     #[test]
