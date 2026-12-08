@@ -4060,6 +4060,7 @@ pub fn update_game(
             game.player.health,
             game.player.absorption,
             game.player.max_health,
+            game.hardcore,
             game.player.food,
             game.player.armor,
             air_bubbles,

@@ -70,8 +70,8 @@ wire-fixtures +versions: openal
     cargo run -p ingame-test -- --capture "${args[@]}" world/join
 
 # Just the local test server, for driving a client over the harness socket.
-ingame-server:
-    @cargo run -p ingame-test -- --server-only
+ingame-server *args:
+    @cargo run -p ingame-test -- --server-only {{args}}
 
 # Android (pomme-android/README.md): the arm64 debug APK.
 android_app := "com.pommemc.client"

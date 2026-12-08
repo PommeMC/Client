@@ -72,6 +72,11 @@ A script about a Pomme extension, which vanilla has no screen or option for,
 sets `pomme_only = true` the same way. The vanilla harness prints `SKIP` for
 it instead of failing.
 
+A script that needs other server settings sets `server_properties`, a table of
+`server.properties` keys (`server_properties = { hardcore = true }`). It runs on a
+server of its own, like a resource pack's, and `just ingame-server <script>` starts
+the server with them for the vanilla comparison.
+
 A script that needs a server resource pack names one of `fixtures/resourcepacks`
 in `server_resource_pack = "<name>"`. The runner zips and serves that pack over
 HTTP and runs the script on a server of its own that requires it. The table
