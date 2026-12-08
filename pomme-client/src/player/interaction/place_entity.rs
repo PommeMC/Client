@@ -16,7 +16,7 @@ use super::{
     BlockHitResult, ChunkStore, InteractionState, UseResult, clip_shape, item_resource_name,
 };
 use crate::entity::dimensions::EntityDimensions;
-use crate::entity::minecart::rail_shape_at;
+use crate::entity::minecart::{adjusted_to_rails, rail_shape_at};
 use crate::entity::{EntityStore, LivingEntity, boat, is_boat, is_pushable, living_entity_aabb};
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::{self, CollisionContext, LocalBox};
@@ -125,15 +125,8 @@ impl InteractionState {
             return UseResult::Fail;
         }
         if world.non_living.experimental_minecarts() {
-            // `createMinecart`'s `NewMinecartBehavior.adjustToRails`: the
-            // rail's centre, 0.1 up, and half a block more on a slope.
-            let slope = rail_shape_at(world.chunks, world.table, [pos.x, pos.y, pos.z])
-                .is_some_and(|shape| shape.is_slope());
-            let spawn = DVec3::new(
-                f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + if slope { 0.6 } else { 0.1 },
-                f64::from(pos.z) + 0.5,
-            );
+            let shape = rail_shape_at(world.chunks, world.table, [pos.x, pos.y, pos.z]);
+            let spawn = adjusted_to_rails(pos, shape);
             let cart = EntityDimensions::of(EntityKind::Minecart).make_bounding_box(spawn);
             if world
                 .non_living

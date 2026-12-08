@@ -7,6 +7,7 @@ use pomme_registry::builtin::EntityKind;
 
 use super::minecart_lerp::MinecartLerp;
 use super::vehicle::VehicleHurt;
+use crate::position::BlockPos;
 use crate::world::block::BlockStateTable;
 use crate::world::chunk::ChunkStore;
 
@@ -237,6 +238,34 @@ fn rail_cell(
     Some((cell, rail_shape_at(chunks, table, cell)?))
 }
 
+/// Where `createMinecart`'s `NewMinecartBehavior.adjustToRails` puts a cart
+/// made on the rail at `pos`: 0.1 over it, a quarter block towards both exits
+/// on a corner, and half a block higher on a slope.
+pub fn adjusted_to_rails(pos: BlockPos, shape: Option<RailShape>) -> DVec3 {
+    let center = DVec3::new(
+        f64::from(pos.x) + 0.5,
+        f64::from(pos.y),
+        f64::from(pos.z) + 0.5,
+    );
+    // `MinecartItem.useOn`'s own spawn, which a block that isn't a rail keeps.
+    let Some(shape) = shape else {
+        return center + DVec3::Y * 0.0625;
+    };
+    let (exit0, exit1) = shape.exits();
+    let corner = exit0[0] != exit1[0] && exit0[2] != exit1[2];
+    let toward_exits = if corner {
+        DVec3::new(
+            f64::from(exit0[0] + exit1[0]) * 0.25,
+            0.0,
+            f64::from(exit0[2] + exit1[2]) * 0.25,
+        )
+    } else {
+        DVec3::ZERO
+    };
+    let lift = if shape.is_slope() { 0.6 } else { 0.1 };
+    center + toward_exits + DVec3::Y * lift
+}
+
 /// `OldMinecartBehavior.getPos`: where `pos` lies on its rail.
 pub fn pos_on_rail(chunks: &ChunkStore, table: BlockStateTable, pos: DVec3) -> Option<DVec3> {
     let ([xt, yt, zt], shape) = rail_cell(chunks, table, pos)?;
@@ -322,6 +351,15 @@ pub fn rail_points(chunks: &ChunkStore, table: BlockStateTable, pos: DVec3) -> O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cart_sits_where_adjust_to_rails_puts_it() {
+        let at = |shape| adjusted_to_rails(BlockPos::new(0, 64, 0), Some(shape));
+        assert_eq!(at(RailShape::NorthSouth), DVec3::new(0.5, 64.1, 0.5));
+        assert_eq!(at(RailShape::AscendingEast), DVec3::new(0.5, 64.6, 0.5));
+        assert_eq!(at(RailShape::SouthEast), DVec3::new(0.75, 64.1, 0.75));
+        assert_eq!(at(RailShape::NorthWest), DVec3::new(0.25, 64.1, 0.25));
+    }
 
     fn track(shape: &str) -> (ChunkStore, BlockStateTable) {
         let chunks = ChunkStore::with_origin_chunk();
