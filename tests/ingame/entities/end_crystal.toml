@@ -51,6 +51,10 @@ screenshot = "dragon_beam"
 # A dragon takes 200 ticks to die; wait it out before clearing its orbs.
 [[step]]
 chat = "/kill @e[type=ender_dragon]"
+
+[[step]]
+wait_ticks = 200
+
 [[step]]
 chat = "/kill @e[type=!player]"
 

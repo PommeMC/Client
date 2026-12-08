@@ -3,6 +3,9 @@
 # night is skipped.
 
 [[step]]
+option = { render_distance = 5 }
+
+[[step]]
 wait_ms = 2000
 
 [[step]]

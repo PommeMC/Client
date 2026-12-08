@@ -13,6 +13,7 @@
 //! runs on a server of its own that pushes that pack, a fixture served over
 //! HTTP from here or a URL as given.
 
+use std::fmt::Display;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -534,6 +535,8 @@ fn run_script(
         &Path::new(SCRIPT_DIR).join(RESOURCE_PACKS),
         &game_dir.join("resourcepacks"),
     )?;
+    // Options a script saved would otherwise start the next one.
+    let _ = std::fs::remove_file(game_dir.join("options.json"));
     let log_path = out.join("client.log");
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
     let client =
@@ -708,7 +711,7 @@ impl Server {
 
     /// Sets a game rule by its 26.x and older names; each version rejects
     /// the name it lacks.
-    fn gamerule(&mut self, names: [&str; 2], value: bool) {
+    fn gamerule(&mut self, names: [&str; 2], value: impl Display) {
         for name in names {
             self.command(&format!("gamerule {name} {value}"));
         }
@@ -744,7 +747,7 @@ impl Server {
     /// weather sees the same sky whether it runs first or after others.
     fn reset_world(&mut self) {
         self.gamerule(["advance_time", "doDaylightCycle"], false);
-        self.command("gamerule random_tick_speed 0");
+        self.gamerule(["random_tick_speed", "randomTickSpeed"], 0);
         self.command("time set 6000");
         self.command("weather clear");
     }
