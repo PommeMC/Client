@@ -55,6 +55,8 @@ pub struct BlockModel {
     pub(crate) emitted: LightLevels,
     /// `tintLayers`.
     pub(crate) tints: Arc<[u32]>,
+    /// A built-in model's `transformation`, in block space.
+    pub(crate) transform: Mat4,
 }
 
 impl BlockModel {
@@ -71,7 +73,7 @@ impl BlockModel {
             item_name: self.mesh.clone(),
             outline_color,
             tints: self.tints.clone(),
-            model_matrix: pose * Mat4::from_translation(glam::Vec3::splat(0.5)),
+            model_matrix: pose * self.transform * Mat4::from_translation(glam::Vec3::splat(0.5)),
             light: light.max(self.emitted),
             overlay,
         }
