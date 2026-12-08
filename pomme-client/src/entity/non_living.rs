@@ -103,6 +103,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::EndCrystal
                 | EntityKind::Interaction
                 | EntityKind::Cushion
+                | EntityKind::ShulkerBullet
         )
         || super::display::is_display(kind)
 }
@@ -428,6 +429,13 @@ impl NonLivingEntity {
         self.kind == EntityKind::Painting || is_item_frame(self.kind)
     }
 
+    /// `Entity.hurtClient` for a projectile's hit: true for a hanging
+    /// `BlockAttachedEntity` and a `ShulkerBullet`, so the projectile is spent.
+    // TODO: `EndCrystal` and `Cushion` take a player's projectile too.
+    pub fn hurt_client(&self) -> bool {
+        self.is_hanging() || self.kind == EntityKind::ShulkerBullet
+    }
+
     /// `AbstractArrow.setInGround`: the client's own `set`, which fires
     /// `onSyncedDataUpdated` only for a change.
     fn set_in_ground(&mut self, in_ground: bool) {
@@ -446,10 +454,12 @@ impl NonLivingEntity {
     }
 
     /// `Entity.isPickable`: `BlockAttachedEntity`, `EndCrystal`,
-    /// `Interaction`, and `Projectile` for a `#redirectable_projectile`.
+    /// `Interaction`, `PrimedTnt`, `FallingBlockEntity`, `ShulkerBullet`, and
+    /// `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
         self.is_hanging()
             || self.picks_by_its_box()
+            || self.kind == EntityKind::ShulkerBullet
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
     }
 
@@ -460,12 +470,16 @@ impl NonLivingEntity {
     }
 
     /// The pickable kinds whose box is just their dimensions: the end
-    /// crystal, the interaction and the cushion (a `BlockAttachedEntity`
-    /// that keeps `makeBoundingBox`).
+    /// crystal, the interaction, lit TNT, the falling block and the cushion
+    /// (a `BlockAttachedEntity` that keeps `makeBoundingBox`).
     fn picks_by_its_box(&self) -> bool {
         matches!(
             self.kind,
-            EntityKind::EndCrystal | EntityKind::Interaction | EntityKind::Cushion
+            EntityKind::EndCrystal
+                | EntityKind::Interaction
+                | EntityKind::Cushion
+                | EntityKind::Tnt
+                | EntityKind::FallingBlock
         )
     }
 
@@ -637,6 +651,9 @@ pub struct NonLivingStore {
     /// Where lit TNT asked for a `SMOKE` particle this tick, until
     /// [`Self::take_smoke`] drains them.
     smoke: Vec<DVec3>,
+    /// Where a shulker bullet asked for an `END_ROD` particle this tick,
+    /// until [`Self::take_end_rod`] drains them.
+    end_rod: Vec<DVec3>,
 }
 
 impl NonLivingStore {
@@ -659,6 +676,11 @@ impl NonLivingStore {
     /// The `SMOKE` particles lit TNT asked for since the last call.
     pub fn take_smoke(&mut self) -> Vec<DVec3> {
         std::mem::take(&mut self.smoke)
+    }
+
+    /// The `END_ROD` particles shulker bullets asked for since the last call.
+    pub fn take_end_rod(&mut self) -> Vec<DVec3> {
+        std::mem::take(&mut self.end_rod)
     }
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
@@ -958,6 +980,7 @@ impl NonLivingStore {
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
         let smoke = &mut self.smoke;
+        let end_rod = &mut self.end_rod;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -995,6 +1018,10 @@ impl NonLivingStore {
                 }
                 EntityKind::EndCrystal => {
                     e.crystal_time += 1;
+                    true
+                }
+                EntityKind::ShulkerBullet => {
+                    tick_shulker_bullet(e, end_rod);
                     true
                 }
                 _ if let Some(display) = &mut e.display => {
@@ -1063,23 +1090,32 @@ fn inside_collision(world: &TickWorld<'_>, pos: DVec3) -> bool {
 
 /// `Projectile.lerpRotation`: a fifth of the way along the short arc.
 fn lerp_rotation(from: f32, to: f32) -> f32 {
-    let mut from = from;
+    let from = wrap_towards(from, to);
+    from + (to - from) * 0.2
+}
+
+/// `from` moved by whole turns to within half a turn of `to`.
+fn wrap_towards(mut from: f32, to: f32) -> f32 {
     while to - from < -180.0 {
         from -= 360.0;
     }
     while to - from >= 180.0 {
         from += 360.0;
     }
-    from + (to - from) * 0.2
+    from
+}
+
+/// `atan2` in degrees, with vanilla's radians-to-degrees constant.
+fn atan2_degrees(y: f64, x: f64) -> f32 {
+    (y.atan2(x) * 57.295_776_367_187_5) as f32
 }
 
 /// The pitch and yaw `movement` points along (`Projectile.updateRotation`'s
-/// targets), with vanilla's radians-to-degrees constant.
+/// targets).
 fn movement_angles(movement: DVec3) -> (f32, f32) {
-    let degrees = |y: f64, x: f64| (y.atan2(x) * 57.295_776_367_187_5) as f32;
     (
-        degrees(movement.y, movement.x.hypot(movement.z)),
-        degrees(movement.x, movement.z),
+        atan2_degrees(movement.y, movement.x.hypot(movement.z)),
+        atan2_degrees(movement.x, movement.z),
     )
 }
 
@@ -1432,6 +1468,30 @@ fn tick_evoker_fangs(e: &mut NonLivingEntity) {
     }
 }
 
+/// `ShulkerBullet.tick` on the client: it drifts along its velocity, turns
+/// halfway towards it and leaves an `END_ROD` where it was; homing and hits
+/// are server-side.
+fn tick_shulker_bullet(e: &mut NonLivingEntity, end_rod: &mut Vec<DVec3>) {
+    let movement = e.velocity;
+    e.position += movement;
+    rotate_towards_movement(e, 0.5);
+    end_rod.push(*e.position - movement + DVec3::Y * 0.15);
+}
+
+/// `ProjectileUtil.rotateTowardsMovement`.
+fn rotate_towards_movement(e: &mut NonLivingEntity, speed: f32) {
+    let movement = e.velocity;
+    if movement.length_squared() == 0.0 {
+        return;
+    }
+    let y_rot = atan2_degrees(movement.z, movement.x) + 90.0;
+    let x_rot = atan2_degrees(movement.x.hypot(movement.z), movement.y) - 90.0;
+    e.prev_x_rot = wrap_towards(e.prev_x_rot, x_rot);
+    e.prev_y_rot = wrap_towards(e.prev_y_rot, y_rot);
+    e.x_rot = glam::FloatExt::lerp(e.prev_x_rot, x_rot, speed);
+    e.y_rot = glam::FloatExt::lerp(e.prev_y_rot, y_rot, speed);
+}
+
 /// `FireworkRocketEntity.tick`'s free flight; an attached rocket isn't drawn.
 // TODO: its FIREWORK spark trail.
 fn tick_firework(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
@@ -1711,6 +1771,47 @@ mod tests {
         }
         assert_eq!(store.tick(&world), [1]);
         assert!(store.take_smoke().is_empty());
+    }
+
+    /// `ShulkerBullet.tick`: it moves by its velocity, turns halfway towards
+    /// it, and asks for an `END_ROD` where it was, a little above.
+    #[test]
+    fn a_shulker_bullet_drifts_turns_and_leaves_a_spark() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let start = DVec3::new(0.5, 64.0, 0.5);
+        let mut store = spawn(EntityKind::ShulkerBullet, start, 0);
+        store.set_motion(1, DVec3::new(0.0, 0.0, 0.15));
+        store.tick(&world);
+        let e = store.get(1).unwrap();
+        assert!((e.position.z - 0.65).abs() < 1e-9);
+        // Yaw 180 is a half turn from 0, so the previous one wraps to 360.
+        assert_eq!(e.y_rot, 270.0);
+        assert!(e.x_rot.abs() < 1e-4);
+        assert_eq!(store.take_end_rod(), [start + DVec3::Y * 0.15]);
+    }
+
+    /// `ShulkerBullet.hurtClient`: an arrow that hits a bullet is spent.
+    #[test]
+    fn a_shulker_bullet_takes_the_hit() {
+        let store = spawn(EntityKind::ShulkerBullet, DVec3::ZERO, 0);
+        assert!(store.get(1).unwrap().hurt_client());
+        let store = spawn(EntityKind::Tnt, DVec3::ZERO, 0);
+        assert!(!store.get(1).unwrap().hurt_client());
+    }
+
+    /// `PrimedTnt.isPickable` and `FallingBlockEntity.isPickable`: both can be
+    /// aimed at, by their plain box.
+    #[test]
+    fn lit_tnt_and_falling_blocks_are_pickable() {
+        for kind in [EntityKind::Tnt, EntityKind::FallingBlock] {
+            let store = spawn(kind, DVec3::new(0.5, 64.0, 0.5), 0);
+            let e = store.get(1).unwrap();
+            assert!(e.is_pickable());
+            let pick = e.pick_box().unwrap();
+            let own = e.dimensions_box(*e.position);
+            assert_eq!((pick.min, pick.max), (own.min, own.max));
+        }
     }
 
     /// The origin chunk with one stone block.

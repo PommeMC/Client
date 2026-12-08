@@ -2715,6 +2715,7 @@ fn mob_definitions() -> Vec<MobDef> {
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
     const EVOKER_FANGS_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker_fangs");
+    const SHULKER_BULLET_TEX: &[&[ResourceId]] = tex_table!("shulker" => "spark");
     // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
     const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
         "orange_cushion", "magenta_cushion", "light_blue_cushion", "yellow_cushion",
@@ -2883,6 +2884,23 @@ fn mob_definitions() -> Vec<MobDef> {
                 64,
             ),
         ),
+        // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent` over it.
+        MobDef {
+            kind: EntityKind::ShulkerBullet,
+            anim: AnimationType::Static,
+            adult: vec![opaque(
+                entity_model::bake_shulker_bullet_model(),
+                SHULKER_BULLET_TEX,
+                64,
+            )],
+            baby: None,
+            adult_overlays: vec![translucent(
+                entity_model::bake_shulker_bullet_glow_model(),
+                SHULKER_BULLET_TEX,
+                64,
+            )],
+            baby_overlays: vec![],
+        },
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
