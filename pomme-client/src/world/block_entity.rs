@@ -13,6 +13,7 @@ use crate::net::registry_holder::RegistryHolder;
 use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::{BlockStateData, PropMap};
+use crate::world::spawner::Spawner;
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -24,6 +25,8 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    /// A mob spawner's spin and delay.
+    pub spawner: Option<Spawner>,
     /// A decorated pot's last wobble.
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
@@ -43,6 +46,7 @@ impl StoredBlockEntity {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
         Self {
@@ -50,17 +54,23 @@ impl StoredBlockEntity {
             nbt,
             sign,
             gateway,
+            spawner,
             pot_wobble: None,
             vault,
         }
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
-    /// position: a gateway keeps its cooldown and a vault its spin, which
-    /// their data doesn't carry.
+    /// position: a gateway keeps its cooldown, a spawner and a vault their
+    /// spin and a pot its wobble, which their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
+        }
+        if let (Some(spawner), Some(old)) =
+            (&mut self.spawner, old.and_then(|old| old.spawner.as_ref()))
+        {
+            spawner.keep_spin(old);
         }
         self.pot_wobble = old.and_then(|old| old.pot_wobble);
         if let (Some(vault), Some(old)) = (&mut self.vault, old.and_then(|old| old.vault.as_ref()))
@@ -334,6 +344,21 @@ impl BlockEntities {
                 vault.tick();
             }
         }
+    }
+
+    /// `Level.tickBlockEntities` for the mob spawners: each one's
+    /// `clientTick`, with the positions of those throwing smoke and flame.
+    pub fn tick_spawners(&mut self, players: &[glam::DVec3]) -> Vec<BlockPos> {
+        let mut smoking = Vec::new();
+        for (pos, entity) in self.columns.values_mut().flat_map(HashMap::iter_mut) {
+            if let Some(spawner) = &mut entity.spawner {
+                let near = spawner.is_near_player(pos.corner(), players.iter().copied());
+                if spawner.tick(near) {
+                    smoking.push(*pos);
+                }
+            }
+        }
+        smoking
     }
 
     /// The block entities of every column within `blocks` of `center` on X

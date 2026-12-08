@@ -9,7 +9,10 @@
 pub mod components;
 pub mod defaults;
 pub mod hash;
+mod legacy_nbt;
+mod nbt;
 
+pub use nbt::{ItemNbtContext, ItemNbtFormat};
 use pomme_protocol::item as wire;
 use pomme_registry::Registry;
 use pomme_registry::builtin::{DataComponentKind, ItemKind};
