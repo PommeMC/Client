@@ -25,6 +25,7 @@ use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
+use crate::particle::ServerParticleKind;
 use crate::physics::movement;
 use crate::player::LocalPlayer;
 use crate::player::skin::{self, SkinData};
@@ -470,6 +471,31 @@ fn block_break_effect(
         &game.chunk_store,
         &game.biome_climate,
     );
+}
+
+/// Vanilla `LevelEventHandler` case 1503: the fill sound and sixteen smoke
+/// puffs over the eye.
+fn end_portal_frame_fill_effect(
+    audio: &crate::audio::AudioEngine,
+    game: &mut GameState,
+    pos: crate::position::BlockPos,
+    camera_pos: glam::DVec3,
+) {
+    crate::player::interaction::play_end_portal_frame_fill(audio, pos);
+    for _ in 0..16 {
+        let at = glam::dvec3(
+            pos.x as f64 + (5.0 + fastrand::f64() * 6.0) / 16.0,
+            pos.y as f64 + 0.8125,
+            pos.z as f64 + (5.0 + fastrand::f64() * 6.0) / 16.0,
+        );
+        game.particle_store.add_server_particle(
+            ServerParticleKind::Smoke,
+            false,
+            at,
+            glam::DVec3::ZERO,
+            camera_pos,
+        );
+    }
 }
 
 /// The local player's box as a push target, gated on `LivingEntity.isPushable`
@@ -3710,6 +3736,14 @@ impl AppCore {
                     {
                         block_break_effect(&self.audio, game, pos, state);
                     }
+                    if event_type == 1503 {
+                        end_portal_frame_fill_effect(
+                            &self.audio,
+                            game,
+                            pos,
+                            renderer.camera_render_position(),
+                        );
+                    }
                 }
                 NetworkEvent::LevelParticles {
                     kind,
@@ -4766,6 +4800,7 @@ impl AppCore {
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
                 item_tags: game.recipe_book.item_tags(),
+                water_evaporates: game.environment.water_evaporates,
             },
             &mut effects,
         );

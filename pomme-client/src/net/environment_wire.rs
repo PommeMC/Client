@@ -340,6 +340,7 @@ pub(super) fn environment(
         sky_fog_end_distance: float(EnvAttribute::SkyFogEndDistance),
         has_weather,
         piglins_zombify: piglins_zombify(attributes),
+        water_evaporates: water_evaporates(extra, attributes),
         skybox: match extra
             .get("skybox")
             .and_then(NbtTag::string)
@@ -360,18 +361,19 @@ pub(super) fn environment(
     }
 }
 
-/// `gameplay/piglins_zombify` from its default (true) through the
-/// dimension's `BooleanModifier`, or a bare override.
+/// `gameplay/<name>` from `default` through the dimension's
+/// `BooleanModifier`, or a bare override.
 // TODO: read it through `layers` once `AttributeValue` and `ModifierOp` take
 // booleans (`BooleanModifier`'s and/or/xor ops); that also brings its biome and
 // timeline layers, which no vanilla biome or timeline sets.
-fn piglins_zombify(attributes: Option<&NbtCompound>) -> bool {
+fn gameplay_flag(attributes: Option<&NbtCompound>, name: &str, default: bool) -> bool {
     let flag = |tag: &NbtTag| match tag {
         NbtTag::Byte(b) => Some(*b != 0),
         _ => None,
     };
-    let Some(tag) = attributes.and_then(|map| map.get("minecraft:gameplay/piglins_zombify")) else {
-        return true;
+    let Some(tag) = attributes.and_then(|map| map.get(&format!("minecraft:gameplay/{name}")))
+    else {
+        return default;
     };
     let (op, argument) = match tag.compound().filter(|entry| entry.contains("modifier")) {
         Some(entry) => (
@@ -381,9 +383,9 @@ fn piglins_zombify(attributes: Option<&NbtCompound>) -> bool {
         None => (None, flag(tag)),
     };
     let Some(argument) = argument else {
-        return true;
+        return default;
     };
-    let subject = true;
+    let subject = default;
     match op
         .as_deref()
         .map(|name| name.strip_prefix("minecraft:").unwrap_or(name))
@@ -395,11 +397,22 @@ fn piglins_zombify(attributes: Option<&NbtCompound>) -> bool {
         Some("nor") => !(argument || subject),
         Some("xor") => argument ^ subject,
         Some("xnor") => argument == subject,
-        Some(name) => {
-            tracing::warn!("gameplay/piglins_zombify: unsupported modifier {name}, ignoring it");
+        Some(modifier) => {
+            tracing::warn!("gameplay/{name}: unsupported modifier {modifier}, ignoring it");
             subject
         }
     }
+}
+
+fn piglins_zombify(attributes: Option<&NbtCompound>) -> bool {
+    gameplay_flag(attributes, "piglins_zombify", true)
+}
+
+/// `gameplay/water_evaporates`, which a pre-attribute dimension type spells
+/// `ultrawarm`.
+fn water_evaporates(extra: &NbtCompound, attributes: Option<&NbtCompound>) -> bool {
+    let ultrawarm = matches!(extra.get("ultrawarm"), Some(NbtTag::Byte(b)) if *b != 0);
+    gameplay_flag(attributes, "water_evaporates", ultrawarm)
 }
 
 /// A `timelines` holder set's ids; a tag that wasn't resolved names none.
@@ -484,6 +497,18 @@ mod tests {
         )]))));
         assert!(!piglins_zombify(Some(&modified("xor", true))));
         assert!(piglins_zombify(Some(&modified("or", false))));
+    }
+
+    #[test]
+    fn water_evaporates_reads_the_attribute_or_ultrawarm() {
+        let ultrawarm = compound(vec![("ultrawarm", NbtTag::Byte(1))]);
+        let attributes = compound(vec![(
+            "minecraft:gameplay/water_evaporates",
+            NbtTag::Byte(1),
+        )]);
+        assert!(!water_evaporates(&compound(vec![]), None));
+        assert!(water_evaporates(&ultrawarm, None));
+        assert!(water_evaporates(&compound(vec![]), Some(&attributes)));
     }
 
     #[test]

@@ -4,6 +4,7 @@ pub mod entity_interact;
 pub mod interaction;
 pub mod inventory;
 pub mod item_cooldowns;
+mod item_sounds;
 pub mod menu_click;
 pub mod skin;
 pub mod tab_list;

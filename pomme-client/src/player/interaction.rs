@@ -26,6 +26,9 @@ use crate::physics::block_shape::{self, LocalBox};
 use crate::player::entity_interact::{self, Clicker, Taken, Target};
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::ItemCooldowns;
+use crate::player::item_sounds::{
+    BUCKET_EMPTY_POWDER_SNOW, BucketRay, BucketWorld, FireItem, use_bucket, use_fire_item,
+};
 use crate::position::BlockPos;
 use crate::recipe::ItemTags;
 use crate::renderer::pipelines::held_item::{EatAnim, HandRenderSelection, UseAnim};
@@ -95,6 +98,8 @@ pub struct EntityUse<'a> {
     /// Every vehicle's passengers.
     pub passengers: &'a HashMap<i32, Vec<i32>>,
     pub item_tags: &'a ItemTags,
+    /// The dimension's `WATER_EVAPORATES`, which a bucket of water reads.
+    pub water_evaporates: bool,
 }
 
 /// Vanilla `InteractionHand.values()`, the order `startUseItem` tries them.
@@ -226,6 +231,9 @@ struct ConsumeEffects {
 
 pub struct InteractionState {
     pub target: Option<HitResult>,
+    /// The block interaction range the last pick used, which a bucket's own
+    /// ray reaches as far as.
+    block_reach: f64,
     /// The level's border, which `MultiPlayerGameMode` keeps breaking and
     /// using blocks inside of.
     pub world_border: crate::world::border::WorldBorder,
@@ -261,6 +269,7 @@ impl InteractionState {
     pub fn new() -> Self {
         Self {
             target: None,
+            block_reach: 0.0,
             world_border: Default::default(),
             seq: 0,
             // Vanilla `MultiPlayerGameMode.carriedIndex` starts at 0, the slot
@@ -483,6 +492,7 @@ impl InteractionState {
         // interaction range, then filter the winning hit by its own range.
         let (block_reach, entity_reach) =
             interaction_ranges(attributes, creative, block_registry.protocol());
+        self.block_reach = block_reach;
         let max_dist = block_reach.max(entity_reach);
 
         let from: DVec3 = eye_pos.into();
@@ -962,6 +972,7 @@ impl InteractionState {
                     self.placed_block(&held),
                     held.stack,
                     entity_use.item_tags,
+                    sneaking,
                     suppress_block_use,
                     player_pos,
                     player_aabb,
@@ -974,10 +985,29 @@ impl InteractionState {
             // eating at the ground works.
             let result = match (result, held.stack) {
                 (UseResult::Fail, _) => return false,
-                (UseResult::Pass, Some(stack)) if !entity_use.spectator => self.use_item(
-                    sender, audio, player_pos, eye_pos, look, hand, stack, held, food, creative,
-                    effects,
-                ),
+                (UseResult::Pass, Some(stack)) if !entity_use.spectator => {
+                    let bucket_world = BucketWorld {
+                        table: block_registry.block_state_table(),
+                        chunks,
+                        sneaking,
+                        creative,
+                        water_evaporates: entity_use.water_evaporates,
+                    };
+                    self.use_item(
+                        sender,
+                        audio,
+                        player_pos,
+                        eye_pos,
+                        look,
+                        hand,
+                        stack,
+                        held,
+                        food,
+                        creative,
+                        bucket_world,
+                        effects,
+                    )
+                }
                 (result, _) => result,
             };
             if let UseResult::Success { swing } = result {
@@ -1004,6 +1034,7 @@ impl InteractionState {
         place_block: Option<BlockState>,
         held: Option<&ItemStackData>,
         item_tags: &ItemTags,
+        sneaking: bool,
         suppress_block_use: bool,
         player_pos: DVec3,
         player_aabb: Aabb,
@@ -1047,10 +1078,36 @@ impl InteractionState {
                 return UseResult::Success { swing: false };
             }
         }
-        // TODO: other `Item.useOn` successes (hoes, flint and steel, bone
-        // meal, ...) pass here and fall through to `useItem`.
+        if let Some(stack) = held
+            && let Some(fire) = FireItem::of(stack.kind)
+            && !self.item_cooldowns.is_on_cooldown(stack)
+        {
+            let table = block_registry.block_state_table();
+            return if use_fire_item(fire, table, chunks, audio, hit) {
+                UseResult::Success { swing: true }
+            } else {
+                UseResult::Fail
+            };
+        }
+        // TODO: other `Item.useOn` successes (hoes, bone meal, ...) pass here
+        // and fall through to `useItem`.
         if place_block.is_none() {
-            return UseResult::Pass;
+            let placed = held.is_some_and(|stack| {
+                predict_place_sound(
+                    block_registry.block_state_table(),
+                    audio,
+                    hit,
+                    stack,
+                    chunks,
+                    sneaking,
+                    player_aabb,
+                )
+            });
+            return if placed {
+                UseResult::Success { swing: true }
+            } else {
+                UseResult::Pass
+            };
         }
         self.predict_place(
             block_registry.block_state_table(),
@@ -1084,6 +1141,7 @@ impl InteractionState {
         held: HandItem,
         food: u32,
         creative: bool,
+        bucket_world: BucketWorld,
         effects: &mut BreakEffects,
     ) -> UseResult {
         self.seq += 1;
@@ -1095,6 +1153,20 @@ impl InteractionState {
         });
         if self.item_cooldowns.is_on_cooldown(stack) {
             return UseResult::Pass;
+        }
+
+        let ray = BucketRay {
+            eye: eye_pos,
+            direction: look.as_vec().as_dvec3(),
+            reach: self.block_reach,
+            player_pos,
+        };
+        if let Some(success) = use_bucket(stack.kind, bucket_world, ray, audio) {
+            return if success {
+                UseResult::Success { swing: true }
+            } else {
+                UseResult::Fail
+            };
         }
 
         if stack.kind == ItemKind::Bow {
@@ -2175,14 +2247,38 @@ fn emit_consume_effects(
 
 /// Plays a block sound event at the block centre in the BLOCKS category with a
 /// random variant. No-op for an empty event (a silent `SoundType` slot).
-fn play_block_sound(audio: &AudioEngine, event: &str, pos: BlockPos, volume: f32, pitch: f32) {
+pub(super) fn play_block_sound(
+    audio: &AudioEngine,
+    event: &str,
+    pos: BlockPos,
+    volume: f32,
+    pitch: f32,
+) {
+    let center = Position::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5);
+    play_sound(audio, event, CATEGORY_BLOCKS, center, volume, pitch);
+}
+
+/// Vanilla `LevelEventHandler` case 1503: an eye placed in an end portal frame.
+pub fn play_end_portal_frame_fill(audio: &AudioEngine, pos: BlockPos) {
+    play_block_sound(audio, "block.end_portal_frame.fill", pos, 1.0, 1.0);
+}
+
+/// A sound event played in the world; an empty event is silent.
+pub(super) fn play_sound(
+    audio: &AudioEngine,
+    event: &str,
+    category: u8,
+    position: Position,
+    volume: f32,
+    pitch: f32,
+) {
     if event.is_empty() {
         return;
     }
     audio.play_world_sound(
         &SoundRef::event(event),
-        CATEGORY_BLOCKS,
-        Position::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5),
+        category,
+        position,
         volume,
         pitch,
         fastrand::u64(..),
@@ -2388,6 +2484,177 @@ pub(crate) fn send_swap_offhand(sender: &PacketSender) {
         Direction::Down,
         0,
     );
+}
+
+/// The block a `BlockItem` places when it is named apart from its item.
+fn block_of_item(item: &str) -> &str {
+    match item {
+        "redstone" => "redstone_wire",
+        "string" => "tripwire",
+        "wheat_seeds" => "wheat",
+        "cocoa_beans" => "cocoa",
+        "carrot" => "carrots",
+        "potato" => "potatoes",
+        "beetroot_seeds" => "beetroots",
+        "melon_seeds" => "melon_stem",
+        "pumpkin_seeds" => "pumpkin_stem",
+        "torchflower_seeds" => "torchflower_crop",
+        "pitcher_pod" => "pitcher_crop",
+        "sweet_berries" => "sweet_berry_bush",
+        "glow_berries" => "cave_vines",
+        "powder_snow_bucket" => "powder_snow",
+        _ => item,
+    }
+}
+
+/// What `BlockPlaceContext` reads of a click in `canBeReplaced`.
+#[derive(Clone, Copy)]
+struct PlaceClick {
+    face: Direction,
+    above_middle: bool,
+    sneaking: bool,
+}
+
+const STACK_LIMIT: u32 = 4;
+const MAX_SNOW_LAYERS: u32 = 8;
+const VINE_FACES: [&str; 5] = ["up", "north", "east", "south", "west"];
+const MULTIFACE_FACES: [&str; 6] = ["up", "down", "north", "east", "south", "west"];
+/// The count of every block that stacks in `SegmentableBlock.canBeReplaced`,
+/// `CandleBlock`, `SeaPickleBlock` and `TurtleEggBlock`.
+const STACK_COUNTS: [&str; 5] = [
+    "candles",
+    "pickles",
+    "eggs",
+    "flower_amount",
+    "segment_amount",
+];
+
+fn count_property(state: &BlockStateData, property: &str) -> Option<u32> {
+    state.properties().get(property)?.parse().ok()
+}
+
+fn faces_set(state: &BlockStateData, faces: &[&str]) -> usize {
+    faces
+        .iter()
+        .filter(|face| state.properties().get(face) == Some("true"))
+        .count()
+}
+
+/// Vanilla `BlockState.canBeReplaced(BlockPlaceContext)` for an item of block
+/// `name`: `replacing_clicked` is the context's `replacingClickedOnBlock`, true
+/// while the clicked block itself is asked.
+// TODO: `ScaffoldingBlock.canBeReplaced` (and
+// `ScaffoldingBlockItem.updatePlacementContext`'s stacking upwards) is not
+// ported. `MultifaceBlock.getStateForPlacement` and
+// `VineBlock.getStateForPlacement` pick a face to attach to from the
+// neighbours' support shapes, so a stack with no face to attach still plays.
+fn can_be_replaced(
+    name: &str,
+    state: &BlockStateData,
+    click: PlaceClick,
+    replacing_clicked: bool,
+) -> bool {
+    let holds_item = state.id() == name;
+    if holds_item
+        && !click.sneaking
+        && STACK_COUNTS.iter().any(|property| {
+            count_property(state, property).is_some_and(|count| count < STACK_LIMIT)
+        })
+    {
+        return true;
+    }
+    match state.id() {
+        id if id.ends_with("_slab") => {
+            let slab_type = state.properties().get("type");
+            if slab_type == Some("double") || !holds_item {
+                return false;
+            }
+            if !replacing_clicked {
+                return true;
+            }
+            let horizontal = click.face.axis() != 1;
+            if slab_type == Some("bottom") {
+                click.face == Direction::Up || click.above_middle && horizontal
+            } else {
+                click.face == Direction::Down || !click.above_middle && horizontal
+            }
+        }
+        "snow" => {
+            let layers = count_property(state, "layers").unwrap_or(1);
+            if !holds_item || layers >= MAX_SNOW_LAYERS {
+                layers == 1
+            } else {
+                !replacing_clicked || click.face == Direction::Up
+            }
+        }
+        "vine" => faces_set(state, &VINE_FACES) < VINE_FACES.len(),
+        "glow_lichen" | "sculk_vein" | "resin_clump" => {
+            !holds_item || faces_set(state, &MULTIFACE_FACES) < MULTIFACE_FACES.len()
+        }
+        _ => state.is_replaceable() && !holds_item,
+    }
+}
+
+/// Where vanilla `BlockItem.place` puts block `name` for this click, or
+/// `None` where it fails for want of room.
+fn placement_pos(
+    table: BlockStateTable,
+    chunks: &ChunkStore,
+    hit: BlockHitResult,
+    name: &str,
+    sneaking: bool,
+    player_aabb: Aabb,
+) -> Option<BlockPos> {
+    let default = table.first_state_of(name).filter(|_| name != "air")?;
+    let state_at =
+        |pos: BlockPos| table.block_state_data(chunks.get_block_state(pos.x, pos.y, pos.z));
+    let click = PlaceClick {
+        face: hit.face,
+        above_middle: hit.hit_point.y - f64::from(hit.block_pos.y) > 0.5,
+        sneaking,
+    };
+    let replacing_clicked = can_be_replaced(name, state_at(hit.block_pos), click, true);
+    let pos = if replacing_clicked {
+        hit.block_pos
+    } else {
+        hit.block_pos.relative(hit.face)
+    };
+    let target = state_at(pos);
+    let placed = table.block_state_data(default);
+    let room = replacing_clicked || target.is_air() || can_be_replaced(name, target, click, false);
+    (room && !(placed.has_collision() && Aabb::block(pos.x, pos.y, pos.z).intersects(&player_aabb)))
+        .then_some(pos)
+}
+
+/// Vanilla `BlockItem.place`'s sound for a block whose state is not predicted:
+/// the placer is left out of the server's broadcast, so it only hears this.
+/// The block is not written, so the server's update is the only change.
+// TODO: `getStateForPlacement` and `canSurvive` are not ported, so a
+// placement the server refuses for them (a torch on air, a door without room
+// above) still plays the sound.
+#[allow(clippy::too_many_arguments)]
+fn predict_place_sound(
+    table: BlockStateTable,
+    audio: &AudioEngine,
+    hit: BlockHitResult,
+    stack: &ItemStackData,
+    chunks: &ChunkStore,
+    sneaking: bool,
+    player_aabb: Aabb,
+) -> bool {
+    let item = item_resource_name(stack.kind);
+    let name = block_of_item(&item);
+    let Some(pos) = placement_pos(table, chunks, hit, name, sneaking, player_aabb) else {
+        return false;
+    };
+    let sounds = block_sounds_for_id(table, name);
+    let event = if item == "powder_snow_bucket" {
+        BUCKET_EMPTY_POWDER_SNOW
+    } else {
+        &sounds.place_event
+    };
+    play_placed_or_broken(audio, event, sounds, pos);
+    true
 }
 
 /// The wall block of a single-state torch's `StandingAndWallBlockItem`.
@@ -2836,6 +3103,32 @@ mod tests {
         assert!(same_item_same_components(None, None));
     }
 
+    #[test]
+    fn renamed_block_items_resolve_to_blocks() {
+        let table = BlockRegistry::native().block_state_table();
+        for item in [
+            "redstone",
+            "string",
+            "wheat_seeds",
+            "cocoa_beans",
+            "carrot",
+            "potato",
+            "beetroot_seeds",
+            "melon_seeds",
+            "pumpkin_seeds",
+            "torchflower_seeds",
+            "pitcher_pod",
+            "sweet_berries",
+            "glow_berries",
+            "powder_snow_bucket",
+        ] {
+            let block = block_of_item(item);
+            assert_ne!(block, item);
+            assert!(table.first_state_of(block).is_some(), "{item} -> {block}");
+        }
+        assert_eq!(block_of_item("oak_stairs"), "oak_stairs");
+    }
+
     /// Torch placement at (1, 64, 1), with stone behind it to the north
     /// and `below` under it.
     fn place_torch(below: &str, clicked: Direction, look: LookDirection) -> Option<BlockState> {
@@ -2910,6 +3203,117 @@ mod tests {
         assert_eq!(place_torch("air", Direction::Up, look), south_wall_torch());
     }
 
+    type Placed<'a> = (BlockPos, &'a str, Vec<(&'a str, &'a str)>);
+
+    /// Where `held`'s block goes for a click on face `face` of (1, 64, 1) at
+    /// height `hit_y` in `world`, with the player far away.
+    fn place_pos(
+        held: &str,
+        world: &[Placed],
+        face: Direction,
+        hit_y: f64,
+        sneaking: bool,
+    ) -> Option<BlockPos> {
+        let table = BlockRegistry::native().block_state_table();
+        let chunks = ChunkStore::with_origin_chunk();
+        for (pos, name, props) in world {
+            let state = table.state_with(name, props).expect("block state");
+            chunks.set_block_state(pos.x, pos.y, pos.z, state, table);
+        }
+        let hit = BlockHitResult {
+            block_pos: CLICKED,
+            face,
+            hit_point: dvec3(1.5, hit_y, 1.5),
+        };
+        let far = Aabb::new(dvec3(10.0, 64.0, 10.0), dvec3(10.6, 65.8, 10.6));
+        placement_pos(table, &chunks, hit, held, sneaking, far)
+    }
+
+    const CLICKED: BlockPos = BlockPos::new(1, 64, 1);
+    const ABOVE: BlockPos = BlockPos::new(1, 65, 1);
+    const NORTH: BlockPos = BlockPos::new(1, 64, 0);
+
+    fn stack_of<'a>(name: &'a str, props: &[(&'a str, &'a str)]) -> Vec<Placed<'a>> {
+        vec![(CLICKED, name, props.to_vec())]
+    }
+
+    #[test]
+    fn a_slab_doubles_where_vanilla_replaces_it() {
+        let bottom = stack_of("stone_slab", &[("type", "bottom")]);
+        let top = stack_of("stone_slab", &[("type", "top")]);
+        let double = stack_of("stone_slab", &[("type", "double")]);
+        let put = |world: &[Placed], face, y| place_pos("stone_slab", world, face, y, false);
+        assert_eq!(put(&bottom, Direction::Up, 64.5), Some(CLICKED));
+        assert_eq!(put(&bottom, Direction::North, 64.75), Some(CLICKED));
+        assert_eq!(put(&bottom, Direction::North, 64.25), Some(NORTH));
+        assert_eq!(put(&top, Direction::Down, 64.5), Some(CLICKED));
+        assert_eq!(put(&top, Direction::North, 64.25), Some(CLICKED));
+        assert_eq!(put(&top, Direction::Up, 64.5), Some(ABOVE));
+        assert_eq!(put(&double, Direction::Up, 64.5), Some(ABOVE));
+        assert_eq!(
+            place_pos("brick_slab", &bottom, Direction::Up, 64.5, false),
+            Some(ABOVE)
+        );
+    }
+
+    #[test]
+    fn a_full_stack_goes_to_the_neighbour_or_nowhere() {
+        let layers = |n| stack_of("snow", &[("layers", n)]);
+        let snow = |world: &[Placed], face| place_pos("snow", world, face, 64.5, false);
+        assert_eq!(snow(&layers("3"), Direction::Up), Some(CLICKED));
+        assert_eq!(snow(&layers("3"), Direction::North), Some(NORTH));
+        assert_eq!(snow(&layers("8"), Direction::Up), Some(ABOVE));
+        let full_both = vec![
+            (CLICKED, "snow", vec![("layers", "8")]),
+            (ABOVE, "snow", vec![("layers", "8")]),
+        ];
+        assert_eq!(snow(&full_both, Direction::Up), None);
+        let stone = |n| place_pos("stone", &layers(n), Direction::Up, 64.5, false);
+        assert_eq!(stone("1"), Some(CLICKED));
+        assert_eq!(stone("2"), Some(ABOVE));
+    }
+
+    #[test]
+    fn counted_blocks_stack_until_four_unless_sneaking() {
+        for (name, property) in [
+            ("candle", "candles"),
+            ("sea_pickle", "pickles"),
+            ("turtle_egg", "eggs"),
+            ("pink_petals", "flower_amount"),
+            ("leaf_litter", "segment_amount"),
+        ] {
+            let count = |n| stack_of(name, &[(property, n)]);
+            let put = |n, sneaking| place_pos(name, &count(n), Direction::Up, 64.5, sneaking);
+            assert_eq!(put("3", false), Some(CLICKED), "{name}");
+            assert_eq!(put("3", true), Some(ABOVE), "{name}");
+            assert_eq!(put("4", false), Some(ABOVE), "{name}");
+        }
+    }
+
+    /// `faces` with each set to `true` if it is in `set`: a block's first
+    /// state has every face set.
+    fn face_props<'a>(faces: &[&'a str], set: &[&str]) -> Vec<(&'a str, &'a str)> {
+        faces
+            .iter()
+            .map(|&face| (face, if set.contains(&face) { "true" } else { "false" }))
+            .collect()
+    }
+
+    #[test]
+    fn multiface_blocks_stack_while_a_face_is_vacant() {
+        let put = |name, faces: &[&str], set: &[&str]| {
+            let world = stack_of(name, &face_props(faces, set));
+            place_pos(name, &world, Direction::Up, 64.5, false)
+        };
+        assert_eq!(put("glow_lichen", &MULTIFACE_FACES, &["up"]), Some(CLICKED));
+        assert_eq!(
+            put("glow_lichen", &MULTIFACE_FACES, &MULTIFACE_FACES),
+            Some(ABOVE)
+        );
+        assert_eq!(put("vine", &VINE_FACES, &["up"]), Some(CLICKED));
+        assert_eq!(put("vine", &VINE_FACES, &VINE_FACES), Some(ABOVE));
+    }
+
     /// A main-hand use of `held`, with nothing to place, on block `name`
     /// with `props` at (1, 64, 1): its result and the packets sent.
     fn use_on(
@@ -2941,6 +3345,7 @@ mod tests {
             None,
             held.map(|kind| ItemStackData::new(kind, 1)).as_ref(),
             &ItemTags::default(),
+            false,
             false,
             dvec3(1.5, 64.0, -0.5),
             Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2)),
