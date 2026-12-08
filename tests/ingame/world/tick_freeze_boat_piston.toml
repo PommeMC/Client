@@ -1,7 +1,5 @@
 # A boat a piston pushes under /tick freeze moves only on the ticks /tick step
 # lets through.
-# TODO: from step2 on, vanilla's boat sits further out: its client also pushes
-# the boat with the piston, which pomme does for the local player only.
 
 [[step]]
 wait_ms = 2000
