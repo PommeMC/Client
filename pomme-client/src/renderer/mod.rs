@@ -535,7 +535,7 @@ impl Renderer {
                     Some(&progress),
                 );
                 let (texture_names, generated_item_textures) =
-                    chunk::atlas::atlas_texture_names(&render_assets);
+                    chunk::atlas::atlas_texture_names(&render_assets, &atlas_inputs);
                 let atlas = TextureAtlas::build_cpu(
                     &atlas_inputs,
                     &texture_names,
@@ -2010,7 +2010,7 @@ impl Renderer {
         })?;
         let render_assets = BlockRenderAssets::load(&model_inputs, None, false, None);
         let (texture_names, generated_item_textures) =
-            chunk::atlas::atlas_texture_names(&render_assets);
+            chunk::atlas::atlas_texture_names(&render_assets, &atlas_inputs);
         let atlas = TextureAtlas::build_cpu(
             &atlas_inputs,
             &texture_names,
