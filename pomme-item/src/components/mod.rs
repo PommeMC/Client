@@ -8,6 +8,7 @@ mod consume;
 mod equipment;
 mod forms;
 mod misc;
+mod nbt;
 
 pub use basic::*;
 pub(crate) use codec::{
@@ -19,6 +20,7 @@ pub use combat::*;
 pub use consume::*;
 pub use equipment::*;
 pub use misc::*;
+pub use nbt::{EnchantmentIds, stack_from_nbt};
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::item::{self as wire, ItemCodec};
 use pomme_protocol::wire::{write_utf, write_varint};
