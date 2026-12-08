@@ -11,7 +11,7 @@ pub use pomme_protocol::serverbound::InteractionHand;
 use pomme_protocol::serverbound::{BlockHit, GamePacket, PlayerAction as Action};
 use pomme_protocol::wire;
 use pomme_registry::HolderSet;
-use pomme_registry::builtin::{EntityKind, ItemKind};
+use pomme_registry::builtin::{DataComponentKind, EntityKind, ItemKind};
 
 use crate::app::input::{self, InputState};
 use crate::attribute::{AttributeKind, AttributeMap};
@@ -37,10 +37,17 @@ use crate::world::block::sound::{BlockSounds, block_sounds_for_id};
 use crate::world::block::{BlockStateData, BlockStateTable};
 use crate::world::chunk::ChunkStore;
 
+mod place_entity;
+use place_entity::{
+    PlaceWorld, is_boat_item, is_item_frame_item, is_minecart_item, is_spawn_egg_item,
+};
+
 const DESTROY_COOLDOWN: u32 = 5;
 const MISS_COOLDOWN: u32 = 10;
 const USE_DELAY: u32 = 4;
 const SWING_DURATION: i32 = 6;
+const LODESTONE: &str = "lodestone";
+const HOE_TILL_SOUND: &str = "item.hoe.till";
 /// Vanilla `Consumable`: no bite effects during the first ~22% of the use,
 /// then a burst every 4 ticks.
 const CONSUME_EFFECTS_START_FRACTION: f32 = 0.21875;
@@ -105,6 +112,8 @@ pub struct EntityUse<'a> {
     /// Every vehicle's passengers.
     pub passengers: &'a HashMap<i32, Vec<i32>>,
     pub item_tags: &'a ItemTags,
+    /// Whether a tab list entry is in spectator mode.
+    pub is_spectator: &'a dyn Fn(&crate::entity::LivingEntity) -> bool,
 }
 
 /// Vanilla `InteractionHand.values()`, the order `startUseItem` tries them.
@@ -239,6 +248,8 @@ pub struct InteractionState {
     /// The level's border, which `MultiPlayerGameMode` keeps breaking and
     /// using blocks inside of.
     pub world_border: crate::world::border::WorldBorder,
+    /// `Player.blockInteractionRange` as the last pick read it.
+    block_range: f64,
     seq: u32,
     carried_slot: u8,
     last_teleport_seq: u32,
@@ -273,6 +284,7 @@ impl InteractionState {
         Self {
             target: None,
             world_border: Default::default(),
+            block_range: 0.0,
             seq: 0,
             // Vanilla `MultiPlayerGameMode.carriedIndex` starts at 0, the slot
             // a fresh inventory selects, so a join sends nothing until it
@@ -440,7 +452,8 @@ impl InteractionState {
         self.o_attack_anim + diff * partial_tick
     }
 
-    fn start_swing(&mut self, hand: InteractionHand) {
+    /// Vanilla `LivingEntity.swing`, also from a server swing of this player.
+    pub fn start_swing(&mut self, hand: InteractionHand) {
         if !self.swinging || self.swing_time >= SWING_DURATION / 2 || self.swing_time < 0 {
             self.swing_time = -1;
             self.swinging = true;
@@ -497,6 +510,7 @@ impl InteractionState {
         let (block_reach, entity_reach) =
             interaction_ranges(attributes, creative, block_registry.protocol());
         let max_dist = block_reach.max(entity_reach);
+        self.block_range = block_reach;
 
         let from: DVec3 = eye_pos.into();
         let dir = look_dir.as_vec();
@@ -919,6 +933,17 @@ impl InteractionState {
 
         self.use_delay = USE_DELAY;
 
+        let world = PlaceWorld {
+            chunks,
+            table: block_registry.block_state_table(),
+            block_tags: block_registry.tags(),
+            entities: entity_use.entities,
+            non_living: entity_use.non_living,
+            is_spectator: entity_use.is_spectator,
+            spectator: entity_use.spectator,
+            player_aabb,
+        };
+
         // Vanilla `performUseItemOn`: sneaking with anything in either hand
         // skips the block's own use.
         let suppress_block_use = sneaking && hands.iter().any(|h| h.stack.is_some());
@@ -981,13 +1006,14 @@ impl InteractionState {
                     block_registry,
                     sender,
                     audio,
-                    chunks,
+                    &world,
                     hit,
                     hand,
-                    self.placed_block(&held),
+                    held.place_block,
                     held.stack,
                     entity_use.item_tags,
                     suppress_block_use,
+                    blocking_intent(hand, hands[1].stack, sneaking),
                     player_pos,
                     player_aabb,
                     look,
@@ -1000,8 +1026,8 @@ impl InteractionState {
             let result = match (result, held.stack) {
                 (UseResult::Fail, _) => return false,
                 (UseResult::Pass, Some(stack)) if !entity_use.spectator => self.use_item(
-                    sender, audio, player_pos, eye_pos, look, hand, stack, held, food, creative,
-                    effects,
+                    sender, audio, &world, player_pos, eye_pos, look, hand, stack, held, food,
+                    creative, effects,
                 ),
                 (result, _) => result,
             };
@@ -1023,13 +1049,14 @@ impl InteractionState {
         block_registry: &BlockRegistry,
         sender: &PacketSender,
         audio: &AudioEngine,
-        chunks: &ChunkStore,
+        world: &PlaceWorld,
         hit: BlockHitResult,
         hand: InteractionHand,
         place_block: Option<BlockState>,
         held: Option<&ItemStackData>,
         item_tags: &ItemTags,
         suppress_block_use: bool,
+        blocking_intent: bool,
         player_pos: DVec3,
         player_aabb: Aabb,
         look: LookDirection,
@@ -1038,6 +1065,7 @@ impl InteractionState {
         if !self.world_border.contains_block(hit.block_pos) {
             return UseResult::Fail;
         }
+        let chunks = world.chunks;
         self.seq += 1;
         sender.send(GamePacket::UseItemOn {
             hand,
@@ -1052,10 +1080,11 @@ impl InteractionState {
             },
             sequence: self.seq as i32,
         });
+        let table = block_registry.block_state_table();
+        let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
+        let data = block_registry.block_state_data(target);
+        let id = data.id();
         if !suppress_block_use {
-            let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
-            let data = block_registry.block_state_data(target);
-            let id = data.id();
             if id == "lectern"
                 && let Some(result) = lectern_use(data, hand, held, item_tags)
             {
@@ -1065,6 +1094,43 @@ impl InteractionState {
             if main_hand && use_succeeds(id) {
                 return UseResult::Success { swing: true };
             }
+            if main_hand
+                && opens_by_hand(id)
+                && let Some(open) = data.properties().get("open")
+                && let Some(toggled) = table.with_property(
+                    target,
+                    "open",
+                    if open == "true" { "false" } else { "true" },
+                )
+            {
+                self.predict_replace(
+                    table,
+                    hit.block_pos,
+                    toggled,
+                    chunks,
+                    player_pos,
+                    dirty_chunks,
+                );
+                if id.ends_with("_door") {
+                    self.predict_door_partner(
+                        table,
+                        hit.block_pos,
+                        data,
+                        toggled,
+                        chunks,
+                        player_pos,
+                        dirty_chunks,
+                    );
+                }
+                play_block_sound(
+                    audio,
+                    &open_close_sound(id, open != "true"),
+                    hit.block_pos,
+                    1.0,
+                    fastrand::f32() * 0.1 + 0.9,
+                );
+                return UseResult::Success { swing: true };
+            }
             // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
             // client, which ends the click unswung, so no item use or off-hand
             // packet follows the server's teleport into the bed.
@@ -1072,8 +1138,27 @@ impl InteractionState {
                 return UseResult::Success { swing: false };
             }
         }
-        // TODO: other `Item.useOn` successes (hoes, flint and steel, bone
-        // meal, ...) pass here and fall through to `useItem`.
+        // Vanilla `performUseItemOn`: an item on cooldown passes before
+        // `useOn`.
+        if held.is_some_and(|stack| self.item_cooldowns.is_on_cooldown(stack)) {
+            return UseResult::Pass;
+        }
+        // TODO: other `Item.useOn` successes (axes, shovels, flint and steel,
+        // bone meal, paintings, ...) pass here and fall through to `useItem`.
+        if let Some(stack) = held
+            && let Some(result) = self.item_use_on(
+                world,
+                audio,
+                hit,
+                stack,
+                id,
+                blocking_intent,
+                player_pos,
+                dirty_chunks,
+            )
+        {
+            return result;
+        }
         if place_block.is_none() {
             return UseResult::Pass;
         }
@@ -1096,6 +1181,104 @@ impl InteractionState {
         std::mem::take(&mut self.fuel_clicks)
     }
 
+    /// Vanilla `Item.useOn` for the items whose client-side result is a
+    /// success: a spawn egg, an item frame, a minecart on a rail, a compass on
+    /// a lodestone and a hoe's block transformer, which is predicted. `None`
+    /// leaves the click to the item's use.
+    // TODO: `SpawnEggItem.useOn` fails for an entity type `EntityType.canSpawn`
+    // turns down: one the server's feature flags disable, or a monster on
+    // Peaceful. Neither the flags nor the difficulty are kept.
+    #[allow(clippy::too_many_arguments)]
+    fn item_use_on(
+        &mut self,
+        world: &PlaceWorld,
+        audio: &AudioEngine,
+        hit: BlockHitResult,
+        stack: &ItemStackData,
+        target_id: &str,
+        blocking_intent: bool,
+        player_pos: DVec3,
+        dirty_chunks: &mut Vec<BlockPos>,
+    ) -> Option<UseResult> {
+        let item = item_resource_name(stack.kind);
+        let success = Some(UseResult::Success { swing: true });
+        if is_spawn_egg_item(&item) {
+            return success;
+        }
+        if is_item_frame_item(&item) {
+            return Some(self.item_frame_use_on(world, hit));
+        }
+        if is_minecart_item(&item) {
+            return Some(self.minecart_use_on(world, hit));
+        }
+        if item == "compass" && target_id == LODESTONE {
+            return success;
+        }
+        if !transforms_as_hoe(stack) || blocking_intent {
+            return None;
+        }
+        let tilled = hoe_transform(world, hit.block_pos, hit.face, target_id)?;
+        let state = world.table.state_with(tilled, &[])?;
+        self.predict_replace(
+            world.table,
+            hit.block_pos,
+            state,
+            world.chunks,
+            player_pos,
+            dirty_chunks,
+        );
+        play_block_sound(audio, HOE_TILL_SOUND, hit.block_pos, 1.0, 1.0);
+        success
+    }
+
+    /// Vanilla `DoorBlock.updateShape`: the other half of a door copies the
+    /// clicked half's `open` as soon as it is set.
+    #[allow(clippy::too_many_arguments)]
+    fn predict_door_partner(
+        &mut self,
+        table: BlockStateTable,
+        pos: BlockPos,
+        clicked: &BlockStateData,
+        toggled: BlockState,
+        chunks: &ChunkStore,
+        player_pos: DVec3,
+        dirty_chunks: &mut Vec<BlockPos>,
+    ) {
+        let (dy, other_half) = match clicked.properties().get("half") {
+            Some("lower") => (1, "upper"),
+            Some("upper") => (-1, "lower"),
+            _ => return,
+        };
+        let partner = BlockPos::new(pos.x, pos.y + dy, pos.z);
+        let state = chunks.get_block_state(partner.x, partner.y, partner.z);
+        let data = table.block_state_data(state);
+        let open = table.block_state_data(toggled).properties().get("open");
+        if data.id() == clicked.id()
+            && data.properties().get("half") == Some(other_half)
+            && let Some(open) = open
+            && let Some(state) = table.with_property(state, "open", open)
+        {
+            self.predict_replace(table, partner, state, chunks, player_pos, dirty_chunks);
+        }
+    }
+
+    /// Writes a predicted block over `pos`, remembering the server's state
+    /// there for `acknowledge` to restore if the server disagrees.
+    fn predict_replace(
+        &mut self,
+        table: BlockStateTable,
+        pos: BlockPos,
+        state: BlockState,
+        chunks: &ChunkStore,
+        player_pos: DVec3,
+        dirty_chunks: &mut Vec<BlockPos>,
+    ) {
+        let known = chunks.get_block_state(pos.x, pos.y, pos.z);
+        self.retain_known_server_state(pos, known, player_pos);
+        chunks.set_block_state(pos.x, pos.y, pos.z, state, table);
+        mark_dirty(&pos, dirty_chunks);
+    }
+
     /// Vanilla `MultiPlayerGameMode.useItem` + `Item.use`: sends
     /// `ServerboundUseItem` for any held item (the server decides what it
     /// does) and predicts the result, beginning the local use timer when the
@@ -1106,6 +1289,7 @@ impl InteractionState {
         &mut self,
         sender: &PacketSender,
         audio: &AudioEngine,
+        world: &PlaceWorld,
         player_pos: DVec3,
         eye_pos: DVec3,
         look: LookDirection,
@@ -1125,6 +1309,15 @@ impl InteractionState {
         });
         if self.item_cooldowns.is_on_cooldown(stack) {
             return UseResult::Pass;
+        }
+
+        let item = item_resource_name(stack.kind);
+        let view = look.as_vec().as_dvec3();
+        if is_boat_item(&item) {
+            return self.boat_use(world, stack, eye_pos, view);
+        }
+        if is_spawn_egg_item(&item) {
+            return self.spawn_egg_use(world, eye_pos, view);
         }
 
         if stack.kind == ItemKind::Bow {
@@ -1206,16 +1399,6 @@ impl InteractionState {
         self.last_item_in_main_hand = None;
         // The new `LocalPlayer` starts with no cooldowns.
         self.item_cooldowns = ItemCooldowns::default();
-    }
-
-    /// The block `held` places, unless it's on cooldown: vanilla
-    /// `performUseItemOn` passes before `useOn` for an item on cooldown.
-    fn placed_block(&self, held: &HandItem) -> Option<BlockState> {
-        held.place_block.filter(|_| {
-            !held
-                .stack
-                .is_some_and(|s| self.item_cooldowns.is_on_cooldown(s))
-        })
     }
 
     /// Client `LivingEntity.onSyncedDataUpdated(DATA_LIVING_ENTITY_FLAGS)`:
@@ -1839,9 +2022,9 @@ fn same_item_same_components(a: Option<&ItemStackData>, b: Option<&ItemStackData
 
 /// Vanilla `Item.use` past the consumable and bundle cases: the component
 /// uses, then the `Item` subclasses whose use always succeeds.
-// TODO: the conditional subclass uses (buckets, bottles, boats, spawn eggs,
-// eyes of ender, gliding fireworks, items on a stick) and the failures of
-// bows, crossbows, tridents and knowledge books.
+// TODO: the conditional subclass uses (buckets, bottles, eyes of ender, gliding
+// fireworks, items on a stick) and the failures of bows, crossbows, tridents
+// and knowledge books.
 fn item_use_result(stack: &ItemStackData, worn: Worn) -> UseResult {
     if let Some(equippable) = swappable(stack) {
         return equip_swap_result(&equippable, stack, worn);
@@ -1964,6 +2147,83 @@ fn has_menu_provider(id: &str) -> bool {
             | "stonecutter"
     ) || id.ends_with("shulker_box")
         || id.ends_with("copper_chest")
+}
+
+/// Vanilla `BlockTransformer.playerHasBlockingItemUseIntent`: a main-hand
+/// use with something that blocks attacks in the off hand, unsneaking,
+/// leaves the block alone for the shield.
+fn blocking_intent(
+    hand: InteractionHand,
+    off_hand: Option<&ItemStackData>,
+    sneaking: bool,
+) -> bool {
+    hand == InteractionHand::MainHand
+        && !sneaking
+        && off_hand.is_some_and(|stack| stack.component::<BlocksAttacks>().is_some())
+}
+
+/// Whether `stack`'s `block_transformer` component holds the hoes' entry.
+// TODO: the client doesn't keep the `block_transformer` registry (its
+// elements are lists, which the registry holder leaves out), so the hoe's
+// entry is told by the hoes' own default bytes and its transforms are
+// `BlockTransformers.HOE`'s; a data pack's transformers, and the axe's and
+// shovel's, aren't read.
+fn transforms_as_hoe(stack: &ItemStackData) -> bool {
+    let kind = DataComponentKind::BlockTransformer;
+    let hoe = pomme_item::defaults::get(ItemKind::WoodenHoe, kind);
+    hoe.is_some() && stack.component_bytes(kind) == hoe
+}
+
+/// `BlockTransformers.HOE` on the block `target` at `pos` clicked on `face`:
+/// the block it turns into. Neither result changes in
+/// `Block.updateFromNeighbourShapes`, and the rooted dirt's loot is the
+/// server's.
+fn hoe_transform(
+    world: &PlaceWorld,
+    pos: BlockPos,
+    face: Direction,
+    target: &str,
+) -> Option<&'static str> {
+    let tags = world.block_tags;
+    let air_above = tags.contains("minecraft:air", world.block_id(pos.relative(Direction::Up)));
+    if face != Direction::Down && air_above {
+        if tags.contains("minecraft:turns_into_farmland", target) {
+            return Some("farmland");
+        }
+        if target == "coarse_dirt" {
+            return Some("dirt");
+        }
+    }
+    (target == "rooted_dirt").then_some("dirt")
+}
+
+/// Vanilla `BlockSetType.canOpenByHand` for a door or trapdoor: every
+/// type but iron's (gold has no door).
+fn opens_by_hand(id: &str) -> bool {
+    (id.ends_with("_door") || id.ends_with("_trapdoor")) && !id.starts_with("iron_")
+}
+
+/// `BlockSetType.doorOpen`, `doorClose`, `trapdoorOpen` and `trapdoorClose`
+/// of the door or trapdoor `id`.
+fn open_close_sound(id: &str, opening: bool) -> String {
+    let family = if id.starts_with("cherry_") {
+        "cherry_wood"
+    } else if id.starts_with("crimson_") || id.starts_with("warped_") {
+        "nether_wood"
+    } else if id.starts_with("bamboo_") {
+        "bamboo_wood"
+    } else if id.contains("copper") {
+        "copper"
+    } else {
+        "wooden"
+    };
+    let part = if id.ends_with("_trapdoor") {
+        "trapdoor"
+    } else {
+        "door"
+    };
+    let action = if opening { "open" } else { "close" };
+    format!("block.{family}_{part}.{action}")
 }
 
 /// Whether the block's `useWithoutItem` returns `SUCCESS` on the client
@@ -2665,6 +2925,73 @@ mod tests {
     }
 
     #[test]
+    fn iron_doors_do_not_open_by_hand() {
+        assert!(opens_by_hand("oak_door"));
+        assert!(opens_by_hand("copper_trapdoor"));
+        assert!(opens_by_hand("waxed_exposed_copper_door"));
+        assert!(!opens_by_hand("iron_door"));
+        assert!(!opens_by_hand("iron_trapdoor"));
+        assert!(!opens_by_hand("oak_fence_gate"));
+    }
+
+    #[test]
+    fn a_door_toggles_both_halves_at_once() {
+        let block_registry = BlockRegistry::native();
+        let chunks = ChunkStore::with_origin_chunk();
+        let table = block_registry.block_state_table();
+        let half = |half| {
+            table
+                .state_with("oak_door", &[("half", half), ("open", "false")])
+                .expect("door state")
+        };
+        let lower = BlockPos::new(1, 64, 1);
+        chunks.set_block_state(1, 64, 1, half("lower"), table);
+        chunks.set_block_state(1, 65, 1, half("upper"), table);
+        let opened = table
+            .with_property(half("lower"), "open", "true")
+            .expect("open");
+        InteractionState::new().predict_door_partner(
+            table,
+            lower,
+            table.block_state_data(half("lower")),
+            opened,
+            &chunks,
+            DVec3::ZERO,
+            &mut Vec::new(),
+        );
+        let upper = table.block_state_data(chunks.get_block_state(1, 65, 1));
+        assert_eq!(upper.properties().get("open"), Some("true"));
+        assert_eq!(upper.properties().get("half"), Some("upper"));
+    }
+
+    #[test]
+    fn doors_open_and_close_with_their_own_sounds() {
+        let sound = open_close_sound;
+        assert_eq!(sound("oak_door", true), "block.wooden_door.open");
+        assert_eq!(
+            sound("warped_trapdoor", false),
+            "block.nether_wood_trapdoor.close"
+        );
+        assert_eq!(sound("cherry_door", true), "block.cherry_wood_door.open");
+        assert_eq!(
+            sound("bamboo_trapdoor", true),
+            "block.bamboo_wood_trapdoor.open"
+        );
+        assert_eq!(sound("waxed_copper_door", false), "block.copper_door.close");
+    }
+
+    #[test]
+    fn a_server_swing_starts_the_players_swing() {
+        let mut state = InteractionState::new();
+        state.start_swing(InteractionHand::OffHand);
+        state.update_swing();
+        state.update_swing();
+        assert!(state.arm_swinging());
+        assert_eq!(state.swing_progress(InteractionHand::MainHand, 0.0), 0.0);
+        assert!(state.swing_progress(InteractionHand::OffHand, 1.0) > 0.0);
+    }
+
+    #[test]
     fn only_the_swinging_arm_swings() {
         let mut state = InteractionState::new();
         state.start_swing(InteractionHand::OffHand);
@@ -2675,18 +3002,12 @@ mod tests {
     }
 
     #[test]
-    fn a_block_on_cooldown_places_nothing() {
+    fn an_item_on_cooldown_passes_before_its_use_on() {
         let mut state = InteractionState::new();
-        let stone = ItemStackData::new(ItemKind::Stone, 1);
-        let held = HandItem {
-            stack: Some(&stone),
-            place_block: Some(BlockState::AIR),
-            worn: Worn::default(),
-            projectile: false,
-        };
-        assert!(state.placed_block(&held).is_some());
-        state.item_cooldowns.set("minecraft:stone".into(), 20);
-        assert!(state.placed_block(&held).is_none());
+        state.item_cooldowns.set("minecraft:iron_hoe".into(), 20);
+        let hoe = Some(ItemKind::IronHoe);
+        let result = use_on_state(state, "grass_block", &[], hoe, Direction::Up).0;
+        assert_eq!(result, UseResult::Pass);
     }
 
     #[test]
@@ -2958,34 +3279,214 @@ mod tests {
         UseResult,
         tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
     ) {
+        use_on_face(name, props, held, Direction::Up)
+    }
+
+    fn use_on_face(
+        name: &str,
+        props: &[(&str, &str)],
+        held: Option<ItemKind>,
+        face: Direction,
+    ) -> (
+        UseResult,
+        tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
+    ) {
+        use_on_state(InteractionState::new(), name, props, held, face)
+    }
+
+    /// As [`use_on_face`], by `state`.
+    fn use_on_state(
+        mut state: InteractionState,
+        name: &str,
+        props: &[(&str, &str)],
+        held: Option<ItemKind>,
+        face: Direction,
+    ) -> (
+        UseResult,
+        tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
+    ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let block_registry = BlockRegistry::native();
         let chunks = ChunkStore::with_origin_chunk();
         let table = block_registry.block_state_table();
-        let state = table.state_with(name, props).expect("block state");
-        chunks.set_block_state(1, 64, 1, state, table);
+        let block = table.state_with(name, props).expect("block state");
+        chunks.set_block_state(1, 64, 1, block, table);
         let hit = BlockHitResult {
             block_pos: BlockPos::new(1, 64, 1),
-            face: Direction::Up,
+            face,
             hit_point: dvec3(1.5, 64.5625, 1.5),
         };
-        let result = InteractionState::new().use_item_on(
+        let entities = EntityStore::new();
+        let non_living = crate::entity::non_living::NonLivingStore::new();
+        let player_aabb = Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2));
+        let block_tags = place_tags(table);
+        let world = PlaceWorld {
+            chunks: &chunks,
+            table,
+            block_tags: &block_tags,
+            entities: &entities,
+            non_living: &non_living,
+            is_spectator: &|_| false,
+            spectator: false,
+            player_aabb,
+        };
+        let result = state.use_item_on(
             &block_registry,
             &PacketSender::new(tx),
             &AudioEngine::silent(),
-            &chunks,
+            &world,
             hit,
             InteractionHand::MainHand,
             None,
             held.map(|kind| ItemStackData::new(kind, 1)).as_ref(),
             &ItemTags::default(),
             false,
+            false,
             dvec3(1.5, 64.0, -0.5),
-            Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2)),
+            player_aabb,
             LookDirection::new(0.0, 0.0),
             &mut Vec::new(),
         );
         (result, rx)
+    }
+
+    #[test]
+    fn a_minecart_needs_a_rail() {
+        let swung = UseResult::Success { swing: true };
+        let on = |name| use_on(name, &[], Some(ItemKind::Minecart)).0;
+        assert_eq!(on("rail"), swung);
+        assert_eq!(on("activator_rail"), swung);
+        assert_eq!(on("stone"), UseResult::Fail);
+    }
+
+    #[test]
+    fn an_item_frame_hangs_on_any_solid_face() {
+        let on = |name, face| use_on_face(name, &[], Some(ItemKind::ItemFrame), face).0;
+        let (hung, dropped) = (
+            UseResult::Success { swing: true },
+            UseResult::Success { swing: false },
+        );
+        for face in [Direction::South, Direction::Up, Direction::Down] {
+            assert_eq!(on("stone", face), hung);
+        }
+        assert_eq!(on("torch", Direction::South), dropped);
+        assert_eq!(on("repeater", Direction::South), hung);
+        assert_eq!(on("repeater", Direction::Up), dropped);
+    }
+
+    #[test]
+    fn a_hoe_tills_what_its_block_transformer_takes() {
+        let swung = UseResult::Success { swing: true };
+        let hoe = |name, face| use_on_face(name, &[], Some(ItemKind::IronHoe), face).0;
+        assert_eq!(hoe("grass_block", Direction::Up), swung);
+        assert_eq!(hoe("coarse_dirt", Direction::North), swung);
+        assert_eq!(hoe("grass_block", Direction::Down), UseResult::Pass);
+        assert_eq!(hoe("rooted_dirt", Direction::Down), swung);
+        assert_eq!(hoe("stone", Direction::Up), UseResult::Pass);
+        let stick = use_on("grass_block", &[], Some(ItemKind::Stick)).0;
+        assert_eq!(stick, UseResult::Pass);
+    }
+
+    #[test]
+    fn a_shield_in_the_off_hand_keeps_the_main_hand_from_transforming() {
+        let shield = ItemStackData::new(ItemKind::Shield, 1);
+        let main = InteractionHand::MainHand;
+        assert!(blocking_intent(main, Some(&shield), false));
+        assert!(!blocking_intent(main, Some(&shield), true));
+        assert!(!blocking_intent(
+            InteractionHand::OffHand,
+            Some(&shield),
+            false
+        ));
+        let stick = ItemStackData::new(ItemKind::Stick, 1);
+        assert!(!blocking_intent(main, Some(&stick), false));
+    }
+
+    #[test]
+    fn a_spawn_egg_swings_on_a_block() {
+        let result = use_on("stone", &[], Some(ItemKind::PigSpawnEgg)).0;
+        assert_eq!(result, UseResult::Success { swing: true });
+    }
+
+    /// The server's tags the item placements read.
+    fn place_tags(table: BlockStateTable) -> crate::world::block::BlockTags {
+        crate::world::block::block_tags_for_test(
+            table,
+            &[
+                (
+                    "rails",
+                    &["rail", "powered_rail", "detector_rail", "activator_rail"],
+                ),
+                ("turns_into_farmland", &["grass_block", "dirt_path", "dirt"]),
+                ("air", &["air", "void_air", "cave_air"]),
+            ],
+        )
+    }
+
+    /// A boat aimed down at (1, 64, 1), which holds `name`.
+    fn boat_over(name: &str) -> UseResult {
+        boat_over_with(name, None)
+    }
+
+    /// As [`boat_over`], with a living `kind` standing at the boat's spot.
+    fn boat_over_with(name: &str, kind: Option<EntityKind>) -> UseResult {
+        let block_registry = BlockRegistry::native();
+        let chunks = ChunkStore::with_origin_chunk();
+        let table = block_registry.block_state_table();
+        let state = table.state_with(name, &[]).expect("block state");
+        chunks.set_block_state(1, 64, 1, state, table);
+        let mut entities = EntityStore::new();
+        if let Some(kind) = kind {
+            let mut entity = crate::entity::LivingEntity::new(
+                kind,
+                Position::new(1.5, 65.0, 1.5),
+                LookDirection::default(),
+                uuid::Uuid::nil(),
+            );
+            entity.health = 10.0;
+            entities.living.insert(1, entity);
+        }
+        let non_living = crate::entity::non_living::NonLivingStore::new();
+        let block_tags = place_tags(table);
+        let world = PlaceWorld {
+            chunks: &chunks,
+            table,
+            block_tags: &block_tags,
+            entities: &entities,
+            non_living: &non_living,
+            is_spectator: &|_| false,
+            spectator: false,
+            player_aabb: Aabb::new(dvec3(10.0, 64.0, 10.0), dvec3(10.6, 65.8, 10.6)),
+        };
+        let mut state = InteractionState::new();
+        state.block_range = 4.5;
+        state.boat_use(
+            &world,
+            &ItemStackData::new(ItemKind::OakBoat, 1),
+            dvec3(1.5, 66.0, 1.5),
+            dvec3(0.0, -1.0, 0.0),
+        )
+    }
+
+    #[test]
+    fn a_boat_goes_on_water_or_a_block_and_passes_on_air() {
+        let swung = UseResult::Success { swing: true };
+        assert_eq!(boat_over("water"), swung);
+        assert_eq!(boat_over("stone"), swung);
+        assert_eq!(boat_over("air"), UseResult::Pass);
+    }
+
+    #[test]
+    fn a_boat_fails_where_a_shulker_or_pushable_mob_stands() {
+        for kind in [EntityKind::Shulker, EntityKind::Pig] {
+            assert_eq!(boat_over_with("stone", Some(kind)), UseResult::Fail);
+        }
+    }
+
+    #[test]
+    fn a_boat_passes_when_the_eye_is_inside_a_pickable_entity() {
+        let armor_stand = boat_over_with("stone", Some(EntityKind::ArmorStand));
+        assert_eq!(armor_stand, UseResult::Pass);
     }
 
     #[test]
