@@ -16,7 +16,7 @@ chat = "/time set 6000"
 chat = "/fill -6 -61 5 6 -61 5 minecraft:stone"
 
 [[step]]
-chat = "/tp @s 0.5 -59.5 -3 0 5"
+chat = "/tp @s 0.5 -59.2 1.5 0 5"
 
 [[step]]
 chat = '/setblock -3 -60 5 minecraft:oak_shelf[facing=north]{Items:[{Slot:0b,id:"minecraft:diamond",count:1},{Slot:1b,id:"minecraft:diamond_sword",count:1},{Slot:2b,id:"minecraft:grass_block",count:1}]}'
@@ -41,10 +41,13 @@ wait_ms = 1000
 screenshot = "front"
 
 [[step]]
-chat = "/tp @s 0.5 -57 3.5 0 70"
+chat = "/tp @s 0.5 -58.2 2.5 0 50"
 
 [[step]]
-expect = { player = { position = [0.5, -57.0, 3.5] } }
+expect = { player = { position = [0.5, -58.2, 2.5] } }
+
+[[step]]
+look_at = [0.5, -59.5, 5.5]
 
 [[step]]
 wait_ms = 1000
