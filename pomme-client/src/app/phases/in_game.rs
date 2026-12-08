@@ -898,6 +898,15 @@ impl GameState {
             .collect()
     }
 
+    /// [`Self::rider_vehicles`] with the local player's vehicle in it.
+    pub(crate) fn every_rider_vehicle(&self) -> HashMap<i32, i32> {
+        let mut vehicle_of = self.rider_vehicles();
+        if let Some(vehicle) = self.riding_vehicle_id {
+            vehicle_of.insert(self.player.entity_id, vehicle);
+        }
+        vehicle_of
+    }
+
     /// The passengers other than the local player, each with its vehicle,
     /// that are or ride on something non-living (`with_non_living`), and so
     /// are seated once the non-living entities have ticked, or not; vehicles
@@ -1146,6 +1155,7 @@ impl GameState {
                 sw,
                 cursor,
                 &self.player.effects,
+                self.tick_rate.tick_rate(),
                 spans_width_fn,
             )
         });
@@ -3212,7 +3222,7 @@ fn riding_cart_eye(game: &GameState, partial_tick: f32) -> Option<Position> {
         let eye_height =
             player.prev_eye_height + (player.eye_height - player.prev_eye_height) * partial_tick;
         Position::from(
-            lerp.position(partial_tick)
+            lerp.at(partial_tick).position
                 + (*player.position - *cart.position)
                 + glam::dvec3(0.0, f64::from(eye_height), 0.0),
         )
@@ -3303,6 +3313,10 @@ fn run_ticks(
     }
     for _ in 0..ticks {
         game.tick_count = game.tick_count.wrapping_add(1);
+        // `Minecraft.tick`: first, unless a singleplayer game is paused.
+        if !(game.singleplayer && game.paused) {
+            game.tick_rate.tick();
+        }
         if !game.deterministic {
             game.block_light_flicker = tick_block_light_flicker(game.block_light_flicker);
         }
@@ -3393,7 +3407,6 @@ fn run_ticks(
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
         crate::app::core::tick_elytra_winds(&core.audio, game);
-        game.tick_rate.tick();
         crate::app::core::tick_minecart_sounds(&core.audio, game);
         game.title.tick();
         tick_tool_highlight(core, game);
@@ -7104,9 +7117,7 @@ fn entity_extras(
                 // the boat is under water.
                 overlay_tints: slot0_tints(!boat.is_under_water()),
                 body_transform: Some(crate::renderer::entity_model::boat_body_transform(
-                    boat.hurt_time as f32 - alpha,
-                    boat.hurt_dir,
-                    (boat.damage - alpha).max(0.0),
+                    boat.hurt.wobble_degrees(alpha),
                     boat.bubble_angle(alpha),
                     boat.is_under_water(),
                 )),
@@ -8221,6 +8232,11 @@ pub(crate) fn pickup_target(
     Some(feet.lerp(eye, 0.5))
 }
 
+/// `Entity.getRootVehicle`: the bottom of `id`'s stack, or `id` itself.
+pub(crate) fn root_vehicle(vehicle_of: &HashMap<i32, i32>, id: i32) -> i32 {
+    vehicle_chain(vehicle_of, id).last().unwrap_or(id)
+}
+
 /// The vehicles `id` rides, nearest first, bounded against a malformed loop.
 fn vehicle_chain(vehicle_of: &HashMap<i32, i32>, mut id: i32) -> impl Iterator<Item = i32> + '_ {
     std::iter::from_fn(move || {
@@ -8234,12 +8250,8 @@ fn vehicle_chain(vehicle_of: &HashMap<i32, i32>, mut id: i32) -> impl Iterator<I
 /// alive, pickable entity, with the vehicle it rides at the root.
 fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
     use crate::entity::non_living::HitTarget;
-    let mut vehicle_of = game.rider_vehicles();
-    if let Some(vehicle) = game.riding_vehicle_id {
-        vehicle_of.insert(game.player.entity_id, vehicle);
-    }
-    // `getRootVehicle`.
-    let root = |id: i32| vehicle_chain(&vehicle_of, id).last().unwrap_or(id);
+    let vehicle_of = game.every_rider_vehicle();
+    let root = |id: i32| root_vehicle(&vehicle_of, id);
     let mut targets = Vec::new();
     if !crate::player::is_spectator(game.player.game_mode) && !game.dead {
         targets.push(HitTarget {

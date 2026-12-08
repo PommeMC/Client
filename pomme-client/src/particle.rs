@@ -520,7 +520,7 @@ const LARGE_SMOKE_SCALE: f32 = 2.5;
 
 /// Server-sent particle types pomme implements. `from_id` returning `None`
 /// drops the packet in the network handler, before the event channel.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServerParticleKind {
     EndRod,
     /// `ParticleTypes.POOF`.
@@ -1281,6 +1281,43 @@ mod tests {
         let mut p = Particle::smoke(pos, vel, &sprites.generic, 1.0);
         let chunks = ChunkStore::with_origin_chunk();
         while p.tick(&chunks, BlockStateTable::native(), &sprites) {}
+    }
+
+    /// `ParticleTypes`' registration order names the ids the server sends.
+    #[test]
+    fn the_server_particle_ids_name_their_kinds() {
+        use pomme_protocol::registries::{ClientRegistry, RegistryTable};
+        let named = |name: &str| {
+            RegistryTable::native()
+                .id_of(ClientRegistry::ParticleType, name)
+                .and_then(ServerParticleKind::from_id)
+        };
+        assert_eq!(named("large_smoke"), Some(ServerParticleKind::LargeSmoke));
+        assert_eq!(named("smoke"), Some(ServerParticleKind::Smoke));
+        assert_eq!(named("end_rod"), Some(ServerParticleKind::EndRod));
+        assert_eq!(named("poof"), Some(ServerParticleKind::Poof));
+        assert_eq!(named("explosion"), Some(ServerParticleKind::Explosion));
+        assert_eq!(
+            named("explosion_emitter"),
+            Some(ServerParticleKind::ExplosionEmitter)
+        );
+    }
+
+    /// `LargeSmokeParticle`: the smoke at 2.5 times the size, living as
+    /// much longer.
+    #[test]
+    fn large_smoke_is_smoke_two_and_a_half_times_over() {
+        for _ in 0..200 {
+            let p = Particle::smoke(
+                DVec3::ZERO,
+                DVec3::ZERO,
+                &numbered_frames(),
+                LARGE_SMOKE_SCALE,
+            );
+            assert!((20..=100).contains(&p.lifetime), "{}", p.lifetime);
+            let size = 0.75 * LARGE_SMOKE_SCALE;
+            assert!(p.size >= 0.1 * 0.5 * 2.0 * size && p.size <= 0.1 * 2.0 * size);
+        }
     }
 
     /// `BaseAshSmokeParticle`'s constructor, as `SmokeParticle` calls it: a

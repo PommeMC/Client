@@ -18,9 +18,7 @@ use pomme_registry::tags;
 use super::MetaValue;
 use super::components::Position;
 use super::dimensions::EntityDimensions;
-use super::minecart::{
-    LEGACY_PRIME_FUSE_EVENT, MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart, is_on_rails,
-};
+use super::minecart::{MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart, is_on_rails};
 use super::minecart_lerp::MinecartLerp;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
@@ -187,10 +185,8 @@ pub struct NonLivingEntity {
     pub xp_value: i32,
     /// `ExperienceOrb.followingPlayer`'s id.
     following_player: Option<i32>,
-    /// `LinearInterpolationHandler`'s target and remaining steps.
-    interpolation: Option<(DVec3, u32)>,
-    /// Its rotation target: yaw, pitch and remaining steps.
-    rot_interpolation: Option<(f32, f32, u32)>,
+    /// `LinearInterpolationHandler.interpolationData`, while active.
+    interpolation: Option<Interpolation>,
     // Minecarts.
     pub minecart: MinecartState,
     // Paintings and item frames.
@@ -276,7 +272,6 @@ impl NonLivingEntity {
             xp_value: 0,
             following_player: None,
             interpolation: None,
-            rot_interpolation: None,
             minecart: MinecartState::new(kind),
             block_pos: BlockPos::new(0, 0, 0),
             direction: Direction::South,
@@ -308,20 +303,11 @@ impl NonLivingEntity {
     /// `AbstractMinecart`'s, `MinecartFurnace`'s synched data; whether
     /// `index` was one of them.
     fn apply_minecart_data(&mut self, index: u8, value: &MetaValue) -> bool {
-        let fuel_index = if self.minecart.legacy_layout { 14 } else { 13 };
         match (index, value) {
-            (8, MetaValue::Int(time)) => self.minecart.hurt_time = *time,
-            (9, MetaValue::Int(dir)) => self.minecart.hurt_dir = *dir,
-            (10, MetaValue::Float(damage)) => self.minecart.damage = *damage,
+            (8..=10, value) => return self.minecart.hurt.apply_data(index, value),
             (11, MetaValue::OptionalBlockState(state)) => self.minecart.custom_display = *state,
-            (11, MetaValue::Int(state)) => self.minecart.set_legacy_block(*state as u32),
             (12, MetaValue::Int(offset)) => self.minecart.display_offset = *offset,
-            (13, MetaValue::Bool(custom)) if self.minecart.legacy_layout => {
-                self.minecart.set_legacy_custom(*custom);
-            }
-            (index, MetaValue::Bool(fuel))
-                if index == fuel_index && self.kind == EntityKind::FurnaceMinecart =>
-            {
+            (13, MetaValue::Bool(fuel)) if self.kind == EntityKind::FurnaceMinecart => {
                 self.minecart.has_fuel = *fuel;
             }
             _ => return false,
@@ -450,10 +436,11 @@ impl NonLivingEntity {
     }
 
     /// `Entity.hurtClient` for a projectile's hit: true for a hanging
-    /// `BlockAttachedEntity` and a `ShulkerBullet`, so the projectile is spent.
+    /// `BlockAttachedEntity`, a `VehicleEntity` and a `ShulkerBullet`, so the
+    /// projectile is spent.
     // TODO: `EndCrystal` and `Cushion` take a player's projectile too.
     pub fn hurt_client(&self) -> bool {
-        self.is_hanging() || self.kind == EntityKind::ShulkerBullet
+        self.is_hanging() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
     }
 
     /// `AbstractArrow.setInGround`: the client's own `set`, which fires
@@ -491,8 +478,8 @@ impl NonLivingEntity {
 
     /// The pickable kinds whose box is just their dimensions: the end
     /// crystal, the interaction, lit TNT, the falling block and the cushion
-    /// (a `BlockAttachedEntity` that keeps `makeBoundingBox`), and the minecarts
-    /// (`isPickable`).
+    /// (a `BlockAttachedEntity` that keeps `makeBoundingBox`), and the
+    /// minecarts (`isPickable`).
     fn picks_by_its_box(&self) -> bool {
         is_minecart(self.kind)
             || matches!(
@@ -566,18 +553,38 @@ impl NonLivingEntity {
             self.interpolation = None;
             self.prev_position = position;
             self.position = position;
-        } else if let Some(steps) = self.interpolation_steps() {
-            // `AbstractInterpolationHandler.interpolateTo`, which keeps an
-            // interpolation already heading there.
-            // TODO: a display's yaw and pitch ease the same way; these snap.
-            if self
-                .interpolation
-                .is_none_or(|(target, _)| target != *position)
-            {
-                self.interpolation = Some((*position, steps));
-            }
+        } else if self.interpolation_steps().is_some() {
+            self.interpolate_to(Some(*position), None);
         } else {
             self.position = position;
+        }
+    }
+
+    /// `AbstractInterpolationHandler.interpolateTo` with steps to ease over:
+    /// what the move leaves out stays the target under way, else the
+    /// entity's own, and an interpolation already heading there is kept.
+    fn interpolate_to(&mut self, position: Option<DVec3>, rotation: Option<(f32, f32)>) {
+        let Some(steps) = self.interpolation_steps() else {
+            return;
+        };
+        let current = self.interpolation.unwrap_or(Interpolation {
+            position: *self.position,
+            y_rot: self.y_rot,
+            x_rot: self.x_rot,
+            steps,
+        });
+        let (y_rot, x_rot) = rotation.unwrap_or((current.y_rot, current.x_rot));
+        let target = Interpolation {
+            position: position.unwrap_or(current.position),
+            y_rot,
+            x_rot,
+            steps,
+        };
+        if self
+            .interpolation
+            .is_none_or(|active| !active.heads_to(&target))
+        {
+            self.interpolation = Some(target);
         }
     }
 
@@ -598,6 +605,23 @@ impl NonLivingEntity {
     /// snaps a move, its rotation and the last tick's to it.
     fn snaps_moves(&self) -> bool {
         self.interpolation_steps() == Some(0)
+    }
+}
+
+/// `LinearInterpolationHandler.InterpolationData`: where a move eases to and
+/// the ticks left.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Interpolation {
+    position: DVec3,
+    y_rot: f32,
+    x_rot: f32,
+    steps: u32,
+}
+
+impl Interpolation {
+    /// `PositionAndRotation.is`.
+    fn heads_to(&self, other: &Self) -> bool {
+        (self.position, self.y_rot, self.x_rot) == (other.position, other.y_rot, other.x_rot)
     }
 }
 
@@ -741,7 +765,7 @@ impl NonLivingStore {
         if let Some(e) = self.entities.get_mut(&id)
             && is_minecart(e.kind)
         {
-            e.minecart.animate_hurt();
+            e.minecart.hurt.animate();
         }
     }
 
@@ -749,7 +773,7 @@ impl NonLivingStore {
     pub fn handle_event(&mut self, id: i32, event: i8) {
         if let Some(e) = self.entities.get_mut(&id)
             && e.kind == EntityKind::TntMinecart
-            && matches!(event, PRIME_FUSE_EVENT | LEGACY_PRIME_FUSE_EVENT)
+            && event == PRIME_FUSE_EVENT
         {
             e.fuse = PRIMED_FUSE;
         }
@@ -852,15 +876,16 @@ impl NonLivingStore {
     pub fn rotate(&mut self, id: i32, y_rot: f32, x_rot: f32, on_ground: bool) {
         if let Some(e) = self.entities.get_mut(&id) {
             e.on_ground = on_ground;
-            if is_minecart(e.kind) && e.minecart.lerp.is_none() {
-                e.rot_interpolation = Some((y_rot, x_rot, INTERPOLATION_STEPS));
+            if e.snaps_moves() {
+                e.y_rot = y_rot;
+                e.x_rot = x_rot;
+                e.prev_y_rot = y_rot;
+                e.prev_x_rot = x_rot;
+            } else if e.interpolation_steps().is_some() {
+                e.interpolate_to(None, Some((y_rot, x_rot)));
             } else if !e.is_hanging() {
                 e.y_rot = y_rot;
                 e.x_rot = x_rot;
-            }
-            if e.snaps_moves() {
-                e.prev_y_rot = y_rot;
-                e.prev_x_rot = x_rot;
             }
         }
     }
@@ -1070,16 +1095,16 @@ impl NonLivingStore {
             e.prev_position = e.position;
             e.prev_y_rot = e.y_rot;
             e.prev_x_rot = e.x_rot;
-            if let Some((target, steps)) = e.interpolation {
+            if let Some(target) = e.interpolation.as_mut() {
                 // `LinearInterpolationHandler.doInterpolate`.
-                e.position = e.position.lerp(Position::from(target), 1.0 / steps as f64);
-                e.interpolation = (steps > 1).then_some((target, steps - 1));
-            }
-            if let Some((y_rot, x_rot, steps)) = e.rot_interpolation {
-                let alpha = 1.0 / steps as f32;
-                e.y_rot = super::lerp_angle(e.y_rot, y_rot, alpha);
-                e.x_rot = glam::FloatExt::lerp(e.x_rot, x_rot, alpha);
-                e.rot_interpolation = (steps > 1).then_some((y_rot, x_rot, steps - 1));
+                let alpha = 1.0 / target.steps as f64;
+                e.position = e.position.lerp(Position::from(target.position), alpha);
+                e.y_rot = super::lerp_angle(e.y_rot, target.y_rot, alpha as f32);
+                e.x_rot = glam::FloatExt::lerp(e.x_rot, target.x_rot, alpha as f32);
+                target.steps -= 1;
+                if target.steps == 0 {
+                    e.interpolation = None;
+                }
             }
             e.tick_count += 1;
             let alive = match e.kind {
@@ -1641,9 +1666,9 @@ fn move_self(e: &mut NonLivingEntity, world: &TickWorld<'_>, size: f64) {
     let movement = e.velocity;
     let (delta, _) = move_with_collision(e, world, size, movement);
     e.position += delta;
-    if let Some((target, steps)) = e.interpolation {
+    if let Some(target) = e.interpolation.as_mut() {
         // `AbstractInterpolationHandler.applyPredictedMovement`.
-        e.interpolation = Some((target + delta, steps));
+        target.position += delta;
     }
     // `Entity.move`, whose `delta` is the asked movement (`movement` here):
     // the vertical state only updates when it asked to move vertically, as
@@ -1713,16 +1738,13 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec
 /// `AbstractMinecart.tick` and its subclasses' as the client runs it: the
 /// hurt countdowns, a lit furnace's `LARGE_SMOKE` and a primed TNT's `SMOKE`;
 /// the movement is the server's.
-// TODO: `MinecartTNT`'s fuse-out and fall explosions are the server's, but
-// the client's own `causeFallDamage` and `horizontalCollision` checks have no
-// client effect.
 fn tick_minecart(
     e: &mut NonLivingEntity,
     world: &TickWorld<'_>,
     smoke: &mut Vec<DVec3>,
     large_smoke: &mut Vec<DVec3>,
 ) {
-    e.minecart.tick();
+    e.minecart.hurt.tick();
     if let Some(lerp) = e.minecart.lerp.as_mut() {
         // `NewMinecartBehavior.tick`'s client branch.
         if let Some(cart) = lerp.tick(*e.position, e.velocity, e.y_rot, e.x_rot) {
@@ -1732,7 +1754,7 @@ fn tick_minecart(
             e.y_rot = cart.y_rot;
         }
         e.minecart.on_rails = is_on_rails(world.chunks, world.block_state_table, *e.position);
-    } else if e.interpolation.is_none() && e.rot_interpolation.is_none() {
+    } else if e.interpolation.is_none() {
         // `OldMinecartBehavior.tick`, once no interpolation is left.
         e.x_rot %= 360.0;
         e.y_rot %= 360.0;
@@ -1899,13 +1921,13 @@ mod tests {
         let mut store = spawn(EntityKind::Minecart, DVec3::new(0.5, 64.0, 0.5), 0);
         store.animate_hurt(1);
         let cart = &store.get(1).unwrap().minecart;
-        assert_eq!((cart.hurt_time, cart.hurt_dir), (10, -1));
+        assert_eq!((cart.hurt.time, cart.hurt.dir), (10, -1));
         store.tick(&world);
-        assert_eq!(store.get(1).unwrap().minecart.hurt_time, 9);
+        assert_eq!(store.get(1).unwrap().minecart.hurt.time, 9);
         for _ in 0..9 {
             store.tick(&world);
         }
-        assert_eq!(store.get(1).unwrap().minecart.hurt_time, 0);
+        assert_eq!(store.get(1).unwrap().minecart.hurt.time, 0);
     }
 
     /// `MinecartTNT.handleEntityEvent` primes the fuse, which then smokes
@@ -2019,6 +2041,13 @@ mod tests {
         assert!(store.get(1).unwrap().hurt_client());
         let store = spawn(EntityKind::Tnt, DVec3::ZERO, 0);
         assert!(!store.get(1).unwrap().hurt_client());
+    }
+
+    /// `VehicleEntity.hurtClient`: an arrow that hits a minecart is spent.
+    #[test]
+    fn a_minecart_takes_the_hit() {
+        let store = spawn(EntityKind::ChestMinecart, DVec3::ZERO, 0);
+        assert!(store.get(1).unwrap().hurt_client());
     }
 
     /// `PrimedTnt.isPickable` and `FallingBlockEntity.isPickable`: both can be
@@ -2136,29 +2165,17 @@ mod tests {
     #[test]
     fn an_interaction_seats_on_its_height_once_sized() {
         let mut store = spawn(EntityKind::Interaction, DVec3::ZERO, 0);
-        assert_eq!(
+        let seat = |store: &NonLivingStore| {
             store
                 .get(1)
                 .unwrap()
-                .passenger_attachment(0, EntityKind::Player),
-            DVec3::ZERO
-        );
+                .passenger_attachment(0, EntityKind::Player)
+        };
+        assert_eq!(seat(&store), DVec3::ZERO);
         store.set_pose(1);
-        assert_eq!(
-            store
-                .get(1)
-                .unwrap()
-                .passenger_attachment(0, EntityKind::Player),
-            DVec3::Y
-        );
+        assert_eq!(seat(&store), DVec3::Y);
         store.apply_entity_data(1, 9, MetaValue::Float(2.0));
-        assert_eq!(
-            store
-                .get(1)
-                .unwrap()
-                .passenger_attachment(0, EntityKind::Player),
-            DVec3::Y * 2.0
-        );
+        assert_eq!(seat(&store), DVec3::Y * 2.0);
     }
 
     fn spawn(kind: EntityKind, at: DVec3, data: i32) -> NonLivingStore {
@@ -2323,7 +2340,11 @@ mod tests {
         store.teleport(1, Position::from(DVec3::X), None);
         let orb = store.get(1).unwrap();
         assert_eq!(*orb.position, DVec3::ZERO);
-        assert_eq!(orb.interpolation, Some((DVec3::X, INTERPOLATION_STEPS)));
+        let target = orb.interpolation.unwrap();
+        assert_eq!(
+            (target.position, target.steps),
+            (DVec3::X, INTERPOLATION_STEPS)
+        );
     }
 
     /// A display eases a move over its `teleport_duration`, keeping an
@@ -2335,11 +2356,22 @@ mod tests {
         assert_eq!(*store.get(1).unwrap().position, DVec3::X);
         store.apply_entity_data(1, 10, MetaValue::Int(5));
         store.teleport(1, Position::from(DVec3::Y), None);
-        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        let target = |store: &NonLivingStore| {
+            let target = store.get(1).unwrap().interpolation.unwrap();
+            (target.position, target.steps)
+        };
+        store
+            .entities
+            .get_mut(&1)
+            .unwrap()
+            .interpolation
+            .as_mut()
+            .unwrap()
+            .steps = 2;
         store.teleport(1, Position::from(DVec3::Y), None);
-        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Y, 2)));
+        assert_eq!(target(&store), (DVec3::Y, 2));
         store.teleport(1, Position::from(DVec3::Z), None);
-        assert_eq!(store.get(1).unwrap().interpolation, Some((DVec3::Z, 5)));
+        assert_eq!(target(&store), (DVec3::Z, 5));
     }
 
     /// With no `teleport_duration` a display snaps a move and its turn,
@@ -2347,7 +2379,12 @@ mod tests {
     #[test]
     fn a_display_without_a_duration_snaps() {
         let mut store = spawn(EntityKind::TextDisplay, DVec3::ZERO, 0);
-        store.entities.get_mut(&1).unwrap().interpolation = Some((DVec3::Y, 2));
+        store.entities.get_mut(&1).unwrap().interpolation = Some(Interpolation {
+            position: DVec3::Y,
+            y_rot: 0.0,
+            x_rot: 0.0,
+            steps: 2,
+        });
         store.teleport(1, Position::from(DVec3::X), None);
         store.rotate(1, 90.0, 10.0, false);
         let display = store.get(1).unwrap();
@@ -2445,6 +2482,22 @@ mod tests {
         assert_eq!(orb.position.x, 100.0);
         assert_eq!(orb.prev_position.x, 100.0);
         assert_eq!(orb.interpolation, None);
+    }
+
+    /// `LinearInterpolationHandler` eases a cart's move and turn together: a
+    /// turn keeps the move's target, a move keeps the turn's.
+    #[test]
+    fn a_cart_eases_its_move_and_turn_together() {
+        let mut store = spawn(EntityKind::Minecart, DVec3::ZERO, 0);
+        let target = |store: &NonLivingStore| {
+            let target = store.get(1).unwrap().interpolation.unwrap();
+            (target.position, target.y_rot)
+        };
+        store.teleport(1, Position::from(DVec3::X), None);
+        store.rotate(1, 90.0, 0.0, false);
+        assert_eq!(target(&store), (DVec3::X, 90.0));
+        store.teleport(1, Position::from(DVec3::Z), None);
+        assert_eq!(target(&store), (DVec3::Z, 90.0));
     }
 
     /// `handleMoveEntity` eases however far the move goes.

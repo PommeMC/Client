@@ -159,21 +159,21 @@ impl Inventory {
         let index = if offhand {
             OFFHAND
         } else {
-            HOTBAR_START + (selected as usize).min(8)
+            selected_index(selected)
         };
-        if let ItemStack::Present(data) = &mut self.slots[index] {
-            data.count -= 1;
-            if data.count <= 0 {
-                self.slots[index] = ItemStack::Empty;
-            }
-        }
+        self.take_from(index, false);
     }
 
     /// Remove one item (or the whole stack) from the selected hotbar slot,
     /// vanilla `Inventory.removeFromSelected`. Returns whether anything was
     /// removed; the server spawns the dropped item entity.
     pub fn remove_from_selected(&mut self, selected: u8, whole_stack: bool) -> bool {
-        let index = HOTBAR_START + (selected as usize).min(8);
+        self.take_from(selected_index(selected), whole_stack)
+    }
+
+    /// Takes one item, or the whole stack, from slot `index`; whether it
+    /// held any.
+    fn take_from(&mut self, index: usize, whole_stack: bool) -> bool {
         match &mut self.slots[index] {
             ItemStack::Present(data) if data.count > 0 => {
                 if whole_stack || data.count == 1 {
@@ -186,6 +186,11 @@ impl Inventory {
             _ => false,
         }
     }
+}
+
+/// The slot index of hotbar slot `selected`.
+fn selected_index(selected: u8) -> usize {
+    HOTBAR_START + (selected as usize).min(8)
 }
 
 /// The stack unless it's empty (vanilla `ItemStack.isEmpty`).

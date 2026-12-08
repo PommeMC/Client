@@ -2912,13 +2912,14 @@ fn mob_definitions() -> Vec<MobDef> {
             )
         },
     ]);
-    // `MinecartRenderer` and `TntMinecartRenderer`: one model; the non-living
-    // pass draws the contents.
+    // `MinecartRenderer` and `TntMinecartRenderer`: one model, baked once; the
+    // non-living pass draws the contents.
+    let minecart = entity_model::bake_minecart_model();
     defs.extend(MINECART_KINDS.into_iter().map(|kind| {
         single(
             kind,
             AnimationType::Static,
-            opaque(entity_model::bake_minecart_model(), MINECART_TEX, 64),
+            opaque(minecart.clone(), MINECART_TEX, 64),
         )
     }));
     defs.extend(BOATS.into_iter().map(|(kind, tex)| {

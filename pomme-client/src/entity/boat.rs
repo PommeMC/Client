@@ -60,10 +60,7 @@ pub struct BoatSim {
     paddle_positions: [f32; 2],
     /// `DATA_ID_PADDLE_LEFT` / `RIGHT`.
     pub paddle_state: [bool; 2],
-    /// `VehicleEntity.DATA_ID_HURT`, `HURTDIR` and `DAMAGE`.
-    pub hurt_time: i32,
-    pub hurt_dir: i32,
-    pub damage: f32,
+    pub hurt: super::vehicle::VehicleHurt,
     /// `DATA_ID_BUBBLE_TIME`.
     pub bubble_time: i32,
     bubble_multiplier: f32,
@@ -348,12 +345,7 @@ fn tick_status(boat: &mut LivingEntity, chunk_store: &ChunkStore, table: BlockSt
     } else {
         0.0
     };
-    if sim.hurt_time > 0 {
-        sim.hurt_time -= 1;
-    }
-    if sim.damage > 0.0 {
-        sim.damage -= 1.0;
-    }
+    sim.hurt.tick();
 }
 
 /// The tail of vanilla `tick`: the client's `tickBubbleColumn`, then the

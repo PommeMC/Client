@@ -496,6 +496,7 @@ pub enum NetworkEvent {
         distance: u32,
     },
     TickingState {
+        tick_rate: f32,
         frozen: bool,
     },
     /// `ClientboundUpdateEnabledFeaturesPacket`, as far as the client reads

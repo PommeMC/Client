@@ -14,7 +14,7 @@ use winit::window::{CursorGrabMode, Fullscreen, Window};
 
 use crate::app::input::{Action, InputState, STICK_MOVEMENT_THRESHOLD};
 use crate::app::level_load::ReadyInputs;
-use crate::app::phases::in_game::GameState;
+use crate::app::phases::in_game::{GameState, root_vehicle};
 use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
@@ -23,7 +23,7 @@ use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
-use crate::entity::minecart::{LEGACY_PRIME_FUSE_EVENT, is_minecart};
+use crate::entity::minecart::is_minecart;
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
 use crate::physics::movement;
@@ -444,18 +444,22 @@ pub(crate) fn tick_elytra_winds(audio: &crate::audio::AudioEngine, game: &mut Ga
 
 /// Ticks every minecart's rumble and the inside ones of the cart the local
 /// player rides (`SoundEngine.tick`), stopping those whose cart is gone or
-/// whose rider left.
+/// silent (`canPlaySound`) or whose rider left.
 pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
     // A cart off its rails is silent under `NewMinecartBehavior`.
     let speed_of = |id: i32| {
-        game.non_living_store.get(id).map(|cart| {
-            let plays = cart.minecart.on_rails || cart.minecart.lerp.is_none();
-            (
-                cart.position,
-                cart.velocity.x.hypot(cart.velocity.z) as f32,
-                plays,
-            )
-        })
+        let silent = game.silent_entities.contains(&id);
+        game.non_living_store
+            .get(id)
+            .filter(|_| !silent)
+            .map(|cart| {
+                let plays = cart.minecart.on_rails || cart.minecart.lerp.is_none();
+                (
+                    cart.position,
+                    cart.velocity.x.hypot(cart.velocity.z) as f32,
+                    plays,
+                )
+            })
     };
     let runs_normally = game.tick_rate.runs_normally();
     game.minecart_sounds.retain(|&id, sound| {
@@ -463,13 +467,7 @@ pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut
             sound.stop(audio);
             return false;
         };
-        sound.tick(
-            audio,
-            pos,
-            speed,
-            game.silent_entities.contains(&id),
-            runs_normally && plays,
-        );
+        sound.tick(audio, pos, speed, runs_normally && plays);
         true
     });
     let (riding, underwater) = (game.riding_vehicle_id, game.player.eyes_in_water);
@@ -3476,8 +3474,8 @@ impl AppCore {
                 NetworkEvent::ServerViewDistance { distance } => {
                     game.set_server_view_distance(distance)
                 }
-                NetworkEvent::TickingState { frozen } => {
-                    game.tick_rate.set_frozen(frozen);
+                NetworkEvent::TickingState { tick_rate, frozen } => {
+                    game.tick_rate.set_state(tick_rate, frozen);
                 }
                 NetworkEvent::EnabledFeatures {
                     minecart_improvements,
@@ -3613,8 +3611,9 @@ impl AppCore {
                         );
                         if is_minecart(entity_type)
                             && let Some(sound) = MinecartSound::start(&self.audio, position)
+                            && let Some(replaced) = game.minecart_sounds.insert(id, sound)
                         {
-                            game.minecart_sounds.insert(id, sound);
+                            replaced.stop(&self.audio);
                         }
                         if data == game.player.entity_id
                             || game.entity_store.living.contains_key(&data)
@@ -3882,8 +3881,6 @@ impl AppCore {
                     }
                 }
                 NetworkEvent::SheepEatStart { id } => {
-                    game.non_living_store
-                        .handle_event(id, LEGACY_PRIME_FUSE_EVENT);
                     game.entity_store.start_sheep_eat(id);
                 }
                 NetworkEvent::FinishUseItem { id } => {
@@ -4742,6 +4739,8 @@ impl AppCore {
         let held_item = held_stack
             .as_ref()
             .map(|data| crate::player::inventory::item_resource_name(data.kind));
+        let vehicle_of = game.every_rider_vehicle();
+        let player_root = root_vehicle(&vehicle_of, game.player.entity_id);
         game.interaction.update_target(
             &game.block_registry,
             game.player.eye_pos(),
@@ -4750,6 +4749,7 @@ impl AppCore {
             &game.entity_store,
             &game.non_living_store,
             &|e| game.tab_list.is_spectator(e),
+            &|id| root_vehicle(&vehicle_of, id) == player_root,
             &game.player.attributes,
             creative,
             held_item.as_deref(),

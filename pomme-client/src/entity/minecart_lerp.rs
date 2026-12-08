@@ -96,36 +96,20 @@ impl MinecartLerp {
                 };
             }
         }
-        self.has_lerp().then(|| LerpedCart {
-            position: self.position(1.0),
-            movement: self.movement(1.0),
-            x_rot: self.x_rot(1.0),
-            y_rot: self.y_rot(1.0),
-        })
+        self.has_lerp().then(|| self.at(1.0))
     }
 
-    pub fn position(&self, partial_tick: f32) -> DVec3 {
+    /// The cart between its steps at `partial_tick` (`getCartLerpPosition`,
+    /// `getCartLerpMovements`, `getCartLerpXRot` and `getCartLerpYRot`).
+    pub fn at(&self, partial_tick: f32) -> LerpedCart {
         let step = self.step_at(partial_tick);
-        step.previous
-            .position
-            .lerp(step.current.position, f64::from(step.partial))
-    }
-
-    pub fn movement(&self, partial_tick: f32) -> DVec3 {
-        let step = self.step_at(partial_tick);
-        step.previous
-            .movement
-            .lerp(step.current.movement, f64::from(step.partial))
-    }
-
-    pub fn x_rot(&self, partial_tick: f32) -> f32 {
-        let step = self.step_at(partial_tick);
-        lerp_angle(step.previous.x_rot, step.current.x_rot, step.partial)
-    }
-
-    pub fn y_rot(&self, partial_tick: f32) -> f32 {
-        let step = self.step_at(partial_tick);
-        lerp_angle(step.previous.y_rot, step.current.y_rot, step.partial)
+        let (from, to, partial) = (step.previous, step.current, step.partial);
+        LerpedCart {
+            position: from.position.lerp(to.position, f64::from(partial)),
+            movement: from.movement.lerp(to.movement, f64::from(partial)),
+            x_rot: lerp_angle(from.x_rot, to.x_rot, partial),
+            y_rot: lerp_angle(from.y_rot, to.y_rot, partial),
+        }
     }
 
     /// `getCurrentLerpStep`.

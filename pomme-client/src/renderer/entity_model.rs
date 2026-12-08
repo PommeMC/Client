@@ -2880,19 +2880,10 @@ pub(crate) fn quat_matrix(q: glam::Quat) -> Mat4 {
 /// 0.375, the hurt wobble and bubble tilt, then `scale(-1, -1, 1)`'s
 /// `rotY(90)`, written as `rotY(-90)` ahead of the convention's flip, which
 /// boats take without the living models' rebase.
-pub fn boat_body_transform(
-    hurt_time: f32,
-    hurt_dir: i32,
-    damage_time: f32,
-    bubble_angle: f32,
-    under_water: bool,
-) -> Mat4 {
+pub fn boat_body_transform(wobble_degrees: f32, bubble_angle: f32, under_water: bool) -> Mat4 {
     use std::f32::consts::FRAC_PI_2;
-    let mut m = Mat4::from_translation(Vec3::new(0.0, 0.375, 0.0));
-    if hurt_time > 0.0 {
-        let degrees = hurt_time.sin() * hurt_time * damage_time / 10.0 * hurt_dir as f32;
-        m *= Mat4::from_rotation_x(degrees.to_radians());
-    }
+    let mut m = Mat4::from_translation(Vec3::new(0.0, 0.375, 0.0))
+        * Mat4::from_rotation_x(wobble_degrees.to_radians());
     if !under_water && bubble_angle.abs() >= 1.0e-5 {
         // `Quaternionf.setAngleAxis(angle, 1, 0, 1)` leaves the axis
         // unnormalized, so the tilt scales a touch as vanilla's does.

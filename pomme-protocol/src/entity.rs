@@ -225,7 +225,7 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<EntityPacket>> {
                 on_ground: r.bool()?,
             })
         },
-        // ClientboundMoveMinecartPacket.java:16, NewMinecartBehavior.java:566
+        // ClientboundMoveMinecartPacket.java:24, NewMinecartBehavior.java:504
         "move_minecart_along_track" => |r| {
             Ok(EntityPacket::MoveMinecart {
                 id: r.var_i32()?,

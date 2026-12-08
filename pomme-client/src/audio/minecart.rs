@@ -1,25 +1,24 @@
 //! Vanilla `MinecartSoundInstance`, the rumble of a minecart on its rails,
 //! and `RidingMinecartSoundInstance`, what its rider hears inside it.
 
-use super::{AudioEngine, CATEGORY_NEUTRAL, PlayingSound, SoundRef};
+use super::{Attenuation, AudioEngine, CATEGORY_NEUTRAL, PlayingSound, SoundRef};
 use crate::entity::components::Position;
 
 /// `MinecartSoundInstance.VOLUME_MAX`.
 const VOLUME_MAX: f32 = 0.7;
-/// `MinecartSoundInstance.PITCH_DELTA`.
-const PITCH_DELTA: f32 = 0.0025;
 /// The speed under which a cart is still.
 const MIN_SPEED: f32 = 0.01;
-/// `MinecartSoundInstance.tick`'s speed that is as loud as it gets.
+/// `MinecartSoundInstance.tick`'s clamp on the speed it lerps the volume by.
 const LOUDEST_SPEED: f32 = 0.5;
 /// `LocalPlayer.startRiding`'s inside volume.
 const INSIDE_VOLUME_MAX: f32 = 0.75;
 
 /// A cart's rumble, which `ClientPacketListener.postAddEntitySoundInstance`
-/// starts silent when it is added.
+/// starts silent when it is added. Its pitch stays 1: the instance's own
+/// `pitch` field, which climbs as the cart rolls, hides the
+/// `AbstractSoundInstance.pitch` that `getPitch` reads.
 pub struct MinecartSound {
     sound: PlayingSound,
-    pitch: f32,
 }
 
 impl MinecartSound {
@@ -29,25 +28,15 @@ impl MinecartSound {
             CATEGORY_NEUTRAL,
             pos,
             0.0,
-            0.0,
+            1.0,
+            Attenuation::Linear,
         )?;
-        Some(Self { sound, pitch: 0.0 })
+        Some(Self { sound })
     }
 
-    /// `tick`: follows the cart, louder and higher the faster it rolls; a
-    /// silent cart (`canPlaySound`) makes none.
-    pub fn tick(
-        &mut self,
-        audio: &AudioEngine,
-        pos: Position,
-        speed: f32,
-        silent: bool,
-        runs_normally: bool,
-    ) {
-        let (pitch, volume) = pitch_and_volume(self.pitch, speed, runs_normally);
-        self.pitch = pitch;
-        let volume = if silent { 0.0 } else { volume };
-        audio.update_sound(&self.sound, pos, volume, pitch);
+    /// `tick`: follows the cart, louder the faster it rolls.
+    pub fn tick(&self, audio: &AudioEngine, pos: Position, speed: f32, runs_normally: bool) {
+        audio.update_sound(&self.sound, pos, rumble_volume(speed, runs_normally), 1.0);
     }
 
     pub fn stop(&self, audio: &AudioEngine) {
@@ -55,17 +44,13 @@ impl MinecartSound {
     }
 }
 
-/// The pitch and volume a cart at `speed` has after a tick, from its
-/// `pitch` before it; a frozen game (`TickRateManager.runsNormally`) is
-/// silent.
-fn pitch_and_volume(pitch: f32, speed: f32, runs_normally: bool) -> (f32, f32) {
+/// The volume of a cart at `speed`; a frozen game
+/// (`TickRateManager.runsNormally`) is silent.
+fn rumble_volume(speed: f32, runs_normally: bool) -> f32 {
     if speed >= MIN_SPEED && runs_normally {
-        (
-            (pitch + PITCH_DELTA).clamp(0.0, 1.0),
-            speed.clamp(0.0, LOUDEST_SPEED) * VOLUME_MAX / LOUDEST_SPEED,
-        )
+        speed.clamp(0.0, LOUDEST_SPEED) * VOLUME_MAX
     } else {
-        (0.0, 0.0)
+        0.0
     }
 }
 
@@ -89,8 +74,14 @@ impl RidingMinecartSound {
         } else {
             "entity.minecart.inside"
         };
-        let sound =
-            audio.play_looping_sound(&SoundRef::event(event), CATEGORY_NEUTRAL, pos, 0.0, 1.0)?;
+        let sound = audio.play_looping_sound(
+            &SoundRef::event(event),
+            CATEGORY_NEUTRAL,
+            pos,
+            0.0,
+            1.0,
+            Attenuation::None,
+        )?;
         Some(Self {
             sound,
             underwater,
@@ -119,12 +110,11 @@ mod tests {
     use crate::audio::{AudioCommand, SoundsIndex};
 
     #[test]
-    fn a_still_cart_is_silent_and_a_rolling_one_climbs_in_pitch() {
-        assert_eq!(pitch_and_volume(0.4, 0.005, true), (0.0, 0.0));
-        assert_eq!(pitch_and_volume(0.4, 0.25, false), (0.0, 0.0));
-        let (pitch, volume) = pitch_and_volume(0.4, 0.25, true);
-        assert!((pitch - 0.4025).abs() < 1e-6 && (volume - 0.35).abs() < 1e-6);
-        assert_eq!(pitch_and_volume(1.0, 2.0, true), (1.0, VOLUME_MAX));
+    fn a_still_cart_is_silent_and_a_rolling_one_rumbles_with_its_speed() {
+        assert_eq!(rumble_volume(0.005, true), 0.0);
+        assert_eq!(rumble_volume(0.25, false), 0.0);
+        assert!((rumble_volume(0.25, true) - 0.175).abs() < 1e-6);
+        assert!((rumble_volume(2.0, true) - 0.35).abs() < 1e-6);
     }
 
     #[test]

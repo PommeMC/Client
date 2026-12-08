@@ -6,6 +6,7 @@ use pomme_block::BlockState;
 use pomme_registry::builtin::EntityKind;
 
 use super::minecart_lerp::MinecartLerp;
+use super::vehicle::VehicleHurt;
 use crate::world::block::BlockStateTable;
 use crate::world::chunk::ChunkStore;
 
@@ -17,12 +18,8 @@ const CHEST_DISPLAY_OFFSET: i32 = 8;
 const HOPPER_DISPLAY_OFFSET: i32 = 1;
 /// `EntityEvent.TNT_PRIME`, which `MinecartTNT.handleEntityEvent` primes on.
 pub const PRIME_FUSE_EVENT: i8 = 70;
-/// The id older servers send it as, which the sheep's eating shares.
-pub const LEGACY_PRIME_FUSE_EVENT: i8 = 10;
 /// `MinecartTNT.primeFuse`'s fuse.
 pub const PRIMED_FUSE: i32 = 80;
-/// `AbstractMinecart.animateHurt` and `VehicleEntity.hurtServer`.
-pub const HURT_TIME: i32 = 10;
 /// How far under the cart `getCurrentBlockPosOrRailBelow` looks for a rail.
 const NEW_RAIL_DEPTH: f64 = 0.1 + 1.0E-5_f32 as f64;
 /// `MinecartFurnace.addFuel`'s fuel per item.
@@ -48,12 +45,7 @@ pub fn is_minecart(kind: EntityKind) -> bool {
 /// What a minecart's synched data holds on the client.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MinecartState {
-    /// `VehicleEntity.DATA_ID_HURT`.
-    pub hurt_time: i32,
-    /// `VehicleEntity.DATA_ID_HURTDIR`.
-    pub hurt_dir: i32,
-    /// `VehicleEntity.DATA_ID_DAMAGE`.
-    pub damage: f32,
+    pub hurt: VehicleHurt,
     /// `AbstractMinecart.DATA_ID_CUSTOM_DISPLAY_BLOCK`.
     pub custom_display: Option<u32>,
     /// `AbstractMinecart.DATA_ID_DISPLAY_OFFSET`.
@@ -63,12 +55,6 @@ pub struct MinecartState {
     /// `MinecartFurnace.fuel`, which only the server loads: the client's
     /// is what its own clicks added.
     fuel: i32,
-    /// Whether the data arrived in the layout before the custom display
-    /// block became optional: the block's state id at 11, whether it shows
-    /// at 13, and the furnace's fuel after both.
-    pub legacy_layout: bool,
-    legacy_block: u32,
-    legacy_custom: bool,
     /// The server's track steps, when it runs `minecart_improvements`
     /// (`NewMinecartBehavior`).
     pub lerp: Option<MinecartLerp>,
@@ -79,16 +65,11 @@ pub struct MinecartState {
 impl MinecartState {
     pub fn new(kind: EntityKind) -> Self {
         Self {
-            hurt_time: 0,
-            hurt_dir: 1,
-            damage: 0.0,
+            hurt: VehicleHurt::default(),
             custom_display: None,
             display_offset: default_display_offset(kind),
             has_fuel: false,
             fuel: 0,
-            legacy_layout: false,
-            legacy_block: 0,
-            legacy_custom: false,
             lerp: None,
             on_rails: false,
         }
@@ -104,49 +85,23 @@ impl MinecartState {
         self.fuel += FUEL_PER_ITEM;
     }
 
-    /// `AbstractMinecart.animateHurt`.
-    pub fn animate_hurt(&mut self) {
-        self.hurt_dir = -self.hurt_dir;
-        self.hurt_time = HURT_TIME;
-        self.damage += self.damage * 10.0;
-    }
-
-    /// `AbstractMinecart.tick`'s countdowns.
-    pub fn tick(&mut self) {
-        if self.hurt_time > 0 {
-            self.hurt_time -= 1;
-        }
-        if self.damage > 0.0 {
-            self.damage -= 1.0;
-        }
-    }
-
-    /// The custom display block of the layout before it became optional: a
-    /// state id and a flag, which show it together.
-    pub fn set_legacy_block(&mut self, state: u32) {
-        self.legacy_layout = true;
-        self.legacy_block = state;
-        self.sync_legacy_display();
-    }
-
-    pub fn set_legacy_custom(&mut self, custom: bool) {
-        self.legacy_layout = true;
-        self.legacy_custom = custom;
-        self.sync_legacy_display();
-    }
-
-    fn sync_legacy_display(&mut self) {
-        self.custom_display = self.legacy_custom.then_some(self.legacy_block);
-    }
-
     /// `AbstractMinecart.getDisplayBlockState`: the custom block, else the
     /// kind's `getDefaultDisplayBlockState`; `None` for air.
     pub fn display_state(&self, kind: EntityKind, table: BlockStateTable) -> Option<BlockState> {
         if let Some(id) = self.custom_display {
-            return table.try_state(id);
+            return table
+                .try_state(id)
+                .filter(|&state| !table.block_state_data(state).is_air());
         }
         let (block, props): (&str, &[(&str, &str)]) = match kind {
-            EntityKind::ChestMinecart => ("chest", &[("facing", "north"), ("type", "single")]),
+            EntityKind::ChestMinecart => (
+                "chest",
+                &[
+                    ("facing", "north"),
+                    ("type", "single"),
+                    ("waterlogged", "false"),
+                ],
+            ),
             EntityKind::CommandBlockMinecart => ("command_block", &[("conditional", "false")]),
             EntityKind::FurnaceMinecart => {
                 let lit = if self.has_fuel { "true" } else { "false" };
@@ -406,6 +361,17 @@ mod tests {
         assert_eq!(points.front.y, points.back.y);
     }
 
+    /// On a slope the ends sit along it, the front 0.6 higher than the back
+    /// over their 0.6 apart.
+    #[test]
+    fn the_ends_climb_a_slope() {
+        let (chunks, table) = track("ascending_east");
+        let on_rail = pos_on_rail(&chunks, table, DVec3::new(3.5, 64.2, 3.5)).unwrap();
+        let points = rail_points(&chunks, table, on_rail).unwrap();
+        assert!((points.front.x - 3.8).abs() < 1e-6 && (points.back.x - 3.2).abs() < 1e-6);
+        assert!((points.front.y - points.back.y - 0.6).abs() < 1e-6);
+    }
+
     #[test]
     fn a_minecart_shows_what_its_kind_carries() {
         let table = BlockStateTable::native();
@@ -431,17 +397,5 @@ mod tests {
             unlit
         );
         assert_eq!(default_display_offset(EntityKind::ChestMinecart), 8);
-    }
-
-    /// Before 1.20.5 the shown block was an int and a flag beside it.
-    #[test]
-    fn a_legacy_cart_shows_its_block_only_when_flagged() {
-        let table = BlockStateTable::native();
-        let stone = table.find_state("stone", &[]);
-        let mut state = MinecartState::new(EntityKind::Minecart);
-        state.set_legacy_block(u32::from(stone));
-        assert_eq!(state.custom_display, None);
-        state.set_legacy_custom(true);
-        assert_eq!(state.custom_display, Some(u32::from(stone)));
     }
 }
