@@ -4,8 +4,10 @@ use pomme_registry::builtin::BlockEntityKind;
 
 use crate::position::BlockPos;
 use crate::renderer::camera::CameraUniform;
+use crate::renderer::chunk::atlas::{MAX_MIP_LEVEL, MipmapStrategy, generate_rgba_mips};
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::entity_model::{BakedEntityModel, EntityVertex, ModelConvention, PartAnim};
+use crate::renderer::pipelines::block_overlay;
 use crate::renderer::pipelines::entity_renderer::{
     BlendMode, ENTITY_ALPHA_CUTOFF, ModelInput, WHITE_TINT, create_pipeline, fallback_texture,
 };
@@ -32,6 +34,152 @@ pub struct BlockEntityRenderInfo {
     /// `yaw`.
     pub placement: Option<(u32, glam::Mat4)>,
     pub banner: Option<BannerRender>,
+    pub conduit: Option<ConduitRender>,
+}
+
+/// `ConduitRenderState`, with the camera the eye faces and the tick the wind
+/// animates by.
+pub struct ConduitRender {
+    pub is_active: bool,
+    /// `activeRotation`, in radians.
+    pub active_rotation: f32,
+    pub anim_time: f32,
+    pub tick_count: i32,
+    pub is_hunting: bool,
+    pub game_time: i64,
+    pub camera_orientation: glam::Mat3,
+}
+
+/// One draw of the conduit: a model with its texture, its block-local
+/// matrix and the wind's scroll.
+struct ConduitPart {
+    model: ConduitModel,
+    texture: ConduitTexture,
+    matrix: glam::Mat4,
+    uv_scroll: [f32; 2],
+}
+
+/// `ConduitRenderer.submit`'s draws, in order.
+fn conduit_parts(conduit: &ConduitRender) -> Vec<ConduitPart> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    use crate::physics::movement::mth_sin;
+
+    let part = |model, texture, matrix| ConduitPart {
+        model,
+        texture,
+        matrix,
+        uv_scroll: [0.0, 0.0],
+    };
+    let center = glam::Vec3::splat(0.5);
+    if !conduit.is_active {
+        let turn = glam::Mat4::from_rotation_y(conduit.active_rotation.to_radians());
+        return vec![part(
+            ConduitModel::Shell,
+            ConduitTexture::Shell,
+            glam::Mat4::from_translation(center) * turn,
+        )];
+    }
+    let mut bob = mth_sin(conduit.anim_time * 0.1) / 2.0 + 0.5;
+    bob = bob * bob + bob;
+    let float_center = glam::Vec3::new(0.5, 0.3 + bob * 0.2, 0.5);
+    let axis = glam::Vec3::new(0.5, 1.0, 0.5).normalize();
+    let (wind_texture, wind_turn) = match conduit.tick_count / 66 % 3 {
+        1 => (
+            ConduitTexture::VerticalWind,
+            glam::Mat4::from_rotation_x(FRAC_PI_2),
+        ),
+        2 => (ConduitTexture::Wind, glam::Mat4::from_rotation_z(FRAC_PI_2)),
+        _ => (ConduitTexture::Wind, glam::Mat4::IDENTITY),
+    };
+    let frames = i64::from(block_entity_model::CONDUIT_WIND_FRAMES);
+    let wind_frame = conduit.game_time / block_entity_model::CONDUIT_WIND_FRAME_TICKS % frames;
+    let wind = |matrix| ConduitPart {
+        uv_scroll: [0.0, wind_frame as f32 / frames as f32],
+        ..part(ConduitModel::Wind, wind_texture, matrix)
+    };
+    let eye_texture = if conduit.is_hunting {
+        ConduitTexture::OpenEye
+    } else {
+        ConduitTexture::ClosedEye
+    };
+    vec![
+        part(
+            ConduitModel::Cage,
+            ConduitTexture::Cage,
+            glam::Mat4::from_translation(float_center)
+                * glam::Mat4::from_axis_angle(axis, conduit.active_rotation),
+        ),
+        wind(glam::Mat4::from_translation(center) * wind_turn),
+        wind(
+            glam::Mat4::from_translation(center)
+                * glam::Mat4::from_scale(glam::Vec3::splat(0.875))
+                * glam::Mat4::from_quat(glam::Quat::from_euler(glam::EulerRot::XYZ, PI, 0.0, PI)),
+        ),
+        part(
+            ConduitModel::Eye,
+            eye_texture,
+            glam::Mat4::from_translation(float_center)
+                * glam::Mat4::from_scale(glam::Vec3::splat(0.5))
+                * glam::Mat4::from_quat(glam::Quat::from_mat3(&conduit.camera_orientation))
+                * glam::Mat4::from_rotation_z(PI)
+                * glam::Mat4::from_rotation_y(PI)
+                * glam::Mat4::from_scale(glam::Vec3::splat(4.0 / 3.0)),
+        ),
+    ]
+}
+
+/// `info`'s block corner, relative to `anchor`.
+fn block_matrix(info: &BlockEntityRenderInfo, anchor: glam::DVec3) -> glam::Mat4 {
+    glam::Mat4::from_translation(
+        (glam::DVec3::new(info.pos.x as f64, info.pos.y as f64, info.pos.z as f64) - anchor)
+            .as_vec3(),
+    )
+}
+
+/// `ConduitRenderer.submit`'s crumbling overlay: the shell, or the cage while
+/// it is active, which are the only parts it passes `breakProgress` to.
+pub fn conduit_crumbling(
+    info: &BlockEntityRenderInfo,
+    anchor: glam::DVec3,
+) -> Vec<block_overlay::OverlayVertex> {
+    let Some(conduit) = &info.conduit else {
+        return Vec::new();
+    };
+    let models = block_entity_model::bake_conduit_models();
+    let origin = block_matrix(info, anchor).transform_point3(glam::Vec3::ZERO);
+    let mut vertices = Vec::new();
+    for part in conduit_parts(conduit) {
+        if matches!(part.model, ConduitModel::Shell | ConduitModel::Cage) {
+            block_overlay::push_model_triangles(
+                &mut vertices,
+                &models[part.model as usize].vertices,
+                part.matrix,
+                origin.to_array(),
+            );
+        }
+    }
+    vertices
+}
+
+/// The textures of the conduit's entry, by `TextureSlot` index.
+#[derive(Clone, Copy)]
+enum ConduitTexture {
+    Shell,
+    Cage,
+    Wind,
+    VerticalWind,
+    ClosedEye,
+    OpenEye,
+}
+
+/// The models of the conduit's entry, by index.
+#[derive(Clone, Copy)]
+enum ConduitModel {
+    Shell,
+    Cage,
+    Wind,
+    Eye,
 }
 
 /// A banner's sway and the layers drawn over its flag.
@@ -78,6 +226,51 @@ struct KindEntry {
     textures: Vec<TextureSlot>,
 }
 
+/// A kind the block atlas mipmaps, as `MipmapGenerator` does each of its
+/// textures' frames.
+#[derive(Clone, Copy)]
+struct Mipmapped {
+    sampler: rhi::backend::Sampler,
+    /// A texture taller than this is a strip of frames this tall.
+    frame_height: u32,
+}
+
+/// `pixels` with the mip levels the atlas gives a sprite of its size, one
+/// after another, each level a strip of its frames' levels: the bytes and
+/// how many levels.
+fn mip_chain(pixels: Vec<u8>, width: u32, height: u32, frame_height: u32) -> (Vec<u8>, u32) {
+    let frame_height = if height > frame_height && height.is_multiple_of(frame_height) {
+        frame_height
+    } else {
+        height
+    };
+    let max_level = MAX_MIP_LEVEL
+        .min(width.trailing_zeros())
+        .min(frame_height.trailing_zeros());
+    let frame_len = util::rgba_len(width, frame_height);
+    let frames: Vec<Vec<Vec<u8>>> = pixels
+        .chunks(frame_len)
+        .map(|frame| {
+            generate_rgba_mips(
+                frame.to_vec(),
+                width,
+                frame_height,
+                max_level,
+                MipmapStrategy::Auto,
+                0.0,
+            )
+        })
+        .collect();
+    let chain = (0..=max_level as usize)
+        .flat_map(|level| {
+            frames
+                .iter()
+                .flat_map(move |frame| frame[level].iter().copied())
+        })
+        .collect();
+    (chain, max_level + 1)
+}
+
 /// The 64x32 textures in `folder` of `textures/entity/signs/`, in
 /// `SIGN_WOOD_NAMES` order.
 macro_rules! sign_textures {
@@ -107,6 +300,21 @@ macro_rules! sign_textures {
     };
 }
 
+const CONDUIT_TEXTURES: &[&[ResourceId]] = &[
+    &[resource_id!("minecraft:textures/entity/conduit/base.png")],
+    &[resource_id!("minecraft:textures/entity/conduit/cage.png")],
+    &[resource_id!("minecraft:textures/entity/conduit/wind.png")],
+    &[resource_id!(
+        "minecraft:textures/entity/conduit/wind_vertical.png"
+    )],
+    &[resource_id!(
+        "minecraft:textures/entity/conduit/closed_eye.png"
+    )],
+    &[resource_id!(
+        "minecraft:textures/entity/conduit/open_eye.png"
+    )],
+];
+
 const SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("");
 
 /// `Sheets.BANNER_BASE`: the pole, bar and flag.
@@ -132,6 +340,9 @@ struct KindDef {
     models: Vec<BakedEntityModel>,
     tex_variants: &'static [&'static [ResourceId]],
     tex_size: u32,
+    /// Set for a kind the block atlas mipmaps (vanilla `atlases/blocks.json`):
+    /// its textures' frame height, which a taller texture is a strip of.
+    mip_frame_height: Option<u32>,
 }
 
 /// Chest textures mirroring vanilla `Sheets.chooseSprite`: material-major with
@@ -261,8 +472,24 @@ fn push_part(
     tint: [f32; 4],
     light: LightLevels,
 ) {
+    push_scrolled_part(pass, matrix, tint, light, [0.0, 0.0]);
+}
+
+/// [`push_part`] with the texture scrolled by `uv_scroll`.
+fn push_scrolled_part(
+    pass: &mut rhi::backend::RenderPassEncoder,
+    matrix: glam::Mat4,
+    tint: [f32; 4],
+    light: LightLevels,
+    uv_scroll: [f32; 2],
+) {
     let no_overlay = [0.0f32, 0.0, 0.0, 1.0];
-    let uv_params = [0.0f32, 0.0, ENTITY_ALPHA_CUTOFF, light.lane()];
+    let uv_params = [
+        uv_scroll[0],
+        uv_scroll[1],
+        ENTITY_ALPHA_CUTOFF,
+        light.lane(),
+    ];
     let mut bytes = [0u8; 112];
     bytes[..64].copy_from_slice(bytemuck::cast_slice(&matrix.to_cols_array()));
     bytes[64..80].copy_from_slice(bytemuck::cast_slice(&tint));
@@ -417,12 +644,14 @@ fn kind_definitions(resources: &dyn ResourceManager) -> Vec<KindDef> {
             models: block_entity_model::bake_sign_models(),
             tex_variants: SIGN_TEXTURES,
             tex_size: 64,
+            mip_frame_height: None,
         });
         defs.push(KindDef {
             kind: BlockEntityKind::HangingSign,
             models: block_entity_model::bake_hanging_sign_models(),
             tex_variants: HANGING_SIGN_TEXTURES,
             tex_size: 64,
+            mip_frame_height: None,
         });
     }
     defs
@@ -443,6 +672,7 @@ fn base_kind_definitions() -> Vec<KindDef> {
                 CHEST_TEXTURES
             },
             tex_size: 64,
+            mip_frame_height: None,
         },
         KindDef {
             kind: BlockEntityKind::TrappedChest,
@@ -453,24 +683,35 @@ fn base_kind_definitions() -> Vec<KindDef> {
                 TRAPPED_CHEST_TEXTURES
             },
             tex_size: 64,
+            mip_frame_height: None,
         },
         KindDef {
             kind: BlockEntityKind::EnderChest,
             models: ender_models,
             tex_variants: ENDER_CHEST_TEXTURES,
             tex_size: 64,
+            mip_frame_height: None,
         },
         KindDef {
             kind: BlockEntityKind::ShulkerBox,
             models: vec![block_entity_model::bake_shulker_box_model()],
             tex_variants: SHULKER_TEXTURES,
             tex_size: 64,
+            mip_frame_height: None,
+        },
+        KindDef {
+            kind: BlockEntityKind::Conduit,
+            models: block_entity_model::bake_conduit_models().into(),
+            tex_variants: CONDUIT_TEXTURES,
+            tex_size: 16,
+            mip_frame_height: Some(block_entity_model::CONDUIT_WIND_FRAME_HEIGHT),
         },
         KindDef {
             kind: BlockEntityKind::Banner,
             models: block_entity_model::bake_banner_models().into(),
             tex_variants: BANNER_TEXTURES,
             tex_size: 64,
+            mip_frame_height: None,
         },
     ]
 }
@@ -490,6 +731,8 @@ pub struct BlockEntityPipeline {
     /// binds at set 3.
     pub pack_binding: Option<super::shaderpack::PackBinding>,
     texture_sampler: rhi::backend::Sampler,
+    /// `atlases/blocks.json`' sampler, for the kinds it mipmaps.
+    mipped_sampler: rhi::backend::Sampler,
     entries: HashMap<BlockEntityKind, KindEntry>,
     /// Banner pattern textures by `asset_id`.
     banner_patterns: HashMap<String, TextureSlot>,
@@ -525,6 +768,10 @@ impl BlockEntityPipeline {
         );
 
         let texture_sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST);
+        let mipped_sampler = rhi::backend::create_sampler(
+            device,
+            &rhi::SamplerDesc::NEAREST.with_mips(MAX_MIP_LEVEL + 1),
+        );
 
         let mut entries = HashMap::new();
         let mut pending_uploads: Vec<util::PendingImageUpload> = Vec::new();
@@ -538,6 +785,10 @@ impl BlockEntityPipeline {
                 def.models,
                 def.tex_variants,
                 def.tex_size,
+                def.mip_frame_height.map(|frame_height| Mipmapped {
+                    sampler: mipped_sampler,
+                    frame_height,
+                }),
                 &mut pending_uploads,
                 &mut staging_to_free,
             );
@@ -553,6 +804,7 @@ impl BlockEntityPipeline {
                     resources,
                     &[id],
                     64,
+                    None,
                     &mut pending_uploads,
                     &mut staging_to_free,
                 );
@@ -575,6 +827,7 @@ impl BlockEntityPipeline {
             lightmap_set: lightmap.group,
             pack_binding: None,
             texture_sampler,
+            mipped_sampler,
             entries,
             banner_patterns,
         }
@@ -617,6 +870,11 @@ impl BlockEntityPipeline {
                 bound_entry = entry_ptr;
                 bound_set = rhi::backend::BindGroup::default();
             }
+            if let Some(conduit) = &info.conduit {
+                self.draw_conduit(pass, frame, anchor, entry, info, conduit);
+                bound_set = rhi::backend::BindGroup::default();
+                continue;
+            }
             if bound_set != slot.set {
                 self.bind_texture(pass, frame, slot.set);
                 bound_set = slot.set;
@@ -633,6 +891,31 @@ impl BlockEntityPipeline {
             }
         }
         self.draw_banner_patterns(pass, frame, anchor, items);
+    }
+
+    /// `ConduitRenderer.submit`.
+    fn draw_conduit(
+        &self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        anchor: glam::DVec3,
+        entry: &KindEntry,
+        info: &BlockEntityRenderInfo,
+        conduit: &ConduitRender,
+    ) {
+        let block = block_matrix(info, anchor);
+        for part in conduit_parts(conduit) {
+            let (start, count) = entry.models[part.model as usize].part_ranges[0];
+            self.bind_texture(pass, frame, entry.textures[part.texture as usize].set);
+            push_scrolled_part(
+                pass,
+                block * part.matrix,
+                WHITE_TINT,
+                info.light,
+                part.uv_scroll,
+            );
+            pass.draw(count, 1, start, 0);
+        }
     }
 
     /// `BannerRenderer.submitPatterns`: each layer redraws the flag in its
@@ -710,6 +993,7 @@ impl BlockEntityPipeline {
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
         util::destroy_buffers(device, &mut self.camera_buffers);
         self.texture_sampler.destroy(device);
+        self.mipped_sampler.destroy(device);
         for entry in self.entries.values_mut() {
             std::mem::take(&mut entry.vertex_buffer).destroy(device);
             for slot in entry.textures.iter_mut() {
@@ -767,6 +1051,7 @@ fn build_entry(
     mut models: Vec<BakedEntityModel>,
     tex_variants: &[&[ResourceId]],
     fallback_tex_size: u32,
+    mipmapped: Option<Mipmapped>,
     pending_uploads: &mut Vec<util::PendingImageUpload>,
     staging_to_free: &mut Vec<rhi::backend::Buffer>,
 ) -> KindEntry {
@@ -795,6 +1080,7 @@ fn build_entry(
                 resources,
                 ids,
                 fallback_tex_size,
+                mipmapped,
                 pending_uploads,
                 staging_to_free,
             )
@@ -816,6 +1102,7 @@ fn build_texture_slot(
     resources: &dyn ResourceManager,
     keys: &[ResourceId],
     fallback_tex_size: u32,
+    mipmapped: Option<Mipmapped>,
     pending_uploads: &mut Vec<util::PendingImageUpload>,
     staging_to_free: &mut Vec<rhi::backend::Buffer>,
 ) -> TextureSlot {
@@ -827,9 +1114,16 @@ fn build_texture_slot(
             fallback_texture(fallback_tex_size)
         });
 
+    let (pixels, mip_levels) = match mipmapped {
+        Some(mipmapped) => mip_chain(pixels, width, height, mipmapped.frame_height),
+        None => (pixels, 1),
+    };
     let texture = rhi::backend::Texture::new(
         device,
-        &util::sampled_texture_desc("block_entity_texture", width, height),
+        &rhi::TextureDesc {
+            mip_levels,
+            ..util::sampled_texture_desc("block_entity_texture", width, height)
+        },
     );
     let staging = rhi::backend::Buffer::with_data(
         device,
@@ -843,11 +1137,31 @@ fn build_texture_slot(
         image: texture.handle(),
         width,
         height,
-        mip_levels: 1,
+        mip_levels,
     });
     staging_to_free.push(staging);
 
-    let set = util::create_texture_group(device, texture_layout, texture.handle(), texture_sampler);
+    let sampler = mipmapped.map_or(texture_sampler, |mipmapped| mipmapped.sampler);
+    let set = util::create_texture_group(device, texture_layout, texture.handle(), sampler);
 
     TextureSlot { texture, set }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_strip_of_frames_mips_each_frame_alone() {
+        let (chain, levels) = mip_chain(vec![255; util::rgba_len(64, 704)], 64, 704, 32);
+        assert_eq!(levels, 5);
+        let expected: usize = (0..5).map(|l| util::rgba_len(64 >> l, 704 >> l)).sum();
+        assert_eq!(chain.len(), expected);
+    }
+
+    #[test]
+    fn a_single_frame_mips_to_its_smaller_side() {
+        let (_, levels) = mip_chain(vec![255; util::rgba_len(32, 16)], 32, 16, 32);
+        assert_eq!(levels, 5);
+    }
 }

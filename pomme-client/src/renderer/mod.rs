@@ -35,7 +35,7 @@ use chunk::mesher::{ChunkMeshData, TerrainFormat};
 use chunk::moving_blocks::{MovingBlockBuffers, MovingBlockRender};
 use glam::dvec3;
 use pipelines::block_entity::BlockEntityPipeline;
-pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo};
+pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo, ConduitRender};
 use pipelines::block_outline::BlockOutlinePipeline;
 use pipelines::block_overlay::BlockOverlayPipeline;
 use pipelines::book_preview::BookPreviewPipeline;
@@ -3042,17 +3042,6 @@ impl Renderer {
 
                     let anchor = self.camera.anchor();
 
-                    if let Some((block_pos, stage, state)) = destroy_info {
-                        self.block_overlay_pipeline.draw(
-                            &mut pass,
-                            frame,
-                            *block_render,
-                            *state,
-                            block_pos,
-                            anchor,
-                            *stage,
-                        );
-                    }
                     let ent_frustum = self.camera.frustum_planes();
                     let ent_cull_dist = entity_cull_distance(*render_distance);
 
@@ -3076,6 +3065,25 @@ impl Renderer {
                         anchor,
                         block_entities.camera(),
                     );
+
+                    if let Some((block_pos, stage, state)) = destroy_info {
+                        let block_entity_vertices = block_entities
+                            .camera()
+                            .iter()
+                            .find(|info| info.pos == *block_pos)
+                            .map(|info| pipelines::block_entity::conduit_crumbling(info, anchor))
+                            .unwrap_or_default();
+                        self.block_overlay_pipeline.draw(
+                            &mut pass,
+                            frame,
+                            *block_render,
+                            *state,
+                            block_pos,
+                            anchor,
+                            *stage,
+                            &block_entity_vertices,
+                        );
+                    }
 
                     self.item_entity_pipeline.draw(
                         &self.ctx.device,

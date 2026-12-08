@@ -9,7 +9,9 @@ use serde::Deserialize;
 use super::json_bundle::JsonBundle;
 use super::render_assets::{FaceTextures, LoadProgress, Tint};
 use crate::assets::AssetId;
-use crate::renderer::block_entity_model::{SkullKind, bake_shield_model, bake_skull_model};
+use crate::renderer::block_entity_model::{
+    SkullKind, bake_conduit_models, bake_shield_model, bake_skull_model,
+};
 use crate::renderer::chunk::mesher::Colormap;
 use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
 use crate::resources::managers::ResourceManager;
@@ -1165,6 +1167,20 @@ pub fn bake_item_models(
         shield.gui_light,
     );
     register_special("shield", &shield, model);
+
+    // `ConduitSpecialRenderer`: the shell under the item's translation
+    // (0.5, 0.5, 0.5).
+    let conduit = resolve_model("item/conduit", inputs, &mut model_cache);
+    let [shell, ..] = bake_conduit_models();
+    let model = bake_entity_item_model(
+        &shell,
+        Mat4::from_translation(Vec3::splat(0.5)),
+        "entity/conduit/base",
+        (32, 16),
+        conduit.gui_transform,
+        conduit.gui_light,
+    );
+    register_special("conduit", &conduit, model);
 
     // `BlockStateDefinitions.getItemFrameFakeState`'s models, which
     // `ItemFrameRenderer` draws the frame with.

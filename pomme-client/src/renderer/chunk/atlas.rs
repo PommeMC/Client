@@ -178,7 +178,7 @@ const MISSING_TILE: u32 = 16;
 
 /// Maximum block-atlas mip level. Vanilla requests four levels and then lowers
 /// this globally when any stitched block-atlas sprite cannot support them.
-const MAX_MIP_LEVEL: u32 = 4;
+pub(crate) const MAX_MIP_LEVEL: u32 = 4;
 
 struct Source {
     name: String,
@@ -335,7 +335,7 @@ struct TextureMetadataFile {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum MipmapStrategy {
+pub(crate) enum MipmapStrategy {
     #[default]
     Auto,
     Mean,
@@ -1243,7 +1243,7 @@ fn missing_tile_rgba() -> Vec<u8> {
         .collect()
 }
 
-fn generate_rgba_mips(
+pub(crate) fn generate_rgba_mips(
     mut level_zero: Vec<u8>,
     width: u32,
     height: u32,
