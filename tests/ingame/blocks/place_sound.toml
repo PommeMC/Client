@@ -1,0 +1,44 @@
+# Placing a block with several states (stairs) is not predicted, but the placer
+# still hears its `BlockItem.place` sound, which the server only sends to others.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 1270.5 -60 0.5 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1270, -61, -2] }
+
+[[step]]
+chat = "/give @s oak_stairs"
+
+[[step]]
+look_at = [1270.5, -60.01, -2.5]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { sound = "block.wood.place" }
+
+[[step]]
+chat = "/setblock 1270 -60 -2 air"
+
+[[step]]
+chat = "/clear @s"
