@@ -1263,6 +1263,7 @@ fn rot_y(v: DVec3, angle: f64) -> DVec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_util::{test_resources, test_temp_dir};
 
     #[test]
     fn particles_take_vanilla_light_coords() {
@@ -1333,6 +1334,32 @@ mod tests {
         assert_eq!(sprite_name("minecraft:glitter_7"), "particle/glitter_7");
         assert_eq!(sprite_name("glitter_7"), "particle/glitter_7");
         assert_eq!(sprite_name("pack:spark"), "pack:particle/spark");
+    }
+
+    #[test]
+    fn sprite_sets_load_from_the_highest_priority_pack() {
+        let root = test_temp_dir("particle_sprite_sets");
+        let write_description = |pack: &str, name: &str, json: &str| {
+            let dir = root.join(pack).join("assets/minecraft/particles");
+            std::fs::create_dir_all(&dir).expect("a directory");
+            std::fs::write(dir.join(format!("{name}.json")), json).expect("a description");
+        };
+        write_description(
+            "base",
+            "smoke",
+            r#"{"textures":["minecraft:generic_1","minecraft:generic_0"]}"#,
+        );
+        write_description("base", "flame", r#"{"textures":["minecraft:flame"]}"#);
+        write_description("pack", "flame", r#"{"textures":["minecraft:blaze"]}"#);
+        let resources = test_resources(&[root.join("base"), root.join("pack")]);
+        let sets = ParticleSpriteSets::load(&resources).expect("sprite sets");
+        assert_eq!(
+            sets.names(ParticleKind::Smoke),
+            ["particle/generic_1", "particle/generic_0"]
+        );
+        assert_eq!(sets.names(ParticleKind::Flame), ["particle/blaze"]);
+        assert!(sets.names(ParticleKind::Poof).is_empty());
+        std::fs::remove_dir_all(root).expect("a clean temp dir");
     }
 
     #[test]
