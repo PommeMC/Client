@@ -5463,6 +5463,7 @@ pub fn update_game(
                     creaking: extras.creaking,
                     warden: extras.warden,
                     arrow_shake: 0.0,
+                    bite_progress: 0.0,
                     crystal_shows_bottom: true,
                     crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
                         super::end_crystal::dragon_beam(
