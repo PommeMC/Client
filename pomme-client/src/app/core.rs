@@ -343,16 +343,6 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
     }
 }
 
-/// The sprite an item particle of `kind` draws.
-// TODO: vanilla picks the sprite from the stack's item model
-// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
-fn item_particle_texture(kind: ItemKind) -> String {
-    format!(
-        "item/{}",
-        crate::player::inventory::item_resource_name(kind)
-    )
-}
-
 /// The texture of what `e` holds in its main hand, for its eating crumbs.
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     let pomme_item::ItemStack::Present(held) =
@@ -360,14 +350,14 @@ fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     else {
         return None;
     };
-    Some(item_particle_texture(held.kind))
+    Some(crate::particle::item_particle_texture(held.kind))
 }
 
 /// `ThrownEgg` and `Snowball`'s `handleEntityEvent(3)`: the item-break puff.
 /// An egg without an item draws none; a snowball without one draws
 /// `ITEM_SNOWBALL`.
 fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
-    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak};
+    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak, item_particle_texture};
 
     let Some(e) = game.non_living_store.get(id) else {
         return;

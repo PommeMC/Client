@@ -631,6 +631,16 @@ impl ServerParticleKind {
     }
 }
 
+/// The sprite an item particle of `kind` draws.
+// TODO: vanilla picks the sprite from the stack's item model
+// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
+pub fn item_particle_texture(kind: pomme_registry::builtin::ItemKind) -> String {
+    format!(
+        "item/{}",
+        crate::player::inventory::item_resource_name(kind)
+    )
+}
+
 /// `ThrownEgg.handleEntityEvent`'s per-axis velocity range.
 pub const EGG_BREAK_SPREAD: f64 = 0.08;
 
