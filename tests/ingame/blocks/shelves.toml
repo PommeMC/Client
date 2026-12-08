@@ -1,0 +1,56 @@
+# Shelves with items in one, two and three slots, aligned to the middle and to the bottom.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/fill -6 -61 5 6 -61 5 minecraft:stone"
+
+[[step]]
+chat = "/tp @s 0.5 -59.5 -3 0 5"
+
+[[step]]
+chat = '/setblock -3 -60 5 minecraft:oak_shelf[facing=north]{Items:[{Slot:0b,id:"minecraft:diamond",count:1},{Slot:1b,id:"minecraft:diamond_sword",count:1},{Slot:2b,id:"minecraft:grass_block",count:1}]}'
+
+[[step]]
+chat = '/setblock 0 -60 5 minecraft:spruce_shelf[facing=north]{align_items_to_bottom:1b,Items:[{Slot:0b,id:"minecraft:diamond",count:1},{Slot:1b,id:"minecraft:diamond_sword",count:1},{Slot:2b,id:"minecraft:grass_block",count:1}]}'
+
+[[step]]
+chat = '/setblock 3 -60 5 minecraft:birch_shelf[facing=north]{Items:[{Slot:1b,id:"minecraft:apple",count:5}]}'
+
+[[step]]
+expect = { block = "oak_shelf", at = [-3, -60, 5] }
+timeout_ms = 30000
+
+[[step]]
+look_at = [0.5, -59.5, 5.5]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/tp @s 0.5 -57 3.5 0 70"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 3.5] } }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/fill -6 -61 5 6 -60 5 minecraft:air"

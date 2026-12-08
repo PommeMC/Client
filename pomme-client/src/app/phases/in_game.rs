@@ -5675,6 +5675,13 @@ pub fn update_game(
             anchor,
             partial_tick,
         ));
+        item_renders.extend(shelf_item_render_infos(
+            game,
+            &world_light,
+            &mut gfx.renderer,
+            eye,
+            anchor,
+        ));
     }
 
     let mut moving_block_renders =
@@ -6473,10 +6480,7 @@ pub(super) fn dropped_item_geometry(
     renderer: &Renderer,
     item_name: &str,
 ) -> (glam::Mat4, f32, f32) {
-    let mesh = renderer.item_mesh_info(item_name);
-    let is_block_model = mesh
-        .map(|mesh| mesh.is_block_model)
-        .unwrap_or_else(|| renderer.render_assets().get_item_model(item_name).is_some());
+    let (is_block_model, bounds_min, bounds_max) = item_model_bounds(renderer, item_name);
     let fallback_transform = if is_block_model {
         crate::world::block::model::default_block_ground_transform()
     } else {
@@ -6486,6 +6490,17 @@ pub(super) fn dropped_item_geometry(
         .render_assets()
         .get_item_ground_transform(item_name)
         .unwrap_or(fallback_transform);
+    let (min, max) = transform_item_bounds(bounds_min, bounds_max, ground_transform);
+    (ground_transform, min.y, max.z - min.z)
+}
+
+/// Whether an item's mesh is a block model, and its bounds before any display
+/// transform.
+fn item_model_bounds(renderer: &Renderer, item_name: &str) -> (bool, glam::Vec3, glam::Vec3) {
+    let mesh = renderer.item_mesh_info(item_name);
+    let is_block_model = mesh
+        .map(|mesh| mesh.is_block_model)
+        .unwrap_or_else(|| renderer.render_assets().get_item_model(item_name).is_some());
     let (bounds_min, bounds_max) = mesh
         .map(|mesh| (mesh.bounds_min, mesh.bounds_max))
         .unwrap_or_else(|| {
@@ -6498,8 +6513,7 @@ pub(super) fn dropped_item_geometry(
                 )
             }
         });
-    let (min, max) = transform_item_bounds(bounds_min, bounds_max, ground_transform);
-    (ground_transform, min.y, max.z - min.z)
+    (is_block_model, bounds_min, bounds_max)
 }
 
 /// Emits the hovering, spinning, multi-copy cluster for one dropped item,
@@ -6752,6 +6766,78 @@ fn vault_item_render_infos(
             block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
             None,
         );
+    }
+    infos
+}
+
+/// `ShelfRenderer`: the items on a shelf's three slots.
+fn shelf_item_render_infos(
+    game: &GameState,
+    world_light: &WorldLight,
+    renderer: &mut Renderer,
+    eye: glam::DVec3,
+    anchor: glam::DVec3,
+) -> Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo> {
+    use crate::renderer::pipelines::item_entity::ItemRenderInfo;
+    /// `ShelfRenderer.ITEM_SIZE`.
+    const ITEM_SIZE: f32 = 0.25;
+    /// `ShelfRenderer.ALIGN_ITEMS_TO_BOTTOM`.
+    const ALIGN_ITEMS_TO_BOTTOM: f32 = -0.25;
+    /// The distance between two slots' centers.
+    const SLOT_SPACING: f32 = 0.3125;
+    let mut infos = Vec::new();
+    for (pos, be) in game
+        .chunk_store
+        .block_entities
+        .near(eye, BLOCK_ENTITY_VIEW_DISTANCE)
+    {
+        let Some(shelf) = &be.shelf else { continue };
+        if pos.center().distance_squared(eye)
+            >= BLOCK_ENTITY_VIEW_DISTANCE * BLOCK_ENTITY_VIEW_DISTANCE
+        {
+            continue;
+        }
+        let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+        let data = game.block_registry.block_state_data(state);
+        let Some(y_rot) = crate::world::block_entity::shelf_y_rot(data.id(), data.properties())
+        else {
+            continue;
+        };
+        let light = block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]);
+        let origin = (pos.corner() - anchor).as_vec3();
+        for (slot, stack) in shelf.items.iter().enumerate() {
+            let Some(stack) = stack else { continue };
+            let Some((model, tints, on_shelf)) =
+                renderer.item_context_draw(stack, DisplayContext::OnShelf)
+            else {
+                continue;
+            };
+            let (_, bounds_min, bounds_max) = item_model_bounds(renderer, &model);
+            let (min, max) = transform_item_bounds(bounds_min, bounds_max, on_shelf);
+            let mut lift = -min.y;
+            if !shelf.align_to_bottom {
+                lift -= (max.y - min.y) / 2.0;
+            }
+            let slot_x = (slot as f32 - 1.0) * SLOT_SPACING;
+            let lowered = if shelf.align_to_bottom {
+                ALIGN_ITEMS_TO_BOTTOM
+            } else {
+                0.0
+            };
+            infos.push(ItemRenderInfo {
+                item_name: model,
+                outline_color: None,
+                tints,
+                model_matrix: glam::Mat4::from_translation(origin + glam::Vec3::splat(0.5))
+                    * glam::Mat4::from_rotation_y(y_rot.to_radians())
+                    * glam::Mat4::from_translation(glam::Vec3::new(slot_x, lowered, -0.25))
+                    * glam::Mat4::from_scale(glam::Vec3::splat(ITEM_SIZE))
+                    * glam::Mat4::from_translation(glam::Vec3::new(0.0, lift, 0.0))
+                    * on_shelf,
+                light,
+                overlay: NO_OVERLAY,
+            });
+        }
     }
     infos
 }

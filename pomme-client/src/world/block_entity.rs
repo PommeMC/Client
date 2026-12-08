@@ -31,6 +31,8 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
+    /// A shelf's items.
+    pub shelf: Option<ShelfDisplay>,
 }
 
 impl StoredBlockEntity {
@@ -49,6 +51,8 @@ impl StoredBlockEntity {
         let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
+        let shelf =
+            (kind == BlockEntityKind::Shelf).then(|| ShelfDisplay::from_nbt(&nbt, registries));
         Self {
             kind,
             nbt,
@@ -57,6 +61,7 @@ impl StoredBlockEntity {
             spawner,
             pot_wobble: None,
             vault,
+            shelf,
         }
     }
 
@@ -117,6 +122,52 @@ impl PotWobble {
     }
 }
 
+/// An enchantment's place in the connection's registry.
+fn enchantment_ids(registries: &RegistryHolder) -> impl Fn(&Identifier) -> Option<Enchantment> {
+    move |name| {
+        registries
+            .index_of(&ENCHANTMENT_REGISTRY.into(), name)
+            .map(Enchantment::new_raw)
+    }
+}
+
+/// Vanilla `ShelfBlockEntity`'s items and whether they sit on the shelf's
+/// bottom.
+#[derive(Clone, Debug, Default)]
+pub struct ShelfDisplay {
+    pub items: [Option<ItemStackData>; ShelfDisplay::SLOTS],
+    pub align_to_bottom: bool,
+}
+
+impl ShelfDisplay {
+    /// `ShelfBlockEntity.MAX_ITEMS`.
+    pub const SLOTS: usize = 3;
+
+    /// `ShelfBlockEntity.loadAdditional`: `ContainerHelper.loadAllItems`'
+    /// slotted stacks and `align_items_to_bottom`.
+    fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
+        let enchantments = enchantment_ids(registries);
+        let mut items: [Option<ItemStackData>; Self::SLOTS] = Default::default();
+        for entry in nbt
+            .list("Items")
+            .iter()
+            .flat_map(|list| list.compounds())
+            .flatten()
+        {
+            let slot = usize::from(entry.byte("Slot").unwrap_or(0) as u8);
+            if let Some(item) = items.get_mut(slot) {
+                *item = stack_from_nbt(entry, &enchantments);
+            }
+        }
+        Self {
+            items,
+            align_to_bottom: nbt
+                .byte("align_items_to_bottom")
+                .is_some_and(|bottom| bottom != 0),
+        }
+    }
+}
+
 /// Vanilla `VaultSharedData`'s display item, and `VaultClientData`'s spin.
 #[derive(Clone, Debug, Default)]
 pub struct VaultDisplay {
@@ -130,15 +181,10 @@ impl VaultDisplay {
     const ROTATION_SPEED: f32 = 10.0;
 
     fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
-        let enchantments = |name: &Identifier| {
-            registries
-                .index_of(&ENCHANTMENT_REGISTRY.into(), name)
-                .map(Enchantment::new_raw)
-        };
         let item = nbt
             .compound("shared_data")
             .and_then(|shared| shared.compound("display_item"))
-            .and_then(|item| stack_from_nbt(item, &enchantments));
+            .and_then(|item| stack_from_nbt(item, &enchantment_ids(registries)));
         Self {
             item,
             ..Self::default()
@@ -664,6 +710,21 @@ pub fn banner_layers(
 
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
 const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+
+/// A shelf's `-facing.toYRot()` (`ShelfRenderer.submit`), in degrees; none for
+/// a block that isn't a shelf.
+pub fn shelf_y_rot(name: &str, props: &PropMap) -> Option<f32> {
+    if !name.ends_with("_shelf") {
+        return None;
+    }
+    Some(match props.get("facing")? {
+        "south" => 0.0,
+        "west" => -90.0,
+        "north" => -180.0,
+        "east" => -270.0,
+        _ => return None,
+    })
+}
 
 /// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
 /// about the block's center to face `facing`.
@@ -1281,6 +1342,64 @@ mod tests {
         assert!(display.item.is_some());
         assert_eq!(display.spin(0.0), 10.0);
         assert_eq!(display.spin(1.0), 20.0);
+    }
+
+    /// A shelf keeps each stack in its slot and reads where its items sit.
+    #[test]
+    fn shelf_loads_its_slotted_items() {
+        let stack = |slot: i8, id: &str, count: i32| {
+            let mut item = NbtCompound::default();
+            item.insert("Slot", NbtTag::Byte(slot));
+            item.insert("id", NbtTag::String(id.into()));
+            item.insert("count", NbtTag::Int(count));
+            item
+        };
+        let mut nbt = NbtCompound::default();
+        nbt.insert(
+            "Items",
+            NbtTag::List(NbtList::Compound(vec![
+                stack(2, "minecraft:diamond", 1),
+                stack(0, "minecraft:apple", 4),
+                stack(3, "minecraft:stick", 1),
+            ])),
+        );
+        nbt.insert("align_items_to_bottom", NbtTag::Byte(1));
+
+        let shelf = StoredBlockEntity::new(BlockEntityKind::Shelf, nbt)
+            .shelf
+            .unwrap();
+        let kinds = shelf
+            .items
+            .map(|item| item.map(|item| (item.kind, item.count)));
+        assert_eq!(
+            kinds,
+            [
+                Some((ItemKind::Apple, 4)),
+                None,
+                Some((ItemKind::Diamond, 1))
+            ]
+        );
+        assert!(shelf.align_to_bottom);
+        assert!(
+            !ShelfDisplay::from_nbt(&NbtCompound::default(), &RegistryHolder::default())
+                .align_to_bottom
+        );
+    }
+
+    /// `ShelfRenderer.submit` turns by the negated `facing.toYRot()`.
+    #[test]
+    fn shelf_turns_against_its_facing() {
+        let facing = |name, facing| {
+            shelf_y_rot(
+                name,
+                &crate::world::block::PropMap::from_pairs(vec![("facing", facing)]),
+            )
+        };
+        assert_eq!(facing("oak_shelf", "south"), Some(0.0));
+        assert_eq!(facing("oak_shelf", "west"), Some(-90.0));
+        assert_eq!(facing("warped_shelf", "north"), Some(-180.0));
+        assert_eq!(facing("oak_shelf", "east"), Some(-270.0));
+        assert_eq!(facing("stone", "east"), None);
     }
 
     /// `Mth.rotLerp` takes the short way round the wrap at 180 degrees.
