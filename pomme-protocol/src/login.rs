@@ -59,13 +59,9 @@ impl ServerboundLogin {
         }
     }
 
-    /// The native frame: the packet id, then the body.
-    pub fn encode(&self) -> Vec<u8> {
-        self.encode_in(PacketTable::native())
-    }
-
-    /// The frame with `table`'s id for the packet, then the body.
-    pub fn encode_in(&self, table: &PacketTable) -> Vec<u8> {
+    /// The frame with `table`'s id for the packet ([`table_for`] the wire),
+    /// then the body.
+    pub fn encode(&self, table: &PacketTable) -> Vec<u8> {
         let mut buf = table
             .serverbound_frame(Phase::Login, self.name())
             .unwrap_or_else(|| panic!("{} missing from packet table", self.name()));
@@ -341,7 +337,7 @@ mod tests {
     #[test]
     fn serverbound_packets_encode_as_vanilla_does() {
         for packet in packets() {
-            let frame = packet.encode();
+            let frame = packet.encode(PacketTable::native());
             assert_eq!(
                 frame[1..],
                 case(&format!("login/serverbound/{}", packet.name())),
@@ -357,7 +353,7 @@ mod tests {
             key: "a".into(),
             payload: None,
         };
-        assert_eq!(absent.encode(), [4, 1, b'a', 0]);
+        assert_eq!(absent.encode(PacketTable::native()), [4, 1, b'a', 0]);
     }
 
     /// The clientbound frame of fixture `name`.
@@ -489,7 +485,7 @@ mod tests {
         ];
         for packet in packets {
             assert_eq!(
-                packet.encode_in(table_26_4())[1..],
+                packet.encode(table_26_4())[1..],
                 case_26_4(&format!("login/serverbound/{}", packet.name())),
                 "{}",
                 packet.name()

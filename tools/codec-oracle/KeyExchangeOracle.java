@@ -7,6 +7,7 @@ import io.netty.buffer.Unpooled;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.Key;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.SecureRandom;
@@ -15,6 +16,7 @@ import java.security.spec.NamedParameterSpec;
 import java.util.Arrays;
 import java.util.UUID;
 import javax.crypto.Cipher;
+import javax.crypto.spec.IvParameterSpec;
 import net.minecraft.SharedConstants;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.login.ClientboundApplyOptionsPacket;
@@ -104,7 +106,7 @@ public class KeyExchangeOracle {
     }
 
     /// Bytes 0 to 39 through a fresh `StreamCryptoUtils` encryptor.
-    private static byte[] stream(java.security.Key key, javax.crypto.spec.IvParameterSpec iv) throws Exception {
+    private static byte[] stream(Key key, IvParameterSpec iv) throws Exception {
         byte[] plain = new byte[40];
         for (int i = 0; i < plain.length; i++) {
             plain[i] = (byte) i;

@@ -340,6 +340,8 @@ impl ServerKey {
 
 #[cfg(test)]
 mod tests {
+    use pomme_protocol::vanilla_fixtures::case_26_4;
+
     use super::*;
 
     /// The bytes `javax.crypto`'s AES/CFB8/NoPadding gives for the same key
@@ -384,7 +386,7 @@ mod tests {
     };
 
     fn key_exchange_case(name: &str) -> Vec<u8> {
-        pomme_protocol::vanilla_fixtures::case_26_4(&format!("key_exchange/{name}"))
+        case_26_4(&format!("key_exchange/{name}"))
     }
 
     /// The oracle's end on `side`, from its private scalar.
@@ -401,10 +403,12 @@ mod tests {
     fn the_session_keys_match_26_4s() {
         let client = oracle_end(Side::B, "Player");
         let server = oracle_end(Side::A, "server");
-        let key = |packet| pomme_protocol::vanilla_fixtures::case_26_4(packet);
-        assert_eq!(client.public_key(), key("login/serverbound/key")[1..45]);
+        assert_eq!(
+            client.public_key(),
+            case_26_4("login/serverbound/key")[1..45]
+        );
         assert!(
-            key("login/clientbound/key")
+            case_26_4("login/clientbound/key")
                 .windows(44)
                 .any(|k| k == server.public_key())
         );

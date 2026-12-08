@@ -17,11 +17,6 @@ use super::stream::{NetReader, NetWriter};
 /// How much one read takes off the stream.
 const READ_CHUNK: usize = 64 * 1024;
 
-/// A negative threshold disables compression, per the wire format.
-fn compression_threshold(threshold: i32) -> Option<u32> {
-    u32::try_from(threshold).ok()
-}
-
 pub struct RawReader {
     stream: NetReader,
     /// Accumulates wire bytes until they contain a whole frame; a single read
@@ -77,8 +72,8 @@ impl RawReader {
         self.dec_cipher = Some(cipher);
     }
 
-    pub fn set_compression_threshold(&mut self, threshold: i32) {
-        self.compression_threshold = compression_threshold(threshold);
+    pub fn set_compression_threshold(&mut self, threshold: Option<u32>) {
+        self.compression_threshold = threshold;
     }
 
     /// Drops the packets already handed out. A burst rarely ends on a frame
@@ -111,8 +106,8 @@ impl RawWriter {
         self.enc_cipher = Some(cipher);
     }
 
-    pub fn set_compression_threshold(&mut self, threshold: i32) {
-        self.compression_threshold = compression_threshold(threshold);
+    pub fn set_compression_threshold(&mut self, threshold: Option<u32>) {
+        self.compression_threshold = threshold;
     }
 
     /// Writes one already-encoded packet, compressing and encrypting it.
@@ -190,6 +185,7 @@ impl Conn {
 
     /// A negative threshold disables compression, per the wire format.
     pub fn set_compression_threshold(&mut self, threshold: i32) {
+        let threshold = u32::try_from(threshold).ok();
         self.reader.set_compression_threshold(threshold);
         self.writer.set_compression_threshold(threshold);
     }

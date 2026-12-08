@@ -174,7 +174,7 @@ pub async fn connect_to_server(
         name: username.clone(),
         profile_id: uuid.as_u128(),
     }
-    .encode_in(login_table);
+    .encode(login_table);
     let frame = match conn.translation.as_deref() {
         Some(t) => t.translate_outbound_login_frame(frame),
         None => frame,
@@ -483,7 +483,7 @@ async fn send_login(
     table: &PacketTable,
     packet: ServerboundLogin,
 ) -> std::io::Result<()> {
-    conn.writer.write(&packet.encode_in(table)).await
+    conn.writer.write(&packet.encode(table)).await
 }
 
 /// `authenticateServer`: tells the session server we're joining the server
@@ -578,9 +578,11 @@ async fn apply_connection_options(
         conn.reader
             .set_cipher(super::crypt::decryptor(key, &ivs.server_to_client));
     }
+    // Unlike the two-way setup, these don't check the sign: below 0, every
+    // frame is compressed.
+    let threshold = Some(pending.compression_threshold.max(0) as u32);
     if options.compression() {
-        conn.reader
-            .set_compression_threshold(pending.compression_threshold);
+        conn.reader.set_compression_threshold(threshold);
     }
     if let Some(response) = response {
         send_login(conn, table, response).await?;
@@ -592,8 +594,7 @@ async fn apply_connection_options(
         tracing::info!("Encryption enabled");
     }
     if options.compression() {
-        conn.writer
-            .set_compression_threshold(pending.compression_threshold);
+        conn.writer.set_compression_threshold(threshold);
     }
     Ok(())
 }
