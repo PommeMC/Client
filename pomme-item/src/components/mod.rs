@@ -8,17 +8,19 @@ mod consume;
 mod equipment;
 mod forms;
 mod misc;
+mod nbt;
 
 pub use basic::*;
 pub(crate) use codec::{
-    COMPOUND_ID, END_ID, nbt_builtin, nbt_color_ints, nbt_data_entry, nbt_double, nbt_int,
-    parse_identifier, push_entry, push_header,
+    COMPOUND_ID, END_ID, nbt_builtin, nbt_color_ints, nbt_data_entry, nbt_double, parse_identifier,
+    push_entry, push_header,
 };
-pub use codec::{CustomSound, Nbt, Sound, Text};
+pub use codec::{CustomSound, Nbt, Sound, Text, nbt_int};
 pub use combat::*;
 pub use consume::*;
 pub use equipment::*;
 pub use misc::*;
+pub use nbt::{EnchantmentIds, stack_from_nbt};
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::item::{self as wire, ItemCodec};
 use pomme_protocol::wire::{write_utf, write_varint};
@@ -191,6 +193,8 @@ pub fn value_of(kind: DataComponentKind, bytes: &[u8], names: &dyn Names) -> Opt
         BundleContents,
         ChargedProjectiles,
         BlockItemStateProperties,
+        PotDecorations,
+        ProvidesPotteryPattern,
     );
     forms::value_of(kind, bytes, names)
 }

@@ -83,7 +83,7 @@ pub(crate) fn write_registry<R: Registry>(buf: &mut Vec<u8>, entry: &R) {
 }
 
 /// `Codec.INT` through `NbtOps`: any number, cut to an int.
-pub(crate) fn nbt_int(tag: &NbtTag) -> Option<i32> {
+pub fn nbt_int(tag: &NbtTag) -> Option<i32> {
     Some(match tag {
         NbtTag::Byte(v) => i32::from(*v),
         NbtTag::Short(v) => i32::from(*v),

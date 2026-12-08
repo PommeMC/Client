@@ -8,6 +8,7 @@ use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, MoveFlags, PlayerCommand, ResourcePackAction,
 };
+use pomme_registry::builtin::BlockEntityKind;
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Fullscreen, Window};
@@ -49,6 +50,7 @@ use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
+use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
@@ -439,6 +441,10 @@ pub(crate) fn tick_elytra_winds(audio: &crate::audio::AudioEngine, game: &mut Ga
     game.elytra_winds
         .retain_mut(|wind| wind.tick(audio, pos, fall_flying, velocity));
 }
+
+/// `LevelEventHandler` case 2004, a spawner's spawn.
+const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
+const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
 
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
@@ -3269,15 +3275,23 @@ impl AppCore {
                         }
                         game.chunk_store.block_entities.insert(
                             pos,
-                            crate::world::block_entity::StoredBlockEntity::new(kind, nbt),
+                            crate::world::block_entity::StoredBlockEntity::loaded(
+                                kind,
+                                nbt,
+                                &game.registries,
+                            ),
                         );
                     }
                 }
                 NetworkEvent::BlockEntityUpdate { pos, kind, nbt } => {
                     let chunk_pos = crate::position::ChunkPos::containing(pos);
                     if game.chunk_store.get_chunk(&chunk_pos).is_some() {
-                        let entity = crate::world::block_entity::StoredBlockEntity::new(kind, nbt)
-                            .load_over(game.chunk_store.block_entities.get(&pos));
+                        let entity = crate::world::block_entity::StoredBlockEntity::loaded(
+                            kind,
+                            nbt,
+                            &game.registries,
+                        )
+                        .load_over(game.chunk_store.block_entities.get(&pos));
                         game.chunk_store.block_entities.insert(pos, entity);
                     }
                 }
@@ -3310,6 +3324,25 @@ impl AppCore {
                         .and_then(|entity| entity.gateway.as_mut())
                     {
                         gateway.trigger_event(action_id);
+                    } else if let Some(spawner) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .and_then(|entity| entity.spawner.as_mut())
+                    {
+                        spawner.trigger_event(action_id);
+                    } else if let Some(entity) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .filter(|entity| entity.kind == BlockEntityKind::DecoratedPot)
+                    {
+                        entity.pot_wobble = PotWobble::from_event(
+                            action_id,
+                            action_parameter,
+                            game.sky_state.game_time as i64,
+                        )
+                        .or(entity.pot_wobble);
                     } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);
@@ -3664,6 +3697,14 @@ impl AppCore {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
                     }
+                    if event_type == MOB_SPAWN_PARTICLES_EVENT {
+                        for _ in 0..MOB_SPAWN_PARTICLE_PAIRS {
+                            let offset = || (fastrand::f64() - 0.5) * 2.0;
+                            let at = pos.center() + dvec3(offset(), offset(), offset());
+                            game.particle_store
+                                .add_spawner_particles(at, renderer.camera_render_position());
+                        }
+                    }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)
                     {
@@ -3761,11 +3802,7 @@ impl AppCore {
                             _ => {}
                         }
                     }
-                    if index == 0
-                        && let crate::entity::MetaValue::Byte(flags) = value
-                    {
-                        game.item_entity_store.set_shared_flags(id, flags);
-                    }
+                    game.item_entity_store.apply_entity_data(id, index, value);
                     game.entity_store.apply_entity_data(id, index, value);
                     game.non_living_store.apply_entity_data(id, index, value);
                     // `HangingEntity.DATA_DIRECTION` moves its centre.

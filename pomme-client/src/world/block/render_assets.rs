@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -6,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 use pomme_block::BlockState;
 use pomme_item::ItemStackData;
 use pomme_item::components::{
-    CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotionContents,
+    CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotDecorations, PotionContents,
 };
 use pomme_registry::Registry;
 use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
@@ -299,8 +300,12 @@ impl BlockRenderAssets {
         }
     }
 
-    pub fn get_item_model(&self, name: &str) -> Option<&BakedModel> {
-        self.item_models.get(name)
+    pub fn get_item_model(&self, name: &str) -> Option<Cow<'_, BakedModel>> {
+        if let Some(model) = self.item_models.get(name) {
+            return Some(Cow::Borrowed(model));
+        }
+        let plain = self.item_models.get(model::pot_item_base(name))?;
+        model::pot_item_variant(plain, name).map(Cow::Owned)
     }
 
     /// The mesh and display model `stack` draws with in `context`: its item
@@ -322,6 +327,14 @@ impl BlockRenderAssets {
         // not by a `base` posed for the renderer's model.
         if resolved.special && !self.item_models.contains_key(&resolved.model) {
             resolved.display = None;
+        }
+        if stack.kind == ItemKind::DecoratedPot
+            && resolved.model == model::pot_item_base(&resolved.model)
+            && let Some(key) = stack
+                .component::<PotDecorations>()
+                .and_then(|decorations| model::pot_item_key(&decorations))
+        {
+            resolved.model = key;
         }
         Some(resolved)
     }
@@ -402,13 +415,15 @@ impl BlockRenderAssets {
 
     pub(crate) fn get_item_gui_transform(&self, name: &str) -> model::DisplayTransform {
         self.item_gui_transforms
-            .get(name)
+            .get(model::pot_item_base(name))
             .copied()
             .unwrap_or(model::DisplayTransform::IDENTITY)
     }
 
     pub fn get_item_ground_transform(&self, name: &str) -> Option<glam::Mat4> {
-        self.item_ground_transforms.get(name).copied()
+        self.item_ground_transforms
+            .get(model::pot_item_base(name))
+            .copied()
     }
 
     fn state_render(
@@ -518,8 +533,9 @@ impl BlockRenderAssets {
             .chain(self.item_models.values());
         let quad_textures =
             models.flat_map(|model| model.quads.iter().map(|quad| quad.texture.name()));
+        let pot_patterns = model::POT_PATTERN_TEXTURES.iter().map(String::as_str);
 
-        face_textures.chain(quad_textures)
+        face_textures.chain(quad_textures).chain(pot_patterns)
     }
 }
 

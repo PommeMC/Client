@@ -1,12 +1,19 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
-use pomme_registry::builtin::BlockEntityKind;
-use simdnbt::owned::NbtCompound;
+use pomme_item::ItemStackData;
+use pomme_item::components::{ProvidesPotteryPattern, stack_from_nbt};
+use pomme_registry::builtin::{BlockEntityKind, ItemKind};
+use pomme_registry::data::{DecoratedPotPatternKey, Enchantment};
+use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
+use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::net::registry_holder::RegistryHolder;
+use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
-use crate::world::block::BlockStateData;
+use crate::world::block::{BlockStateData, PropMap};
+use crate::world::spawner::Spawner;
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -18,28 +25,136 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    /// A mob spawner's spin and delay.
+    pub spawner: Option<Spawner>,
+    /// A decorated pot's last wobble.
+    pub pot_wobble: Option<PotWobble>,
+    /// A vault's display item and its spin.
+    pub vault: Option<VaultDisplay>,
 }
 
 impl StoredBlockEntity {
+    /// An entry made without the connection's registries, like the ones
+    /// synthesized from a placed block.
     pub fn new(kind: BlockEntityKind, nbt: NbtCompound) -> Self {
+        Self::loaded(kind, nbt, &RegistryHolder::default())
+    }
+
+    /// An entry from the data the server sent, whose registry ids `registries`
+    /// resolves.
+    pub fn loaded(kind: BlockEntityKind, nbt: NbtCompound, registries: &RegistryHolder) -> Self {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
+        let vault =
+            (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
         Self {
             kind,
             nbt,
             sign,
             gateway,
+            spawner,
+            pot_wobble: None,
+            vault,
         }
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
-    /// position: a gateway keeps its cooldown, which its data doesn't carry.
+    /// position: a gateway keeps its cooldown, a spawner and a vault their
+    /// spin and a pot its wobble, which their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
         }
+        if let (Some(spawner), Some(old)) =
+            (&mut self.spawner, old.and_then(|old| old.spawner.as_ref()))
+        {
+            spawner.keep_spin(old);
+        }
+        self.pot_wobble = old.and_then(|old| old.pot_wobble);
+        if let (Some(vault), Some(old)) = (&mut self.vault, old.and_then(|old| old.vault.as_ref()))
+        {
+            vault.spin = old.spin;
+            vault.prev_spin = old.prev_spin;
+        }
         self
+    }
+}
+
+/// `DecoratedPotBlockEntity.wobbleStartedAtTick` and `lastWobbleStyle`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PotWobble {
+    started_at: i64,
+    duration: u8,
+}
+
+impl PotWobble {
+    /// `DecoratedPotBlockEntity.triggerEvent`: block event 1, its data a
+    /// `WobbleStyle` ordinal (`POSITIVE` lasts 7 ticks, `NEGATIVE` 10).
+    pub fn from_event(action_id: u8, data: u8, game_time: i64) -> Option<Self> {
+        let duration = match data {
+            0 => 7,
+            1 => 10,
+            _ => return None,
+        };
+        (action_id == 1).then_some(Self {
+            started_at: game_time,
+            duration,
+        })
+    }
+
+    /// `DecoratedPotRenderer.extractRenderState`'s `wobbleProgress`, then
+    /// `submit`'s turn about the block's vertical axis. The render state
+    /// never gets the wobble style, so both styles turn this way.
+    pub fn angle(self, game_time: i64, partial_tick: f32) -> Option<f32> {
+        let progress =
+            ((game_time - self.started_at) as f32 + partial_tick) / f32::from(self.duration);
+        (0.0..=1.0).contains(&progress).then(|| {
+            let turn = mth_sin(-progress * 3.0 * std::f32::consts::PI) * 0.125;
+            turn * (1.0 - progress)
+        })
+    }
+}
+
+/// Vanilla `VaultSharedData`'s display item, and `VaultClientData`'s spin.
+#[derive(Clone, Debug, Default)]
+pub struct VaultDisplay {
+    pub item: Option<ItemStackData>,
+    spin: f32,
+    prev_spin: f32,
+}
+
+impl VaultDisplay {
+    /// `VaultClientData.ROTATION_SPEED`.
+    const ROTATION_SPEED: f32 = 10.0;
+
+    fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
+        let enchantments = |name: &Identifier| {
+            registries
+                .index_of(&ENCHANTMENT_REGISTRY.into(), name)
+                .map(Enchantment::new_raw)
+        };
+        let item = nbt
+            .compound("shared_data")
+            .and_then(|shared| shared.compound("display_item"))
+            .and_then(|item| stack_from_nbt(item, &enchantments));
+        Self {
+            item,
+            ..Self::default()
+        }
+    }
+
+    /// `updateDisplayItemSpin`.
+    pub fn tick(&mut self) {
+        self.prev_spin = self.spin;
+        self.spin = crate::entity::wrap_degrees(self.spin + Self::ROTATION_SPEED);
+    }
+
+    /// `Mth.rotLerp(partialTicks, previousSpin, currentSpin)`, in degrees.
+    pub fn spin(&self, partial_tick: f32) -> f32 {
+        let delta = crate::entity::wrap_degrees(self.spin - self.prev_spin);
+        self.prev_spin + partial_tick * delta
     }
 }
 
@@ -110,6 +225,7 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         s if s.ends_with("copper_chest") => Some(BlockEntityKind::Chest),
         s if s == "shulker_box" || s.ends_with("_shulker_box") => Some(BlockEntityKind::ShulkerBox),
         s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
+        "decorated_pot" => Some(BlockEntityKind::DecoratedPot),
         "end_portal" => Some(BlockEntityKind::EndPortal),
         "end_gateway" => Some(BlockEntityKind::EndGateway),
         _ => None,
@@ -151,6 +267,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::EnderChest
             | BlockEntityKind::ShulkerBox
             | BlockEntityKind::Banner
+            | BlockEntityKind::DecoratedPot
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
     )
@@ -214,14 +331,34 @@ impl BlockEntities {
         self.columns.remove(&column);
     }
 
-    /// `Level.tickBlockEntities` for the end gateways, the only ones the
-    /// client ticks here.
-    pub fn tick_gateways(&mut self) {
+    /// `Level.tickBlockEntities` for the end gateways and vaults, the only
+    /// ones the client ticks here.
+    // TODO: `VaultBlockEntity.Client.tick` also emits the idle flame and
+    // connection particles and plays the ambient sound.
+    pub fn tick_client(&mut self) {
         for entity in self.columns.values_mut().flat_map(HashMap::values_mut) {
             if let Some(gateway) = &mut entity.gateway {
                 gateway.tick();
             }
+            if let Some(vault) = &mut entity.vault {
+                vault.tick();
+            }
         }
+    }
+
+    /// `Level.tickBlockEntities` for the mob spawners: each one's
+    /// `clientTick`, with the positions of those throwing smoke and flame.
+    pub fn tick_spawners(&mut self, players: &[glam::DVec3]) -> Vec<BlockPos> {
+        let mut smoking = Vec::new();
+        for (pos, entity) in self.columns.values_mut().flat_map(HashMap::iter_mut) {
+            if let Some(spawner) = &mut entity.spawner {
+                let near = spawner.is_near_player(pos.corner(), players.iter().copied());
+                if spawner.tick(near) {
+                    smoking.push(*pos);
+                }
+            }
+        }
+        smoking
     }
 
     /// The block entities of every column within `blocks` of `center` on X
@@ -526,6 +663,81 @@ pub fn banner_layers(
 }
 
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+
+/// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
+/// about the block's center to face `facing`.
+pub fn decorated_pot_transformation(props: &PropMap, wobble: Option<f32>) -> Option<Mat4> {
+    let to_y_rot = match props.get("facing")? {
+        "south" => 0.0,
+        "west" => 90.0,
+        "north" => 180.0,
+        "east" => 270.0,
+        _ => return None,
+    };
+    let center = Vec3::splat(0.5);
+    let about = |rotation: Mat4, pivot: Vec3| {
+        Mat4::from_translation(pivot) * rotation * Mat4::from_translation(-pivot)
+    };
+    let facing = about(
+        Mat4::from_rotation_y((180.0f32 - to_y_rot).to_radians()),
+        center,
+    );
+    Some(match wobble {
+        Some(angle) => facing * about(Mat4::from_rotation_y(angle), Vec3::new(0.5, 0.0, 0.5)),
+        None => facing,
+    })
+}
+
+/// `DecoratedPotBlockEntity.loadAdditional`'s `sherds` (`PotDecorations.CODEC`,
+/// each side an `ItemStackTemplate` by its id alone or in full), as the
+/// `asset_id` of each side's pattern (`DecoratedPotRenderer.getSideSprite`)
+/// in back, left, right, front order: the side item's
+/// `provides_pottery_pattern`, looked up in the connection's registry. A side
+/// without one, as a brick has none, is `None`.
+// TODO: older servers' form isn't rewritten yet (`net/translate` changelog).
+pub fn decorated_pot_patterns(
+    nbt: &NbtCompound,
+    registries: &crate::net::registry_holder::RegistryHolder,
+) -> [Option<String>; 4] {
+    let Some(sides) = nbt.compound("sherds") else {
+        return Default::default();
+    };
+    let patterns = registries.get(&DECORATED_POT_PATTERN_REGISTRY.into());
+    let item_pattern = |id: &str| {
+        let kind: ItemKind = id.parse().ok()?;
+        pottery_pattern(&ItemStackData::new(kind, 1))
+    };
+    ["back", "left", "right", "front"].map(|side| {
+        let pattern = match sides.get(side)? {
+            NbtTag::String(id) => item_pattern(&id.to_str())?,
+            NbtTag::Compound(stack) => match stack
+                .compound("components")
+                .and_then(|components| components.string("minecraft:provides_pottery_pattern"))
+            {
+                Some(name) => Identifier::new(&*name.to_str()),
+                None => item_pattern(&stack.string("id")?.to_str())?,
+            },
+            _ => return None,
+        };
+        let asset_id = patterns?.map.get(&pattern)?.string("asset_id")?;
+        Some(Identifier::new(&*asset_id.to_str()).to_string())
+    })
+}
+
+/// `PROVIDES_POTTERY_PATTERN`: the pattern `stack` puts on a pot's side.
+// TODO: read the id by the connection's registry; it is taken as the game's
+// own, as the defaults' are (`pomme_item::defaults`).
+pub fn pottery_pattern(stack: &ItemStackData) -> Option<Identifier> {
+    let id = stack
+        .component::<ProvidesPotteryPattern>()?
+        .pattern
+        .protocol_id();
+    let key = DecoratedPotPatternKey::ALL.get(id as usize)?.clone();
+    Some(key.into_ident())
+}
+
+const DECORATED_POT_PATTERN_REGISTRY: &str = "minecraft:decorated_pot_pattern";
 
 /// A sign's two faces, vanilla `SignBlockEntity.frontText` and `backText`.
 #[derive(Clone, Debug, Default)]
@@ -638,6 +850,7 @@ impl SignText {
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::ItemKind;
     use simdnbt::owned::{NbtList, NbtTag};
 
     use super::*;
@@ -824,6 +1037,97 @@ mod tests {
     }
 
     #[test]
+    fn a_decorated_pot_turns_about_its_center_to_face_away() {
+        let props = |facing| crate::world::block::PropMap::from_pairs(vec![("facing", facing)]);
+        let turn = |facing| decorated_pot_transformation(&props(facing), None).unwrap();
+        let center = Vec3::splat(0.5);
+        for facing in ["north", "east", "south", "west"] {
+            assert!(
+                turn(facing)
+                    .transform_point3(center)
+                    .abs_diff_eq(center, 1e-6)
+            );
+        }
+        assert_eq!(
+            turn("south").transform_point3(Vec3::ZERO).round(),
+            Vec3::new(1.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            turn("north").transform_point3(Vec3::ZERO).round(),
+            Vec3::ZERO
+        );
+        assert!(decorated_pot_transformation(&props("up"), None).is_none());
+    }
+
+    #[test]
+    fn a_pot_wobbles_for_its_style_s_ticks_and_settles() {
+        let wobble = PotWobble::from_event(1, 1, 100).unwrap();
+        assert_eq!(wobble.angle(100, 0.0), Some(0.0));
+        assert!(wobble.angle(103, 0.0).is_some_and(|angle| angle != 0.0));
+        assert_eq!(wobble.angle(111, 0.0), None);
+        assert_eq!(PotWobble::from_event(1, 0, 0).unwrap().angle(8, 0.0), None);
+        assert!(PotWobble::from_event(1, 2, 0).is_none());
+        assert!(PotWobble::from_event(0, 0, 0).is_none());
+    }
+
+    /// Each side's pattern is its item's, or the one its components name,
+    /// drawn with the `asset_id` the connection's registry gives it.
+    #[test]
+    fn decorated_pot_sides_take_their_pattern_s_asset() {
+        let mut registries = crate::net::registry_holder::RegistryHolder::default();
+        let pattern = |asset: &str| {
+            let mut data = NbtCompound::new();
+            data.insert("asset_id", NbtTag::String(asset.into()));
+            Some(data)
+        };
+        registries.append(
+            DECORATED_POT_PATTERN_REGISTRY.into(),
+            vec![
+                (
+                    "minecraft:angler".into(),
+                    pattern("minecraft:angler_pottery_pattern"),
+                ),
+                ("minecraft:heart".into(), pattern("custom:hearts")),
+            ],
+        );
+        let item = |id: &str| {
+            let mut stack = NbtCompound::new();
+            stack.insert("id", NbtTag::String(id.into()));
+            stack
+        };
+        let mut patched = item("minecraft:brick");
+        let mut components = NbtCompound::new();
+        components.insert(
+            "minecraft:provides_pottery_pattern",
+            NbtTag::String("minecraft:heart".into()),
+        );
+        patched.insert("components", NbtTag::Compound(components));
+        let mut sides = NbtCompound::new();
+        sides.insert(
+            "back",
+            NbtTag::String("minecraft:angler_pottery_sherd".into()),
+        );
+        sides.insert("left", NbtTag::Compound(item("minecraft:brick")));
+        sides.insert("right", NbtTag::Compound(patched));
+        let mut nbt = NbtCompound::new();
+        nbt.insert("sherds", NbtTag::Compound(sides));
+
+        assert_eq!(
+            decorated_pot_patterns(&nbt, &registries),
+            [
+                Some("minecraft:angler_pottery_pattern".to_owned()),
+                None,
+                Some("custom:hearts".to_owned()),
+                None,
+            ]
+        );
+        assert_eq!(
+            decorated_pot_patterns(&NbtCompound::new(), &registries),
+            [None, None, None, None]
+        );
+    }
+
+    #[test]
     fn sign_blocks_by_name() {
         let props = |pairs| crate::world::block::PropMap::from_pairs(pairs);
         let standing = SignBlock::of("dark_oak_sign", &props(vec![("rotation", "4")])).unwrap();
@@ -944,5 +1248,79 @@ mod tests {
         assert!(map.get(&here).is_none() && map.get(&far).is_some());
         map.remove(&next_column);
         assert!(near(&map).is_empty());
+    }
+
+    fn vault_nbt(item: NbtCompound) -> NbtCompound {
+        let mut shared = NbtCompound::default();
+        shared.insert("display_item", NbtTag::Compound(item));
+        let mut nbt = NbtCompound::default();
+        nbt.insert("shared_data", NbtTag::Compound(shared));
+        nbt
+    }
+
+    /// A vault shows its display item, keeps its spin through new data, and
+    /// shows nothing for a missing item.
+    #[test]
+    fn vault_loads_its_display_item_and_keeps_its_spin() {
+        let mut item = NbtCompound::default();
+        item.insert("id", NbtTag::String("minecraft:diamond".into()));
+        item.insert("count", NbtTag::Int(3));
+        let vault = |nbt| StoredBlockEntity::new(BlockEntityKind::Vault, nbt);
+
+        let modern = vault(vault_nbt(item));
+        let stack = modern.vault.as_ref().unwrap().item.as_ref().unwrap();
+        assert_eq!((stack.kind, stack.count), (ItemKind::Diamond, 3));
+        assert!(vault(NbtCompound::default()).vault.unwrap().item.is_none());
+
+        let mut old = vault(NbtCompound::default());
+        let spinning = old.vault.as_mut().unwrap();
+        spinning.tick();
+        spinning.tick();
+        let reloaded = modern.load_over(Some(&old));
+        let display = reloaded.vault.unwrap();
+        assert!(display.item.is_some());
+        assert_eq!(display.spin(0.0), 10.0);
+        assert_eq!(display.spin(1.0), 20.0);
+    }
+
+    /// `Mth.rotLerp` takes the short way round the wrap at 180 degrees.
+    #[test]
+    fn vault_spin_wraps_around() {
+        let mut display = VaultDisplay::default();
+        for _ in 0..18 {
+            display.tick();
+        }
+        assert_eq!(display.spin(0.5), 175.0);
+        assert_eq!(display.spin(1.0), 180.0);
+    }
+
+    /// A display item's components resolve against the connection's registry,
+    /// where an enchantment's id is its place.
+    #[test]
+    fn vault_display_item_keeps_its_components() {
+        use pomme_item::components::StoredEnchantments;
+        use pomme_registry::DataRegistry;
+
+        let mut registries = RegistryHolder::default();
+        registries.append(
+            ENCHANTMENT_REGISTRY.into(),
+            vec![
+                ("minecraft:protection".into(), Some(NbtCompound::new())),
+                ("minecraft:sharpness".into(), Some(NbtCompound::new())),
+            ],
+        );
+        let mut levels = NbtCompound::default();
+        levels.insert("minecraft:sharpness", NbtTag::Int(2));
+        let mut components = NbtCompound::default();
+        components.insert("minecraft:stored_enchantments", NbtTag::Compound(levels));
+        let mut item = NbtCompound::default();
+        item.insert("id", NbtTag::String("minecraft:enchanted_book".into()));
+        item.insert("count", NbtTag::Int(1));
+        item.insert("components", NbtTag::Compound(components));
+
+        let vault = StoredBlockEntity::loaded(BlockEntityKind::Vault, vault_nbt(item), &registries);
+        let stack = vault.vault.unwrap().item.unwrap();
+        let stored = stack.component::<StoredEnchantments>().unwrap();
+        assert_eq!(stored.levels, [(Enchantment::new_raw(1), 2)]);
     }
 }
