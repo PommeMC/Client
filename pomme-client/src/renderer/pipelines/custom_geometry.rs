@@ -26,6 +26,8 @@ pub enum CustomTexture {
     PaintingBack,
     /// `ExperienceOrbRenderer.EXPERIENCE_ORB_LOCATION`.
     ExperienceOrb,
+    /// `DragonFireballRenderer.TEXTURE_LOCATION`.
+    DragonFireball,
     /// The paintings atlas's missing sprite, for a variant with no texture.
     Missing,
     /// The blocks atlas, animated in place.
@@ -229,6 +231,12 @@ impl CustomGeometryPipeline {
                 resource_id!("minecraft:textures/entity/experience_orb.png"),
             ],
         )];
+        sources.push((
+            CustomTexture::DragonFireball,
+            vec![resource_id!(
+                "minecraft:textures/entity/enderdragon/dragon_fireball.png"
+            )],
+        ));
         match resources.list_resources("textures/painting", &|id| id.path().ends_with(".png")) {
             Ok(entries) => sources.extend(entries.into_keys().filter_map(|id| {
                 let name = id
