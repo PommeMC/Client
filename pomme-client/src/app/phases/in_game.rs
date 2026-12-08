@@ -5906,6 +5906,11 @@ pub fn update_game(
                         .collect(),
                     }
                 };
+                let lectern_book = (be.kind == BlockEntityKind::Lectern)
+                    .then(|| crate::world::block_entity::lectern_book_transformation(props));
+                if lectern_book == Some(None) {
+                    return None;
+                }
                 let variant = block_entity::variant_for_block(be.kind, id, props);
                 let yaw = block_entity::yaw_for_block(be.kind, props);
                 let openness_at = |p: &BlockPos| {
@@ -5946,6 +5951,11 @@ pub fn update_game(
                             .map(|sign| (sign.model_index(), sign.body_transformation()))
                             .or_else(|| {
                                 banner.map(|banner| (banner.model_index(), banner.transformation()))
+                            })
+                            .or_else(|| {
+                                lectern_book
+                                    .flatten()
+                                    .map(|transformation| (0, transformation))
                             })
                             .or_else(|| {
                                 (be.kind == BlockEntityKind::DecoratedPot)
