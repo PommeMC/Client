@@ -307,6 +307,11 @@ impl BlockStateData {
         self.is_air
     }
 
+    /// Vanilla `BlockState.canBeReplaced()`.
+    pub(crate) fn is_replaceable(&self) -> bool {
+        self.replaceable.unwrap_or(false)
+    }
+
     /// Vanilla `LeavesBlock`: every leaf block's id ends so.
     pub(crate) fn is_leaves(&self) -> bool {
         self.id.ends_with("_leaves")

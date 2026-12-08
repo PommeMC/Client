@@ -1050,7 +1050,21 @@ impl InteractionState {
         // TODO: other `Item.useOn` successes (hoes, flint and steel, bone
         // meal, ...) pass here and fall through to `useItem`.
         if place_block.is_none() {
-            return UseResult::Pass;
+            let placed = held.is_some_and(|stack| {
+                predict_place_sound(
+                    block_registry.block_state_table(),
+                    audio,
+                    hit,
+                    stack,
+                    chunks,
+                    player_aabb,
+                )
+            });
+            return if placed {
+                UseResult::Success { swing: true }
+            } else {
+                UseResult::Pass
+            };
         }
         self.predict_place(
             block_registry.block_state_table(),
@@ -2390,6 +2404,67 @@ pub(crate) fn send_swap_offhand(sender: &PacketSender) {
     );
 }
 
+/// The block a `BlockItem` places when it is named apart from its item.
+fn block_of_item(item: &str) -> &str {
+    match item {
+        "redstone" => "redstone_wire",
+        "string" => "tripwire",
+        "wheat_seeds" => "wheat",
+        "cocoa_beans" => "cocoa",
+        "carrot" => "carrots",
+        "potato" => "potatoes",
+        "beetroot_seeds" => "beetroots",
+        "melon_seeds" => "melon_stem",
+        "pumpkin_seeds" => "pumpkin_stem",
+        "torchflower_seeds" => "torchflower_crop",
+        "pitcher_pod" => "pitcher_crop",
+        "sweet_berries" => "sweet_berry_bush",
+        "glow_berries" => "cave_vines",
+        _ => item,
+    }
+}
+
+/// Vanilla `BlockItem.place`'s sound for a block whose state is not predicted:
+/// the placer is left out of the server's broadcast, so it only hears this.
+/// The block is not written, so the server's update is the only change.
+// TODO: `getStateForPlacement` and `canSurvive` are not ported, so a
+// placement the server refuses for them (a torch on air, a door without room
+// above) still plays the sound. A click on a block of the held item (slab,
+// candle, sea pickle, snow layer) is not stacked, and `SolidBucketItem`'s
+// own place sound is not played.
+fn predict_place_sound(
+    table: BlockStateTable,
+    audio: &AudioEngine,
+    hit: BlockHitResult,
+    stack: &ItemStackData,
+    chunks: &ChunkStore,
+    player_aabb: Aabb,
+) -> bool {
+    let item = item_resource_name(stack.kind);
+    let name = block_of_item(&item);
+    let Some(default) = table.first_state_of(name).filter(|_| name != "air") else {
+        return false;
+    };
+    let state_at =
+        |pos: BlockPos| table.block_state_data(chunks.get_block_state(pos.x, pos.y, pos.z));
+    let clicked = state_at(hit.block_pos);
+    let pos = if clicked.is_replaceable() && clicked.id() != name {
+        hit.block_pos
+    } else {
+        hit.block_pos.relative(hit.face)
+    };
+    let target = state_at(pos);
+    let placed = table.block_state_data(default);
+    if !(target.is_air() || target.is_replaceable())
+        || placed.has_collision() && Aabb::block(pos.x, pos.y, pos.z).intersects(&player_aabb)
+    {
+        return false;
+    }
+    let sounds = block_sounds_for_id(table, name);
+    play_placed_or_broken(audio, &sounds.place_event, sounds, pos);
+    true
+}
+
 /// The wall block of a single-state torch's `StandingAndWallBlockItem`.
 fn wall_torch(standing: &str) -> Option<&'static str> {
     match standing {
@@ -2834,6 +2909,31 @@ mod tests {
         ));
         assert!(!same_item_same_components(Some(&a), None));
         assert!(same_item_same_components(None, None));
+    }
+
+    #[test]
+    fn renamed_block_items_resolve_to_blocks() {
+        let table = BlockRegistry::native().block_state_table();
+        for item in [
+            "redstone",
+            "string",
+            "wheat_seeds",
+            "cocoa_beans",
+            "carrot",
+            "potato",
+            "beetroot_seeds",
+            "melon_seeds",
+            "pumpkin_seeds",
+            "torchflower_seeds",
+            "pitcher_pod",
+            "sweet_berries",
+            "glow_berries",
+        ] {
+            let block = block_of_item(item);
+            assert_ne!(block, item);
+            assert!(table.first_state_of(block).is_some(), "{item} -> {block}");
+        }
+        assert_eq!(block_of_item("oak_stairs"), "oak_stairs");
     }
 
     /// Torch placement at (1, 64, 1), with stone behind it to the north
