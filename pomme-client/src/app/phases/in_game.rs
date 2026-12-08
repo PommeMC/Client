@@ -3339,7 +3339,7 @@ fn run_ticks(
         game.particle_store
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
-        game.chunk_store.block_entities.tick_gateways();
+        game.chunk_store.block_entities.tick_client();
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
@@ -5657,6 +5657,21 @@ pub fn update_game(
         )
     };
 
+    if !benchmark_running {
+        let (eye, anchor) = (
+            gfx.renderer.camera_render_position(),
+            gfx.renderer.camera_anchor(),
+        );
+        item_renders.extend(vault_item_render_infos(
+            game,
+            &world_light,
+            &mut gfx.renderer,
+            eye,
+            anchor,
+            partial_tick,
+        ));
+    }
+
     let mut moving_block_renders =
         moving_block_renders(game, gfx.renderer.camera_render_position(), partial_tick);
 
@@ -6470,23 +6485,62 @@ fn emit_item_copies(
     light: LightLevels,
     outline_color: Option<u32>,
 ) {
+    let bob = (age_f / 10.0 + bob_offset).sin() * 0.1 + 0.1;
+    let spin = age_f / 20.0 + bob_offset;
+    // hover = bob + (-modelBoundingBox.minY) + 0.0625
+    let hover_y = bob - min_y + 0.0625;
+    let base = glam::Mat4::from_translation(anchor_rel_pos + glam::Vec3::new(0.0, hover_y, 0.0))
+        * glam::Mat4::from_rotation_y(spin);
+    emit_item_cluster(
+        infos,
+        render_assets,
+        ClusterItem {
+            name: item_name,
+            id: item_id,
+            damage,
+            count,
+            stack: item_stack,
+        },
+        base,
+        ground_transform,
+        z_size,
+        light,
+        outline_color,
+    );
+}
+
+/// The stack a cluster draws.
+struct ClusterItem<'a> {
+    name: &'a str,
+    id: u32,
+    damage: i32,
+    count: i32,
+    stack: Option<&'a pomme_item::ItemStackData>,
+}
+
+/// `ItemEntityRenderer.renderMultipleFromCount`: the copies of a stack under
+/// `base`.
+#[allow(clippy::too_many_arguments)]
+fn emit_item_cluster(
+    infos: &mut Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo>,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
+    item: ClusterItem,
+    base: glam::Mat4,
+    ground_transform: glam::Mat4,
+    z_size: f32,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
     use crate::renderer::pipelines::item_entity::ItemRenderInfo;
     use crate::util::JavaRandom;
 
-    let bob = (age_f / 10.0 + bob_offset).sin() * 0.1 + 0.1;
-    let spin = age_f / 20.0 + bob_offset;
-    let copies = stack_render_count(count);
-    // hover = bob + (-modelBoundingBox.minY) + 0.0625
-    let hover_y = bob - min_y + 0.0625;
-
-    let base = glam::Mat4::from_translation(anchor_rel_pos + glam::Vec3::new(0.0, hover_y, 0.0))
-        * glam::Mat4::from_rotation_y(spin);
+    let copies = stack_render_count(item.count);
     // Dropped item entities are not LivingEntity owners in vanilla, so a
     // `team` tint source falls back to the JSON default here.
     let tints: std::sync::Arc<[u32]> = render_assets
-        .item_tint_palette(item_name, item_stack, None)
+        .item_tint_palette(item.name, item.stack, None)
         .into();
-    let name: std::sync::Arc<str> = item_name.into();
+    let name: std::sync::Arc<str> = item.name.into();
     let mut push = |copy_offset: glam::Mat4| {
         infos.push(ItemRenderInfo {
             item_name: name.clone(),
@@ -6499,7 +6553,7 @@ fn emit_item_copies(
     };
 
     // ItemClusterRenderState.getSeedForItemStack: registry id + damage value.
-    let mut rng = JavaRandom::new(item_stack_seed(item_id, damage));
+    let mut rng = JavaRandom::new(item_stack_seed(item.id, item.damage));
     let mut jitter = |spread: f32| (rng.next_float() * 2.0 - 1.0) * spread;
 
     if z_size > 0.0625 {
@@ -6607,6 +6661,60 @@ fn shadow_casters(
             ..Default::default()
         });
     entities.chain(items).collect()
+}
+
+/// Vanilla `VaultRenderer`: a vault's display item, spinning in its cage.
+fn vault_item_render_infos(
+    game: &GameState,
+    world_light: &WorldLight,
+    renderer: &mut Renderer,
+    eye: glam::DVec3,
+    anchor: glam::DVec3,
+    partial_tick: f32,
+) -> Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo> {
+    use pomme_registry::Registry;
+    /// `BlockEntityRenderer.getViewDistance`.
+    const VIEW_DISTANCE: f64 = 64.0;
+    let mut infos = Vec::new();
+    for (pos, be) in game.chunk_store.block_entities.near(eye, VIEW_DISTANCE) {
+        let Some(vault) = &be.vault else { continue };
+        let Some(stack) = &vault.item else { continue };
+        if pos.center().distance_squared(eye) >= VIEW_DISTANCE * VIEW_DISTANCE {
+            continue;
+        }
+        let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+        if game.block_registry.block_state_data(state).id() != "vault" {
+            continue;
+        }
+        let name = crate::player::inventory::item_resource_name(stack.kind);
+        let Some(model) = dropped_item_model(renderer, &name, Some(stack)) else {
+            continue;
+        };
+        let (ground_transform, _, z_size) = dropped_item_geometry(renderer, &model);
+        let damage = stack
+            .component::<pomme_item::components::Damage>()
+            .map_or(0, |component| component.amount);
+        let origin = (pos.corner() - anchor).as_vec3();
+        let base = glam::Mat4::from_translation(origin + glam::Vec3::new(0.5, 0.4, 0.5))
+            * glam::Mat4::from_rotation_y(vault.spin(partial_tick).to_radians());
+        emit_item_cluster(
+            &mut infos,
+            renderer.render_assets(),
+            ClusterItem {
+                name: &model,
+                id: stack.kind.to_u32(),
+                damage,
+                count: stack.count,
+                stack: Some(stack),
+            },
+            base,
+            ground_transform,
+            z_size,
+            block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
+            None,
+        );
+    }
+    infos
 }
 
 /// A dropped stack's mesh key, its mesh built; none when it draws nothing.
