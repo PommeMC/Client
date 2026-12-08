@@ -1360,9 +1360,7 @@ impl InteractionState {
             sound: SoundRef::of_item(&consumable.sound),
             drink: consumable.animation == ItemUseAnimation::Drink,
             has_particles: consumable.has_consume_particles,
-            // TODO: vanilla picks the crumbs' sprite from the stack's item
-            // model (`BreakingItemParticle.ItemParticleProvider.getSprite`).
-            texture: format!("item/{}", item_resource_name(stack.kind)),
+            texture: crate::particle::item_particle_texture(stack.kind),
         };
         if duration > 0 {
             self.using_item = Some(ActiveUse {

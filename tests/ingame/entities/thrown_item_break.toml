@@ -1,0 +1,67 @@
+# A snowball and an egg dropped onto stone break into eight crumbs of their
+# item where they land (`handleEntityEvent(3)`): the egg's with a little
+# velocity, the snowball's with none. They fall a few ticks first, since one
+# that lands on its first tick breaks before any client tracks it. An egg
+# hatches a chick one time in eight, which the cleanup removes.
+
+deterministic = false
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 700.0 -58.4 698.6 0 60"
+
+[[step]]
+expect = { player = { position = [700.0, -58.4, 698.6] } }
+
+[[step]]
+expect = { block = "grass_block", at = [700, -61, 700] }
+
+[[step]]
+chat = "/fill 698 -61 698 702 -61 702 minecraft:stone"
+
+[[step]]
+expect = { block = "stone", at = [700, -61, 700] }
+
+[[step]]
+chat = "/summon minecraft:snowball 699.6 -57.0 700.0 {Motion:[0.0,-0.2,0.0]}"
+
+[[step]]
+chat = "/summon minecraft:egg 700.4 -57.0 700.0 {Motion:[0.0,-0.2,0.0]}"
+
+[[step]]
+wait_ticks = 8
+
+[[step]]
+screenshot = "landed_8"
+
+[[step]]
+wait_ticks = 2
+
+[[step]]
+screenshot = "landed_10"
+
+[[step]]
+wait_ticks = 2
+
+[[step]]
+screenshot = "landed_12"
+
+[[step]]
+chat = "/fill 698 -61 698 702 -61 702 minecraft:grass_block"
+
+[[step]]
+chat = "/kill @e[type=chicken,x=700,y=-60,z=700,distance=..4]"
+
+[[step]]
+expect = { block = "grass_block", at = [700, -61, 700] }

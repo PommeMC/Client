@@ -2622,6 +2622,11 @@ pub enum SpriteId {
     HeartHalf,
     HeartAbsorbingFull,
     HeartAbsorbingHalf,
+    HeartContainerHardcore,
+    HeartHardcoreFull,
+    HeartHardcoreHalf,
+    HeartAbsorbingHardcoreFull,
+    HeartAbsorbingHardcoreHalf,
     HeartVehicleContainer,
     HeartVehicleFull,
     HeartVehicleHalf,
@@ -3264,6 +3269,31 @@ fn build_sprite_atlas(
         (
             SpriteId::HeartAbsorbingHalf,
             resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_half.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartContainerHardcore,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/container_hardcore.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartHardcoreFull,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/hardcore_full.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartHardcoreHalf,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/hardcore_half.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartAbsorbingHardcoreFull,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_hardcore_full.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartAbsorbingHardcoreHalf,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_hardcore_half.png"),
             0.0,
         ),
         (

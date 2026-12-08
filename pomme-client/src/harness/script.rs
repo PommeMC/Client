@@ -46,6 +46,10 @@ struct ScriptFile {
     /// a table; `tools/ingame-test` reads it.
     #[serde(default, rename = "server_resource_pack")]
     _server_resource_pack: Option<toml::Value>,
+    /// The `server.properties` keys the script's own server sets;
+    /// `tools/ingame-test` reads them.
+    #[serde(default, rename = "server_properties")]
+    _server_properties: Option<toml::Value>,
 }
 
 /// One `[[step]]` table: exactly one action, plus an optional timeout.

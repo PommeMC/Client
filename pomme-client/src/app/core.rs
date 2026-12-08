@@ -8,7 +8,7 @@ use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
-use pomme_registry::builtin::BlockEntityKind;
+use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Fullscreen, Window};
@@ -344,18 +344,37 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
 }
 
 /// The texture of what `e` holds in its main hand, for its eating crumbs.
-// TODO: vanilla picks the sprite from the stack's item model
-// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     let pomme_item::ItemStack::Present(held) =
         e.equipment(pomme_item::components::EquipmentSlot::Mainhand)?
     else {
         return None;
     };
-    Some(format!(
-        "item/{}",
-        crate::player::inventory::item_resource_name(held.kind)
-    ))
+    Some(crate::particle::item_particle_texture(held.kind))
+}
+
+/// `ThrownEgg` and `Snowball`'s `handleEntityEvent(3)`: the item-break puff.
+/// An egg without an item draws none; a snowball without one draws
+/// `ITEM_SNOWBALL`.
+fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
+    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak, item_particle_texture};
+
+    let Some(e) = game.non_living_store.get(id) else {
+        return;
+    };
+    let held = e.item.as_ref().map(|item| item.kind);
+    let (item, kind) = match (e.kind, held) {
+        (EntityKind::Egg, Some(item)) => (item, ItemBreak::Item(EGG_BREAK_SPREAD)),
+        (EntityKind::Snowball, Some(item)) => (item, ItemBreak::Item(0.0)),
+        (EntityKind::Snowball, None) => (ItemKind::Snowball, ItemBreak::Snowball),
+        _ => return,
+    };
+    game.particle_store.add_thrown_item_break_particles(
+        &item_particle_texture(item),
+        e.position.into(),
+        kind,
+        camera_pos,
+    );
 }
 
 /// The client half of `Panda.addEatingParticles`, flagged by the entity tick
@@ -4045,6 +4064,7 @@ impl AppCore {
                         );
                     }
                     game.entity_store.mark_dead(id);
+                    thrown_item_break(game, id, renderer.camera_render_position());
                 }
                 NetworkEvent::ItemPickedUp {
                     item_id,

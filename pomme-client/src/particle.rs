@@ -304,6 +304,18 @@ impl Particle {
         p
     }
 
+    /// One particle of a thrown egg's or snowball's break.
+    fn item_break(pos: DVec3, kind: ItemBreak, region: AtlasRegion) -> Self {
+        match kind {
+            ItemBreak::Item(spread) => {
+                let jitter = || (f64::from(fastrand::f32()) - 0.5) * spread;
+                Self::breaking_item(pos, dvec3(jitter(), jitter(), jitter()), region)
+            }
+            // `BreakingItemParticle`'s short constructor, without the 0.1.
+            ItemBreak::Snowball => Self::terrain(pos, DVec3::ZERO, region, [1.0; 3]),
+        }
+    }
+
     /// Vanilla `Particle.tick`. Returns false when the particle expires.
     fn tick(
         &mut self,
@@ -619,6 +631,28 @@ impl ServerParticleKind {
     }
 }
 
+/// The sprite an item particle of `kind` draws.
+// TODO: vanilla picks the sprite from the stack's item model
+// (`BreakingItemParticle.ItemParticleProvider.getSprite`).
+pub fn item_particle_texture(kind: pomme_registry::builtin::ItemKind) -> String {
+    format!(
+        "item/{}",
+        crate::player::inventory::item_resource_name(kind)
+    )
+}
+
+/// `ThrownEgg.handleEntityEvent`'s per-axis velocity range.
+pub const EGG_BREAK_SPREAD: f64 = 0.08;
+
+/// What a thrown egg's or snowball's break (`handleEntityEvent(3)`) spawns.
+#[derive(Clone, Copy, Debug)]
+pub enum ItemBreak {
+    /// `ParticleTypes.ITEM`, with up to this much random velocity per axis.
+    Item(f64),
+    /// `ParticleTypes.ITEM_SNOWBALL`, for a snowball without an item.
+    Snowball,
+}
+
 pub struct ParticleStore {
     particles: Vec<Particle>,
     /// Spawned this tick; drained after live particles tick, so a particle's
@@ -835,6 +869,26 @@ impl ParticleStore {
                 crumb_velocity(x_rot, y_rot),
                 region,
             ));
+        }
+    }
+
+    /// Vanilla `handleEntityEvent(3)` on a `ThrownEgg` or `Snowball`: eight
+    /// particles of `texture` at the projectile.
+    pub fn add_thrown_item_break_particles(
+        &mut self,
+        texture: &str,
+        pos: DVec3,
+        kind: ItemBreak,
+        camera_pos: DVec3,
+    ) {
+        let Some(region) = self.item_region(texture) else {
+            return;
+        };
+        if beyond_particle_range(camera_pos, pos) {
+            return;
+        }
+        for _ in 0..8 {
+            self.push(Particle::item_break(pos, kind, region));
         }
     }
 
@@ -1193,6 +1247,32 @@ mod tests {
         assert_eq!(poof.light(&world), LightLevels::new(15, 0));
         let explosion = Particle::explosion(DVec3::ZERO, 1.0, &[region; 16]);
         assert_eq!(explosion.light(&world), LightLevels::FULL_BRIGHT);
+    }
+
+    /// `ParticleTypes.ITEM` scales the base velocity by 0.1 before adding the
+    /// spread; `ITEM_SNOWBALL` keeps it whole.
+    #[test]
+    fn a_thrown_item_break_takes_its_providers_velocity() {
+        // The base velocity's bounds (`Particle`'s constructor): 0.18 across,
+        // -0.08 to 0.28 up.
+        let within = |v: DVec3, scale: f64, spread: f64| {
+            let reach = 0.18 * scale + spread / 2.0;
+            v.x.abs() <= reach
+                && v.z.abs() <= reach
+                && (-0.08 * scale - spread / 2.0..=0.28 * scale + spread / 2.0).contains(&v.y)
+        };
+        let region = AtlasRegion::UNIT;
+        let mut snowball_rose = false;
+        for _ in 0..200 {
+            let egg = Particle::item_break(DVec3::ZERO, ItemBreak::Item(EGG_BREAK_SPREAD), region);
+            assert!(within(egg.vel, 0.1, EGG_BREAK_SPREAD), "{}", egg.vel);
+            let item = Particle::item_break(DVec3::ZERO, ItemBreak::Item(0.0), region);
+            assert!(within(item.vel, 0.1, 0.0), "{}", item.vel);
+            let snowball = Particle::item_break(DVec3::ZERO, ItemBreak::Snowball, region);
+            assert!(within(snowball.vel, 1.0, 0.0), "{}", snowball.vel);
+            snowball_rose |= snowball.vel.y > 0.05;
+        }
+        assert!(snowball_rose);
     }
 
     /// Distinguishable frames, `u_min` being the frame's index.
