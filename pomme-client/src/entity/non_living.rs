@@ -722,6 +722,18 @@ impl NonLivingStore {
         self.experimental_minecarts = enabled;
     }
 
+    pub fn experimental_minecarts(&self) -> bool {
+        self.experimental_minecarts
+    }
+
+    /// The minecarts' boxes.
+    pub fn minecart_boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
+        self.entities
+            .values()
+            .filter(|e| is_minecart(e.kind))
+            .map(|e| e.dimensions_box(*e.position))
+    }
+
     /// `handleMinecartAlongTrack`.
     pub fn add_minecart_steps(&mut self, id: i32, steps: &[MinecartStep]) {
         if let Some(lerp) = self
