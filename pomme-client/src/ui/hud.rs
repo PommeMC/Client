@@ -1541,6 +1541,43 @@ fn heart_layout(max_health: f32, health: f32, absorption_halves: i32) -> HeartLa
 /// `y_row_bottom` is the BOTTOM of the bottom row; vanilla's `yLineBase` is
 /// its top, so `y_row_bottom - icon_size` ≡ `yLineBase * gs` and vanilla's
 /// downward-growing y offsets map unchanged.
+/// `Hud.HeartType`, without the blinking sprites.
+// TODO: the blinking sprites, and the poisoned, withered and frozen types.
+#[derive(Clone, Copy)]
+enum HeartType {
+    Container,
+    Normal,
+    Absorbing,
+}
+
+impl HeartType {
+    /// `getSprite`, with `blink` false.
+    fn sprite(self, hardcore: bool, half: bool) -> SpriteId {
+        use SpriteId::*;
+        let [full, half_sprite, hardcore_full, hardcore_half] = match self {
+            Self::Container => [
+                HeartContainer,
+                HeartContainer,
+                HeartContainerHardcore,
+                HeartContainerHardcore,
+            ],
+            Self::Normal => [HeartFull, HeartHalf, HeartHardcoreFull, HeartHardcoreHalf],
+            Self::Absorbing => [
+                HeartAbsorbingFull,
+                HeartAbsorbingHalf,
+                HeartAbsorbingHardcoreFull,
+                HeartAbsorbingHardcoreHalf,
+            ],
+        };
+        match (hardcore, half) {
+            (false, false) => full,
+            (false, true) => half_sprite,
+            (true, false) => hardcore_full,
+            (true, true) => hardcore_half,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_hearts(
     elements: &mut Vec<MenuElement>,
@@ -1575,34 +1612,18 @@ fn build_hearts(
                 tint: WHITE,
             });
         };
-        // TODO: blinking container variants.
-        push(if hardcore {
-            SpriteId::HeartContainerHardcore
-        } else {
-            SpriteId::HeartContainer
-        });
+        push(HeartType::Container.sprite(hardcore, false));
         let halves = i * 2;
         if i >= layout.health_containers {
             // TODO: WITHERED replaces ABSORBING under the wither effect.
             let ah = halves - max_health_halves;
             if ah < absorption_halves {
-                push(match (hardcore, ah + 1 == absorption_halves) {
-                    (false, true) => SpriteId::HeartAbsorbingHalf,
-                    (false, false) => SpriteId::HeartAbsorbingFull,
-                    (true, true) => SpriteId::HeartAbsorbingHardcoreHalf,
-                    (true, false) => SpriteId::HeartAbsorbingHardcoreFull,
-                });
+                push(HeartType::Absorbing.sprite(hardcore, ah + 1 == absorption_halves));
             }
         }
-        // TODO: blinking old-health overlay; poisoned/withered/frozen heart
-        // types.
+        // TODO: blinking old-health overlay.
         if halves < current_health {
-            push(match (hardcore, halves + 1 == current_health) {
-                (false, true) => SpriteId::HeartHalf,
-                (false, false) => SpriteId::HeartFull,
-                (true, true) => SpriteId::HeartHardcoreHalf,
-                (true, false) => SpriteId::HeartHardcoreFull,
-            });
+            push(HeartType::Normal.sprite(hardcore, halves + 1 == current_health));
         }
     }
 }

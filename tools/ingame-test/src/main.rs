@@ -140,11 +140,16 @@ fn run(
         let version = versions[0];
         let server = server_jar(&version)?;
         let java = java(server.java_major)?;
-        let extra = scripts
-            .iter()
-            .filter(|_| !names.is_empty())
-            .map(|script| script_properties(script))
-            .collect::<Result<String, _>>()?;
+        // With no scripts named, `scripts` is all of them: none sets the
+        // properties then.
+        let extra = if names.is_empty() {
+            String::new()
+        } else {
+            scripts
+                .iter()
+                .map(|script| script_properties(script))
+                .collect::<Result<String, _>>()?
+        };
         let mut server = Server::start(&java, &server.jar, &server.dir, &extra)?;
         println!(
             "Vanilla {} server ready on {HOST}:{}",
@@ -330,11 +335,14 @@ fn script_properties(script: &Path) -> Result<String, String> {
     };
     table
         .into_iter()
-        .map(|(key, value)| match value {
-            toml::Value::String(value) => Ok(format!("{key}={value}\n")),
-            toml::Value::Boolean(value) => Ok(format!("{key}={value}\n")),
-            toml::Value::Integer(value) => Ok(format!("{key}={value}\n")),
-            _ => Err(invalid()),
+        .map(|(key, value)| {
+            let value = match value {
+                toml::Value::String(value) => value,
+                toml::Value::Boolean(value) => value.to_string(),
+                toml::Value::Integer(value) => value.to_string(),
+                _ => return Err(invalid()),
+            };
+            Ok(format!("{key}={value}\n"))
         })
         .collect()
 }
