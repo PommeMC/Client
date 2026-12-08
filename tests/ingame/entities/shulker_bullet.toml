@@ -8,12 +8,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 0.5 -60 3.3 180 30"
 
 [[step]]
@@ -73,6 +67,3 @@ chat = "/kill @e[type=!player]"
 
 [[step]]
 wait_ms = 1500
-
-[[step]]
-chat = "/gamerule advance_time true"

@@ -75,6 +75,12 @@ wait_ms = 60
 chat = "/kill @e[type=!player]"
 
 [[step]]
+chat = "/fill -6 -63 -3 7 -62 8 minecraft:dirt"
+
+[[step]]
+chat = "/fill -6 -61 -3 7 -61 8 minecraft:grass_block"
+
+[[step]]
 wait_ms = 1000
 
 [[step]]
