@@ -5,6 +5,7 @@
 use crossbeam_channel::Sender;
 use pomme_protocol::codec::DecodeResult;
 use pomme_protocol::entity::{self, EntityPacket};
+use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::Registry;
 use pomme_registry::builtin::EntityKind;
 
@@ -137,7 +138,10 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
         // uses the aggressive flag instead).
         // TODO: the animation's type and length are unused; 26.3 swings
         // through `SwingState.startIfAble` with them.
-        EntityPacket::Swing { id, .. } => NetworkEvent::EntitySwing { id },
+        EntityPacket::Swing { id, hand, .. } => NetworkEvent::EntitySwing {
+            id,
+            hand: InteractionHand::from_ordinal(hand),
+        },
         EntityPacket::Event { id, event } => entity_event(id, event)?,
         EntityPacket::HurtAnimation { id, yaw } => NetworkEvent::HurtAnimation { id, yaw },
         EntityPacket::Damage { id, .. } => NetworkEvent::EntityDamaged { id },

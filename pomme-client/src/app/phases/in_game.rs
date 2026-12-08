@@ -1024,7 +1024,8 @@ impl GameState {
             .filter(|&(&id, e)| {
                 id != boat_id
                     && !passengers.is_some_and(|p| p.contains(&id))
-                    && (crate::entity::is_boat(e.entity_type) || self.is_pushable(e))
+                    && (crate::entity::is_boat(e.entity_type)
+                        || crate::entity::is_pushable(e, self.tab_list.is_spectator(e)))
             })
             .map(|(_, e)| {
                 if crate::entity::is_boat(e.entity_type) {
@@ -1044,15 +1045,6 @@ impl GameState {
             );
         }
         boxes
-    }
-
-    /// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor
-    /// stands and bats never are.
-    // TODO: nor while on a ladder, and a ridden horse isn't either.
-    fn is_pushable(&self, e: &crate::entity::LivingEntity) -> bool {
-        e.health > 0.0
-            && !matches!(e.entity_type, EntityKind::ArmorStand | EntityKind::Bat)
-            && !self.tab_list.is_spectator(e)
     }
 
     // TODO: vanilla scales each distance by `getScale()` (the `scale`

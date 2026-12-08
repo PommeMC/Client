@@ -1,0 +1,191 @@
+# Placing entities from items swings the hand: a spawn egg on the ground, an item
+# frame on a wall, a boat on water and a minecart on a rail.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/tp @s 520.5 -60 520.5 0 0"
+
+[[step]]
+expect = { player = { position = [520.5, -60.0, 520.5] } }
+
+[[step]]
+chat = "/fill 519 -61 522 521 -61 524 minecraft:grass_block"
+
+[[step]]
+expect = { block = "grass_block", at = [520, -61, 523] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/gamerule random_tick_speed 0"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/give @s minecraft:pig_spawn_egg"
+
+[[step]]
+expect = { slot = 36, item = "pig_spawn_egg" }
+
+[[step]]
+look_at = [520.5, -60.01, 522]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { entity = "pig" }
+
+[[step]]
+chat = "/kill @e[type=pig]"
+
+[[step]]
+chat = "/fill 519 -60 523 521 -58 523 minecraft:stone"
+
+[[step]]
+expect = { block = "stone", at = [520, -59, 523] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/give @s minecraft:item_frame"
+
+[[step]]
+expect = { slot = 36, item = "item_frame" }
+
+[[step]]
+look_at = [520.5, -59, 522.97]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { entity = "item_frame" }
+
+[[step]]
+chat = "/kill @e[type=item_frame]"
+
+[[step]]
+chat = "/fill 519 -60 523 521 -58 523 minecraft:air"
+
+[[step]]
+chat = "/fill 519 -61 522 521 -61 524 minecraft:water"
+
+[[step]]
+expect = { block = "water", at = [520, -61, 523] }
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/give @s minecraft:oak_boat"
+
+[[step]]
+expect = { slot = 36, item = "oak_boat" }
+
+[[step]]
+look_at = [520.5, -60.2, 523.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { entity = "oak_boat" }
+
+[[step]]
+chat = "/kill @e[type=oak_boat]"
+
+[[step]]
+chat = "/fill 519 -61 522 521 -61 524 minecraft:grass_block"
+
+[[step]]
+chat = "/setblock 520 -60 522 minecraft:rail"
+
+[[step]]
+expect = { block = "rail", at = [520, -60, 522] }
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/give @s minecraft:minecart"
+
+[[step]]
+expect = { slot = 36, item = "minecart" }
+
+[[step]]
+look_at = [520.5, -59.95, 522.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/setblock 520 -60 522 minecraft:air"
+
+[[step]]
+chat = "/gamerule random_tick_speed 3"
