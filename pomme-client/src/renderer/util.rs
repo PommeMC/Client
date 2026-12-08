@@ -254,40 +254,6 @@ pub fn try_upload_image_level(
     uploaded
 }
 
-#[derive(Clone, Copy)]
-pub struct ImageArrayExtent {
-    pub width: u32,
-    pub height: u32,
-    pub layers: u32,
-}
-
-pub fn upload_image_array(
-    device: &rhi::backend::Device,
-    staging_buffer: rhi::backend::BufferHandle,
-    image: rhi::backend::TextureHandle,
-    extent: ImageArrayExtent,
-    bytes_per_pixel: u64,
-) -> Result<(), String> {
-    let ImageArrayExtent {
-        width,
-        height,
-        layers,
-    } = extent;
-    let layer_bytes = u64::from(width) * u64::from(height) * bytes_per_pixel;
-    device.try_submit(|encoder| {
-        let range = rhi::TextureRange {
-            layers,
-            ..rhi::TextureRange::BASE
-        };
-        encoder.upload_texture(
-            staging_buffer,
-            image,
-            range,
-            &layer_copies(width, height, layers, layer_bytes),
-        );
-    })
-}
-
 /// Base level copies of `layers` layers, each `layer_bytes` after the last.
 pub fn layer_copies(width: u32, height: u32, layers: u32, layer_bytes: u64) -> Vec<rhi::TexelCopy> {
     (0..layers)
