@@ -3316,7 +3316,6 @@ impl EntityStore {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// `PistonMovingBlockEntity.tick`'s push of every mob and boat in the way.
     pub fn push_by_moving_piston(
         &mut self,
@@ -3331,6 +3330,7 @@ impl EntityStore {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn tick_living(
         &mut self,
         chunks: &ChunkStore,
