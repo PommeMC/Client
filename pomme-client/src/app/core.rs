@@ -8,6 +8,7 @@ use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, MoveFlags, PlayerCommand, ResourcePackAction,
 };
+use pomme_registry::builtin::BlockEntityKind;
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Fullscreen, Window};
@@ -49,6 +50,7 @@ use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
+use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
@@ -3329,6 +3331,18 @@ impl AppCore {
                         .and_then(|entity| entity.spawner.as_mut())
                     {
                         spawner.trigger_event(action_id);
+                    } else if let Some(entity) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .filter(|entity| entity.kind == BlockEntityKind::DecoratedPot)
+                    {
+                        entity.pot_wobble = PotWobble::from_event(
+                            action_id,
+                            action_parameter,
+                            game.sky_state.game_time as i64,
+                        )
+                        .or(entity.pot_wobble);
                     } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);
@@ -3788,11 +3802,7 @@ impl AppCore {
                             _ => {}
                         }
                     }
-                    if index == 0
-                        && let crate::entity::MetaValue::Byte(flags) = value
-                    {
-                        game.item_entity_store.set_shared_flags(id, flags);
-                    }
+                    game.item_entity_store.apply_entity_data(id, index, value);
                     game.entity_store.apply_entity_data(id, index, value);
                     game.non_living_store.apply_entity_data(id, index, value);
                     // `HangingEntity.DATA_DIRECTION` moves its centre.

@@ -193,6 +193,8 @@ pub fn value_of(kind: DataComponentKind, bytes: &[u8], names: &dyn Names) -> Opt
         BundleContents,
         ChargedProjectiles,
         BlockItemStateProperties,
+        PotDecorations,
+        ProvidesPotteryPattern,
     );
     forms::value_of(kind, bytes, names)
 }
