@@ -3661,8 +3661,8 @@ impl AppCore {
                     pos,
                     data,
                 } => {
-                    // Vanilla `LevelEventHandler` case 2001 (block break).
-                    // The server excludes the breaking player from the
+                    // Vanilla `LevelEventHandler` case 2001 (block break) and 1009
+                    // (fire extinguished). The server excludes the breaking player from the
                     // broadcast; the local break's effects come from
                     // `predict_destroy`. TODO: the other level events.
                     // 1010/1011 (jukebox start/stop) only notify nearby
@@ -3671,6 +3671,13 @@ impl AppCore {
                     if event_type == 1010 || event_type == 1011 {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
+                    }
+                    if event_type == 1009 {
+                        crate::player::interaction::play_fire_extinguish_sound(
+                            &self.audio,
+                            pos,
+                            data,
+                        );
                     }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)
