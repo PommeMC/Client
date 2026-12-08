@@ -17,6 +17,7 @@ use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::MeshDispatcher;
 use crate::renderer::chunk::moving_blocks::MovingBlockRender;
+use crate::renderer::entity_model::llama_spit_body_transform;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
@@ -155,6 +156,10 @@ fn push_entity(
         kind if is_arrow(kind) => out
             .entities
             .push(arrow(e, position, partial, outline, light())),
+        EntityKind::LlamaSpit => {
+            out.entities
+                .push(llama_spit(e, position, partial, outline, light()))
+        }
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
             if e.attached_to.is_some() {
@@ -339,6 +344,26 @@ fn arrow(
         arrow_shake: e.shake_time as f32 - partial,
         // `TippableArrowRenderer`: a colour above 0 is tipped.
         variant_index: u32::from(e.kind == EntityKind::Arrow && e.arrow_color > 0),
+        outline_color,
+        light,
+        ..Default::default()
+    }
+}
+
+/// `LlamaSpitRenderer`: yaw - 90 about Y, then the pitch about Z, like an
+/// arrow, lifted 0.15.
+fn llama_spit(
+    e: &NonLivingEntity,
+    position: Position,
+    partial: f32,
+    outline_color: Option<u32>,
+    light: LightLevels,
+) -> EntityRenderInfo {
+    EntityRenderInfo {
+        position,
+        entity_kind: e.kind,
+        body_y_rot_deg: 270.0 - e.lerped_y_rot(partial),
+        body_transform: Some(llama_spit_body_transform(e.lerped_x_rot(partial))),
         outline_color,
         light,
         ..Default::default()

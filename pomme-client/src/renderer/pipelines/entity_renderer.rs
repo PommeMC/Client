@@ -2709,6 +2709,11 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
+    // The texture was `spit.png` on 1.21.11 and older.
+    const LLAMA_SPIT_TEX: &[&[ResourceId]] = &[&[
+        resource_id!("minecraft:textures/entity/llama/llama_spit.png"),
+        resource_id!("minecraft:textures/entity/llama/spit.png"),
+    ]];
     const SHULKER_BULLET_TEX: &[&[ResourceId]] = tex_table!("shulker" => "spark");
     // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
     const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
@@ -2867,6 +2872,12 @@ fn mob_definitions() -> Vec<MobDef> {
             EntityKind::Cushion,
             AnimationType::Static,
             opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
+        ),
+        // `LlamaSpitRenderer`.
+        single(
+            EntityKind::LlamaSpit,
+            AnimationType::Static,
+            opaque(entity_model::bake_llama_spit_model(), LLAMA_SPIT_TEX, 64),
         ),
         // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent` over it.
         MobDef {
