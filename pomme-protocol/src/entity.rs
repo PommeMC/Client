@@ -167,6 +167,12 @@ pub enum EntityPacket {
         vehicle: i32,
         passengers: Vec<i32>,
     },
+    /// `ClientboundSetEntityLinkPacket`: `holder` is 0 when `source` is let
+    /// go.
+    Link {
+        source: i32,
+        holder: i32,
+    },
 }
 
 /// Decodes packet `name`, or `None` if it isn't an entity packet.
@@ -277,6 +283,13 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<EntityPacket>> {
             Ok(EntityPacket::Passengers {
                 vehicle: r.var_i32()?,
                 passengers: ids(r)?,
+            })
+        },
+        // ClientboundSetEntityLinkPacket.java:20-21: plain ints.
+        "set_entity_link" => |r| {
+            Ok(EntityPacket::Link {
+                source: r.i32()?,
+                holder: r.i32()?,
             })
         },
         _ => return None,
@@ -578,6 +591,13 @@ mod tests {
             }
         );
         assert_eq!(
+            decode("set_entity_link", &[0, 0, 1, 0, 0, 0, 0, 0]),
+            EntityPacket::Link {
+                source: 256,
+                holder: 0
+            }
+        );
+        assert_eq!(
             decode("take_item_entity", &[9, 1, 3]),
             EntityPacket::TakeItem {
                 item: 9,
@@ -779,6 +799,13 @@ mod tests {
                 EntityPacket::Passengers {
                     vehicle: 7,
                     passengers: vec![8, 9],
+                },
+            ),
+            (
+                "set_entity_link/leashed",
+                EntityPacket::Link {
+                    source: 7,
+                    holder: 9,
                 },
             ),
             (

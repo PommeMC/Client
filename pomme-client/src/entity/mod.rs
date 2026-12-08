@@ -9,6 +9,7 @@ pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
+pub mod leash;
 pub mod light;
 pub mod non_living;
 pub mod shadow;

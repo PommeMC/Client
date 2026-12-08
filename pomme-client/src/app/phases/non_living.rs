@@ -17,6 +17,7 @@ use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::MeshDispatcher;
 use crate::renderer::chunk::moving_blocks::MovingBlockRender;
+use crate::renderer::entity_model::leash_knot_body_transform;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
@@ -194,6 +195,17 @@ fn push_entity(
             light: light(),
             ..Default::default()
         }),
+        // `LeashKnotRenderer`: no shadow.
+        EntityKind::LeashKnot => out.entities.push(EntityRenderInfo {
+            position: (*position).into(),
+            entity_kind: e.kind,
+            // `entity_matrix` turns by 180 minus this: no turn.
+            body_y_rot_deg: 180.0,
+            body_transform: Some(leash_knot_body_transform()),
+            outline_color: outline,
+            light: light(),
+            ..Default::default()
+        }),
         EntityKind::EndCrystal => {
             out.entities.push(EntityRenderInfo {
                 outline_color: outline,
@@ -299,6 +311,8 @@ fn render_reach(kind: EntityKind, size: f64) -> f64 {
         kind if is_item_frame(kind) => 16.0 * 64.0,
         EntityKind::FireworkRocket => 64.0,
         EntityKind::ShulkerBullet => 128.0,
+        // `LeashFenceKnotEntity.shouldRenderAtSqrDistance`.
+        EntityKind::LeashKnot => 32.0,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
         kind if non_living::thrown_item_style(kind).is_some() => size * 4.0 * 64.0,
         _ => size * 64.0,
