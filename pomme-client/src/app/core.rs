@@ -3775,11 +3775,7 @@ impl AppCore {
                             _ => {}
                         }
                     }
-                    if index == 0
-                        && let crate::entity::MetaValue::Byte(flags) = value
-                    {
-                        game.item_entity_store.set_shared_flags(id, flags);
-                    }
+                    game.item_entity_store.apply_entity_data(id, index, value);
                     game.entity_store.apply_entity_data(id, index, value);
                     game.non_living_store.apply_entity_data(id, index, value);
                     // `HangingEntity.DATA_DIRECTION` moves its centre.
