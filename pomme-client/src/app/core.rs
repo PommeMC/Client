@@ -152,9 +152,6 @@ enum InlineObjectContent {
 }
 
 /// Vanilla `PlayerSkinRenderCache.CACHE_DURATION`.
-/// `ThrownEgg.handleEntityEvent`'s per-axis velocity range.
-const EGG_BREAK_SPREAD: f64 = 0.08;
-
 const GLYPH_CACHE_DURATION: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// How long a frame spends on chunk packets before the rest wait for the
 /// next.
@@ -343,41 +340,46 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
     }
 }
 
-/// The texture of what `e` holds in its main hand, for its eating crumbs.
+/// The sprite an item particle of `kind` draws.
 // TODO: vanilla picks the sprite from the stack's item model
 // (`BreakingItemParticle.ItemParticleProvider.getSprite`).
+fn item_particle_texture(kind: ItemKind) -> String {
+    format!(
+        "item/{}",
+        crate::player::inventory::item_resource_name(kind)
+    )
+}
+
+/// The texture of what `e` holds in its main hand, for its eating crumbs.
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
     let pomme_item::ItemStack::Present(held) =
         e.equipment(pomme_item::components::EquipmentSlot::Mainhand)?
     else {
         return None;
     };
-    Some(format!(
-        "item/{}",
-        crate::player::inventory::item_resource_name(held.kind)
-    ))
+    Some(item_particle_texture(held.kind))
 }
 
 /// `ThrownEgg` and `Snowball`'s `handleEntityEvent(3)`: the item-break puff.
+/// An egg without an item draws none; a snowball without one draws
+/// `ITEM_SNOWBALL`.
 fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
+    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak};
+
     let Some(e) = game.non_living_store.get(id) else {
         return;
     };
-    let (spread, fallback) = match e.kind {
-        EntityKind::Egg => (EGG_BREAK_SPREAD, None),
-        EntityKind::Snowball => (0.0, Some(ItemKind::Snowball)),
+    let held = e.item.as_ref().map(|item| item.kind);
+    let (item, kind) = match (e.kind, held) {
+        (EntityKind::Egg, Some(item)) => (item, ItemBreak::Item(EGG_BREAK_SPREAD)),
+        (EntityKind::Snowball, Some(item)) => (item, ItemBreak::Item(0.0)),
+        (EntityKind::Snowball, None) => (ItemKind::Snowball, ItemBreak::Snowball),
         _ => return,
     };
-    let Some(kind) = e.item.as_ref().map(|item| item.kind).or(fallback) else {
-        return;
-    };
     game.particle_store.add_thrown_item_break_particles(
-        &format!(
-            "item/{}",
-            crate::player::inventory::item_resource_name(kind)
-        ),
+        &item_particle_texture(item),
         e.position.into(),
-        spread,
+        kind,
         camera_pos,
     );
 }
