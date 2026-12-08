@@ -11,12 +11,15 @@ use pomme_registry::builtin::EntityKind;
 use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
-use crate::entity::non_living::{self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame};
+use crate::entity::non_living::{
+    self, NonLivingEntity, PaintingShape, is_arrow, is_hurting_projectile, is_item_frame,
+};
 use crate::position::BlockPos;
 use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::MeshDispatcher;
 use crate::renderer::chunk::moving_blocks::MovingBlockRender;
+use crate::renderer::entity_model::wither_skull_body_transform;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
@@ -155,6 +158,10 @@ fn push_entity(
         kind if is_arrow(kind) => out
             .entities
             .push(arrow(e, position, partial, outline, light())),
+        EntityKind::WitherSkull => {
+            out.entities
+                .push(wither_skull(e, position, partial, outline, light()))
+        }
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
             if e.attached_to.is_some() {
@@ -300,7 +307,9 @@ fn render_reach(kind: EntityKind, size: f64) -> f64 {
         EntityKind::FireworkRocket => 64.0,
         EntityKind::ShulkerBullet => 128.0,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
-        kind if non_living::thrown_item_style(kind).is_some() => size * 4.0 * 64.0,
+        kind if non_living::thrown_item_style(kind).is_some() || is_hurting_projectile(kind) => {
+            size * 4.0 * 64.0
+        }
         _ => size * 64.0,
     }
 }
@@ -339,6 +348,31 @@ fn arrow(
         arrow_shake: e.shake_time as f32 - partial,
         // `TippableArrowRenderer`: a colour above 0 is tipped.
         variant_index: u32::from(e.kind == EntityKind::Arrow && e.arrow_color > 0),
+        outline_color,
+        light,
+        ..Default::default()
+    }
+}
+
+/// `WitherSkullRenderer`: the skull model, `dangerous` picking the
+/// invulnerable texture.
+fn wither_skull(
+    e: &NonLivingEntity,
+    position: Position,
+    partial: f32,
+    outline_color: Option<u32>,
+    light: LightLevels,
+) -> EntityRenderInfo {
+    EntityRenderInfo {
+        position,
+        entity_kind: e.kind,
+        // `entity_matrix` turns by 180 - this: no turn.
+        body_y_rot_deg: 180.0,
+        body_transform: Some(wither_skull_body_transform(
+            e.lerped_y_rot(partial),
+            e.lerped_x_rot(partial),
+        )),
+        variant_index: u32::from(e.dangerous),
         outline_color,
         light,
         ..Default::default()

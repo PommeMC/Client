@@ -76,6 +76,14 @@ fn default_item(kind: EntityKind) -> Option<ItemKind> {
     })
 }
 
+/// `AbstractHurtingProjectile`'s subclasses this store tracks.
+pub fn is_hurting_projectile(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Fireball | EntityKind::SmallFireball | EntityKind::WitherSkull
+    )
+}
+
 pub fn is_arrow(kind: EntityKind) -> bool {
     matches!(
         kind,
@@ -91,6 +99,7 @@ pub fn is_item_frame(kind: EntityKind) -> bool {
 pub fn is_non_living(kind: EntityKind) -> bool {
     is_arrow(kind)
         || thrown_item_style(kind).is_some()
+        || is_hurting_projectile(kind)
         || is_item_frame(kind)
         || matches!(
             kind,
@@ -112,6 +121,8 @@ const SHAKE_TIME: i32 = 7;
 /// `AbstractArrow.ID_FLAGS`' crit and no-physics bits.
 const FLAG_CRIT: u8 = 1;
 const FLAG_NO_PHYSICS: u8 = 2;
+/// `ProjectileUtil.rotateTowardsMovement`'s rotation speed.
+const HURTING_ROTATION_SPEED: f32 = 0.2;
 /// `LinearInterpolationHandler`'s default step count.
 const INTERPOLATION_STEPS: u32 = 3;
 /// `ItemPickupParticle.LIFE_TIME`.
@@ -168,6 +179,8 @@ pub struct NonLivingEntity {
     /// `Arrow.ID_EFFECT_COLOR`.
     pub arrow_color: i32,
     pub trident_loyalty: u8,
+    /// `WitherSkull.DATA_DANGEROUS`.
+    pub dangerous: bool,
     // Fireworks.
     /// `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET`: the entity it boosts.
     pub attached_to: Option<i32>,
@@ -255,6 +268,7 @@ impl NonLivingEntity {
             pierced: Vec::new(),
             arrow_color: -1,
             trident_loyalty: 0,
+            dangerous: false,
             attached_to: None,
             shot_at_angle: false,
             xp_value: 0,
@@ -820,6 +834,9 @@ impl NonLivingStore {
             (11, MetaValue::Byte(loyalty)) if e.kind == EntityKind::Trident => {
                 e.trident_loyalty = loyalty;
             }
+            (8, MetaValue::Bool(dangerous)) if e.kind == EntityKind::WitherSkull => {
+                e.dangerous = dangerous;
+            }
             // `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET` and
             // `DATA_SHOT_AT_ANGLE`.
             (9, MetaValue::OptionalUnsignedInt(attached))
@@ -963,8 +980,8 @@ impl NonLivingStore {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
                 EntityKind::Tnt => tick_tnt(e, world, smoke),
                 EntityKind::FallingBlock => tick_falling_block(e, world),
-                kind if thrown_item_style(kind).is_some() => {
-                    tick_thrown(e, id, world);
+                kind if thrown_item_style(kind).is_some() || is_hurting_projectile(kind) => {
+                    tick_thrown(e, id, world, smoke);
                     true
                 }
                 EntityKind::FireworkRocket => {
@@ -1379,17 +1396,24 @@ fn update_in_water(e: &mut NonLivingEntity, world: &TickWorld<'_>, pushed: bool)
 
 /// `ThrowableProjectile.tick`, `AbstractHurtingProjectile.tick` and
 /// `EyeOfEnder.tick` movement; hits are server-side.
-// TODO: the particles they spawn: underwater bubbles, a fireball's
-// `createParticleTrail` smoke and an eye of ender's PORTAL trail.
-fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
+// TODO: the particles they spawn: underwater bubbles and an eye of ender's
+// PORTAL trail.
+fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>, smoke: &mut Vec<DVec3>) {
     let in_water = e.in_water;
     match e.kind {
         // `EyeOfEnder.tick` runs `baseTick` before it moves.
         EntityKind::EyeOfEnder => update_in_water(e, world, true),
-        EntityKind::Fireball | EntityKind::SmallFireball => {
+        kind if is_hurting_projectile(kind) => {
             // `accelerationPower` stays its default on the client.
-            let inertia = f64::from(if in_water { 0.8f32 } else { 0.95 });
+            let inertia = f64::from(if in_water {
+                0.8f32
+            } else if e.dangerous {
+                0.73
+            } else {
+                0.95
+            });
             e.velocity = (e.velocity + crate::util::java_normalize(e.velocity) * 0.1) * inertia;
+            rotate_towards_movement(e, HURTING_ROTATION_SPEED);
         }
         kind => {
             let gravity = match kind {
@@ -1416,6 +1440,10 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
     // `super.tick()`: `Projectile.checkLeftOwner`, then `baseTick`.
     check_left_owner(e, id, world);
     update_in_water(e, world, true);
+    // `createParticleTrail`.
+    if is_hurting_projectile(e.kind) {
+        smoke.push(DVec3::new(e.position.x, e.position.y + 0.5, e.position.z));
+    }
 }
 
 /// `ShulkerBullet.tick` on the client: it drifts along its velocity, turns
@@ -2035,6 +2063,14 @@ mod tests {
         assert_eq!(display.interpolation, None);
         assert_eq!(*display.prev_position, DVec3::X);
         assert_eq!((display.prev_y_rot, display.prev_x_rot), (90.0, 10.0));
+    }
+
+    #[test]
+    fn a_wither_skull_takes_its_danger() {
+        let mut store = spawn(EntityKind::WitherSkull, DVec3::ZERO, 0);
+        assert!(!store.get(1).unwrap().dangerous);
+        store.apply_entity_data(1, 8, MetaValue::Bool(true));
+        assert!(store.get(1).unwrap().dangerous);
     }
 
     #[test]
