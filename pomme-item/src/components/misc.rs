@@ -1,15 +1,18 @@
-//! Fireworks, beehives and player heads.
+//! Fireworks, beehives, player heads and decorated pots.
 
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_protocol::item::write_template;
 use pomme_protocol::wire::write_utf;
 use pomme_registry::Identifier;
 use pomme_registry::builtin::{DataComponentKind, EntityKind};
+use pomme_registry::data::DecoratedPotPattern;
 
-use super::Component;
 use super::codec::{
-    Nbt, compound_value, entry_value, id_enum, identifier, registry, write_bool, write_i32,
-    write_identifier, write_list, write_optional, write_registry, write_var_i32,
+    Nbt, compound_value, data_entry_value, entry_value, id_enum, identifier, registry, write_bool,
+    write_i32, write_identifier, write_list, write_optional, write_registry, write_var_i32,
 };
+use super::{Component, read_template, template_value};
+use crate::ItemStack;
 use crate::hash::{Names, Record, Value};
 
 id_enum!(
@@ -315,5 +318,122 @@ impl Component for Profile {
                 .optional("model", model)
                 .build(),
         )
+    }
+}
+
+/// Vanilla `PotDecorations`: the item on each side of a decorated pot, a
+/// side without one empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PotDecorations {
+    /// Back, left, right, front.
+    pub sides: [ItemStack; 4],
+}
+
+impl Component for PotDecorations {
+    const KIND: DataComponentKind = DataComponentKind::PotDecorations;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        let mut sides = [const { ItemStack::Empty }; 4];
+        for side in &mut sides {
+            *side = r.optional(read_template)?.unwrap_or(ItemStack::Empty);
+        }
+        Ok(Self { sides })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        for side in &self.sides {
+            write_optional(buf, &side.to_wire(), |buf, template| {
+                write_template(buf, template);
+            });
+        }
+    }
+
+    fn value(&self, names: &dyn Names) -> Option<Value> {
+        let mut record = Record::new();
+        for (name, side) in ["back", "left", "right", "front"]
+            .into_iter()
+            .zip(&self.sides)
+        {
+            if side.is_present() {
+                record = record.field(name, template_value(side, names)?);
+            }
+        }
+        Some(record.build())
+    }
+}
+
+/// Vanilla `DataComponents.PROVIDES_POTTERY_PATTERN`: the pattern an item
+/// puts on a decorated pot's side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProvidesPotteryPattern {
+    pub pattern: DecoratedPotPattern,
+}
+
+impl Component for ProvidesPotteryPattern {
+    const KIND: DataComponentKind = DataComponentKind::ProvidesPotteryPattern;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        Ok(Self {
+            pattern: registry(r)?,
+        })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        write_registry(buf, &self.pattern);
+    }
+
+    fn value(&self, names: &dyn Names) -> Option<Value> {
+        data_entry_value(&self.pattern, names)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pomme_registry::builtin::ItemKind;
+
+    use super::*;
+    use crate::ItemStackData;
+
+    fn side(kind: ItemKind) -> ItemStack {
+        ItemStack::from(ItemStackData::new(kind, 1))
+    }
+
+    /// `component/pot_decorations` as the game wrote it: back, left, right,
+    /// front, the left side empty.
+    #[test]
+    fn pot_decorations_match_vanilla_encoder() {
+        let bytes = pomme_protocol::vanilla_fixtures::case("component/pot_decorations");
+        let decorations = PotDecorations::from_bytes(&bytes).unwrap();
+        assert_eq!(
+            decorations.sides,
+            [
+                side(ItemKind::AnglerPotterySherd),
+                ItemStack::Empty,
+                side(ItemKind::Brick),
+                side(ItemKind::HeartPotterySherd),
+            ]
+        );
+        assert_eq!(*decorations.to_bytes(), bytes[..]);
+    }
+
+    /// A sherd's pattern is its default component, by the game's own ids.
+    #[test]
+    fn a_sherd_provides_its_pattern() {
+        use pomme_registry::data::DecoratedPotPatternKey;
+        use pomme_registry::{DataRegistry, DataRegistryKey};
+
+        let heart = ItemStackData::new(ItemKind::HeartPotterySherd, 1)
+            .component::<ProvidesPotteryPattern>()
+            .unwrap();
+        let id = heart.pattern.protocol_id() as usize;
+        assert_eq!(
+            DecoratedPotPatternKey::ALL[id].clone().into_ident(),
+            Identifier::new("minecraft:heart")
+        );
+        assert!(
+            ItemStackData::new(ItemKind::Brick, 1)
+                .component::<ProvidesPotteryPattern>()
+                .is_none()
+        );
     }
 }

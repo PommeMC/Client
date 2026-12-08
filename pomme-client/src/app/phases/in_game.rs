@@ -41,6 +41,7 @@ use crate::renderer::chunk::occlusion_graph::{self, section_mask};
 use crate::renderer::distant::gpu::View as DistantView;
 use crate::renderer::entity_model::{lerp, triangle_wave};
 use crate::renderer::pipelines::block_entity;
+use crate::renderer::pipelines::block_entity::PotRender;
 use crate::renderer::pipelines::entity_renderer::{
     EntityRenderInfo, FallFlyingPose, MAX_OVERLAYS, NO_OVERLAY, PackShadow, WHITE_TINT,
     armor_render_infos, dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
@@ -62,6 +63,7 @@ use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
 use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::block::model::CardinalLightType;
+use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
 
@@ -5875,8 +5877,31 @@ pub fn update_game(
                             .map(|sign| (sign.model_index(), sign.body_transformation()))
                             .or_else(|| {
                                 banner.map(|banner| (banner.model_index(), banner.transformation()))
+                            })
+                            .or_else(|| {
+                                (be.kind == BlockEntityKind::DecoratedPot)
+                                    .then(|| {
+                                        decorated_pot_transformation(
+                                            props,
+                                            be.pot_wobble.and_then(|wobble| {
+                                                wobble.angle(
+                                                    game.sky_state.game_time as i64,
+                                                    partial_tick,
+                                                )
+                                            }),
+                                        )
+                                    })
+                                    .flatten()
+                                    .map(|transformation| (0, transformation))
                             }),
                         banner: banner.map(|banner| banner_render(banner, be, *pos)),
+                        pot: (be.kind == BlockEntityKind::DecoratedPot).then(|| {
+                            let [back, left, right, front] =
+                                decorated_pot_patterns(&be.nbt, &game.registries);
+                            PotRender {
+                                sides: [front, back, left, right],
+                            }
+                        }),
                     },
                 ))
             })

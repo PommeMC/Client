@@ -2123,6 +2123,8 @@ pub struct ItemEntity {
     pub age: u32,
     pub bob_offset: f32,
     pub is_glowing: bool,
+    /// `Entity.DATA_NO_GRAVITY`.
+    no_gravity: bool,
     velocity: DVec3,
     on_ground: bool,
     /// Server-authoritative position, tracked from move/teleport packets.
@@ -2190,6 +2192,7 @@ impl ItemEntityStore {
                 age: 0,
                 bob_offset,
                 is_glowing: false,
+                no_gravity: false,
                 velocity,
                 on_ground: false,
                 server_pos: position,
@@ -2224,10 +2227,16 @@ impl ItemEntityStore {
         }
     }
 
-    /// The shared entity flags byte (index 0) of item `id`.
-    pub fn set_shared_flags(&mut self, id: i32, flags: u8) {
-        if let Some(entity) = self.items.get_mut(&id) {
-            entity.is_glowing = shared_flags_glowing(flags);
+    /// The entity data of item `id` its drawing and movement read: the
+    /// shared flags (index 0) and `DATA_NO_GRAVITY` (5).
+    pub fn apply_entity_data(&mut self, id: i32, index: u8, value: MetaValue) {
+        let Some(entity) = self.items.get_mut(&id) else {
+            return;
+        };
+        match (index, value) {
+            (0, MetaValue::Byte(flags)) => entity.is_glowing = shared_flags_glowing(flags),
+            (5, MetaValue::Bool(no_gravity)) => entity.no_gravity = no_gravity,
+            _ => {}
         }
     }
 
@@ -2403,7 +2412,9 @@ fn tick_item_physics(
     match fluid.kind {
         FluidKind::Water if fluid_height > 0.1 => apply_item_fluid_movement(entity, 0.99),
         FluidKind::Lava if fluid_height > 0.1 => apply_item_fluid_movement(entity, 0.95),
-        _ => entity.velocity.y -= ITEM_GRAVITY,
+        // `Entity.applyGravity`, none under `NoGravity`.
+        _ if !entity.no_gravity => entity.velocity.y -= ITEM_GRAVITY,
+        _ => {}
     }
 
     // Vanilla rest throttle: a settled item only re-runs collision every
@@ -4414,8 +4425,24 @@ mod tests {
 
         let mut items = ItemEntityStore::new();
         items.spawn_item(2, uuid::Uuid::nil(), Position::default(), DVec3::ZERO);
-        items.set_shared_flags(2, SHARED_FLAG_GLOWING);
+        items.apply_entity_data(2, 0, MetaValue::Byte(SHARED_FLAG_GLOWING));
         assert!(items.items[&2].is_glowing);
+    }
+
+    /// `Entity.getGravity` is zero under `NoGravity`: a summoned item hangs.
+    #[test]
+    fn a_no_gravity_item_hangs_in_the_air() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let start = Position::new(8.5, 100.0, 8.5);
+        let mut items = ItemEntityStore::new();
+        items.spawn_item(1, uuid::Uuid::nil(), start, DVec3::ZERO);
+        items.spawn_item(2, uuid::Uuid::nil(), start, DVec3::ZERO);
+        items.apply_entity_data(2, 5, MetaValue::Bool(true));
+        for _ in 0..5 {
+            items.tick(&chunks, BlockStateTable::native());
+        }
+        assert!(items.items[&1].position.y < start.y);
+        assert_eq!(items.items[&2].position.y, start.y);
     }
 
     #[test]
