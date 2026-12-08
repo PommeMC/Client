@@ -67,6 +67,11 @@ pub struct Frame<'a> {
     /// `Camera.yRot` and `xRot`.
     pub camera_rot: (f32, f32),
     pub partial: f32,
+    /// `partial` as the particles and the world see it, held while the game is
+    /// frozen.
+    pub world_partial: f32,
+    /// `TickRateManager.isEntityFrozen`, by id.
+    pub is_frozen: &'a dyn Fn(i32) -> bool,
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
     pub mesh_dispatcher: &'a MeshDispatcher,
@@ -81,13 +86,18 @@ pub fn build(
     frame: &Frame<'_>,
 ) -> NonLivingRenders {
     let mut out = NonLivingRenders::default();
-    for (_, e) in store.entities() {
-        let position = e.lerped_position(frame.partial);
-        push_entity(&mut out, renderer, frame, e, position, frame.partial, true);
+    for (id, e) in store.entities() {
+        let partial = if (frame.is_frozen)(id) {
+            1.0
+        } else {
+            frame.partial
+        };
+        let position = e.lerped_position(partial);
+        push_entity(&mut out, renderer, frame, e, position, partial, true);
     }
     // `ItemPickupParticle`: the state extracted at the pickup, partial 1.
     for pickup in store.pickups() {
-        let position = pickup.position(frame.partial);
+        let position = pickup.position(frame.world_partial);
         push_entity(
             &mut out,
             renderer,

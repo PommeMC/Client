@@ -172,7 +172,7 @@ fn starts_new_level(login: bool, old_dimension: &str, dimension: &str) -> bool {
 /// chunk budget is spent and while this frame owes no tick, so every packet
 /// received before a tick is handled before it runs.
 fn defer_packets(chunk_work: std::time::Duration, tick_accumulator: f32) -> bool {
-    chunk_work >= CHUNK_PACKET_BUDGET && tick_accumulator < crate::app::TICK_RATE
+    chunk_work >= CHUNK_PACKET_BUDGET && tick_accumulator < 1.0
 }
 
 /// Applies a server-driven block change: block-entity sync, prediction
@@ -4461,14 +4461,16 @@ impl AppCore {
             self.tick_remote_entities(game);
         }
         game.position_remote_riders();
-        super::sniffer::tick(&mut self.audio, game, renderer.camera_render_position());
-        super::ender_dragon::tick(&self.audio, game);
-        super::illusioner::tick(&self.audio, game);
-        super::phantom::tick(&self.audio, game);
-        super::guardian::tick(&self.audio, game);
-        super::warden::tick(&self.audio, game);
-        super::copper_golem::tick(&self.audio, game);
-        panda_eating_particles(game, renderer.camera_render_position());
+        if game.tick_rate.runs_normally() {
+            super::sniffer::tick(&mut self.audio, game, renderer.camera_render_position());
+            super::ender_dragon::tick(&self.audio, game);
+            super::illusioner::tick(&self.audio, game);
+            super::phantom::tick(&self.audio, game);
+            super::guardian::tick(&self.audio, game);
+            super::warden::tick(&self.audio, game);
+            super::copper_golem::tick(&self.audio, game);
+            panda_eating_particles(game, renderer.camera_render_position());
+        }
     }
 
     /// The creaking's and warden's entity `event`, and the sound the creaking
@@ -4508,6 +4510,7 @@ impl AppCore {
                 .is_some_and(|info| crate::player::is_spectator(info.game_mode));
             !spectator && scoreboard.pushable_by(&entity.scoreboard_name(tab_list), local_name)
         };
+        let frozen = game.frozen_entities();
         // Vanilla `Level.isThundering`.
         game.entity_store.thundering =
             game.environment.has_weather && f64::from(game.sky_state.thunder()) > 0.9;
@@ -4519,19 +4522,22 @@ impl AppCore {
             pusher_allowed,
             game.server_simulation_distance,
             game.controlled_vehicle_id,
+            &|id| frozen.contains(&id),
         );
         let (me, my_eye) = (game.player.entity_id, *game.player.eye_pos());
         let (positions, kinds) = (&game.entity_positions, &game.entity_kinds);
-        game.entity_store.tick_wither_heads(|id| {
-            if id == me {
-                return Some(my_eye);
-            }
-            // TODO: kinds outside the living store have only their last
-            // server position, not the interpolated one vanilla aims at.
-            let eye_height =
-                crate::entity::dimensions::EntityDimensions::eye_height(*kinds.get(&id)?);
-            Some(**positions.get(&id)? + glam::DVec3::Y * f64::from(eye_height))
-        });
+        if game.tick_rate.runs_normally() {
+            game.entity_store.tick_wither_heads(|id| {
+                if id == me {
+                    return Some(my_eye);
+                }
+                // TODO: kinds outside the living store have only their last
+                // server position, not the interpolated one vanilla aims at.
+                let eye_height =
+                    crate::entity::dimensions::EntityDimensions::eye_height(*kinds.get(&id)?);
+                Some(**positions.get(&id)? + glam::DVec3::Y * f64::from(eye_height))
+            });
+        }
     }
 
     /// Vanilla `GameRenderer.tickFov`'s target.
@@ -5464,12 +5470,11 @@ mod tests {
 
     #[test]
     fn packets_wait_only_on_a_frame_that_owes_no_tick() {
-        use crate::app::TICK_RATE;
         let spent = CHUNK_PACKET_BUDGET;
         assert!(!super::defer_packets(spent / 2, 0.0));
-        assert!(super::defer_packets(spent, 0.9 * TICK_RATE));
-        assert!(!super::defer_packets(spent, TICK_RATE));
-        assert!(!super::defer_packets(spent * 10, 3.0 * TICK_RATE));
+        assert!(super::defer_packets(spent, 0.9));
+        assert!(!super::defer_packets(spent, 1.0));
+        assert!(!super::defer_packets(spent * 10, 3.0));
     }
 
     #[test]

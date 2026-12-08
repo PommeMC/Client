@@ -667,13 +667,13 @@ pub struct TickWorld<'a> {
     pub players: &'a [OrbTarget],
     /// A returning trident's owner, by id, if the client has it.
     pub owner_of: &'a dyn Fn(i32) -> Option<TridentOwner>,
-    /// Where a pickup flies to on a collector, by id (`ItemPickupParticle`).
-    pub pickup_target_of: &'a dyn Fn(i32) -> Option<Position>,
     /// What a projectile can hit (`canBeHitByProjectile`: alive and
     /// pickable), as the tick began.
     pub targets: &'a [HitTarget],
     /// `Entity.doTeamsAllowDamage` between two players, by id.
     pub teams_allow_damage: &'a dyn Fn(i32, i32) -> bool,
+    /// `TickRateManager.isEntityFrozen`, by id.
+    pub is_frozen: &'a dyn Fn(i32) -> bool,
 }
 
 /// An entity a projectile can hit.
@@ -1100,7 +1100,7 @@ impl NonLivingStore {
         let end_rod = &mut self.end_rod;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
-            if !super::chunk_loaded(world.chunks, *e.position) {
+            if !super::chunk_loaded(world.chunks, *e.position) || (world.is_frozen)(id) {
                 return true;
             }
             // `Entity.commonTick`.
@@ -1162,16 +1162,19 @@ impl NonLivingStore {
             }
             alive
         });
-        // `ItemPickupParticle.tick`.
+        discarded
+    }
+
+    /// `ItemPickupParticle.tick`, with the particles.
+    pub fn tick_pickups(&mut self, pickup_target_of: &dyn Fn(i32) -> Option<Position>) {
         self.pickups.retain_mut(|p| {
             p.life += 1;
             p.prev_target = p.target;
-            if let Some(target) = (world.pickup_target_of)(p.collector) {
+            if let Some(target) = pickup_target_of(p.collector) {
                 p.target = target;
             }
             p.life < PICKUP_LIFE
         });
-        discarded
     }
 }
 
@@ -2092,9 +2095,9 @@ mod tests {
             tags: BlockTags::empty(),
             players: &[],
             owner_of: &|_| None,
-            pickup_target_of: &|_| None,
             targets: &[],
             teams_allow_damage: &|_, _| true,
+            is_frozen: &|_| false,
         }
     }
 

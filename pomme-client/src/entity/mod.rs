@@ -1664,6 +1664,9 @@ impl LivingEntity {
         true
     }
 
+    // TODO: `SteppedInterpolationHandler.doInterpolate` advances by
+    // `Level.getRelativeTickSpeed` (a rate above 20 plays an update's steps
+    // faster); pomme has no stepped handler yet.
     pub fn tick_interpolation(&mut self) {
         self.prev_position = self.position;
         self.prev_look_dir = self.look_dir;
@@ -2500,12 +2503,20 @@ impl ItemEntityStore {
         &mut self,
         chunk_store: &ChunkStore,
         block_state_table: crate::world::block::BlockStateTable,
+        is_frozen: &dyn Fn(i32) -> bool,
     ) {
         for (&id, entity) in self.items.iter_mut() {
+            if is_frozen(id) {
+                continue;
+            }
             entity.prev_position = entity.position;
             tick_item_physics(id, entity, chunk_store, block_state_table);
             entity.age += 1;
         }
+    }
+
+    /// `ItemPickupParticle.tick`.
+    pub fn tick_pickups(&mut self) {
         for pickup in &mut self.pickups {
             pickup.life += 1;
         }
@@ -3242,10 +3253,14 @@ impl EntityStore {
         pusher_allowed: impl Fn(i32, &LivingEntity) -> bool,
         simulation_distance: u32,
         controlled_vehicle_id: Option<i32>,
+        is_frozen: &dyn Fn(i32) -> bool,
     ) -> DVec3 {
         let mut local_push = DVec3::ZERO;
         let thundering = self.thundering;
         for (&id, entity) in &mut self.living {
+            if is_frozen(id) {
+                continue;
+            }
             if is_boat(entity.entity_type) {
                 // The boat the player steers ticks before its rider.
                 if Some(id) == controlled_vehicle_id {
@@ -4506,7 +4521,27 @@ mod tests {
             |_, _| true,
             10,
             None,
+            &|_| false,
         );
+    }
+
+    #[test]
+    fn a_frozen_mob_does_not_age() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Pig, Position::default());
+        store.tick_living(
+            &ChunkStore::new(2),
+            BlockStateTable::native(),
+            Position::default(),
+            None,
+            |_, _| true,
+            10,
+            None,
+            &|id| id == 1,
+        );
+        assert_eq!(store.living[&1].age_in_ticks, 0);
+        tick(&mut store);
+        assert_eq!(store.living[&1].age_in_ticks, 1);
     }
 
     #[test]
@@ -4603,6 +4638,7 @@ mod tests {
             |id, _| id != 5,
             10,
             None,
+            &|_| false,
         );
         let expected = f64::from(0.05_f32) * 0.5;
 
@@ -4792,7 +4828,7 @@ mod tests {
         items.spawn_item(2, uuid::Uuid::nil(), start, DVec3::ZERO);
         items.apply_entity_data(2, 5, MetaValue::Bool(true));
         for _ in 0..5 {
-            items.tick(&chunks, BlockStateTable::native());
+            items.tick(&chunks, BlockStateTable::native(), &|_| false);
         }
         assert!(items.items[&1].position.y < start.y);
         assert_eq!(items.items[&2].position.y, start.y);

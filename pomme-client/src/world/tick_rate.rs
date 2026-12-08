@@ -1,11 +1,10 @@
 //! Vanilla `TickRateManager`, as the client keeps it from the server's
 //! ticking packets.
-// TODO: what a frozen game stops on the client: `Minecraft.runTick`
-// scales its ticks by the rate (`DeltaTracker`), `ClientLevel.tickEntities`
-// skips frozen non-player entities (`isEntityFrozen`), the camera and entity
-// renderers hold their partial tick, and particles, weather, the day clock
-// and texture animations stop (`isLevelRunningNormally`). Only the minecart
-// rumble and the effect durations read it so far.
+// TODO: `Level.tickBlockEntities` runs only block entities pomme already ticks
+// per client tick, and the local player's own world-bound ticks (portal,
+// vignette) never read the rate.
+
+use crate::app::TICK_RATE;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TickRateManager {
@@ -51,6 +50,31 @@ impl TickRateManager {
         self.run_game_elements
     }
 
+    /// `Minecraft.getTickTargetMillis`: a slow server stretches the client's
+    /// tick, a fast one does not shorten it.
+    pub fn client_tick_seconds(&self) -> f32 {
+        if self.run_game_elements {
+            TICK_RATE.max(1.0 / self.tick_rate)
+        } else {
+            TICK_RATE
+        }
+    }
+
+    /// `TickRateManager.isEntityFrozen`.
+    pub fn is_entity_frozen(&self, is_player: bool, has_player_passenger: bool) -> bool {
+        !self.run_game_elements && !is_player && !has_player_passenger
+    }
+
+    /// `DeltaTracker.getGameTimeDeltaPartialTick`: a frozen game holds the end
+    /// of the tick unless `ignore_frozen_game`.
+    pub fn partial_tick(&self, partial_tick: f32, ignore_frozen_game: bool) -> f32 {
+        if self.run_game_elements || ignore_frozen_game {
+            partial_tick
+        } else {
+            1.0
+        }
+    }
+
     pub fn tick(&mut self) {
         self.run_game_elements = !self.frozen || self.frozen_ticks_to_run > 0;
         if self.frozen_ticks_to_run > 0 {
@@ -80,6 +104,31 @@ mod tests {
         manager.set_state(20.0, false);
         manager.tick();
         assert!(manager.runs_normally());
+    }
+
+    #[test]
+    fn a_slow_server_stretches_the_client_tick_but_a_fast_one_does_not() {
+        let mut manager = TickRateManager::default();
+        manager.set_state(10.0, false);
+        assert_eq!(manager.client_tick_seconds(), 0.1);
+        manager.set_state(100.0, false);
+        assert_eq!(manager.client_tick_seconds(), TICK_RATE);
+        manager.set_state(10.0, true);
+        manager.tick();
+        assert_eq!(manager.client_tick_seconds(), TICK_RATE);
+    }
+
+    #[test]
+    fn a_frozen_game_freezes_everything_but_players_and_their_rides() {
+        let mut manager = TickRateManager::default();
+        manager.set_state(20.0, true);
+        assert!(!manager.is_entity_frozen(false, false));
+        manager.tick();
+        assert!(manager.is_entity_frozen(false, false));
+        assert!(!manager.is_entity_frozen(true, false));
+        assert!(!manager.is_entity_frozen(false, true));
+        assert_eq!(manager.partial_tick(0.3, false), 1.0);
+        assert_eq!(manager.partial_tick(0.3, true), 0.3);
     }
 
     /// `setTickRate` keeps the rate at one tick a second or more.
