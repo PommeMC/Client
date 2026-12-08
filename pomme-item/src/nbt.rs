@@ -1,5 +1,5 @@
-//! Item stacks from their saved NBT: `ItemStack.OPTIONAL_CODEC`, and the
-//! layout before 1.20.5 that the data fixers turned into it.
+//! Item stacks from their saved NBT, `ItemStack.OPTIONAL_CODEC`. Only 26.3's
+//! layout: older servers' NBT is for the wire translation to bring up to it.
 
 use pomme_registry::builtin::{DataComponentKind, ItemKind};
 use simdnbt::owned::{NbtCompound, NbtTag};
@@ -7,61 +7,21 @@ use simdnbt::{Mutf8Str, Mutf8String};
 
 use crate::components::{NbtComponent, nbt_component, nbt_int, parse_identifier};
 use crate::hash::Names;
-use crate::legacy_nbt::legacy_stack;
 use crate::{ComponentPatch, ItemStack, ItemStackData};
 
-/// First protocol with item components (1.20.5).
-const COMPONENTS_PROTOCOL: i32 = 766;
-/// First protocol that saves text components as NBT, not as JSON strings
-/// (1.21.5).
-const NBT_TEXT_PROTOCOL: i32 = 770;
 /// `ItemStack.MAP_CODEC`'s `count` range.
 pub(crate) const COUNT_RANGE: std::ops::RangeInclusive<i32> = 1..=99;
-
-/// How a version saves an item stack.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ItemNbtFormat {
-    /// Before 1.20.5: `id`, a byte `Count` and a `tag` compound, its
-    /// texts JSON strings.
-    Legacy,
-    /// 1.20.5 to 1.21.4: `id`, `count` and `components`, texts still JSON
-    /// strings.
-    JsonText,
-    /// 1.21.5 on: texts are NBT.
-    Current,
-}
-
-impl ItemNbtFormat {
-    pub fn for_protocol(protocol: i32) -> Self {
-        if protocol < COMPONENTS_PROTOCOL {
-            Self::Legacy
-        } else if protocol < NBT_TEXT_PROTOCOL {
-            Self::JsonText
-        } else {
-            Self::Current
-        }
-    }
-}
-
-/// What reading a stack's NBT needs: the layout it was saved in, and the
-/// registries of the server it came from, for the entries it names.
-#[derive(Clone, Copy)]
-pub struct ItemNbtContext<'a> {
-    pub format: ItemNbtFormat,
-    pub names: &'a dyn Names,
-}
 
 impl ItemStack {
     /// `ItemStack.OPTIONAL_CODEC`: an empty compound is the empty stack.
     /// `None` for a compound the codec rejects, or one naming an item pomme
-    /// lacks. A component pomme doesn't read from NBT is left out, as is any
-    /// other data a stack held before 1.20.5.
-    pub fn from_nbt(compound: &NbtCompound, ctx: &ItemNbtContext) -> Option<Self> {
-        match ctx.format {
-            ItemNbtFormat::Legacy => Some(legacy_stack(compound, ctx)),
-            _ if compound.is_empty() => Some(Self::Empty),
-            _ => current_stack(compound, ctx),
+    /// lacks. `names` numbers the server's registry entries the stack
+    /// names. A component pomme doesn't read from NBT is left out.
+    pub fn from_nbt(compound: &NbtCompound, names: &dyn Names) -> Option<Self> {
+        if compound.is_empty() {
+            return Some(Self::Empty);
         }
+        current_stack(compound, names)
     }
 }
 
@@ -71,14 +31,14 @@ pub(crate) fn item_kind(name: &Mutf8Str) -> Option<ItemKind> {
     (kind != ItemKind::Air).then_some(kind)
 }
 
-pub(crate) fn current_stack(compound: &NbtCompound, ctx: &ItemNbtContext) -> Option<ItemStack> {
+pub(crate) fn current_stack(compound: &NbtCompound, names: &dyn Names) -> Option<ItemStack> {
     let kind = item_kind(compound.get("id")?.string()?)?;
     let count = match compound.get("count") {
         Some(tag) => nbt_int(tag).filter(|count| COUNT_RANGE.contains(count))?,
         None => 1,
     };
     let component_patch = match compound.get("components") {
-        Some(NbtTag::Compound(components)) => patch_from_nbt(components, ctx)?,
+        Some(NbtTag::Compound(components)) => patch_from_nbt(components, names)?,
         Some(_) => return None,
         None => ComponentPatch::default(),
     };
@@ -100,7 +60,7 @@ pub(crate) fn item_only_stack(name: &Mutf8String) -> Option<ItemStack> {
 
 /// `DataComponentPatch.CODEC`: each component under its name, a removed one
 /// under `!` and its name with an empty map.
-fn patch_from_nbt(components: &NbtCompound, ctx: &ItemNbtContext) -> Option<ComponentPatch> {
+fn patch_from_nbt(components: &NbtCompound, names: &dyn Names) -> Option<ComponentPatch> {
     let mut patch = ComponentPatch::default();
     for (key, tag) in components.iter() {
         let key = key.to_str();
@@ -116,7 +76,7 @@ fn patch_from_nbt(components: &NbtCompound, ctx: &ItemNbtContext) -> Option<Comp
             patch.remove(kind);
             continue;
         }
-        match nbt_component(kind, tag, ctx) {
+        match nbt_component(kind, tag, names) {
             NbtComponent::Value(bytes) => patch.set(kind, bytes),
             NbtComponent::Invalid => return None,
             NbtComponent::Unread => {}
@@ -127,22 +87,23 @@ fn patch_from_nbt(components: &NbtCompound, ctx: &ItemNbtContext) -> Option<Comp
 
 #[cfg(test)]
 mod tests {
-    use pomme_registry::builtin::{EntityKind, Potion};
+    use std::io::Cursor;
+
+    use pomme_protocol::vanilla_fixtures::{case, registry_id};
+    use pomme_registry::builtin::{EntityKind, MobEffect, Potion};
     use pomme_registry::data::{Enchantment, TrimMaterial, TrimPattern};
     use pomme_registry::{Holder, HolderSet, Identifier, Registry};
-    use simdnbt::Mutf8String;
     use simdnbt::owned::NbtList;
 
     use super::*;
     use crate::components::{
-        AttributeModifierDisplay, AttributeModifierOperation, AttributeModifiers, Bees,
-        BlockItemStateProperties, BlocksAttacks, BundleContents, ChargedProjectiles, Component,
-        Consumable, ConsumeEffect, CustomData, CustomModelData, CustomName, Damage, Dye, DyeColor,
-        DyedColor, EnchantmentGlintOverride, Enchantments, EquipmentSlot, EquipmentSlotGroup,
-        Equippable, FireworkExplosion, FireworkExplosionShape, Food, ItemName, KineticWeapon, Lore,
-        MinimumAttackCharge, PlayerSkinPatch, PotionContents, Profile, ProfileContents,
-        ProvidesTrimMaterial, Text, Tool, TooltipDisplay, Trim, Unbreakable, UseCooldown,
-        UseEffects, nbt_builtin,
+        AttributeModifierDisplay, AttributeModifiers, Bees, BlockItemStateProperties,
+        BlocksAttacks, BundleContents, ChargedProjectiles, Component, Consumable, ConsumeEffect,
+        CustomModelData, CustomName, Damage, Dye, DyeColor, DyedColor, EnchantmentGlintOverride,
+        Enchantments, EquipmentSlot, EquipmentSlotGroup, Equippable, FireworkExplosion,
+        FireworkExplosionShape, Food, KineticWeapon, Lore, MinimumAttackCharge, PlayerSkinPatch,
+        PotionContents, Profile, ProfileContents, ProvidesTrimMaterial, StoredEnchantments, Text,
+        Tool, TooltipDisplay, Trim, UseCooldown, UseEffects,
     };
     use crate::hash::Names;
 
@@ -168,13 +129,6 @@ mod tests {
         }
     }
 
-    fn context(format: ItemNbtFormat) -> ItemNbtContext<'static> {
-        ItemNbtContext {
-            format,
-            names: &Server,
-        }
-    }
-
     fn compound(values: Vec<(&str, NbtTag)>) -> NbtCompound {
         NbtCompound::from_values(values.into_iter().map(|(k, v)| (k.into(), v)).collect())
     }
@@ -187,11 +141,6 @@ mod tests {
         NbtTag::Compound(compound(values))
     }
 
-    fn text(json: &str) -> Text {
-        let json = Mutf8String::from(json);
-        Text::from_string(&json, ItemNbtFormat::JsonText).expect("text")
-    }
-
     fn stack_of(item: &str, count: Option<NbtTag>, components: Vec<(&str, NbtTag)>) -> NbtCompound {
         let mut values = vec![("id", string(item)), ("components", map(components))];
         values.extend(count.map(|count| ("count", count)));
@@ -202,21 +151,13 @@ mod tests {
         stack_of("minecraft:leather_chestplate", count, components)
     }
 
-    fn read(nbt: &NbtCompound, format: ItemNbtFormat) -> Option<ItemStack> {
-        ItemStack::from_nbt(nbt, &context(format))
+    fn read(nbt: &NbtCompound) -> Option<ItemStack> {
+        ItemStack::from_nbt(nbt, &Server)
     }
 
     /// The one component `nbt` sets on a chestplate, read back.
     fn component<T: Component>(key: &str, tag: NbtTag) -> Option<T> {
-        read(&chestplate(None, vec![(key, tag)]), ItemNbtFormat::Current)?.component()
-    }
-
-    #[test]
-    fn a_protocol_picks_the_layout_its_version_saves() {
-        assert_eq!(ItemNbtFormat::for_protocol(765), ItemNbtFormat::Legacy);
-        assert_eq!(ItemNbtFormat::for_protocol(766), ItemNbtFormat::JsonText);
-        assert_eq!(ItemNbtFormat::for_protocol(769), ItemNbtFormat::JsonText);
-        assert_eq!(ItemNbtFormat::for_protocol(770), ItemNbtFormat::Current);
+        read(&chestplate(None, vec![(key, tag)]))?.component()
     }
 
     #[test]
@@ -229,7 +170,7 @@ mod tests {
                 ("!minecraft:lore", map(vec![])),
             ],
         );
-        let stack = read(&nbt, ItemNbtFormat::Current).expect("stack");
+        let stack = read(&nbt).expect("stack");
         assert_eq!(
             (stack.kind(), stack.count()),
             (ItemKind::LeatherChestplate, 2)
@@ -245,9 +186,7 @@ mod tests {
 
     #[test]
     fn the_count_defaults_to_one_and_stays_in_range() {
-        let count = |count| {
-            read(&chestplate(count, vec![]), ItemNbtFormat::Current).map(|stack| stack.count())
-        };
+        let count = |count| read(&chestplate(count, vec![])).map(|stack| stack.count());
         assert_eq!(count(None), Some(1));
         assert_eq!(count(Some(NbtTag::Int(99))), Some(99));
         assert_eq!(count(Some(NbtTag::Int(0))), None);
@@ -256,27 +195,25 @@ mod tests {
 
     #[test]
     fn an_empty_compound_is_the_empty_stack_and_air_is_no_stack() {
-        let current = ItemNbtFormat::Current;
-        assert_eq!(read(&NbtCompound::new(), current), Some(ItemStack::Empty));
+        assert_eq!(read(&NbtCompound::new()), Some(ItemStack::Empty));
         let air = compound(vec![("id", string("minecraft:air"))]);
-        assert_eq!(read(&air, current), None);
+        assert_eq!(read(&air), None);
         let unknown = compound(vec![("id", string("minecraft:nope"))]);
-        assert_eq!(read(&unknown, current), None);
+        assert_eq!(read(&unknown), None);
     }
 
     #[test]
     fn a_component_its_codec_rejects_fails_the_stack() {
-        let current = ItemNbtFormat::Current;
         let bad = chestplate(None, vec![("minecraft:damage", NbtTag::Int(-1))]);
-        assert_eq!(read(&bad, current), None);
+        assert_eq!(read(&bad), None);
         let unknown = chestplate(None, vec![("minecraft:nope", NbtTag::Int(1))]);
-        assert_eq!(read(&unknown, current), None);
+        assert_eq!(read(&unknown), None);
     }
 
     #[test]
     fn a_component_pomme_does_not_read_is_left_out() {
         let nbt = chestplate(None, vec![("minecraft:map_id", NbtTag::Int(3))]);
-        let stack = read(&nbt, ItemNbtFormat::Current).expect("stack");
+        let stack = read(&nbt).expect("stack");
         assert!(
             stack
                 .as_present()
@@ -287,25 +224,12 @@ mod tests {
     }
 
     #[test]
-    fn a_text_is_nbt_now_and_a_json_string_before() {
-        let name = |format, tag| {
-            let nbt = chestplate(None, vec![("minecraft:custom_name", tag)]);
-            read(&nbt, format)
-                .and_then(|stack| stack.component::<CustomName>())
-                .map(|name| name.name)
-        };
-        let json = string(r#"{"text":"Hi"}"#);
-        assert_eq!(
-            name(ItemNbtFormat::JsonText, json),
-            Some(text(r#"{"text":"Hi"}"#))
-        );
-        assert_eq!(name(ItemNbtFormat::JsonText, NbtTag::Int(1)), None);
-        assert_eq!(
-            name(ItemNbtFormat::Current, string("Hi")),
-            Some(Text::literal("Hi"))
-        );
-        let nbt = map(vec![("text", string("Hi"))]);
-        assert!(name(ItemNbtFormat::Current, nbt).is_some());
+    fn a_text_is_a_string_or_a_component() {
+        let name =
+            |tag| component::<CustomName>("minecraft:custom_name", tag).map(|name| name.name);
+        assert_eq!(name(string("Hi")), Some(Text::literal("Hi")));
+        assert!(name(map(vec![("text", string("Hi"))])).is_some());
+        assert_eq!(name(NbtTag::Int(1)), None);
     }
 
     #[test]
@@ -323,21 +247,6 @@ mod tests {
         assert_eq!(read(levels(256)), None);
         let unknown = map(vec![("minecraft:nope", NbtTag::Int(1))]);
         assert_eq!(read(unknown), None);
-    }
-
-    #[test]
-    fn enchantments_sit_under_levels_before_1_21_5() {
-        let sharpness = Enchantment::from_u32(SHARPNESS).expect("entry");
-        let levels = map(vec![
-            ("levels", map(vec![("minecraft:sharpness", NbtTag::Int(2))])),
-            ("show_in_tooltip", NbtTag::Byte(0)),
-        ]);
-        let nbt = chestplate(None, vec![("minecraft:enchantments", levels)]);
-        let stack = read(&nbt, ItemNbtFormat::JsonText).expect("stack");
-        let expected = Enchantments {
-            levels: vec![(sharpness, 2)],
-        };
-        assert_eq!(stack.component::<Enchantments>(), Some(expected));
     }
 
     #[test]
@@ -425,8 +334,7 @@ mod tests {
     #[test]
     fn potion_contents_is_a_potion_name_or_a_record() {
         let contents = |tag| component::<PotionContents>("minecraft:potion_contents", tag);
-        let potion = nbt_builtin::<Potion>("minecraft:swiftness");
-        assert!(potion.is_some());
+        let potion = Some(Potion::Swiftness);
         let named = contents(string("minecraft:swiftness")).expect("contents");
         assert_eq!(named.potion, potion);
         let record = map(vec![
@@ -464,192 +372,6 @@ mod tests {
         let vector = NbtList::List(vec![NbtList::Float(vec![1.0, 0.0, 0.5])]);
         assert_eq!(data(vector), Some(vec![0xffff_007f_u32 as i32]));
         assert_eq!(data(NbtList::List(vec![NbtList::Float(vec![1.0])])), None);
-    }
-
-    #[test]
-    fn a_stack_before_1_20_5_reads_its_tag_as_components() {
-        let sharpness = Enchantment::from_u32(SHARPNESS).expect("entry");
-        let lore = NbtList::String(vec![r#"{"text":"a"}"#.into(), "not json".into()]);
-        let display = compound(vec![
-            ("color", NbtTag::Int(255)),
-            ("Name", string(r#"{"text":"x"}"#)),
-            ("Lore", NbtTag::List(lore)),
-            ("LocName", string("item.test")),
-            ("Mine", NbtTag::Byte(2)),
-        ]);
-        let enchantment = compound(vec![
-            ("id", string("minecraft:sharpness")),
-            ("lvl", NbtTag::Short(4)),
-        ]);
-        let tag = compound(vec![
-            ("Damage", NbtTag::Int(3)),
-            ("Unbreakable", NbtTag::Byte(1)),
-            ("display", NbtTag::Compound(display)),
-            (
-                "Enchantments",
-                NbtTag::List(NbtList::Compound(vec![enchantment])),
-            ),
-            ("Mine", NbtTag::Byte(1)),
-        ]);
-        let nbt = compound(vec![
-            ("id", string("minecraft:leather_chestplate")),
-            ("Count", NbtTag::Byte(4)),
-            ("tag", NbtTag::Compound(tag)),
-        ]);
-        let stack = read(&nbt, ItemNbtFormat::Legacy).expect("stack");
-        assert_eq!(
-            (stack.kind(), stack.count()),
-            (ItemKind::LeatherChestplate, 4)
-        );
-        assert_eq!(stack.component::<Damage>(), Some(Damage { amount: 3 }));
-        assert_eq!(stack.component::<Unbreakable>(), Some(Unbreakable));
-        assert_eq!(stack.component::<DyedColor>(), Some(DyedColor { rgb: 255 }));
-        assert_eq!(
-            stack.component::<CustomName>().map(|name| name.name),
-            Some(text(r#"{"text":"x"}"#))
-        );
-        assert_eq!(
-            stack.component::<Lore>().map(|lore| lore.lines),
-            Some(vec![text(r#"{"text":"a"}"#)])
-        );
-        assert_eq!(
-            stack.component::<ItemName>().map(|name| name.name),
-            Some(Text::translatable("item.test"))
-        );
-        assert_eq!(
-            stack.component::<Enchantments>(),
-            Some(Enchantments {
-                levels: vec![(sharpness, 4)]
-            })
-        );
-        let custom = stack
-            .component::<CustomData>()
-            .and_then(|data| data.nbt.compound());
-        let kept = compound(vec![
-            ("display", map(vec![("Mine", NbtTag::Byte(2))])),
-            ("Mine", NbtTag::Byte(1)),
-        ]);
-        assert_eq!(custom, Some(kept));
-    }
-
-    #[test]
-    fn legacy_tags_without_a_component_stay_in_custom_data() {
-        let entity = map(vec![("id", string("minecraft:pig"))]);
-        let stack = legacy(
-            "minecraft:pig_spawn_egg",
-            vec![
-                ("EntityTag", entity.clone()),
-                ("RepairCost", NbtTag::Int(3)),
-            ],
-        );
-        let custom = stack
-            .component::<CustomData>()
-            .and_then(|data| data.nbt.compound());
-        let kept = compound(vec![("EntityTag", entity), ("RepairCost", NbtTag::Int(3))]);
-        assert_eq!(custom, Some(kept));
-        let book = legacy(
-            "minecraft:writable_book",
-            vec![("pages", NbtTag::List(NbtList::String(vec!["a".into()])))],
-        );
-        assert!(book.component::<CustomData>().is_some());
-    }
-
-    #[test]
-    fn a_legacy_enchantment_list_with_no_level_left_only_makes_the_stack_shine() {
-        let none = compound(vec![
-            ("id", string("minecraft:sharpness")),
-            ("lvl", NbtTag::Short(0)),
-        ]);
-        let tag = compound(vec![(
-            "Enchantments",
-            NbtTag::List(NbtList::Compound(vec![none])),
-        )]);
-        let nbt = compound(vec![
-            ("id", string("minecraft:stone")),
-            ("Count", NbtTag::Byte(1)),
-            ("tag", NbtTag::Compound(tag)),
-        ]);
-        let stack = read(&nbt, ItemNbtFormat::Legacy).expect("stack");
-        assert_eq!(
-            stack.component::<EnchantmentGlintOverride>(),
-            Some(EnchantmentGlintOverride { glint: true })
-        );
-        let patch = &stack.as_present().expect("present").component_patch;
-        assert!(!patch.has(DataComponentKind::Enchantments));
-        assert_eq!(stack.component::<CustomData>(), None);
-    }
-
-    #[test]
-    fn a_legacy_head_potion_and_trim_become_their_components() {
-        let owner = compound(vec![
-            ("Name", string("Notch")),
-            ("Id", NbtTag::IntArray(vec![0, 0, 0, 9])),
-        ]);
-        let head = compound(vec![
-            ("id", string("minecraft:player_head")),
-            ("Count", NbtTag::Byte(1)),
-            ("tag", map(vec![("SkullOwner", NbtTag::Compound(owner))])),
-        ]);
-        let head = read(&head, ItemNbtFormat::Legacy).expect("stack");
-        let profile = head.component::<Profile>().expect("profile");
-        assert!(matches!(
-            profile.contents,
-            ProfileContents::Full { id: 9, .. }
-        ));
-
-        let potion = compound(vec![
-            ("id", string("minecraft:potion")),
-            ("Count", NbtTag::Byte(1)),
-            (
-                "tag",
-                map(vec![
-                    ("Potion", string("minecraft:swiftness")),
-                    ("CustomPotionColor", NbtTag::Int(3)),
-                ]),
-            ),
-        ]);
-        let potion = read(&potion, ItemNbtFormat::Legacy).expect("stack");
-        let contents = potion.component::<PotionContents>().expect("potion");
-        assert_eq!(
-            (contents.potion.is_some(), contents.custom_color),
-            (true, Some(3))
-        );
-        assert_eq!(potion.component::<CustomData>(), None);
-
-        let trim = map(vec![
-            ("material", string("minecraft:iron")),
-            ("pattern", string("minecraft:coast")),
-        ]);
-        let armor = compound(vec![
-            ("id", string("minecraft:iron_helmet")),
-            ("Count", NbtTag::Byte(1)),
-            ("tag", map(vec![("Trim", trim)])),
-        ]);
-        let armor = read(&armor, ItemNbtFormat::Legacy).expect("stack");
-        assert!(armor.component::<Trim>().is_some());
-    }
-
-    #[test]
-    fn a_legacy_stack_with_no_item_or_count_is_empty() {
-        let no_count = compound(vec![("id", string("minecraft:stone"))]);
-        assert_eq!(
-            read(&no_count, ItemNbtFormat::Legacy),
-            Some(ItemStack::Empty)
-        );
-        let no_item = compound(vec![("Count", NbtTag::Byte(1))]);
-        assert_eq!(
-            read(&no_item, ItemNbtFormat::Legacy),
-            Some(ItemStack::Empty)
-        );
-    }
-
-    fn legacy(item: &str, tag: Vec<(&str, NbtTag)>) -> ItemStack {
-        let stack = compound(vec![
-            ("id", string(item)),
-            ("Count", NbtTag::Byte(1)),
-            ("tag", map(tag)),
-        ]);
-        read(&stack, ItemNbtFormat::Legacy).expect("stack")
     }
 
     fn list(values: Vec<NbtCompound>) -> NbtTag {
@@ -902,148 +624,188 @@ mod tests {
         );
     }
 
-    #[test]
-    fn hide_flags_become_a_tooltip_display() {
-        let enchantment = compound(vec![
-            ("id", string("minecraft:sharpness")),
-            ("lvl", NbtTag::Short(1)),
-        ]);
-        let stack = legacy(
-            "minecraft:iron_sword",
-            vec![
-                ("HideFlags", NbtTag::Int(1 | 4 | 64)),
-                ("Unbreakable", NbtTag::Byte(1)),
-                ("Enchantments", list(vec![enchantment])),
-            ],
-        );
-        let display = stack.component::<TooltipDisplay>().expect("display");
-        assert!(!display.hide_tooltip);
-        let mut hidden = display.hidden_components;
-        hidden.sort_by_key(|kind| *kind as u32);
-        let mut expected = vec![
-            DataComponentKind::Unbreakable,
-            DataComponentKind::Enchantments,
-            DataComponentKind::DyedColor,
-        ];
-        expected.sort_by_key(|kind| *kind as u32);
-        assert_eq!(hidden, expected);
-        assert_eq!(
-            stack.component::<DyedColor>(),
-            Some(DyedColor { rgb: 10_511_680 })
-        );
-        let plain = legacy(
-            "minecraft:iron_sword",
-            vec![("Unbreakable", NbtTag::Byte(1))],
-        );
-        let patch = &plain.as_present().expect("present").component_patch;
-        assert!(!patch.has(DataComponentKind::TooltipDisplay));
+    /// A server numbering its entries as the game's own registries do.
+    struct Game;
+
+    impl Names for Game {
+        fn name(&self, _: &str, _: u32) -> Option<Identifier> {
+            None
+        }
+
+        fn id(&self, registry: &str, name: &Identifier) -> Option<u32> {
+            Some(registry_id(registry, &name.to_string()))
+        }
     }
 
-    #[test]
-    fn a_legacy_block_state_tag_turns_numbers_into_text() {
-        let state = map(vec![
-            ("facing", string("north")),
-            ("lit", NbtTag::Byte(1)),
-            ("age", NbtTag::Byte(3)),
-        ]);
-        let stack = legacy("minecraft:furnace", vec![("BlockStateTag", state)]);
-        let state = stack
-            .component::<BlockItemStateProperties>()
-            .expect("state");
-        let get = |key: &str| {
-            state
-                .properties
-                .iter()
-                .find(|(name, _)| name == key)
-                .map(|(_, v)| v.as_str())
+    /// The stack the game saved as `saved_item/<name>`, through
+    /// `ItemStack.CODEC`.
+    fn saved(name: &str) -> ItemStack {
+        let bytes = case(&format!("saved_item/{name}"));
+        let NbtTag::Compound(tag) = simdnbt::owned::read_tag(&mut Cursor::new(&bytes[..])).unwrap()
+        else {
+            panic!("saved_item/{name} isn't a compound");
         };
-        assert_eq!(get("facing"), Some("north"));
-        assert_eq!(get("lit"), Some("true"));
-        assert_eq!(get("age"), Some("3"));
+        ItemStack::from_nbt(&tag, &Game).expect("stack")
     }
 
     #[test]
-    fn legacy_crossbows_bundles_and_stars_move_their_tags() {
-        let arrow = compound(vec![
-            ("id", string("minecraft:arrow")),
-            ("Count", NbtTag::Byte(1)),
-        ]);
-        let crossbow = legacy(
-            "minecraft:crossbow",
-            vec![
-                ("ChargedProjectiles", list(vec![arrow.clone()])),
-                ("Charged", NbtTag::Byte(1)),
-            ],
-        );
-        assert_eq!(
-            crossbow
-                .component::<ChargedProjectiles>()
-                .map(|c| c.items.len()),
-            Some(1)
-        );
-        assert_eq!(crossbow.component::<CustomData>(), None);
-        let bundle = legacy("minecraft:bundle", vec![("Items", list(vec![arrow]))]);
-        assert_eq!(
-            bundle.component::<BundleContents>().map(|c| c.items.len()),
-            Some(1)
-        );
-        let explosion = map(vec![
-            ("Type", NbtTag::Byte(4)),
-            ("Colors", NbtTag::IntArray(vec![5])),
-            ("Flicker", NbtTag::Byte(1)),
-        ]);
-        let star = legacy("minecraft:firework_star", vec![("Explosion", explosion)]);
-        let explosion = star.component::<FireworkExplosion>().expect("explosion");
-        assert_eq!(explosion.shape, FireworkExplosionShape::Burst);
-        assert_eq!(explosion.colors, vec![5]);
-        assert!(explosion.has_twinkle && !explosion.has_trail);
-        assert_eq!(star.component::<CustomData>(), None);
-    }
+    fn stacks_the_game_saved_read_back() {
+        let sharpness = Enchantment::from_u32(registry_id("enchantment", "minecraft:sharpness"));
+        let sharpness = sharpness.expect("entry");
 
-    #[test]
-    fn legacy_attribute_modifiers_get_the_id_of_their_uuid() {
-        let uuid = |parts: [i32; 4]| NbtTag::IntArray(parts.to_vec());
-        let modifier = |uuid, name: &str| {
-            compound(vec![
-                ("AttributeName", string("minecraft:generic.attack_damage")),
-                ("Name", string(name)),
-                ("Amount", NbtTag::Double(1.5)),
-                ("Operation", NbtTag::Int(1)),
-                ("Slot", string("mainhand")),
-                ("UUID", uuid),
-            ])
+        let plain = saved("plain");
+        assert_eq!((plain.kind(), plain.count()), (ItemKind::Diamond, 3));
+        assert!(
+            plain
+                .as_present()
+                .expect("present")
+                .component_patch
+                .is_empty()
+        );
+
+        let sword = saved("damaged_enchanted");
+        assert_eq!(sword.component::<Damage>(), Some(Damage { amount: 165 }));
+        let levels = sword.component::<Enchantments>().expect("enchantments");
+        assert_eq!(levels.levels, [(sharpness, 2)]);
+
+        let dyed = saved("dyed").component::<DyedColor>();
+        assert_eq!(dyed, Some(DyedColor { rgb: 0xff0000 }));
+
+        let book = saved("enchanted_book").component::<StoredEnchantments>();
+        assert_eq!(book.expect("stored").levels, [(sharpness, 5)]);
+
+        let arrow = saved("potion");
+        assert_eq!((arrow.kind(), arrow.count()), (ItemKind::TippedArrow, 8));
+        let potion = arrow.component::<PotionContents>().expect("contents");
+        assert_eq!(potion.potion, Some(Potion::Poison));
+        assert_eq!(potion.custom_color, Some(0x112233));
+        assert_eq!(potion.custom_name.as_deref(), Some("custom"));
+        let [speed] = &potion.custom_effects[..] else {
+            panic!("one custom effect");
         };
-        let base = uuid([
-            0xCB3F55D3u32 as i32,
-            0x645C4F38,
-            0xA4979C13u32 as i32,
-            0xA33DB5CFu32 as i32,
+        assert_eq!(speed.id, MobEffect::Speed);
+        let details = &speed.details;
+        assert_eq!((details.amplifier, details.duration), (2, 600));
+        assert!(!details.ambient && !details.show_particles && !details.show_icon);
+    }
+
+    /// `ListTag` wraps the elements of a list of mixed types in compounds
+    /// with one empty key, which `NbtOps` takes off.
+    #[test]
+    fn a_mixed_list_reads_its_unwrapped_elements() {
+        let wrapped = compound(vec![("", string("a"))]);
+        let line = compound(vec![("text", string("b"))]);
+        let lore = NbtTag::List(NbtList::Compound(vec![wrapped, line]));
+        let lore = component::<Lore>("minecraft:lore", lore).expect("lore");
+        assert_eq!(lore.lines.len(), 2);
+        assert_eq!(lore.lines[0], Text::literal("a"));
+
+        let diamond = compound(vec![("", string("minecraft:diamond"))]);
+        let stick = compound(vec![
+            ("id", string("minecraft:stick")),
+            ("count", NbtTag::Int(2)),
         ]);
-        let other = uuid([-1, 0, 0, 1]);
-        let stack = legacy(
-            "minecraft:iron_sword",
-            vec![(
-                "AttributeModifiers",
-                list(vec![modifier(base, "x"), modifier(other, "y")]),
-            )],
-        );
-        let modifiers = stack
-            .component::<AttributeModifiers>()
-            .expect("modifiers")
-            .modifiers;
-        let entry = &modifiers[0];
+        let items = NbtTag::List(NbtList::Compound(vec![diamond, stick]));
+        let bundle = component::<BundleContents>("minecraft:bundle_contents", items);
+        let kinds: Vec<_> = bundle
+            .expect("bundle")
+            .items
+            .iter()
+            .map(ItemStack::kind)
+            .collect();
+        assert_eq!(kinds, [ItemKind::Diamond, ItemKind::Stick]);
+    }
+
+    #[test]
+    fn an_empty_list_reads_as_one_with_no_elements() {
+        let empty = || NbtTag::List(NbtList::Empty);
+        let tool = component::<Tool>("minecraft:tool", map(vec![("rules", empty())]));
+        assert!(tool.expect("tool").rules.is_empty());
+        let consumable = map(vec![(
+            "on_consume_effects",
+            NbtTag::List(NbtList::Compound(vec![compound(vec![
+                ("type", string("minecraft:apply_effects")),
+                ("effects", empty()),
+            ])])),
+        )]);
+        assert!(component::<Consumable>("minecraft:consumable", consumable).is_some());
+    }
+
+    /// `ExtraCodecs.UNSIGNED_BYTE`: the amplifier is a byte, read unsigned.
+    #[test]
+    fn an_effect_amplifier_is_an_unsigned_byte() {
+        let amplifier = |tag| {
+            let effect = compound(vec![("id", string("minecraft:speed")), ("amplifier", tag)]);
+            let contents = map(vec![(
+                "custom_effects",
+                NbtTag::List(NbtList::Compound(vec![effect])),
+            )]);
+            let contents = component::<PotionContents>("minecraft:potion_contents", contents)?;
+            Some(contents.custom_effects[0].details.amplifier)
+        };
+        assert_eq!(amplifier(NbtTag::Byte(-1)), Some(255));
+        assert_eq!(amplifier(NbtTag::Int(300)), Some(44));
+        assert_eq!(amplifier(NbtTag::Byte(3)), Some(3));
+    }
+
+    /// `NbtOps` reads a boolean from any number, true unless zero.
+    #[test]
+    fn a_boolean_is_any_number_not_zero() {
+        let glint = |tag| {
+            component::<EnchantmentGlintOverride>("minecraft:enchantment_glint_override", tag)
+        };
         assert_eq!(
-            entry.modifier.id.to_string(),
-            "minecraft:base_attack_damage"
+            glint(NbtTag::Double(0.5)),
+            Some(EnchantmentGlintOverride { glint: true })
         );
         assert_eq!(
-            modifiers[1].modifier.id.to_string(),
-            "minecraft:ffffffff-0000-0000-0000-000000000001"
+            glint(NbtTag::Int(256)),
+            Some(EnchantmentGlintOverride { glint: true })
         );
         assert_eq!(
-            entry.modifier.operation,
-            AttributeModifierOperation::AddMultipliedBase
+            glint(NbtTag::Byte(0)),
+            Some(EnchantmentGlintOverride { glint: false })
         );
-        assert_eq!(entry.slot, EquipmentSlotGroup::Mainhand);
+    }
+
+    /// `ExtraCodecs.RGB_COLOR_CODEC`: a number or three channels.
+    #[test]
+    fn a_colour_is_a_number_or_three_channels() {
+        let dyed = |tag| component::<DyedColor>("minecraft:dyed_color", tag).map(|dye| dye.rgb);
+        let channels = NbtTag::List(NbtList::Float(vec![1.0, 0.0, 0.5]));
+        assert_eq!(dyed(channels), Some(0xffff007f_u32 as i32));
+        assert_eq!(dyed(NbtTag::Int(7)), Some(7));
+        assert_eq!(dyed(NbtTag::List(NbtList::Float(vec![1.0]))), None);
+        assert_eq!(dyed(map(vec![("rgb", NbtTag::Int(7))])), None);
+    }
+
+    /// `ExtraCodecs.POSITIVE_FLOAT` stops at `Float.MAX_VALUE`.
+    #[test]
+    fn a_positive_float_is_finite() {
+        let cooldown = |seconds| {
+            let tag = map(vec![("seconds", NbtTag::Float(seconds))]);
+            component::<UseCooldown>("minecraft:use_cooldown", tag)
+        };
+        assert!(cooldown(1.0).is_some());
+        assert!(cooldown(f32::INFINITY).is_none());
+        assert!(cooldown(f32::NAN).is_none());
+    }
+
+    /// `ExtraCodecs.PROPERTY_MAP`: at most 16 properties, each within its
+    /// lengths.
+    #[test]
+    fn profile_properties_keep_to_their_limits() {
+        let profile = |properties: Vec<NbtCompound>| {
+            let tag = map(vec![(
+                "properties",
+                NbtTag::List(NbtList::Compound(properties)),
+            )]);
+            component::<Profile>("minecraft:profile", tag)
+        };
+        let property =
+            |value: &str| compound(vec![("name", string("textures")), ("value", string(value))]);
+        assert!(profile(vec![property("x"); 16]).is_some());
+        assert!(profile(vec![property("x"); 17]).is_none());
+        assert!(profile(vec![property(&"x".repeat(32768))]).is_none());
     }
 }

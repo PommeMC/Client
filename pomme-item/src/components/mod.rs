@@ -8,28 +8,23 @@ mod consume;
 mod equipment;
 mod forms;
 mod misc;
-mod nbt;
 
 pub use basic::*;
-pub(crate) use codec::{
-    COMPOUND_ID, END_ID, nbt_builtin, nbt_color_ints, nbt_data_entry, nbt_double, parse_identifier,
-    push_entry, push_header,
-};
 pub use codec::{CustomSound, Nbt, Sound, Text, nbt_int};
+pub(crate) use codec::{nbt_elements, parse_identifier};
 pub use combat::*;
 pub use consume::*;
 pub use equipment::*;
 pub use misc::*;
-pub use nbt::{EnchantmentIds, stack_from_nbt};
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::item::{self as wire, ItemCodec};
 use pomme_protocol::wire::{write_utf, write_varint};
 use pomme_registry::builtin::DataComponentKind;
-use simdnbt::owned::{NbtList, NbtTag};
+use simdnbt::owned::NbtTag;
 
+use crate::ItemStack;
 use crate::hash::{Names, Record, Value};
 use crate::nbt::{current_stack, item_only_stack};
-use crate::{ItemNbtContext, ItemStack};
 
 /// A data component's value, read from and written to its wire bytes.
 pub trait Component: Sized {
@@ -46,7 +41,7 @@ pub trait Component: Sized {
     /// The value a stack's saved NBT holds, which is the component's
     /// `CODEC` form; `None` when it isn't one, or when pomme doesn't read
     /// this component from NBT yet (see [`nbt_component`]).
-    fn from_nbt(_: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(_: &NbtTag, _: &dyn Names) -> Option<Self> {
         None
     }
 
@@ -79,11 +74,11 @@ pub enum NbtComponent {
 }
 
 /// The `kind` value `tag` holds, for the kinds pomme reads from NBT.
-pub fn nbt_component(kind: DataComponentKind, tag: &NbtTag, ctx: &ItemNbtContext) -> NbtComponent {
+pub fn nbt_component(kind: DataComponentKind, tag: &NbtTag, names: &dyn Names) -> NbtComponent {
     macro_rules! of {
         ($($component:ty,)*) => {
             $(if kind == <$component>::KIND {
-                return match <$component>::from_nbt(tag, ctx) {
+                return match <$component>::from_nbt(tag, names) {
                     Some(value) => NbtComponent::Value(value.to_bytes()),
                     None => NbtComponent::Invalid,
                 };
@@ -254,16 +249,19 @@ pub fn stack_json(stack: &crate::ItemStackData, names: &dyn Names) -> serde_json
 
 /// `ItemStackTemplate.CODEC` as a list of at most `max`: each an item with
 /// its count and components, or just an item's name.
-fn templates_from_nbt(tag: &NbtTag, ctx: &ItemNbtContext, max: usize) -> Option<Vec<ItemStack>> {
-    match tag.list()? {
-        NbtList::Compound(stacks) if stacks.len() <= max => stacks
-            .iter()
-            .map(|stack| current_stack(stack, ctx))
-            .collect(),
-        NbtList::String(names) if names.len() <= max => names.iter().map(item_only_stack).collect(),
-        NbtList::Empty => Some(Vec::new()),
-        _ => None,
+fn templates_from_nbt(tag: &NbtTag, names: &dyn Names, max: usize) -> Option<Vec<ItemStack>> {
+    let stacks = nbt_elements(tag)?;
+    if stacks.len() > max {
+        return None;
     }
+    stacks
+        .iter()
+        .map(|stack| match stack {
+            NbtTag::Compound(stack) => current_stack(stack, names),
+            NbtTag::String(name) => item_only_stack(name),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Each stack's template, as a list.
@@ -292,8 +290,8 @@ impl Component for BundleContents {
         Ok(Self { items })
     }
 
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
-        let items = templates_from_nbt(tag, ctx, usize::MAX)?;
+    fn from_nbt(tag: &NbtTag, names: &dyn Names) -> Option<Self> {
+        let items = templates_from_nbt(tag, names, usize::MAX)?;
         Some(Self { items })
     }
 
@@ -325,8 +323,8 @@ impl Component for ChargedProjectiles {
         Ok(Self { items })
     }
 
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
-        let items = templates_from_nbt(tag, ctx, Self::MAX_ITEMS)?;
+    fn from_nbt(tag: &NbtTag, names: &dyn Names) -> Option<Self> {
+        let items = templates_from_nbt(tag, names, Self::MAX_ITEMS)?;
         Some(Self { items })
     }
 
@@ -354,7 +352,7 @@ impl Component for BlockItemStateProperties {
         Ok(Self { properties })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };

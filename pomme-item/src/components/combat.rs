@@ -4,16 +4,15 @@ use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_registry::builtin::{BlockKind, DataComponentKind};
 use pomme_registry::data::DamageKind;
 use pomme_registry::{HolderSet, Identifier};
-use simdnbt::owned::{NbtList, NbtTag};
+use simdnbt::owned::NbtTag;
 
 use super::Component;
 use super::codec::{
-    Sound, data_entry_value, entries_value, holder_set, holder_set_value, nbt_count_or,
-    nbt_data_holder_set, nbt_flag, nbt_float, nbt_float_or, nbt_holder_set, nbt_int, nbt_optional,
-    nbt_sound, sound, sound_value, write_bool, write_f32, write_holder_set, write_list,
-    write_optional, write_sound, write_var_i32,
+    Sound, data_entry_value, entries_value, holder_set, holder_set_value, nbt_bool, nbt_compounds,
+    nbt_count_or, nbt_data_holder_set, nbt_flag, nbt_float, nbt_float_or, nbt_holder_set, nbt_int,
+    nbt_optional, nbt_sound, non_negative, positive, sound, sound_value, write_bool, write_f32,
+    write_holder_set, write_list, write_optional, write_sound, write_var_i32,
 };
-use crate::ItemNbtContext;
 use crate::hash::{Names, Record, Value};
 
 /// Vanilla `Tool.Rule`: how fast some blocks mine and whether they drop.
@@ -51,22 +50,18 @@ impl Component for Tool {
         })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };
-        let NbtList::Compound(rules) = compound.list("rules")? else {
-            return None;
-        };
+        let rules = nbt_compounds(compound.get("rules")?)?;
         let rules = rules.iter().map(|rule| {
             Some(ToolRule {
                 blocks: nbt_holder_set(rule.get("blocks")?)?,
                 speed: nbt_optional(rule, "speed", |tag| {
-                    nbt_float(tag).filter(|speed| *speed > 0.0)
+                    nbt_float(tag).filter(|speed| positive(*speed))
                 })?,
-                correct_for_drops: nbt_optional(rule, "correct_for_drops", |tag| {
-                    Some(nbt_int(tag)? != 0)
-                })?,
+                correct_for_drops: nbt_optional(rule, "correct_for_drops", nbt_bool)?,
             })
         });
         Some(Self {
@@ -133,7 +128,7 @@ impl Component for MinimumAttackCharge {
         Ok(Self { value })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let value = nbt_float(tag).filter(|value| (0.0..=1.0).contains(value))?;
         Some(Self { value })
     }
@@ -224,7 +219,7 @@ impl Component for KineticWeapon {
         })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };
@@ -337,13 +332,13 @@ impl Component for BlocksAttacks {
         })
     }
 
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, names: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };
-        let damage_kinds = |tag: &NbtTag| nbt_data_holder_set(tag, ctx.names);
+        let damage_kinds = |tag: &NbtTag| nbt_data_holder_set(tag, names);
         let damage_reductions = match compound.get("damage_reductions") {
-            Some(NbtTag::List(NbtList::Compound(reductions))) => reductions
+            Some(tag) => nbt_compounds(tag)?
                 .iter()
                 .map(|reduction| {
                     Some(DamageReduction {
@@ -351,7 +346,7 @@ impl Component for BlocksAttacks {
                             reduction,
                             "horizontal_blocking_angle",
                             90.0,
-                            |angle| angle > 0.0,
+                            positive,
                         )?,
                         kind: nbt_optional(reduction, "type", damage_kinds)?,
                         base: nbt_float(reduction.get("base")?)?,
@@ -359,8 +354,6 @@ impl Component for BlocksAttacks {
                     })
                 })
                 .collect::<Option<_>>()?,
-            Some(NbtTag::List(NbtList::Empty)) => Vec::new(),
-            Some(_) => return None,
             None => vec![DamageReduction {
                 horizontal_blocking_angle: 90.0,
                 kind: None,
@@ -370,7 +363,7 @@ impl Component for BlocksAttacks {
         };
         let item_damage = match compound.get("item_damage") {
             Some(NbtTag::Compound(damage)) => ItemDamageFunction {
-                threshold: nbt_float(damage.get("threshold")?).filter(|t| *t >= 0.0)?,
+                threshold: nbt_float(damage.get("threshold")?).filter(|t| non_negative(*t))?,
                 base: nbt_float(damage.get("base")?)?,
                 factor: nbt_float(damage.get("factor")?)?,
             },
@@ -381,7 +374,6 @@ impl Component for BlocksAttacks {
                 factor: 1.0,
             },
         };
-        let non_negative = |seconds: f32| seconds >= 0.0;
         Some(Self {
             block_delay_seconds: nbt_float_or(compound, "block_delay_seconds", 0.0, non_negative)?,
             disable_cooldown_scale: nbt_float_or(

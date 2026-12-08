@@ -8,18 +8,17 @@ use pomme_protocol::wire::write_varint;
 use pomme_registry::builtin::{Attribute, DataComponentKind, EntityKind, SoundEvent};
 use pomme_registry::data::{Enchantment, TrimMaterial, TrimPattern};
 use pomme_registry::{Holder, HolderSet, Identifier};
-use simdnbt::owned::{NbtList, NbtTag};
+use simdnbt::owned::NbtTag;
 
 use super::Component;
 use super::codec::{
     Sound, Text, data_entry_value, entries_value, entry_value, holder, holder_set, id_enum,
-    identifier, nbt_builtin, nbt_data_entry, nbt_double, nbt_flag, nbt_holder, nbt_holder_set,
-    nbt_identifier, nbt_int, nbt_optional, nbt_or, nbt_sound, registry, sound, sound_value,
-    write_bool, write_holder, write_holder_set, write_identifier, write_list, write_optional,
-    write_registry, write_sound, write_var_i32,
+    identifier, nbt_builtin, nbt_compounds, nbt_data_entry, nbt_double, nbt_flag, nbt_holder,
+    nbt_holder_set, nbt_identifier, nbt_int, nbt_optional, nbt_or, nbt_sound, registry, sound,
+    sound_value, write_bool, write_holder, write_holder_set, write_identifier, write_list,
+    write_optional, write_registry, write_sound, write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
-use crate::{ItemNbtContext, ItemNbtFormat};
 
 id_enum!(
     /// Vanilla `EquipmentSlot`, in declaration order with each slot's
@@ -104,7 +103,7 @@ impl Component for Equippable {
         })
     }
 
-    fn from_nbt(tag: &NbtTag, _: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };
@@ -213,11 +212,11 @@ fn trim_material_value(material: &TrimMaterialHolder, names: &dyn Names) -> Opti
 }
 
 /// `TrimMaterial.CODEC`.
-fn nbt_trim_material(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<TrimMaterialHolder> {
-    nbt_holder(tag, ctx.names, |material| {
+fn nbt_trim_material(tag: &NbtTag, names: &dyn Names) -> Option<TrimMaterialHolder> {
+    nbt_holder(tag, names, |material| {
         Some(DirectTrimMaterial {
             palette_id: nbt_identifier(material.get("palette_id")?)?,
-            description: Text::from_nbt(material.get("description")?, ctx.format)?,
+            description: Text::from_nbt(material.get("description")?)?,
         })
     })
 }
@@ -262,15 +261,15 @@ impl Component for Trim {
         Ok(Self { material, pattern })
     }
 
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag, names: &dyn Names) -> Option<Self> {
         let NbtTag::Compound(compound) = tag else {
             return None;
         };
-        let material = nbt_trim_material(compound.get("material")?, ctx)?;
-        let pattern = nbt_holder(compound.get("pattern")?, ctx.names, |pattern| {
+        let material = nbt_trim_material(compound.get("material")?, names)?;
+        let pattern = nbt_holder(compound.get("pattern")?, names, |pattern| {
             Some(DirectTrimPattern {
                 asset_id: nbt_identifier(pattern.get("asset_id")?)?,
-                description: Text::from_nbt(pattern.get("description")?, ctx.format)?,
+                description: Text::from_nbt(pattern.get("description")?)?,
                 decal: nbt_flag(pattern, "decal", false)?,
             })
         })?;
@@ -318,8 +317,8 @@ impl Component for ProvidesTrimMaterial {
         Ok(Self { value })
     }
 
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
-        let value = nbt_trim_material(tag, ctx)?;
+    fn from_nbt(tag: &NbtTag, names: &dyn Names) -> Option<Self> {
+        let value = nbt_trim_material(tag, names)?;
         Some(Self { value })
     }
 
@@ -361,7 +360,7 @@ pub enum AttributeModifierDisplay {
 impl AttributeModifierDisplay {
     /// `ItemAttributeModifiers.Display.CODEC`: the type's own fields beside
     /// its name.
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+    fn from_nbt(tag: &NbtTag) -> Option<Self> {
         let NbtTag::Compound(display) = tag else {
             return None;
         };
@@ -369,7 +368,7 @@ impl AttributeModifierDisplay {
             "default" => Some(Self::Default),
             "hidden" => Some(Self::Hidden),
             "override" => Some(Self::Override {
-                text: Text::from_nbt(display.get("value")?, ctx.format)?,
+                text: Text::from_nbt(display.get("value")?)?,
             }),
             _ => None,
         }
@@ -418,12 +417,8 @@ impl Component for AttributeModifiers {
         Ok(Self { modifiers })
     }
 
-    fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
-        let entries = match tag.list()? {
-            NbtList::Compound(entries) => entries.as_slice(),
-            NbtList::Empty => &[],
-            _ => return None,
-        };
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let entries = nbt_compounds(tag)?;
         let modifiers = entries.iter().map(|entry| {
             Some(AttributeModifiersEntry {
                 kind: nbt_builtin(&entry.string("type")?.to_str())?,
@@ -438,7 +433,7 @@ impl Component for AttributeModifiers {
                     EquipmentSlotGroup::from_name(&tag.string()?.to_str())
                 })?,
                 display: nbt_or(entry, "display", AttributeModifierDisplay::Default, |tag| {
-                    AttributeModifierDisplay::from_nbt(tag, ctx)
+                    AttributeModifierDisplay::from_nbt(tag)
                 })?,
             })
         });
@@ -530,19 +525,14 @@ macro_rules! enchantments_component {
                 Ok(Self { levels })
             }
 
-            /// `ItemEnchantments.CODEC`; before 1.21.5 the map sits under
-            /// `levels`.
-            fn from_nbt(tag: &NbtTag, ctx: &ItemNbtContext) -> Option<Self> {
+            /// `ItemEnchantments.CODEC`.
+            fn from_nbt(tag: &NbtTag, names: &dyn Names) -> Option<Self> {
                 let NbtTag::Compound(map) = tag else {
                     return None;
                 };
-                let map = match (ctx.format, map.compound("levels")) {
-                    (ItemNbtFormat::Current, _) | (_, None) => map,
-                    (_, Some(levels)) => levels,
-                };
                 let levels = map.iter().map(|(name, level)| {
                     let level = nbt_int(level).filter(|level| ENCHANTMENT_LEVELS.contains(level))?;
-                    Some((nbt_data_entry(&name.to_str(), ctx.names)?, level))
+                    Some((nbt_data_entry(&name.to_str(), names)?, level))
                 });
                 Some(Self {
                     levels: levels.collect::<Option<_>>()?,

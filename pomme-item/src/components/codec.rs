@@ -8,11 +8,10 @@ use pomme_protocol::wire::{write_utf, write_varint};
 use pomme_registry::builtin::SoundEvent;
 use pomme_registry::identifier::valid_chars;
 use pomme_registry::{DataRegistry, Holder, HolderSet, Identifier, Registry};
-use pomme_text::{Component as TextComponent, json_to_nbt};
-use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
-use simdnbt::{Mutf8Str, Mutf8String};
+use pomme_text::{Component as TextComponent, list_elements};
+use simdnbt::Mutf8Str;
+use simdnbt::owned::{NbtCompound, NbtTag};
 
-use crate::ItemNbtFormat;
 use crate::hash::{Names, Record, Value};
 
 /// An enum sent by an `idMapper` over `ByIdMap.continuous(.., ZERO)`: its
@@ -95,34 +94,41 @@ pub fn nbt_int(tag: &NbtTag) -> Option<i32> {
     })
 }
 
-/// The numbers of a list, as `NbtOps` reads any numeric list; `None` when it
-/// holds something else.
-pub(crate) fn nbt_numbers(list: &NbtList) -> Option<Box<dyn Iterator<Item = f64> + '_>> {
-    fn of<'a, T: Copy + 'a>(
-        values: &'a [T],
-        number: fn(T) -> f64,
-    ) -> Option<Box<dyn Iterator<Item = f64> + 'a>> {
-        Some(Box::new(values.iter().map(move |value| number(*value))))
-    }
-    match list {
-        NbtList::Empty => of::<i8>(&[], f64::from),
-        NbtList::Byte(values) => of(values, f64::from),
-        NbtList::Short(values) => of(values, f64::from),
-        NbtList::Int(values) => of(values, f64::from),
-        NbtList::Long(values) => of(values, |value| value as f64),
-        NbtList::Float(values) => of(values, f64::from),
-        NbtList::Double(values) => of(values, |value| value),
-        _ => None,
-    }
+/// `NbtOps.getList`: a list's elements, or a typed array's, those of a mixed
+/// list unwrapped from the compounds that hold them; `None` for any other
+/// tag.
+pub(crate) fn nbt_elements(tag: &NbtTag) -> Option<Vec<NbtTag>> {
+    Some(match tag {
+        NbtTag::List(list) => list_elements(list),
+        NbtTag::ByteArray(values) => values.iter().map(|v| NbtTag::Byte(*v as i8)).collect(),
+        NbtTag::IntArray(values) => values.iter().copied().map(NbtTag::Int).collect(),
+        NbtTag::LongArray(values) => values.iter().copied().map(NbtTag::Long).collect(),
+        _ => return None,
+    })
 }
 
-/// The strings of a list; `None` when it holds something else.
-pub(crate) fn nbt_strings(list: &NbtList) -> Option<&[Mutf8String]> {
-    match list {
-        NbtList::Empty => Some(&[]),
-        NbtList::String(values) => Some(values),
-        _ => None,
-    }
+/// A list of compounds; `None` when it holds anything else.
+pub(crate) fn nbt_compounds(tag: &NbtTag) -> Option<Vec<NbtCompound>> {
+    nbt_elements(tag)?
+        .into_iter()
+        .map(|element| match element {
+            NbtTag::Compound(compound) => Some(compound),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A list of numbers; `None` when it holds anything else.
+pub(crate) fn nbt_numbers(tag: &NbtTag) -> Option<Vec<f64>> {
+    nbt_elements(tag)?.iter().map(nbt_double).collect()
+}
+
+/// A list of strings; `None` when it holds anything else.
+pub(crate) fn nbt_strings(tag: &NbtTag) -> Option<Vec<String>> {
+    nbt_elements(tag)?
+        .iter()
+        .map(|element| Some(element.string()?.to_string()))
+        .collect()
 }
 
 /// `Codec.DOUBLE` through `NbtOps`: any number, as a double.
@@ -151,36 +157,38 @@ pub(crate) fn nbt_float(tag: &NbtTag) -> Option<f32> {
     })
 }
 
-/// `ExtraCodecs.RGB_COLOR_CODEC`'s list form: three channels from zero to
+/// `ExtraCodecs.RGB_COLOR_CODEC`: a number, or three channels from zero to
 /// one.
-fn nbt_rgb(list: &NbtList) -> Option<i32> {
-    let mut channels = nbt_numbers(list)?;
-    let mut channel = || Some((channels.next()? as f32 * 255.0).floor() as i32);
-    let (red, green, blue) = (channel()?, channel()?, channel()?);
-    channels
-        .next()
-        .is_none()
-        .then_some(0xff << 24 | red << 16 | green << 8 | blue)
+pub(crate) fn nbt_rgb(tag: &NbtTag) -> Option<i32> {
+    if let Some(color) = nbt_int(tag) {
+        return Some(color);
+    }
+    let channels = nbt_numbers(tag)?;
+    let [red, green, blue] = channels[..] else {
+        return None;
+    };
+    let channel = |value: f64| (value as f32 * 255.0).floor() as i32;
+    Some(0xff << 24 | channel(red) << 16 | channel(green) << 8 | channel(blue))
 }
 
-/// `ExtraCodecs.RGB_COLOR_CODEC.listOf()`: a list of numbers, or of vectors.
+/// `ExtraCodecs.RGB_COLOR_CODEC.listOf()`.
 pub(crate) fn nbt_colors(tag: &NbtTag) -> Option<Vec<i32>> {
-    match tag.list()? {
-        NbtList::List(vectors) => vectors.iter().map(nbt_rgb).collect(),
-        list => Some(nbt_numbers(list)?.map(|color| color as i32).collect()),
-    }
+    nbt_elements(tag)?.iter().map(nbt_rgb).collect()
 }
 
 /// `Codec.INT.listOf()`.
 pub(crate) fn nbt_color_ints(tag: &NbtTag) -> Option<Vec<i32>> {
-    match tag {
-        NbtTag::IntArray(colors) => Some(colors.clone()),
-        tag => Some(
-            nbt_numbers(tag.list()?)?
-                .map(|color| color as i32)
-                .collect(),
-        ),
-    }
+    nbt_elements(tag)?.iter().map(nbt_int).collect()
+}
+
+/// `ExtraCodecs.POSITIVE_FLOAT`'s range.
+pub(crate) fn positive(value: f32) -> bool {
+    value > 0.0 && value <= f32::MAX
+}
+
+/// `ExtraCodecs.NON_NEGATIVE_FLOAT`'s range.
+pub(crate) fn non_negative(value: f32) -> bool {
+    (0.0..=f32::MAX).contains(&value)
 }
 
 /// An optional field: `Some(None)` when missing, `None` when `read` rejects
@@ -225,9 +233,14 @@ pub(crate) fn nbt_count_or(compound: &NbtCompound, key: &str, default: i32) -> O
     })
 }
 
+/// `Codec.BOOL` through `NbtOps`: any number that isn't zero.
+pub(crate) fn nbt_bool(tag: &NbtTag) -> Option<bool> {
+    nbt_double(tag).map(|value| value != 0.0)
+}
+
 /// A boolean field, `default` when missing.
 pub(crate) fn nbt_flag(compound: &NbtCompound, key: &str, default: bool) -> Option<bool> {
-    nbt_optional(compound, key, |tag| Some(nbt_int(tag)? != 0)).map(|flag| flag.unwrap_or(default))
+    nbt_or(compound, key, default, nbt_bool)
 }
 
 pub(crate) fn nbt_identifier(tag: &NbtTag) -> Option<Identifier> {
@@ -306,13 +319,14 @@ fn nbt_entries_set<R>(
                 },
             })
         }
-        NbtTag::List(list) => Some(HolderSet::Direct {
-            contents: nbt_strings(list)?
+        // TODO: `HolderSetCodec.lookupTag` fails on a tag the server lacks;
+        // the stack readers don't have the server's tags.
+        tag => Some(HolderSet::Direct {
+            contents: nbt_strings(tag)?
                 .iter()
-                .map(|name| entry(&name.to_str()))
+                .map(|name| entry(name))
                 .collect::<Option<_>>()?,
         }),
-        _ => None,
     }
 }
 
@@ -687,48 +701,13 @@ impl Text {
         TextComponent::from_nbt_tag(&self.nbt.tag()?).ok()
     }
 
-    /// The text a stack's saved NBT holds: an NBT component, or before 1.21.5
-    /// a string of its JSON; `None` when it isn't one.
-    pub(crate) fn from_nbt(tag: &NbtTag, format: ItemNbtFormat) -> Option<Self> {
-        match (format, tag) {
-            (_, NbtTag::String(text)) => Self::from_string(text, format),
-            (ItemNbtFormat::Current, tag) => {
-                TextComponent::from_nbt_tag(tag).ok()?;
-                Some(Self { nbt: Nbt::new(tag) })
-            }
-            _ => None,
-        }
-    }
-
-    /// A text saved as a string: plain text, or before 1.21.5 its JSON.
-    pub(crate) fn from_string(text: &Mutf8Str, format: ItemNbtFormat) -> Option<Self> {
-        if format == ItemNbtFormat::Current {
-            return Some(Self::literal(&text.to_str()));
-        }
-        let tag = json_to_nbt(&serde_json::from_str(&text.to_str()).ok()?);
-        TextComponent::from_nbt_tag(&tag).ok()?;
-        Some(Self {
-            nbt: Nbt::new(&tag),
-        })
-    }
-
-    /// A text saved as a compound.
-    pub(crate) fn from_compound(compound: &NbtCompound) -> Option<Self> {
-        // `pomme_text` reads a `NbtTag`, not a borrowed compound.
-        let tag = NbtTag::Compound(compound.clone());
-        TextComponent::from_nbt_tag(&tag).ok()?;
-        Some(Self {
-            nbt: Nbt::new(&tag),
-        })
-    }
-
-    /// A text that is the translation of `key`.
-    pub(crate) fn translatable(key: &str) -> Self {
-        let translate =
-            NbtCompound::from_values(vec![("translate".into(), NbtTag::String(key.into()))]);
-        Self {
-            nbt: Nbt::new(&NbtTag::Compound(translate)),
-        }
+    /// `ComponentSerialization.CODEC`'s NBT form; `None` when it isn't a text.
+    // TODO: vanilla writes the parsed text back in its shortest form, so
+    // `{text:"a"}` goes out as `"a"`; this keeps the form it was saved in,
+    // which reads the same but hashes differently.
+    pub(crate) fn from_nbt(tag: &NbtTag) -> Option<Self> {
+        TextComponent::from_nbt_tag(tag).ok()?;
+        Some(Self { nbt: Nbt::new(tag) })
     }
 
     /// `ComponentSerialization.CODEC`'s form.

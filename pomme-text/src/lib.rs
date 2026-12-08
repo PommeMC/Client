@@ -828,50 +828,6 @@ pub fn parse_untrusted_url(raw: String) -> Result<String, ComponentError> {
     Ok(raw)
 }
 
-/// A JSON chat-component value as an owned NBT tag: the codec shape is
-/// identical (vanilla runs the same component codec through JsonOps and
-/// NbtOps), except NBT lists are homogeneous — mixed arrays normalize to
-/// compound lists with primitives wrapped as `{text}`.
-pub fn json_to_nbt(value: &serde_json::Value) -> NbtTag {
-    use NbtList;
-    match value {
-        serde_json::Value::Null => NbtTag::String("".into()),
-        serde_json::Value::Bool(b) => NbtTag::Byte(*b as i8),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => match i32::try_from(i) {
-                Ok(i) => NbtTag::Int(i),
-                Err(_) => NbtTag::Long(i),
-            },
-            None => NbtTag::Double(n.as_f64().unwrap_or(0.0)),
-        },
-        serde_json::Value::String(s) => NbtTag::String(s.as_str().into()),
-        serde_json::Value::Array(items) => NbtTag::List(NbtList::Compound(
-            items.iter().map(json_to_compound).collect(),
-        )),
-        serde_json::Value::Object(_) => NbtTag::Compound(json_to_compound(value)),
-    }
-}
-
-pub fn json_to_compound(value: &serde_json::Value) -> NbtCompound {
-    let mut compound = NbtCompound::new();
-    match value {
-        serde_json::Value::Object(map) => {
-            for (key, entry) in map {
-                compound.insert(key.as_str(), json_to_nbt(entry));
-            }
-        }
-        // A primitive inside a component list renders as its text form.
-        other => {
-            let text = match other {
-                serde_json::Value::String(s) => s.clone(),
-                v => v.to_string(),
-            };
-            compound.insert("text", NbtTag::String(text.as_str().into()));
-        }
-    }
-    compound
-}
-
 pub fn json_payload_to_nbt(value: &Value) -> Result<NbtTag, ComponentError> {
     match value {
         Value::Null => Err(ComponentError(

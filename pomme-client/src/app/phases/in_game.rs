@@ -27,7 +27,6 @@ use crate::entity::{
     EntityStore, ItemEntityStore, LivingEntity, is_living_mob, lerp_angle, living_entity_dimensions,
 };
 use crate::net::connection::ConnectionHandle;
-use crate::net::item_codec::SessionNames;
 use crate::particle::ServerParticleKind;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
@@ -6988,11 +6987,7 @@ fn spawner_renders(
                     LookDirection::new(0.0, 0.0),
                     Uuid::nil(),
                 );
-                entity.apply_spawn_data(
-                    &spawner.display_data,
-                    &SessionNames(&game.registries).item_nbt(),
-                    &game.registries,
-                );
+                entity.apply_spawn_data(&spawner.display_data, &game.registries);
                 entity
             });
             let extras = entity_extras(
