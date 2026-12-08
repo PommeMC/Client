@@ -125,11 +125,13 @@ impl InteractionState {
             return UseResult::Fail;
         }
         if world.non_living.experimental_minecarts() {
+            // `createMinecart`'s `NewMinecartBehavior.adjustToRails`: the
+            // rail's centre, 0.1 up, and half a block more on a slope.
             let slope = rail_shape_at(world.chunks, world.table, [pos.x, pos.y, pos.z])
                 .is_some_and(|shape| shape.is_slope());
             let spawn = DVec3::new(
                 f64::from(pos.x) + 0.5,
-                f64::from(pos.y) + 0.0625 + if slope { 0.5 } else { 0.0 },
+                f64::from(pos.y) + if slope { 0.6 } else { 0.1 },
                 f64::from(pos.z) + 0.5,
             );
             let cart = EntityDimensions::of(EntityKind::Minecart).make_bounding_box(spawn);

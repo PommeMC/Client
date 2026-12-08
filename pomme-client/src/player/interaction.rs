@@ -2799,6 +2799,7 @@ fn torch_placement(
 
 #[cfg(test)]
 mod tests {
+    use crate::entity::non_living::NonLivingStore;
     #[test]
     fn every_menu_block_ends_the_use_click() {
         for id in [
@@ -3317,7 +3318,7 @@ mod tests {
             hit_point: dvec3(1.5, 64.5625, 1.5),
         };
         let entities = EntityStore::new();
-        let non_living = crate::entity::non_living::NonLivingStore::new();
+        let non_living = NonLivingStore::new();
         let player_aabb = Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2));
         let block_tags = place_tags(table);
         let world = PlaceWorld {
@@ -3428,93 +3429,8 @@ mod tests {
         boat_over_with(name, None)
     }
 
-    /// `non_living` with a minecart over (1, 64, 1), its feet at `y`.
-    fn cart_at_the_target(non_living: &mut crate::entity::non_living::NonLivingStore, y: f64) {
-        non_living.spawn(
-            2,
-            EntityKind::Minecart,
-            uuid::Uuid::nil(),
-            Position::new(1.5, y, 1.5),
-            DVec3::ZERO,
-            0.0,
-            0.0,
-            0,
-        );
-    }
-
-    /// The test world around (1, 64, 1), which holds `name`, with `non_living`.
-    fn place_world<'a>(
-        chunks: &'a ChunkStore,
-        block_tags: &'a crate::world::block::BlockTags,
-        entities: &'a EntityStore,
-        non_living: &'a crate::entity::non_living::NonLivingStore,
-    ) -> PlaceWorld<'a> {
-        PlaceWorld {
-            chunks,
-            table: BlockRegistry::native().block_state_table(),
-            block_tags,
-            entities,
-            non_living,
-            is_spectator: &|_| false,
-            spectator: false,
-            player_aabb: Aabb::new(dvec3(10.0, 64.0, 10.0), dvec3(10.6, 65.8, 10.6)),
-        }
-    }
-
-    /// `MinecartItem.useOn` under `minecart_improvements` fails where a cart
-    /// already stands; without it the rail takes another.
-    #[test]
-    fn a_minecart_fails_on_another_under_minecart_improvements() {
-        let table = BlockRegistry::native().block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        chunks.set_block_state(1, 64, 1, table.state_with("rail", &[]).unwrap(), table);
-        let block_tags = place_tags(table);
-        let entities = EntityStore::new();
-        let mut non_living = crate::entity::non_living::NonLivingStore::new();
-        cart_at_the_target(&mut non_living, 64.0625);
-        let hit = BlockHitResult {
-            block_pos: BlockPos::new(1, 64, 1),
-            face: Direction::Up,
-            hit_point: dvec3(1.5, 64.0625, 1.5),
-        };
-        let place = |non_living: &crate::entity::non_living::NonLivingStore| {
-            let world = place_world(&chunks, &block_tags, &entities, non_living);
-            InteractionState::new().minecart_use_on(&world, hit)
-        };
-        assert_eq!(place(&non_living), UseResult::Success { swing: true });
-        non_living.set_experimental_minecarts(true);
-        assert_eq!(place(&non_living), UseResult::Fail);
-    }
-
-    /// `AbstractBoat.canVehicleCollide`: a pushable minecart blocks a boat.
-    #[test]
-    fn a_boat_fails_on_a_minecart() {
-        let table = BlockRegistry::native().block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        chunks.set_block_state(1, 64, 1, table.state_with("stone", &[]).unwrap(), table);
-        let block_tags = place_tags(table);
-        let entities = EntityStore::new();
-        let mut non_living = crate::entity::non_living::NonLivingStore::new();
-        cart_at_the_target(&mut non_living, 65.0);
-        let world = place_world(&chunks, &block_tags, &entities, &non_living);
-        let mut state = InteractionState::new();
-        state.block_range = 4.5;
-        let result = state.boat_use(
-            &world,
-            &ItemStackData::new(ItemKind::OakBoat, 1),
-            dvec3(1.5, 67.0, 1.5),
-            dvec3(0.0, -1.0, 0.0),
-        );
-        assert_eq!(result, UseResult::Fail);
-    }
-
     /// As [`boat_over`], with a living `kind` standing at the boat's spot.
     fn boat_over_with(name: &str, kind: Option<EntityKind>) -> UseResult {
-        let block_registry = BlockRegistry::native();
-        let chunks = ChunkStore::with_origin_chunk();
-        let table = block_registry.block_state_table();
-        let state = table.state_with(name, &[]).expect("block state");
-        chunks.set_block_state(1, 64, 1, state, table);
         let mut entities = EntityStore::new();
         if let Some(kind) = kind {
             let mut entity = crate::entity::LivingEntity::new(
@@ -3526,26 +3442,92 @@ mod tests {
             entity.health = 10.0;
             entities.living.insert(1, entity);
         }
-        let non_living = crate::entity::non_living::NonLivingStore::new();
+        boat_over_in(name, &entities, &NonLivingStore::new())
+    }
+
+    /// As [`boat_over`], among `entities` and `non_living`.
+    fn boat_over_in(name: &str, entities: &EntityStore, non_living: &NonLivingStore) -> UseResult {
+        place_world(name, entities, non_living, |world| {
+            let mut state = InteractionState::new();
+            state.block_range = 4.5;
+            state.boat_use(
+                world,
+                &ItemStackData::new(ItemKind::OakBoat, 1),
+                dvec3(1.5, 66.0, 1.5),
+                dvec3(0.0, -1.0, 0.0),
+            )
+        })
+    }
+
+    /// Runs `f` in a world whose (1, 64, 1) holds `name`, with the player
+    /// out of the way.
+    fn place_world<T>(
+        name: &str,
+        entities: &EntityStore,
+        non_living: &NonLivingStore,
+        f: impl FnOnce(&PlaceWorld) -> T,
+    ) -> T {
+        let chunks = ChunkStore::with_origin_chunk();
+        let table = BlockRegistry::native().block_state_table();
+        let state = table.state_with(name, &[]).expect("block state");
+        chunks.set_block_state(1, 64, 1, state, table);
         let block_tags = place_tags(table);
-        let world = PlaceWorld {
+        f(&PlaceWorld {
             chunks: &chunks,
             table,
             block_tags: &block_tags,
-            entities: &entities,
-            non_living: &non_living,
+            entities,
+            non_living,
             is_spectator: &|_| false,
             spectator: false,
             player_aabb: Aabb::new(dvec3(10.0, 64.0, 10.0), dvec3(10.6, 65.8, 10.6)),
+        })
+    }
+
+    /// A store with a minecart over (1, 64, 1), its feet at `y`.
+    fn cart_over_the_target(y: f64) -> NonLivingStore {
+        let mut non_living = NonLivingStore::new();
+        non_living.spawn(
+            2,
+            EntityKind::Minecart,
+            uuid::Uuid::nil(),
+            Position::new(1.5, y, 1.5),
+            DVec3::ZERO,
+            0.0,
+            0.0,
+            0,
+        );
+        non_living
+    }
+
+    /// `MinecartItem.useOn` under `minecart_improvements` fails where a cart
+    /// already stands; without it the rail takes another.
+    #[test]
+    fn a_minecart_fails_on_another_under_minecart_improvements() {
+        let hit = BlockHitResult {
+            block_pos: BlockPos::new(1, 64, 1),
+            face: Direction::Up,
+            hit_point: dvec3(1.5, 64.0625, 1.5),
         };
-        let mut state = InteractionState::new();
-        state.block_range = 4.5;
-        state.boat_use(
-            &world,
-            &ItemStackData::new(ItemKind::OakBoat, 1),
-            dvec3(1.5, 66.0, 1.5),
-            dvec3(0.0, -1.0, 0.0),
-        )
+        let mut non_living = cart_over_the_target(64.1);
+        let place = |non_living: &NonLivingStore| {
+            place_world("rail", &EntityStore::new(), non_living, |world| {
+                InteractionState::new().minecart_use_on(world, hit)
+            })
+        };
+        assert_eq!(place(&non_living), UseResult::Success { swing: true });
+        non_living.set_experimental_minecarts(true);
+        assert_eq!(place(&non_living), UseResult::Fail);
+    }
+
+    /// `AbstractBoat.canVehicleCollide`: a pushable minecart blocks a boat.
+    #[test]
+    fn a_boat_fails_on_a_minecart() {
+        let carts = cart_over_the_target(65.0);
+        assert_eq!(
+            boat_over_in("stone", &EntityStore::new(), &carts),
+            UseResult::Fail
+        );
     }
 
     #[test]
@@ -3629,7 +3611,7 @@ mod tests {
     /// grown by a pick radius of 1.
     #[test]
     fn a_fireball_is_picked_within_its_pick_radius() {
-        let mut store = crate::entity::non_living::NonLivingStore::new();
+        let mut store = NonLivingStore::new();
         for (id, kind, x) in [
             (4, EntityKind::Fireball, 0.0),
             (5, EntityKind::Snowball, 3.0),
@@ -3664,7 +3646,7 @@ mod tests {
 
     #[test]
     fn item_frames_are_picked() {
-        let mut hanging = crate::entity::non_living::NonLivingStore::new();
+        let mut hanging = NonLivingStore::new();
         // Facing south (3), on the block at z = 2: its box sits at z 2.0..2.0625.
         hanging.spawn(
             4,
@@ -3692,7 +3674,7 @@ mod tests {
     /// player rides, but takes it when it started inside another box.
     #[test]
     fn the_players_own_vehicle_is_passed() {
-        let mut carts = crate::entity::non_living::NonLivingStore::new();
+        let mut carts = NonLivingStore::new();
         for (id, z) in [(4, 0.0), (5, 2.0)] {
             carts.spawn(
                 id,
@@ -3735,7 +3717,7 @@ mod tests {
             LookDirection::default(),
             uuid::Uuid::nil(),
         );
-        let none = crate::entity::non_living::NonLivingStore::new();
+        let none = NonLivingStore::new();
         let (from, to) = (DVec3::new(0.0, 1.0, 0.0), DVec3::new(0.0, 1.0, 6.0));
         let pick = |spectating: bool| {
             nearest_entity_hit(from, to, &entities, &none, &|_| spectating, &|_| false)
@@ -3763,7 +3745,7 @@ mod tests {
         dragon
             .ender_dragon
             .tick(*position, 0.0, DVec3::ZERO, false, false, false);
-        let none = crate::entity::non_living::NonLivingStore::new();
+        let none = NonLivingStore::new();
         let pick = |x: f64, y: f64| {
             nearest_entity_hit(
                 DVec3::new(x, y, 0.0),
@@ -3816,7 +3798,7 @@ mod tests {
                 uuid::Uuid::nil(),
             );
         }
-        let none = crate::entity::non_living::NonLivingStore::new();
+        let none = NonLivingStore::new();
         let hit = nearest_entity_hit(
             DVec3::new(0.0, 1.0, 0.0),
             DVec3::new(0.0, 1.0, 6.0),
