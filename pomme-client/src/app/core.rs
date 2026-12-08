@@ -3269,15 +3269,23 @@ impl AppCore {
                         }
                         game.chunk_store.block_entities.insert(
                             pos,
-                            crate::world::block_entity::StoredBlockEntity::new(kind, nbt),
+                            crate::world::block_entity::StoredBlockEntity::loaded(
+                                kind,
+                                nbt,
+                                &game.registries,
+                            ),
                         );
                     }
                 }
                 NetworkEvent::BlockEntityUpdate { pos, kind, nbt } => {
                     let chunk_pos = crate::position::ChunkPos::containing(pos);
                     if game.chunk_store.get_chunk(&chunk_pos).is_some() {
-                        let entity = crate::world::block_entity::StoredBlockEntity::new(kind, nbt)
-                            .load_over(game.chunk_store.block_entities.get(&pos));
+                        let entity = crate::world::block_entity::StoredBlockEntity::loaded(
+                            kind,
+                            nbt,
+                            &game.registries,
+                        )
+                        .load_over(game.chunk_store.block_entities.get(&pos));
                         game.chunk_store.block_entities.insert(pos, entity);
                     }
                 }
