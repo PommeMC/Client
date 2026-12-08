@@ -100,6 +100,21 @@ impl TrialSpawnerState {
         }
     }
 
+    /// `TrialSpawnerState.isCapableOfSpawning`.
+    pub fn is_capable_of_spawning(self) -> bool {
+        matches!(self, Self::WaitingForPlayers | Self::Active)
+    }
+
+    /// `TrialSpawner.tickClient`'s ambient sound, which the ominous block
+    /// changes.
+    pub fn ambient_sound(ominous: bool) -> &'static str {
+        if ominous {
+            "block.trial_spawner.ambient_ominous"
+        } else {
+            "block.trial_spawner.ambient"
+        }
+    }
+
     /// `TrialSpawnerState.spinningMobSpeed`, none when
     /// `hasSpinningMob` is false.
     pub fn spinning_mob_speed(self) -> Option<f64> {
@@ -108,6 +123,22 @@ impl TrialSpawnerState {
             Self::Active => Some(TRIAL_FAST_SPIN),
             _ => None,
         }
+    }
+}
+
+/// `LevelEventHandler`'s trial spawner events that play a sound: its event
+/// name and volume.
+pub fn trial_spawner_event_sound(event_type: u32, data: u32) -> Option<(&'static str, f32)> {
+    match event_type {
+        3012 => Some(("block.trial_spawner.spawn_mob", 1.0)),
+        3013 | 3019 => Some(("block.trial_spawner.detect_player", 1.0)),
+        3014 => Some(("block.trial_spawner.eject_item", 1.0)),
+        3020 => Some((
+            "block.trial_spawner.ominous_activate",
+            if data == 0 { 0.3 } else { 1.0 },
+        )),
+        3021 => Some(("block.trial_spawner.spawn_item", 1.0)),
+        _ => None,
     }
 }
 
@@ -196,8 +227,7 @@ impl TrialSpawner {
     }
 
     /// `TrialSpawner.tickClient`'s spin.
-    // TODO: `tickClient` also emits the state's flame and smoke particles and
-    // plays the ambient sound.
+    // TODO: `tickClient` also emits the state's flame and smoke particles.
     pub fn tick(&mut self, state: TrialSpawnerState, game_time: i64) {
         if let Some(speed) = state.spinning_mob_speed() {
             let delay = (self.next_mob_spawns_at - game_time).max(0) as f64;
@@ -377,6 +407,35 @@ mod tests {
         trial.tick(TrialSpawnerState::Active, 0);
         assert_eq!(trial.spin.current, 1.0 + 1000.0 / 300.0);
         assert_eq!(trial.spin.previous, 1.0);
+    }
+
+    #[test]
+    fn trial_spawner_events_pick_their_sound() {
+        assert_eq!(
+            trial_spawner_event_sound(3013, 2),
+            Some(("block.trial_spawner.detect_player", 1.0))
+        );
+        assert_eq!(
+            trial_spawner_event_sound(3019, 0),
+            trial_spawner_event_sound(3013, 0)
+        );
+        assert_eq!(
+            trial_spawner_event_sound(3020, 0).map(|sound| sound.1),
+            Some(0.3)
+        );
+        assert_eq!(
+            trial_spawner_event_sound(3020, 1).map(|sound| sound.1),
+            Some(1.0)
+        );
+        assert_eq!(trial_spawner_event_sound(3017, 0), None);
+    }
+
+    #[test]
+    fn only_the_waiting_and_active_states_hum() {
+        assert!(TrialSpawnerState::Active.is_capable_of_spawning());
+        assert!(TrialSpawnerState::WaitingForPlayers.is_capable_of_spawning());
+        assert!(!TrialSpawnerState::Cooldown.is_capable_of_spawning());
+        assert!(TrialSpawnerState::ambient_sound(true).ends_with("ominous"));
     }
 
     #[test]

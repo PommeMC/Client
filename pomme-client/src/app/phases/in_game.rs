@@ -29,7 +29,7 @@ use crate::entity::{
 use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
 use crate::player::interaction::{
-    HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
+    HANDS, HitResult, InteractionHand, InteractionState, play_block_sound, send_use_swing,
 };
 use crate::player::inventory::held_stack;
 use crate::player::menu_click::{BundleClick, ContainerKind};
@@ -3348,6 +3348,7 @@ fn run_ticks(
         game.block_entity_anim.tick();
         game.chunk_store.block_entities.tick_client();
         tick_spawners(game, gfx.renderer.camera_render_position());
+        play_trial_spawner_ambience(&core.audio, game);
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
@@ -7060,6 +7061,29 @@ fn tick_trial_spawners(game: &mut GameState) {
     game.chunk_store
         .block_entities
         .tick_trial_spawners(&states, game.sky_state.game_time as i64);
+}
+
+/// `TrialSpawner.tickClient`'s ambient sound.
+fn play_trial_spawner_ambience(audio: &crate::audio::AudioEngine, game: &GameState) {
+    for pos in game.chunk_store.block_entities.trial_spawner_positions() {
+        if !trial_spawner_state(game, pos).is_capable_of_spawning() || fastrand::f32() > 0.02 {
+            continue;
+        }
+        let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+        let ominous = game
+            .block_registry
+            .block_state_data(state)
+            .properties()
+            .get("ominous")
+            == Some("true");
+        play_block_sound(
+            audio,
+            TrialSpawnerState::ambient_sound(ominous),
+            pos,
+            fastrand::f32() * 0.25 + 0.75,
+            fastrand::f32() + 0.5,
+        );
+    }
 }
 
 fn tick_spawners(game: &mut GameState, camera_pos: DVec3) {
