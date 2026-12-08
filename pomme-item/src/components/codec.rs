@@ -167,7 +167,8 @@ pub(crate) fn nbt_rgb(tag: &NbtTag) -> Option<i32> {
     let [red, green, blue] = channels[..] else {
         return None;
     };
-    let channel = |value: f64| (value as f32 * 255.0).floor() as i32;
+    // `ARGB.color` keeps each channel to its byte.
+    let channel = |value: f64| (value as f32 * 255.0).floor() as i32 & 0xff;
     Some(0xff << 24 | channel(red) << 16 | channel(green) << 8 | channel(blue))
 }
 
@@ -181,14 +182,20 @@ pub(crate) fn nbt_color_ints(tag: &NbtTag) -> Option<Vec<i32>> {
     nbt_elements(tag)?.iter().map(nbt_int).collect()
 }
 
+/// `ExtraCodecs.floatRange`: `min` to `max` by `Float.compareTo`, which puts
+/// -0.0 below 0.0 and NaN above everything; `total_cmp` orders them alike.
+pub(crate) fn float_range(value: f32, min: f32, max: f32) -> bool {
+    value.total_cmp(&min).is_ge() && value.total_cmp(&max).is_le()
+}
+
 /// `ExtraCodecs.POSITIVE_FLOAT`'s range.
 pub(crate) fn positive(value: f32) -> bool {
-    value > 0.0 && value <= f32::MAX
+    value.total_cmp(&0.0).is_gt() && value.total_cmp(&f32::MAX).is_le()
 }
 
 /// `ExtraCodecs.NON_NEGATIVE_FLOAT`'s range.
 pub(crate) fn non_negative(value: f32) -> bool {
-    (0.0..=f32::MAX).contains(&value)
+    float_range(value, 0.0, f32::MAX)
 }
 
 /// An optional field: `Some(None)` when missing, `None` when `read` rejects

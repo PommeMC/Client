@@ -8,10 +8,11 @@ use simdnbt::owned::NbtTag;
 
 use super::Component;
 use super::codec::{
-    Sound, data_entry_value, entries_value, holder_set, holder_set_value, nbt_bool, nbt_compounds,
-    nbt_count_or, nbt_data_holder_set, nbt_flag, nbt_float, nbt_float_or, nbt_holder_set, nbt_int,
-    nbt_optional, nbt_sound, non_negative, positive, sound, sound_value, write_bool, write_f32,
-    write_holder_set, write_list, write_optional, write_sound, write_var_i32,
+    Sound, data_entry_value, entries_value, float_range, holder_set, holder_set_value, nbt_bool,
+    nbt_compounds, nbt_count_or, nbt_data_holder_set, nbt_flag, nbt_float, nbt_float_or,
+    nbt_holder_set, nbt_int, nbt_optional, nbt_sound, non_negative, positive, sound, sound_value,
+    write_bool, write_f32, write_holder_set, write_list, write_optional, write_sound,
+    write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
 
@@ -129,7 +130,7 @@ impl Component for MinimumAttackCharge {
     }
 
     fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
-        let value = nbt_float(tag).filter(|value| (0.0..=1.0).contains(value))?;
+        let value = nbt_float(tag).filter(|value| float_range(*value, 0.0, 1.0))?;
         Some(Self { value })
     }
 

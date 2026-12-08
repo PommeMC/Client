@@ -1235,11 +1235,10 @@ fn saved_variant(kind: EntityKind, data: &NbtCompound, registries: &RegistryHold
     })
 }
 
-/// `EquipmentFormatFix`: the lists before 1.21.5 in slot order.
 /// `LivingEntity.readAdditionalSaveData`'s `equipment` compound. An invalid
 /// stack in it leaves the whole of it out, as its codec fails whole.
-// TODO: older servers' spawn data (equipment lists before 1.21.5, its item
-// forms) is for the wire translation to bring up to this layout.
+// TODO: older servers' spawn data isn't rewritten to this layout yet (see
+// the `net::translate` changelog).
 fn saved_equipment(data: &NbtCompound, names: &dyn Names) -> Vec<(EquipmentSlot, ItemStack)> {
     let Some(equipment) = data.compound("equipment") else {
         return Vec::new();

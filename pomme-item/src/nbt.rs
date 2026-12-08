@@ -775,6 +775,10 @@ mod tests {
         let channels = NbtTag::List(NbtList::Float(vec![1.0, 0.0, 0.5]));
         assert_eq!(dyed(channels), Some(0xffff007f_u32 as i32));
         assert_eq!(dyed(NbtTag::Int(7)), Some(7));
+        let past_one = NbtTag::List(NbtList::Float(vec![0.0, 1.5, 0.0]));
+        assert_eq!(dyed(past_one), Some(0xff007e00_u32 as i32));
+        let below_zero = NbtTag::List(NbtList::Float(vec![0.0, 0.0, -0.1]));
+        assert_eq!(dyed(below_zero), Some(0xff0000e6_u32 as i32));
         assert_eq!(dyed(NbtTag::List(NbtList::Float(vec![1.0]))), None);
         assert_eq!(dyed(map(vec![("rgb", NbtTag::Int(7))])), None);
     }
@@ -789,6 +793,26 @@ mod tests {
         assert!(cooldown(1.0).is_some());
         assert!(cooldown(f32::INFINITY).is_none());
         assert!(cooldown(f32::NAN).is_none());
+    }
+
+    /// `Float.compareTo` puts -0.0 below 0.0, so a range from zero leaves it
+    /// out.
+    #[test]
+    fn a_range_from_zero_leaves_out_minus_zero() {
+        let consumable = |seconds| {
+            let tag = map(vec![("consume_seconds", NbtTag::Float(seconds))]);
+            component::<Consumable>("minecraft:consumable", tag)
+        };
+        assert!(consumable(0.0).is_some());
+        assert!(consumable(-0.0).is_none());
+        let charge = |value| {
+            component::<MinimumAttackCharge>(
+                "minecraft:minimum_attack_charge",
+                NbtTag::Float(value),
+            )
+        };
+        assert!(charge(1.0).is_some());
+        assert!(charge(-0.0).is_none());
     }
 
     /// `ExtraCodecs.PROPERTY_MAP`: at most 16 properties, each within its

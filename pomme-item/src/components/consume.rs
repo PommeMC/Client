@@ -11,11 +11,11 @@ use simdnbt::owned::{NbtCompound, NbtTag};
 
 use super::Component;
 use super::codec::{
-    Sound, entries_value, entry_value, holder_set, id_enum, identifier, nbt_builtin, nbt_compounds,
-    nbt_flag, nbt_float, nbt_float_or, nbt_holder_set, nbt_identifier, nbt_int, nbt_optional,
-    nbt_or, nbt_sound, non_negative, positive, registry, sound, sound_value, string, write_bool,
-    write_f32, write_holder_set, write_i32, write_identifier, write_list, write_optional,
-    write_registry, write_sound, write_var_i32,
+    Sound, entries_value, entry_value, float_range, holder_set, id_enum, identifier, nbt_builtin,
+    nbt_compounds, nbt_flag, nbt_float, nbt_float_or, nbt_holder_set, nbt_identifier, nbt_int,
+    nbt_optional, nbt_or, nbt_sound, non_negative, positive, registry, sound, sound_value, string,
+    write_bool, write_f32, write_holder_set, write_i32, write_identifier, write_list,
+    write_optional, write_registry, write_sound, write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
 
@@ -105,7 +105,7 @@ impl Component for UseEffects {
             compound,
             "speed_multiplier",
             default.speed_multiplier,
-            |speed| (0.0..=1.0).contains(&speed),
+            |speed| float_range(speed, 0.0, 1.0),
         )?;
         Some(Self {
             can_sprint: nbt_flag(compound, "can_sprint", default.can_sprint)?,
@@ -433,7 +433,7 @@ impl ConsumeEffect {
                     .map(MobEffectInstance::from_nbt)
                     .collect::<Option<_>>()?,
                 probability: nbt_float_or(compound, "probability", 1.0, |p| {
-                    (0.0..=1.0).contains(&p)
+                    float_range(p, 0.0, 1.0)
                 })?,
             },
             ConsumeEffectKind::RemoveEffects => Self::RemoveEffects {
