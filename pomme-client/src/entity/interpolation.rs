@@ -1,5 +1,7 @@
-//! `SteppedInterpolationHandler`: how a living entity walks through the poses
-//! the server sends, a step at a time over the ticks each asks for.
+//! `AbstractInterpolationHandler` and its two kinds: how a living entity walks
+//! through the poses the server sends, either a step at a time over the ticks
+//! each asks for (`SteppedInterpolationHandler`) or by a fraction of the way
+//! left (`LinearInterpolationHandler`).
 
 use std::collections::VecDeque;
 
@@ -40,6 +42,40 @@ impl PositionPath {
             Self::Stepped(steps) => steps.last().map_or(base, |(position, _)| *position),
         }
     }
+}
+
+/// `adjustInterpolationTargetFromDeltas`: what moved the entity since the last
+/// interpolation, if the entity fits at the target moved by as much, and what
+/// turned it.
+fn deltas_since_last(
+    entity: Pose,
+    last: Pose,
+    target: DVec3,
+    fits: impl Fn(DVec3) -> bool,
+) -> (Option<DVec3>, f32, f32) {
+    let moved = entity.position - last.position;
+    let moved =
+        (moved.length_squared() > f64::from(1.0E-5_f32) && fits(target + moved)).then_some(moved);
+    (moved, entity.y_rot - last.y_rot, entity.x_rot - last.x_rot)
+}
+
+/// `AbstractInterpolationHandler.interpolateTo` up to starting: the pose to
+/// walk to, or `None` when the handler is already walking to it.
+fn pose_to_walk_to(
+    target: Option<Pose>,
+    current: Pose,
+    path: Option<&PositionPath>,
+    rotation: Option<(f32, f32)>,
+) -> Option<(PositionPath, Pose)> {
+    let from = target.unwrap_or(current);
+    let path = path.cloned().unwrap_or(PositionPath::Linear(from.position));
+    let (y_rot, x_rot) = rotation.unwrap_or((from.y_rot, from.x_rot));
+    let pose = Pose {
+        position: path.end(from.position),
+        y_rot,
+        x_rot,
+    };
+    (target != Some(pose)).then_some((path, pose))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -101,18 +137,10 @@ impl SteppedInterpolation {
         path: Option<&PositionPath>,
         rotation: Option<(f32, f32)>,
     ) {
-        let from = self.target().unwrap_or(current);
-        let path = path.cloned().unwrap_or(PositionPath::Linear(from.position));
-        let (y_rot, x_rot) = rotation.unwrap_or((from.y_rot, from.x_rot));
-        let end = path.end(from.position);
-        let pose = Pose {
-            position: end,
-            y_rot,
-            x_rot,
-        };
-        if self.is_active() && self.target == pose {
+        let Some((path, pose)) = pose_to_walk_to(self.target(), current, path, rotation) else {
             return;
-        }
+        };
+        let (end, y_rot, x_rot) = (pose.position, pose.y_rot, pose.x_rot);
         if !self.is_active() {
             self.last_step = current;
             self.current_step_ticks = 1.0;
@@ -186,16 +214,15 @@ impl SteppedInterpolation {
     /// entity since the last interpolation moves the target with it, if
     /// there is room there.
     fn adjust_target_from_deltas(&mut self, entity: Pose, fits: impl Fn(DVec3) -> bool) {
-        let moved = entity.position - self.last.position;
-        if moved.length_squared() > f64::from(1.0E-5_f32) && fits(self.target.position + moved) {
+        let (moved, turned_y, turned_x) =
+            deltas_since_last(entity, self.last, self.target.position, fits);
+        if let Some(moved) = moved {
             self.target.position += moved;
             for step in &mut self.remaining_steps {
                 step.pose.position += moved;
             }
             self.last_step.position += moved;
         }
-        let turned_y = entity.y_rot - self.last.y_rot;
-        let turned_x = entity.x_rot - self.last.x_rot;
         for pose in self
             .remaining_steps
             .iter_mut()
@@ -234,6 +261,121 @@ impl SteppedInterpolation {
         }
         self.current_step_ticks += ticks;
         self.remaining_ticks -= ticks;
+    }
+}
+
+/// `LinearInterpolationHandler`: each tick closes a fraction of what is left,
+/// over its steps.
+#[derive(Clone, Debug)]
+pub struct LinearInterpolation {
+    interpolation_steps: u32,
+    target: Pose,
+    remaining_steps: u32,
+    last: Pose,
+}
+
+impl LinearInterpolation {
+    pub fn new(interpolation_steps: u32, pose: Pose) -> Self {
+        Self {
+            interpolation_steps,
+            target: pose,
+            remaining_steps: 0,
+            last: pose,
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.remaining_steps > 0
+    }
+
+    fn target(&self) -> Option<Pose> {
+        self.is_active().then_some(self.target)
+    }
+
+    fn cancel(&mut self) {
+        self.remaining_steps = 0;
+    }
+
+    fn interpolate_to(
+        &mut self,
+        current: Pose,
+        path: Option<&PositionPath>,
+        rotation: Option<(f32, f32)>,
+    ) {
+        if let Some((_, pose)) = pose_to_walk_to(self.target(), current, path, rotation) {
+            self.target = pose;
+            self.remaining_steps = self.interpolation_steps;
+            self.last = current;
+        }
+    }
+
+    fn interpolate(&mut self, entity: Pose, fits: impl Fn(DVec3) -> bool) -> Option<Pose> {
+        if !self.is_active() {
+            self.cancel();
+            return None;
+        }
+        let (moved, turned_y, turned_x) =
+            deltas_since_last(entity, self.last, self.target.position, fits);
+        if let Some(moved) = moved {
+            self.target.position += moved;
+        }
+        self.target.y_rot += turned_y;
+        self.target.x_rot += turned_x;
+        let alpha = 1.0 / self.remaining_steps as f32;
+        let pose = entity.lerp(self.target, alpha);
+        self.remaining_steps -= 1;
+        self.last = pose;
+        Some(pose)
+    }
+}
+
+/// An entity type's `InterpolationHandler`.
+#[derive(Clone, Debug)]
+pub enum Interpolation {
+    Linear(LinearInterpolation),
+    Stepped(SteppedInterpolation),
+}
+
+impl Interpolation {
+    /// `InterpolationHandler.target`.
+    pub fn target(&self) -> Option<Pose> {
+        match self {
+            Self::Linear(handler) => handler.target(),
+            Self::Stepped(handler) => handler.target(),
+        }
+    }
+
+    pub fn cancel(&mut self) {
+        match self {
+            Self::Linear(handler) => handler.cancel(),
+            Self::Stepped(handler) => handler.cancel(),
+        }
+    }
+
+    pub fn interpolate_to(
+        &mut self,
+        current: Pose,
+        path: Option<&PositionPath>,
+        rotation: Option<(f32, f32)>,
+    ) {
+        match self {
+            Self::Linear(handler) => handler.interpolate_to(current, path, rotation),
+            Self::Stepped(handler) => handler.interpolate_to(current, path, rotation),
+        }
+    }
+
+    /// `InterpolationHandler.interpolate`; see
+    /// [`SteppedInterpolation::interpolate`].
+    pub fn interpolate(
+        &mut self,
+        entity: Pose,
+        relative_tick_speed: f32,
+        fits: impl Fn(DVec3) -> bool,
+    ) -> Option<Pose> {
+        match self {
+            Self::Linear(handler) => handler.interpolate(entity, fits),
+            Self::Stepped(handler) => handler.interpolate(entity, relative_tick_speed, fits),
+        }
     }
 }
 
@@ -328,6 +470,33 @@ mod tests {
         handler.interpolate(pose(0.0), 1.0, |_| true);
         handler.interpolate(pose(11.0), 1.0, |_| false);
         assert_eq!(handler.target, pose(3.0));
+    }
+
+    /// A linear handler closes a third, then half, then all of what is left.
+    #[test]
+    fn a_linear_update_closes_the_rest_over_its_steps() {
+        let mut handler = LinearInterpolation::new(3, pose(0.0));
+        let path = PositionPath::Linear(DVec3::new(3.0, 0.0, 0.0));
+        handler.interpolate_to(pose(0.0), Some(&path), None);
+        let mut at = pose(0.0);
+        let xs: Vec<f64> = (0..4)
+            .map(|_| {
+                at = handler.interpolate(at, |_| true).unwrap_or(at);
+                at.position.x
+            })
+            .collect();
+        assert_close(&xs, &[1.0, 2.0, 3.0, 3.0]);
+    }
+
+    /// A linear handler's target follows an entity moved meanwhile too.
+    #[test]
+    fn a_linear_target_follows_an_entity_moved_meanwhile() {
+        let mut handler = LinearInterpolation::new(3, pose(0.0));
+        let path = PositionPath::Linear(DVec3::new(3.0, 0.0, 0.0));
+        handler.interpolate_to(pose(0.0), Some(&path), None);
+        handler.interpolate(pose(0.0), |_| true);
+        handler.interpolate(pose(11.0), |_| true);
+        assert_close(&[handler.target.position.x], &[13.0]);
     }
 
     /// An update to the pose it is already walking to adds nothing.

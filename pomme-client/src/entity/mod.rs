@@ -9,12 +9,12 @@ pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
+pub mod interpolation;
 pub mod light;
 pub mod minecart;
 pub mod minecart_lerp;
 pub mod non_living;
 pub mod shadow;
-pub mod stepped_interpolation;
 pub mod vehicle;
 pub mod villager;
 pub mod warden;
@@ -33,7 +33,9 @@ use simdnbt::owned::NbtCompound;
 
 use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
-use crate::entity::stepped_interpolation::{Pose, PositionPath, SteppedInterpolation};
+use crate::entity::interpolation::{
+    Interpolation, LinearInterpolation, Pose, PositionPath, SteppedInterpolation,
+};
 use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::net::handler::named_variant_index;
 use crate::net::item_codec::SessionNames;
@@ -820,6 +822,17 @@ fn update_interval(kind: EntityKind) -> u32 {
         _ => INTERPOLATION_STEPS as u32,
     }
 }
+
+/// A boat's `AbstractBoat.createInterpolationHandler` is linear; every other
+/// living entity takes `LivingEntity`'s stepped one.
+fn new_interpolation(kind: EntityKind, pose: Pose) -> Interpolation {
+    if is_boat(kind) {
+        Interpolation::Linear(LinearInterpolation::new(INTERPOLATION_STEPS as u32, pose))
+    } else {
+        Interpolation::Stepped(SteppedInterpolation::new(update_interval(kind), pose))
+    }
+}
+
 /// Vanilla `LivingEntity.hurtDuration`, never assigned anything but 10.
 pub const HURT_DURATION: u8 = 10;
 /// Vanilla default arm-swing duration in ticks
@@ -1092,13 +1105,10 @@ pub struct LivingEntity {
     tentacle_movement: f32,
     tentacle_speed: f32,
     rotate_speed: f32,
-    interp_target: Position,
     /// The position the server's relative moves decode against
     /// (`Entity.getPositionCodec`).
     position_base: Position,
-    interp_look_dir: LookDirection,
-    interp_steps: i32,
-    stepped: SteppedInterpolation,
+    interpolation: Interpolation,
     interp_head_y_rot_deg: f32,
     interp_head_y_rot_steps: i32,
 }
@@ -1582,12 +1592,9 @@ impl LivingEntity {
             tentacle_movement: 0.0,
             tentacle_speed: 1.0 / (fastrand::f32() + 1.0) * 0.2,
             rotate_speed: 0.0,
-            interp_target: position,
             position_base: position,
-            interp_look_dir: look_dir,
-            interp_steps: 0,
-            stepped: SteppedInterpolation::new(
-                update_interval(entity_type),
+            interpolation: new_interpolation(
+                entity_type,
                 Pose {
                     position: *position,
                     y_rot: look_dir.y_rot_deg(),
@@ -1659,15 +1666,6 @@ impl LivingEntity {
         }
     }
 
-    /// A boat's `AbstractBoat.createInterpolationHandler` is linear; every
-    /// other living entity takes `LivingEntity`'s stepped one.
-    // TODO: `AbstractInterpolationHandler.adjustInterpolationTargetFromDeltas` for
-    // the linear handler: a boat moved meanwhile keeps its target in place
-    // here.
-    fn interpolates_linearly(&self) -> bool {
-        is_boat(self.entity_type)
-    }
-
     /// `Entity.moveOrInterpolateTo`: a position path and a rotation, either of
     /// which the packet may leave out. `base` is where the server's
     /// relative moves decode against next.
@@ -1679,67 +1677,33 @@ impl LivingEntity {
         if let Some(path) = &path {
             self.position_base = Position::from(path.end(*self.position_base));
         }
-        if self.interpolates_linearly() {
-            if path.is_some() {
-                self.interp_target = self.position_base;
-                self.interp_steps = INTERPOLATION_STEPS;
-            }
-            if let Some((y_rot, x_rot)) = rotation {
-                self.interp_look_dir = LookDirection::new(y_rot, x_rot);
-                self.interp_steps = self.interp_steps.max(INTERPOLATION_STEPS);
-            }
-        } else {
-            self.stepped
-                .interpolate_to(self.pose(), path.as_ref(), rotation);
-        }
+        self.interpolation
+            .interpolate_to(self.pose(), path.as_ref(), rotation);
     }
 
     /// Vanilla `getClientPosition`: where it's interpolating to, or where it
     /// is.
     pub fn client_position(&self) -> Position {
-        if self.interpolates_linearly() {
-            if self.interp_steps > 0 {
-                self.interp_target
-            } else {
-                self.position
-            }
-        } else {
-            self.stepped
-                .target()
-                .map_or(self.position, |pose| Position::from(pose.position))
-        }
+        self.interpolation
+            .target()
+            .map_or(self.position, |pose| Position::from(pose.position))
     }
 
     /// `InterpolationHandler.interpolate`: one step toward the server's pose;
     /// false when none is left.
     pub fn interpolate(&mut self, relative_tick_speed: f32, world: CollisionWorld<'_>) -> bool {
-        if !self.interpolates_linearly() {
-            let entity = self.pose();
-            let context = CollisionContext::entity(self.position.y, self.is_crouching, false);
-            let dims = living_entity_dimensions(self);
-            let fits = |position| no_collision(world, &make_bounding_box(dims, position), &context);
-            let Some(pose) = self.stepped.interpolate(entity, relative_tick_speed, fits) else {
-                return false;
-            };
-            self.position = Position::from(pose.position);
-            self.look_dir = LookDirection::new(pose.y_rot, pose.x_rot);
-            return true;
-        }
-        if self.interp_steps == 0 {
+        let entity = self.pose();
+        let context = CollisionContext::entity(self.position.y, self.is_crouching, false);
+        let dims = living_entity_dimensions(self);
+        let fits = |position| no_collision(world, &make_bounding_box(dims, position), &context);
+        let Some(pose) = self
+            .interpolation
+            .interpolate(entity, relative_tick_speed, fits)
+        else {
             return false;
-        }
-        let alpha = 1.0 / self.interp_steps as f64;
-        self.position = self.position.lerp(self.interp_target, alpha);
-        let y_rot = lerp_angle(
-            self.look_dir.y_rot_deg(),
-            self.interp_look_dir.y_rot_deg(),
-            1.0 / self.interp_steps as f32,
-        );
-        let x_rot = self.look_dir.x_rot_deg()
-            + (self.interp_look_dir.x_rot_deg() - self.look_dir.x_rot_deg())
-                / self.interp_steps as f32;
-        self.look_dir = LookDirection::new(y_rot, x_rot);
-        self.interp_steps -= 1;
+        };
+        self.position = Position::from(pose.position);
+        self.look_dir = LookDirection::new(pose.y_rot, pose.x_rot);
         true
     }
 
@@ -3134,8 +3098,7 @@ impl EntityStore {
     ) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.position_base = position;
-            entity.interp_steps = 0;
-            entity.stepped.cancel();
+            entity.interpolation.cancel();
             entity.position = position;
             entity.prev_position = position;
             entity.body_y_rot_deg = look.y_rot_deg();
@@ -4830,7 +4793,7 @@ mod tests {
         assert_eq!(store.living[&1].velocity, DVec3::new(1.0, 0.0, 0.0));
 
         let entity = store.living.get_mut(&1).unwrap();
-        entity.stepped.cancel();
+        entity.interpolation.cancel();
         tick(&mut store);
         assert_eq!(store.living[&1].velocity, DVec3::new(0.98, 0.0, 0.0));
     }
