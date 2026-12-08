@@ -5,7 +5,8 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use pomme_item::components::PotDecorations;
-use pomme_registry::builtin::ItemKind;
+use pomme_registry::DataRegistryKey;
+use pomme_registry::data::DecoratedPotPatternKey;
 use serde::Deserialize;
 
 use super::json_bundle::JsonBundle;
@@ -18,6 +19,7 @@ use crate::renderer::chunk::mesher::Colormap;
 use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
 use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId};
+use crate::world::block_entity::pottery_pattern;
 
 /// Source-pinned selections prepared before the model worker starts. Only
 /// content suppliers cross the thread boundary; parsing and baking stay there.
@@ -1270,22 +1272,25 @@ const POT_ITEM_VARIANT: &str = "decorated_pot#";
 
 const POT_SIDE_TEXTURE: &str = "entity/decorated_pot/decorated_pot_side";
 
-fn sherd_name(kind: ItemKind) -> Option<&'static str> {
-    kind.to_str()
-        .trim_start_matches("minecraft:")
-        .strip_suffix("_pottery_sherd")
+/// A side's pattern name, empty for none.
+fn side_pattern(item: &pomme_item::ItemStack) -> String {
+    item.as_present()
+        .and_then(pottery_pattern)
+        .map(|pattern| pattern.path().to_owned())
+        .unwrap_or_default()
 }
 
-fn sherd_pattern(item: &pomme_item::ItemStack) -> &'static str {
-    item.as_present()
-        .and_then(|stack| sherd_name(stack.kind))
-        .unwrap_or_default()
+/// `DecoratedPotPatterns.registerWithDefaultAsset`'s texture for `pattern`.
+fn pattern_texture(pattern: &str) -> String {
+    format!("entity/decorated_pot/{pattern}_pottery_pattern")
 }
 
 /// `DecoratedPotSpecialRenderer`'s mesh for `decorations`, if it isn't the
 /// plain pot's.
+// TODO: a server's own patterns and `asset_id`s, which item drawing has no
+// registries to read; each side takes its pattern's default asset.
 pub fn pot_item_key(decorations: &PotDecorations) -> Option<String> {
-    let patterns = decorations.sides.each_ref().map(sherd_pattern);
+    let patterns = decorations.sides.each_ref().map(side_pattern);
     patterns
         .iter()
         .any(|pattern| !pattern.is_empty())
@@ -1304,10 +1309,9 @@ pub fn pot_item_base(name: &str) -> &str {
 
 /// Every pattern texture a pot item's sides may take.
 pub static POT_PATTERN_TEXTURES: LazyLock<Vec<String>> = LazyLock::new(|| {
-    ItemKind::ALL
+    DecoratedPotPatternKey::ALL
         .iter()
-        .filter_map(|kind| sherd_name(*kind))
-        .map(|pattern| format!("entity/decorated_pot/{pattern}_pottery_pattern"))
+        .map(|pattern| pattern_texture(pattern.clone().into_ident().path()))
         .collect()
 });
 
@@ -1327,7 +1331,7 @@ pub fn pot_item_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
         quad.texture = TextureId::intern(&if pattern.is_empty() {
             POT_SIDE_TEXTURE.to_owned()
         } else {
-            format!("entity/decorated_pot/{pattern}_pottery_pattern")
+            pattern_texture(pattern)
         });
     }
     Some(model)
@@ -3645,6 +3649,7 @@ mod tests {
     #[test]
     fn a_pot_item_with_sherds_takes_their_patterns_on_its_sides() {
         use pomme_item::{ItemStack, ItemStackData};
+        use pomme_registry::builtin::ItemKind;
 
         let side = |kind| ItemStack::from(ItemStackData::new(kind, 1));
         let decorations = PotDecorations {

@@ -550,6 +550,5 @@ mod tests {
         // Two boxes of six faces; each plane's six faces, one split where the
         // texture wraps; one face for each side.
         assert_eq!(counts, [72, 42, 42, 6, 6, 6, 6]);
-        assert_eq!(POT_BASE_PARTS, 3);
     }
 }

@@ -5871,7 +5871,8 @@ pub fn update_game(
                             }),
                         banner: banner.map(|banner| banner_render(banner, be, *pos)),
                         pot: (be.kind == BlockEntityKind::DecoratedPot).then(|| {
-                            let [back, left, right, front] = decorated_pot_patterns(&be.nbt);
+                            let [back, left, right, front] =
+                                decorated_pot_patterns(&be.nbt, &game.registries);
                             PotRender {
                                 sides: [front, back, left, right],
                             }

@@ -932,6 +932,14 @@ public final class CodecOracle {
                 new net.minecraft.world.item.component.FireworkExplosion(
                         net.minecraft.world.item.component.FireworkExplosion.Shape.STAR, IntList.of(1, 2),
                         IntList.of(3), true, false));
+        component("pot_decorations", net.minecraft.core.component.DataComponents.POT_DECORATIONS,
+                new net.minecraft.world.level.block.entity.PotDecorations(
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(
+                                net.minecraft.world.item.Items.ANGLER_POTTERY_SHERD)),
+                        Optional.empty(),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(net.minecraft.world.item.Items.BRICK)),
+                        Optional.of(new net.minecraft.world.item.ItemStackTemplate(
+                                net.minecraft.world.item.Items.HEART_POTTERY_SHERD))));
         component("profile", net.minecraft.core.component.DataComponents.PROFILE,
                 net.minecraft.world.item.component.ResolvableProfile.createUnresolved("Steve"));
         net.minecraft.nbt.CompoundTag tag = new net.minecraft.nbt.CompoundTag();

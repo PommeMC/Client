@@ -53,6 +53,9 @@
 //!   which has no older form and is not sent
 //! - `sign_update` moved the text side from a boolean before the four lines to
 //!   a `SignTextSlot` (0 back, 1 front) after them
+//! - TODO: a decorated pot's block entity NBT keeps `sherds` as 26.2's list of
+//!   item ids, where 26.3 saves a compound with a stack per side; it isn't
+//!   rewritten, so older servers' pots draw plain
 //!
 //! 26.1 -> 26.2 wire changes:
 //! - login `login_finished` gained a trailing session-id UUID

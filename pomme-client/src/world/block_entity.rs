@@ -1,7 +1,11 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
-use pomme_registry::builtin::BlockEntityKind;
+use pomme_item::ItemStackData;
+use pomme_item::components::ProvidesPotteryPattern;
+use pomme_registry::builtin::{BlockEntityKind, ItemKind};
+use pomme_registry::data::DecoratedPotPatternKey;
+use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
@@ -593,34 +597,55 @@ pub fn decorated_pot_transformation(props: &PropMap, wobble: Option<f32>) -> Opt
     })
 }
 
-/// `DecoratedPotBlockEntity.loadAdditional`'s `sherds`, as the
+/// `DecoratedPotBlockEntity.loadAdditional`'s `sherds` (`PotDecorations.CODEC`,
+/// each side an `ItemStackTemplate` by its id alone or in full), as the
 /// `asset_id` of each side's pattern (`DecoratedPotRenderer.getSideSprite`)
-/// in back, left, right, front order. A side whose item gives no pattern, as
-/// a brick doesn't, is `None`. Before 26.3 the sides are a list of item ids
-/// in that order; from it, a compound with a field per side.
-pub fn decorated_pot_patterns(nbt: &NbtCompound) -> [Option<String>; 4] {
-    const SIDES: [&str; 4] = ["back", "left", "right", "front"];
-    let item_id = |tag: &NbtTag| match tag {
-        NbtTag::String(id) => Some(id.to_string()),
-        NbtTag::Compound(stack) => stack.string("id").map(|id| id.to_string()),
-        _ => None,
+/// in back, left, right, front order: the side item's
+/// `provides_pottery_pattern`, looked up in the connection's registry. A side
+/// without one, as a brick has none, is `None`.
+// TODO: older servers' form isn't rewritten yet (`net/translate` changelog).
+pub fn decorated_pot_patterns(
+    nbt: &NbtCompound,
+    registries: &crate::net::registry_holder::RegistryHolder,
+) -> [Option<String>; 4] {
+    let Some(sides) = nbt.compound("sherds") else {
+        return Default::default();
     };
-    let items: [Option<String>; 4] = match nbt.get("sherds") {
-        Some(NbtTag::List(list)) => {
-            let ids = list_elements(list);
-            std::array::from_fn(|i| ids.get(i).and_then(item_id))
-        }
-        Some(NbtTag::Compound(sides)) => {
-            std::array::from_fn(|i| sides.get(SIDES[i]).and_then(item_id))
-        }
-        _ => Default::default(),
+    let patterns = registries.get(&DECORATED_POT_PATTERN_REGISTRY.into());
+    let item_pattern = |id: &str| {
+        let kind: ItemKind = id.parse().ok()?;
+        pottery_pattern(&ItemStackData::new(kind, 1))
     };
-    items.map(|item| {
-        let item = pomme_registry::Identifier::new(&item?);
-        let pattern = item.path().strip_suffix("_pottery_sherd")?;
-        Some(format!("{}:{pattern}_pottery_pattern", item.namespace()))
+    ["back", "left", "right", "front"].map(|side| {
+        let pattern = match sides.get(side)? {
+            NbtTag::String(id) => item_pattern(&id.to_str())?,
+            NbtTag::Compound(stack) => match stack
+                .compound("components")
+                .and_then(|components| components.string("minecraft:provides_pottery_pattern"))
+            {
+                Some(name) => Identifier::new(&*name.to_str()),
+                None => item_pattern(&stack.string("id")?.to_str())?,
+            },
+            _ => return None,
+        };
+        let asset_id = patterns?.map.get(&pattern)?.string("asset_id")?;
+        Some(Identifier::new(&*asset_id.to_str()).to_string())
     })
 }
+
+/// `PROVIDES_POTTERY_PATTERN`: the pattern `stack` puts on a pot's side.
+// TODO: read the id by the connection's registry; it is taken as the game's
+// own, as the defaults' are (`pomme_item::defaults`).
+pub fn pottery_pattern(stack: &ItemStackData) -> Option<Identifier> {
+    let id = stack
+        .component::<ProvidesPotteryPattern>()?
+        .pattern
+        .protocol_id();
+    let key = DecoratedPotPatternKey::ALL.get(id as usize)?.clone();
+    Some(key.into_ident())
+}
+
+const DECORATED_POT_PATTERN_REGISTRY: &str = "minecraft:decorated_pot_pattern";
 
 /// A sign's two faces, vanilla `SignBlockEntity.frontText` and `backText`.
 #[derive(Clone, Debug, Default)]
@@ -952,41 +977,59 @@ mod tests {
         assert!(PotWobble::from_event(0, 0, 0).is_none());
     }
 
+    /// Each side's pattern is its item's, or the one its components name,
+    /// drawn with the `asset_id` the connection's registry gives it.
     #[test]
-    fn decorated_pot_sherds_name_their_pattern_textures() {
-        let string = |s: &str| NbtTag::String(s.into());
-        let expected = [
-            Some("minecraft:angler_pottery_pattern".to_owned()),
-            None,
-            Some("custom:wave_pottery_pattern".to_owned()),
-            None,
-        ];
-        let mut list = NbtCompound::new();
-        list.insert(
-            "sherds",
-            NbtTag::List(NbtList::from(
-                [
-                    "minecraft:angler_pottery_sherd",
-                    "minecraft:brick",
-                    "custom:wave_pottery_sherd",
-                    "minecraft:brick",
-                ]
-                .map(simdnbt::Mutf8String::from)
-                .to_vec(),
-            )),
+    fn decorated_pot_sides_take_their_pattern_s_asset() {
+        let mut registries = crate::net::registry_holder::RegistryHolder::default();
+        let pattern = |asset: &str| {
+            let mut data = NbtCompound::new();
+            data.insert("asset_id", NbtTag::String(asset.into()));
+            Some(data)
+        };
+        registries.append(
+            DECORATED_POT_PATTERN_REGISTRY.into(),
+            vec![
+                (
+                    "minecraft:angler".into(),
+                    pattern("minecraft:angler_pottery_pattern"),
+                ),
+                ("minecraft:heart".into(), pattern("custom:hearts")),
+            ],
         );
-        assert_eq!(decorated_pot_patterns(&list), expected);
-
+        let item = |id: &str| {
+            let mut stack = NbtCompound::new();
+            stack.insert("id", NbtTag::String(id.into()));
+            stack
+        };
+        let mut patched = item("minecraft:brick");
+        let mut components = NbtCompound::new();
+        components.insert(
+            "minecraft:provides_pottery_pattern",
+            NbtTag::String("minecraft:heart".into()),
+        );
+        patched.insert("components", NbtTag::Compound(components));
         let mut sides = NbtCompound::new();
-        sides.insert("back", string("minecraft:angler_pottery_sherd"));
-        let mut right = NbtCompound::new();
-        right.insert("id", string("custom:wave_pottery_sherd"));
-        sides.insert("right", NbtTag::Compound(right));
+        sides.insert(
+            "back",
+            NbtTag::String("minecraft:angler_pottery_sherd".into()),
+        );
+        sides.insert("left", NbtTag::Compound(item("minecraft:brick")));
+        sides.insert("right", NbtTag::Compound(patched));
         let mut nbt = NbtCompound::new();
         nbt.insert("sherds", NbtTag::Compound(sides));
-        assert_eq!(decorated_pot_patterns(&nbt), expected);
+
         assert_eq!(
-            decorated_pot_patterns(&NbtCompound::new()),
+            decorated_pot_patterns(&nbt, &registries),
+            [
+                Some("minecraft:angler_pottery_pattern".to_owned()),
+                None,
+                Some("custom:hearts".to_owned()),
+                None,
+            ]
+        );
+        assert_eq!(
+            decorated_pot_patterns(&NbtCompound::new(), &registries),
             [None, None, None, None]
         );
     }
