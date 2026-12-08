@@ -31,7 +31,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "reset_chat",
     "store_cookie",
     "transfer",
-    "update_enabled_features",
 ];
 
 /// Decodes a native configuration frame; `None` for a packet pomme ignores.

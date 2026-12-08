@@ -154,11 +154,26 @@ impl Inventory {
         }
     }
 
+    /// `ItemStack.consume(1, player)` on a hand's stack.
+    pub fn consume_from_hand(&mut self, selected: u8, offhand: bool) {
+        let index = if offhand {
+            OFFHAND
+        } else {
+            selected_index(selected)
+        };
+        self.take_from(index, false);
+    }
+
     /// Remove one item (or the whole stack) from the selected hotbar slot,
     /// vanilla `Inventory.removeFromSelected`. Returns whether anything was
     /// removed; the server spawns the dropped item entity.
     pub fn remove_from_selected(&mut self, selected: u8, whole_stack: bool) -> bool {
-        let index = HOTBAR_START + (selected as usize).min(8);
+        self.take_from(selected_index(selected), whole_stack)
+    }
+
+    /// Takes one item, or the whole stack, from slot `index`; whether it
+    /// held any.
+    fn take_from(&mut self, index: usize, whole_stack: bool) -> bool {
         match &mut self.slots[index] {
             ItemStack::Present(data) if data.count > 0 => {
                 if whole_stack || data.count == 1 {
@@ -171,6 +186,11 @@ impl Inventory {
             _ => false,
         }
     }
+}
+
+/// The slot index of hotbar slot `selected`.
+fn selected_index(selected: u8) -> usize {
+    HOTBAR_START + (selected as usize).min(8)
 }
 
 /// The stack unless it's empty (vanilla `ItemStack.isEmpty`).
@@ -216,6 +236,22 @@ mod tests {
         assert!(with(ARMOR_START, I::Arrow));
         assert!(!with(MAIN_START, I::FireworkRocket));
         assert!(!with(1, I::Arrow));
+    }
+
+    /// `ItemStack.consume(1, player)`: a hand loses one item, and its stack
+    /// when that was the last.
+    #[test]
+    fn consuming_from_a_hand_takes_one_item() {
+        use pomme_registry::builtin::ItemKind as I;
+        let mut inventory = Inventory::new();
+        inventory.set_slot(HOTBAR_START + 2, ItemStack::new(I::Coal, 2));
+        inventory.set_slot(OFFHAND, ItemStack::new(I::Charcoal, 1));
+        inventory.consume_from_hand(2, false);
+        assert_eq!(inventory.held_stack(2).map(|s| s.count), Some(1));
+        inventory.consume_from_hand(2, false);
+        assert!(inventory.held_stack(2).is_none());
+        inventory.consume_from_hand(2, true);
+        assert!(inventory.offhand().as_present().is_none());
     }
 
     #[test]
