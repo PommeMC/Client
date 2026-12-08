@@ -40,7 +40,7 @@ use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
-use crate::physics::collision::resolve_collision;
+use crate::physics::collision::{CollisionWorld, no_collision, resolve_collision};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::pipelines::entity_renderer::{
     ARMOR_SLOTS, ArmorRenderInfo, armor_render_info,
@@ -1332,9 +1332,13 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
 }
 
 pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
-    let dims = living_entity_dimensions(entity);
+    make_bounding_box(living_entity_dimensions(entity), entity.position.into())
+}
+
+/// `Entity.makeBoundingBox`.
+fn make_bounding_box(dims: EntityDimensions, position: DVec3) -> Aabb {
     Aabb::from_center(
-        entity.position.into(),
+        position,
         f64::from(dims.width) * 0.5,
         f64::from(dims.height) * 0.5,
     )
@@ -1657,6 +1661,9 @@ impl LivingEntity {
 
     /// A boat's `AbstractBoat.createInterpolationHandler` is linear; every
     /// other living entity takes `LivingEntity`'s stepped one.
+    // TODO: `AbstractInterpolationHandler.adjustInterpolationTargetFromDeltas` for
+    // the linear handler: a boat moved meanwhile keeps its target in place
+    // here.
     fn interpolates_linearly(&self) -> bool {
         is_boat(self.entity_type)
     }
@@ -1705,9 +1712,13 @@ impl LivingEntity {
 
     /// `InterpolationHandler.interpolate`: one step toward the server's pose;
     /// false when none is left.
-    pub fn interpolate(&mut self, relative_tick_speed: f32) -> bool {
+    pub fn interpolate(&mut self, relative_tick_speed: f32, world: CollisionWorld<'_>) -> bool {
         if !self.interpolates_linearly() {
-            let Some(pose) = self.stepped.interpolate(relative_tick_speed) else {
+            let entity = self.pose();
+            let context = CollisionContext::entity(self.position.y, self.is_crouching, false);
+            let dims = living_entity_dimensions(self);
+            let fits = |position| no_collision(world, &make_bounding_box(dims, position), &context);
+            let Some(pose) = self.stepped.interpolate(entity, relative_tick_speed, fits) else {
                 return false;
             };
             self.position = Position::from(pose.position);
@@ -1732,7 +1743,7 @@ impl LivingEntity {
         true
     }
 
-    pub fn tick_interpolation(&mut self, relative_tick_speed: f32) {
+    pub fn tick_interpolation(&mut self, relative_tick_speed: f32, world: CollisionWorld<'_>) {
         self.prev_position = self.position;
         self.prev_look_dir = self.look_dir;
         self.prev_head_y_rot_deg = self.head_y_rot_deg;
@@ -1740,7 +1751,7 @@ impl LivingEntity {
         self.prev_velocity = self.velocity;
         self.fall_fly_ticks = next_fall_fly_ticks(self.fall_fly_ticks, self.is_fall_flying);
 
-        let interpolated = self.interpolate(relative_tick_speed);
+        let interpolated = self.interpolate(relative_tick_speed, world);
         // `EnderDragon.aiStep` replaces `LivingEntity.aiStep`.
         if self.entity_type == EntityKind::EnderDragon {
             return;
@@ -3378,7 +3389,10 @@ impl EntityStore {
                 }
                 continue;
             }
-            entity.tick_interpolation(relative_tick_speed);
+            entity.tick_interpolation(
+                relative_tick_speed,
+                CollisionWorld::new(chunks, block_state_table),
+            );
             let dx = entity.position.x - entity.prev_position.x;
             let dz = entity.position.z - entity.prev_position.z;
             entity.tick_body_rotation(dx, dz);
@@ -4184,7 +4198,7 @@ mod tests {
         store.set_living_motion(2, DVec3::new(0.002, 0.002, 0.002));
         let velocity = |store: &mut EntityStore, id| {
             let e = store.living.get_mut(&id).unwrap();
-            e.tick_interpolation(1.0);
+            e.tick_interpolation(1.0, world());
             e.velocity
         };
         let v = velocity(&mut store, 1);
@@ -4608,6 +4622,13 @@ mod tests {
         assert!(strider.is_baby && strider.is_suffocating);
     }
 
+    fn world() -> CollisionWorld<'static> {
+        CollisionWorld::new(
+            Box::leak(Box::new(ChunkStore::new(2))),
+            BlockStateTable::native(),
+        )
+    }
+
     fn tick(store: &mut EntityStore) {
         store.tick_living(
             &ChunkStore::new(2),
@@ -4979,14 +5000,14 @@ mod tests {
         let player = store.living.get_mut(&1).unwrap();
         assert!(player.is_fall_flying);
         player.velocity = DVec3::new(0.0, -0.2, 1.0);
-        player.tick_interpolation(1.0);
+        player.tick_interpolation(1.0, world());
         let before = player.velocity;
-        player.tick_interpolation(1.0);
+        player.tick_interpolation(1.0, world());
         assert_eq!(player.fall_fly_ticks, 2);
         assert_eq!(player.prev_velocity, before);
         store.apply_entity_data(1, 0, MetaValue::Byte(0));
         let player = store.living.get_mut(&1).unwrap();
-        player.tick_interpolation(1.0);
+        player.tick_interpolation(1.0, world());
         assert_eq!(player.fall_fly_ticks, 0);
     }
 

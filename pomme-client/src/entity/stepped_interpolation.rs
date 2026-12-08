@@ -54,6 +54,8 @@ pub struct SteppedInterpolation {
     target: Pose,
     remaining_steps: VecDeque<Step>,
     last_step: Pose,
+    /// `lastPositionAndRotation`: the entity as the last interpolation left it.
+    last: Pose,
     current_step_ticks: f32,
     remaining_ticks: f32,
     interpolation_speed: f32,
@@ -66,6 +68,7 @@ impl SteppedInterpolation {
             target: pose,
             remaining_steps: VecDeque::new(),
             last_step: pose,
+            last: pose,
             current_step_ticks: 0.0,
             remaining_ticks: 0.0,
             interpolation_speed: 1.0,
@@ -121,6 +124,7 @@ impl SteppedInterpolation {
             _ => self.add_step(pose, self.interpolation_steps),
         }
         self.target = pose;
+        self.last = current;
     }
 
     fn add_step(&mut self, pose: Pose, tick_offset: u32) {
@@ -158,16 +162,49 @@ impl SteppedInterpolation {
     }
 
     /// `AbstractInterpolationHandler.interpolate`: the entity's next pose, or
-    /// `None` with nothing to interpolate. `relative_tick_speed` is
-    /// `Level.getRelativeTickSpeed`.
-    pub fn interpolate(&mut self, relative_tick_speed: f32) -> Option<Pose> {
+    /// `None` with nothing to interpolate. `entity` is where the entity is now,
+    /// `relative_tick_speed` is `Level.getRelativeTickSpeed`, and `fits`
+    /// whether the entity has room at a position (`Level.noCollision`).
+    pub fn interpolate(
+        &mut self,
+        entity: Pose,
+        relative_tick_speed: f32,
+        fits: impl Fn(DVec3) -> bool,
+    ) -> Option<Pose> {
         if !self.is_active() {
             self.cancel();
             return None;
         }
+        self.adjust_target_from_deltas(entity, fits);
         let pose = self.new_pose();
         self.advance(relative_tick_speed);
+        self.last = pose;
         Some(pose)
+    }
+
+    /// `adjustInterpolationTargetFromDeltas`: whatever moved or turned the
+    /// entity since the last interpolation moves the target with it, if
+    /// there is room there.
+    fn adjust_target_from_deltas(&mut self, entity: Pose, fits: impl Fn(DVec3) -> bool) {
+        let moved = entity.position - self.last.position;
+        if moved.length_squared() > f64::from(1.0E-5_f32) && fits(self.target.position + moved) {
+            self.target.position += moved;
+            for step in &mut self.remaining_steps {
+                step.pose.position += moved;
+            }
+            self.last_step.position += moved;
+        }
+        let turned_y = entity.y_rot - self.last.y_rot;
+        let turned_x = entity.x_rot - self.last.x_rot;
+        for pose in self
+            .remaining_steps
+            .iter_mut()
+            .map(|step| &mut step.pose)
+            .chain([&mut self.target, &mut self.last_step])
+        {
+            pose.y_rot += turned_y;
+            pose.x_rot += turned_x;
+        }
     }
 
     fn new_pose(&mut self) -> Pose {
@@ -216,7 +253,7 @@ mod tests {
         let mut at = from;
         (0..ticks)
             .map(|_| {
-                if let Some(next) = handler.interpolate(speed) {
+                if let Some(next) = handler.interpolate(at, speed, |_| true) {
                     at = next;
                 }
                 at.position.x
@@ -268,6 +305,29 @@ mod tests {
         );
         let xs = run(&mut handler, pose(0.0), 2, 2.0);
         assert_eq!(xs.last(), Some(&3.0));
+    }
+
+    /// Whatever moves the entity mid-interpolation moves the target with it,
+    /// when there is room.
+    #[test]
+    fn the_target_follows_an_entity_moved_meanwhile() {
+        let mut handler = SteppedInterpolation::new(3, pose(0.0));
+        let path = PositionPath::Linear(DVec3::new(3.0, 0.0, 0.0));
+        handler.interpolate_to(pose(0.0), Some(&path), None);
+        handler.interpolate(pose(0.0), 1.0, |_| true);
+        handler.interpolate(pose(11.0), 1.0, |_| true);
+        assert_close(&[handler.target.position.x], &[13.0]);
+    }
+
+    /// A target the entity would not fit at stays where it was.
+    #[test]
+    fn the_target_ignores_a_move_into_a_wall() {
+        let mut handler = SteppedInterpolation::new(3, pose(0.0));
+        let path = PositionPath::Linear(DVec3::new(3.0, 0.0, 0.0));
+        handler.interpolate_to(pose(0.0), Some(&path), None);
+        handler.interpolate(pose(0.0), 1.0, |_| true);
+        handler.interpolate(pose(11.0), 1.0, |_| false);
+        assert_eq!(handler.target, pose(3.0));
     }
 
     /// An update to the pose it is already walking to adds nothing.
