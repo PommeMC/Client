@@ -2,13 +2,14 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 use pomme_item::ItemStackData;
-use pomme_item::components::ProvidesPotteryPattern;
+use pomme_item::components::{ProvidesPotteryPattern, stack_from_nbt};
 use pomme_registry::builtin::{BlockEntityKind, ItemKind};
-use pomme_registry::data::DecoratedPotPatternKey;
+use pomme_registry::data::{DecoratedPotPatternKey, Enchantment};
 use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::net::registry_holder::RegistryHolder;
 use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::{BlockStateData, PropMap};
@@ -25,29 +26,48 @@ pub struct StoredBlockEntity {
     pub gateway: Option<GatewayBeam>,
     /// A decorated pot's last wobble.
     pub pot_wobble: Option<PotWobble>,
+    /// A vault's display item and its spin.
+    pub vault: Option<VaultDisplay>,
 }
 
 impl StoredBlockEntity {
+    /// An entry made without the connection's registries, like the ones
+    /// synthesized from a placed block.
     pub fn new(kind: BlockEntityKind, nbt: NbtCompound) -> Self {
+        Self::loaded(kind, nbt, &RegistryHolder::default())
+    }
+
+    /// An entry from the data the server sent, whose registry ids `registries`
+    /// resolves.
+    pub fn loaded(kind: BlockEntityKind, nbt: NbtCompound, registries: &RegistryHolder) -> Self {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        let vault =
+            (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
         Self {
             kind,
             nbt,
             sign,
             gateway,
             pot_wobble: None,
+            vault,
         }
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
-    /// position: a gateway keeps its cooldown, which its data doesn't carry.
+    /// position: a gateway keeps its cooldown and a vault its spin, which
+    /// their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
         }
         self.pot_wobble = old.and_then(|old| old.pot_wobble);
+        if let (Some(vault), Some(old)) = (&mut self.vault, old.and_then(|old| old.vault.as_ref()))
+        {
+            vault.spin = old.spin;
+            vault.prev_spin = old.prev_spin;
+        }
         self
     }
 }
@@ -84,6 +104,47 @@ impl PotWobble {
             let turn = mth_sin(-progress * 3.0 * std::f32::consts::PI) * 0.125;
             turn * (1.0 - progress)
         })
+    }
+}
+
+/// Vanilla `VaultSharedData`'s display item, and `VaultClientData`'s spin.
+#[derive(Clone, Debug, Default)]
+pub struct VaultDisplay {
+    pub item: Option<ItemStackData>,
+    spin: f32,
+    prev_spin: f32,
+}
+
+impl VaultDisplay {
+    /// `VaultClientData.ROTATION_SPEED`.
+    const ROTATION_SPEED: f32 = 10.0;
+
+    fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
+        let enchantments = |name: &Identifier| {
+            registries
+                .index_of(&ENCHANTMENT_REGISTRY.into(), name)
+                .map(Enchantment::new_raw)
+        };
+        let item = nbt
+            .compound("shared_data")
+            .and_then(|shared| shared.compound("display_item"))
+            .and_then(|item| stack_from_nbt(item, &enchantments));
+        Self {
+            item,
+            ..Self::default()
+        }
+    }
+
+    /// `updateDisplayItemSpin`.
+    pub fn tick(&mut self) {
+        self.prev_spin = self.spin;
+        self.spin = crate::entity::wrap_degrees(self.spin + Self::ROTATION_SPEED);
+    }
+
+    /// `Mth.rotLerp(partialTicks, previousSpin, currentSpin)`, in degrees.
+    pub fn spin(&self, partial_tick: f32) -> f32 {
+        let delta = crate::entity::wrap_degrees(self.spin - self.prev_spin);
+        self.prev_spin + partial_tick * delta
     }
 }
 
@@ -260,12 +321,17 @@ impl BlockEntities {
         self.columns.remove(&column);
     }
 
-    /// `Level.tickBlockEntities` for the end gateways, the only ones the
-    /// client ticks here.
-    pub fn tick_gateways(&mut self) {
+    /// `Level.tickBlockEntities` for the end gateways and vaults, the only
+    /// ones the client ticks here.
+    // TODO: `VaultBlockEntity.Client.tick` also emits the idle flame and
+    // connection particles and plays the ambient sound.
+    pub fn tick_client(&mut self) {
         for entity in self.columns.values_mut().flat_map(HashMap::values_mut) {
             if let Some(gateway) = &mut entity.gateway {
                 gateway.tick();
+            }
+            if let Some(vault) = &mut entity.vault {
+                vault.tick();
             }
         }
     }
@@ -572,6 +638,7 @@ pub fn banner_layers(
 }
 
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
 
 /// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
 /// about the block's center to face `facing`.
@@ -758,6 +825,7 @@ impl SignText {
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::ItemKind;
     use simdnbt::owned::{NbtList, NbtTag};
 
     use super::*;
@@ -1155,5 +1223,79 @@ mod tests {
         assert!(map.get(&here).is_none() && map.get(&far).is_some());
         map.remove(&next_column);
         assert!(near(&map).is_empty());
+    }
+
+    fn vault_nbt(item: NbtCompound) -> NbtCompound {
+        let mut shared = NbtCompound::default();
+        shared.insert("display_item", NbtTag::Compound(item));
+        let mut nbt = NbtCompound::default();
+        nbt.insert("shared_data", NbtTag::Compound(shared));
+        nbt
+    }
+
+    /// A vault shows its display item, keeps its spin through new data, and
+    /// shows nothing for a missing item.
+    #[test]
+    fn vault_loads_its_display_item_and_keeps_its_spin() {
+        let mut item = NbtCompound::default();
+        item.insert("id", NbtTag::String("minecraft:diamond".into()));
+        item.insert("count", NbtTag::Int(3));
+        let vault = |nbt| StoredBlockEntity::new(BlockEntityKind::Vault, nbt);
+
+        let modern = vault(vault_nbt(item));
+        let stack = modern.vault.as_ref().unwrap().item.as_ref().unwrap();
+        assert_eq!((stack.kind, stack.count), (ItemKind::Diamond, 3));
+        assert!(vault(NbtCompound::default()).vault.unwrap().item.is_none());
+
+        let mut old = vault(NbtCompound::default());
+        let spinning = old.vault.as_mut().unwrap();
+        spinning.tick();
+        spinning.tick();
+        let reloaded = modern.load_over(Some(&old));
+        let display = reloaded.vault.unwrap();
+        assert!(display.item.is_some());
+        assert_eq!(display.spin(0.0), 10.0);
+        assert_eq!(display.spin(1.0), 20.0);
+    }
+
+    /// `Mth.rotLerp` takes the short way round the wrap at 180 degrees.
+    #[test]
+    fn vault_spin_wraps_around() {
+        let mut display = VaultDisplay::default();
+        for _ in 0..18 {
+            display.tick();
+        }
+        assert_eq!(display.spin(0.5), 175.0);
+        assert_eq!(display.spin(1.0), 180.0);
+    }
+
+    /// A display item's components resolve against the connection's registry,
+    /// where an enchantment's id is its place.
+    #[test]
+    fn vault_display_item_keeps_its_components() {
+        use pomme_item::components::StoredEnchantments;
+        use pomme_registry::DataRegistry;
+
+        let mut registries = RegistryHolder::default();
+        registries.append(
+            ENCHANTMENT_REGISTRY.into(),
+            vec![
+                ("minecraft:protection".into(), Some(NbtCompound::new())),
+                ("minecraft:sharpness".into(), Some(NbtCompound::new())),
+            ],
+        );
+        let mut levels = NbtCompound::default();
+        levels.insert("minecraft:sharpness", NbtTag::Int(2));
+        let mut components = NbtCompound::default();
+        components.insert("minecraft:stored_enchantments", NbtTag::Compound(levels));
+        let mut item = NbtCompound::default();
+        item.insert("id", NbtTag::String("minecraft:enchanted_book".into()));
+        item.insert("count", NbtTag::Int(1));
+        item.insert("components", NbtTag::Compound(components));
+
+        let vault = StoredBlockEntity::loaded(BlockEntityKind::Vault, vault_nbt(item), &registries);
+        let stack = vault.vault.unwrap().item.unwrap();
+        let stored = stack.component::<StoredEnchantments>().unwrap();
+        assert_eq!(stored.levels, [(Enchantment::new_raw(1), 2)]);
     }
 }
