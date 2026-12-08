@@ -22,7 +22,7 @@ use crate::physics::block_shape::{self, CollisionContext, LocalBox};
 use crate::physics::collision::{self, CollisionWorld};
 use crate::position::BlockPos;
 use crate::world::block::model::Direction;
-use crate::world::block::{BlockStateTable, FluidKind};
+use crate::world::block::{BlockStateData, BlockStateTable, BlockTags, FluidKind};
 
 /// Vanilla `ItemFrame.createBoundingBox` without a framed map.
 const FRAME_SIZE: f64 = 0.75;
@@ -31,13 +31,13 @@ const FRAME_SHIFT: f64 = 0.46875;
 /// The offset a fluid's top gives the box a `ClipContext.Fluid` ray reads.
 const FULL_HEIGHT: f64 = 1.0;
 const PROJECTILE_PICK_RADIUS: f64 = 1.0;
-const RAILS: [&str; 4] = ["rail", "powered_rail", "detector_rail", "activator_rail"];
 
 /// What the placements read of the world around the player.
 #[derive(Clone, Copy)]
 pub(super) struct PlaceWorld<'a> {
     pub chunks: &'a ChunkStore,
     pub table: BlockStateTable,
+    pub block_tags: &'a BlockTags,
     pub entities: &'a EntityStore,
     pub non_living: &'a crate::entity::non_living::NonLivingStore,
     pub is_spectator: &'a dyn Fn(&LivingEntity) -> bool,
@@ -78,31 +78,30 @@ impl PlaceWorld<'_> {
         walls || !collision::no_collision(CollisionWorld::new(self.chunks, self.table), aabb, &ctx)
     }
 
-    fn block_id(&self, pos: BlockPos) -> &'static str {
+    fn block_data(&self, pos: BlockPos) -> &'static BlockStateData {
         self.table
             .block_state_data(self.chunks.get_block_state(pos.x, pos.y, pos.z))
-            .id()
+    }
+
+    pub(super) fn block_id(&self, pos: BlockPos) -> &'static str {
+        self.block_data(pos).id()
     }
 }
 
 impl InteractionState {
-    /// `HangingEntityItem.useOn` for an item frame.
+    /// `HangingEntityItem.useOn` for an item frame, whose
+    /// `ItemFrameItem.mayPlace` takes any face inside the build height, and
+    /// `ItemFrame.survives`.
     pub(super) fn item_frame_use_on(&self, world: &PlaceWorld, hit: BlockHitResult) -> UseResult {
-        if !hit.face.is_horizontal() {
+        let pos = hit.block_pos.relative(hit.face);
+        let min_y = world.chunks.min_y();
+        if pos.y < min_y || pos.y >= min_y + world.chunks.height() as i32 {
             return UseResult::Fail;
         }
-        let pos = hit.block_pos.relative(hit.face);
         let pop_box = frame_box(pos, hit.face);
-        let id = world.block_id(hit.block_pos);
-        let supported = world
-            .table
-            .block_state_data(world.chunks.get_block_state(
-                hit.block_pos.x,
-                hit.block_pos.y,
-                hit.block_pos.z,
-            ))
-            .legacy_solid()
-            || matches!(id, "repeater" | "comparator");
+        let wall = world.block_data(hit.block_pos);
+        let supported = wall.legacy_solid()
+            || hit.face.is_horizontal() && matches!(wall.id(), "repeater" | "comparator");
         let crowded = world.non_living.entities().any(|(_, other)| {
             other.is_hanging()
                 && other.direction == hit.face
@@ -118,7 +117,10 @@ impl InteractionState {
     // TODO: with `minecart_improvements` on, another minecart in the way fails
     // it; the enabled features aren't kept.
     pub(super) fn minecart_use_on(&self, world: &PlaceWorld, hit: BlockHitResult) -> UseResult {
-        if RAILS.contains(&world.block_id(hit.block_pos)) {
+        if world
+            .block_tags
+            .contains("minecraft:rails", world.block_id(hit.block_pos))
+        {
             UseResult::Success { swing: true }
         } else {
             UseResult::Fail
@@ -170,8 +172,7 @@ impl InteractionState {
     ) -> Option<DVec3> {
         let end = eye + look * self.block_range;
         collision::traverse_blocks(eye, end, |pos| {
-            let state = world.chunks.get_block_state(pos.x, pos.y, pos.z);
-            let data = world.table.block_state_data(state);
+            let data = world.block_data(pos);
             let block_hit = (!data.is_air())
                 .then(|| {
                     let outline = block_shape::outline_shape_holding_data(data, None);
@@ -183,8 +184,8 @@ impl InteractionState {
             let fluid_hit = (fluid.kind != FluidKind::Empty
                 && (fluids == Fluids::Any || fluid.amount == 8 && !fluid.falling))
                 .then(|| {
-                    let above = world.chunks.get_block_state(pos.x, pos.y + 1, pos.z);
-                    let full = world.table.block_state_data(above).fluid().kind == fluid.kind;
+                    let above = world.block_data(pos.relative(Direction::Up));
+                    let full = above.fluid().kind == fluid.kind;
                     let height = if full {
                         FULL_HEIGHT
                     } else {

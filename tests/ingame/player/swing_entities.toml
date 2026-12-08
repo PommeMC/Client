@@ -1,6 +1,7 @@
-# Right clicks the server answers with its own swing: a wandering trader
-# (opens the trade screen), an armor stand taking a helmet, and an adult cow
-# fed wheat to breed.
+# Right clicks the server answers with its own swing: an armor stand taking a
+# helmet, an adult cow fed wheat to breed, and a wandering trader (opens the
+# trade screen). The trader goes last: the server runs commands apart from
+# the menu's close, so a `/give` right after it can land in the closed menu.
 
 [[step]]
 wait_ms = 2000
@@ -22,43 +23,6 @@ chat = "/gamerule random_tick_speed 0"
 
 [[step]]
 chat = "/kill @e[type=!player]"
-
-[[step]]
-chat = "/summon minecraft:wandering_trader 520.5 -60 523.5 {NoAI:1b,Rotation:[0f,0f]}"
-
-[[step]]
-expect = { entity = "wandering_trader" }
-
-[[step]]
-chat = "/clear @s"
-
-[[step]]
-look_at = [520.5, -58.8, 523.5]
-
-[[step]]
-wait_ticks = 5
-
-[[step]]
-mouse_down = "right"
-
-[[step]]
-expect = { player = { swinging = true } }
-timeout_ms = 2000
-
-[[step]]
-mouse_up = "right"
-
-[[step]]
-wait_ticks = 20
-
-[[step]]
-expect = { menu = "merchant" }
-
-[[step]]
-close_menu = true
-
-[[step]]
-chat = "/kill @e[type=wandering_trader]"
 
 [[step]]
 chat = "/summon minecraft:armor_stand 520.5 -60 523.5 {Rotation:[0f,0f]}"
@@ -130,6 +94,46 @@ mouse_up = "right"
 
 [[step]]
 wait_ticks = 20
+
+[[step]]
+chat = "/kill @e[type=cow]"
+
+[[step]]
+wait_ticks = 25
+
+[[step]]
+chat = "/summon minecraft:wandering_trader 520.5 -60 523.5 {NoAI:1b,Rotation:[0f,0f]}"
+
+[[step]]
+expect = { entity = "wandering_trader" }
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+look_at = [520.5, -58.8, 523.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { menu = "merchant" }
+
+[[step]]
+close_menu = true
 
 [[step]]
 chat = "/kill @e[type=!player]"

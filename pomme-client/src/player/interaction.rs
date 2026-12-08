@@ -11,7 +11,7 @@ pub use pomme_protocol::serverbound::InteractionHand;
 use pomme_protocol::serverbound::{BlockHit, GamePacket, PlayerAction as Action};
 use pomme_protocol::wire;
 use pomme_registry::HolderSet;
-use pomme_registry::builtin::{EntityKind, ItemKind};
+use pomme_registry::builtin::{DataComponentKind, EntityKind, ItemKind};
 
 use crate::app::input::{self, InputState};
 use crate::attribute::{AttributeKind, AttributeMap};
@@ -916,6 +916,7 @@ impl InteractionState {
         let world = PlaceWorld {
             chunks,
             table: block_registry.block_state_table(),
+            block_tags: block_registry.tags(),
             entities: entity_use.entities,
             non_living: entity_use.non_living,
             is_spectator: entity_use.is_spectator,
@@ -983,10 +984,11 @@ impl InteractionState {
                     &world,
                     hit,
                     hand,
-                    self.placed_block(&held),
+                    held.place_block,
                     held.stack,
                     entity_use.item_tags,
                     suppress_block_use,
+                    blocking_intent(hand, hands[1].stack, sneaking),
                     player_pos,
                     player_aabb,
                     look,
@@ -1029,6 +1031,7 @@ impl InteractionState {
         held: Option<&ItemStackData>,
         item_tags: &ItemTags,
         suppress_block_use: bool,
+        blocking_intent: bool,
         player_pos: DVec3,
         player_aabb: Aabb,
         look: LookDirection,
@@ -1110,12 +1113,24 @@ impl InteractionState {
                 return UseResult::Success { swing: false };
             }
         }
+        // Vanilla `performUseItemOn`: an item on cooldown passes before
+        // `useOn`.
+        if held.is_some_and(|stack| self.item_cooldowns.is_on_cooldown(stack)) {
+            return UseResult::Pass;
+        }
         // TODO: other `Item.useOn` successes (axes, shovels, flint and steel,
-        // bone meal, hanging entities, minecarts, ...) pass here and fall
-        // through to `useItem`.
+        // bone meal, paintings, ...) pass here and fall through to `useItem`.
         if let Some(stack) = held
-            && let Some(result) =
-                self.item_use_on(world, audio, hit, stack, id, player_pos, dirty_chunks)
+            && let Some(result) = self.item_use_on(
+                world,
+                audio,
+                hit,
+                stack,
+                id,
+                blocking_intent,
+                player_pos,
+                dirty_chunks,
+            )
         {
             return result;
         }
@@ -1137,10 +1152,12 @@ impl InteractionState {
     }
 
     /// Vanilla `Item.useOn` for the items whose client-side result is a
-    /// success: a spawn egg, a compass on a lodestone and a hoe on tillable
-    /// ground, which is predicted. `None` leaves the click to the item's use.
-    // TODO: `SpawnEggItem.useOn` fails for an entity type the server's feature
-    // flags disable.
+    /// success: a spawn egg, an item frame, a minecart on a rail, a compass on
+    /// a lodestone and a hoe's block transformer, which is predicted. `None`
+    /// leaves the click to the item's use.
+    // TODO: `SpawnEggItem.useOn` fails for an entity type `EntityType.canSpawn`
+    // turns down: one the server's feature flags disable, or a monster on
+    // Peaceful. Neither the flags nor the difficulty are kept.
     #[allow(clippy::too_many_arguments)]
     fn item_use_on(
         &mut self,
@@ -1149,10 +1166,10 @@ impl InteractionState {
         hit: BlockHitResult,
         stack: &ItemStackData,
         target_id: &str,
+        blocking_intent: bool,
         player_pos: DVec3,
         dirty_chunks: &mut Vec<BlockPos>,
     ) -> Option<UseResult> {
-        let (table, chunks) = (world.table, world.chunks);
         let item = item_resource_name(stack.kind);
         let success = Some(UseResult::Success { swing: true });
         if is_spawn_egg_item(&item) {
@@ -1167,27 +1184,16 @@ impl InteractionState {
         if item == "compass" && target_id == LODESTONE {
             return success;
         }
-        if !item.ends_with("_hoe") {
+        if !transforms_as_hoe(stack) || blocking_intent {
             return None;
         }
-        let above = hit.block_pos.relative(Direction::Up);
-        let air_above = table
-            .block_state_data(chunks.get_block_state(above.x, above.y, above.z))
-            .is_air();
-        let tilled = match target_id {
-            "rooted_dirt" => "dirt",
-            "grass_block" | "dirt_path" | "dirt" if air_above && hit.face != Direction::Down => {
-                "farmland"
-            }
-            "coarse_dirt" if air_above && hit.face != Direction::Down => "dirt",
-            _ => return None,
-        };
-        let state = table.state_with(tilled, &[])?;
+        let tilled = hoe_transform(world, hit.block_pos, hit.face, target_id)?;
+        let state = world.table.state_with(tilled, &[])?;
         self.predict_replace(
-            table,
+            world.table,
             hit.block_pos,
             state,
-            chunks,
+            world.chunks,
             player_pos,
             dirty_chunks,
         );
@@ -1363,16 +1369,6 @@ impl InteractionState {
         self.last_item_in_main_hand = None;
         // The new `LocalPlayer` starts with no cooldowns.
         self.item_cooldowns = ItemCooldowns::default();
-    }
-
-    /// The block `held` places, unless it's on cooldown: vanilla
-    /// `performUseItemOn` passes before `useOn` for an item on cooldown.
-    fn placed_block(&self, held: &HandItem) -> Option<BlockState> {
-        held.place_block.filter(|_| {
-            !held
-                .stack
-                .is_some_and(|s| self.item_cooldowns.is_on_cooldown(s))
-        })
     }
 
     /// Client `LivingEntity.onSyncedDataUpdated(DATA_LIVING_ENTITY_FLAGS)`:
@@ -2121,6 +2117,54 @@ fn has_menu_provider(id: &str) -> bool {
             | "stonecutter"
     ) || id.ends_with("shulker_box")
         || id.ends_with("copper_chest")
+}
+
+/// Vanilla `BlockTransformer.playerHasBlockingItemUseIntent`: a main-hand
+/// use with something that blocks attacks in the off hand, unsneaking,
+/// leaves the block alone for the shield.
+fn blocking_intent(
+    hand: InteractionHand,
+    off_hand: Option<&ItemStackData>,
+    sneaking: bool,
+) -> bool {
+    hand == InteractionHand::MainHand
+        && !sneaking
+        && off_hand.is_some_and(|stack| stack.component::<BlocksAttacks>().is_some())
+}
+
+/// Whether `stack`'s `block_transformer` component holds the hoes' entry.
+// TODO: the client doesn't keep the `block_transformer` registry (its
+// elements are lists, which the registry holder leaves out), so the hoe's
+// entry is told by the hoes' own default bytes and its transforms are
+// `BlockTransformers.HOE`'s; a data pack's transformers, and the axe's and
+// shovel's, aren't read.
+fn transforms_as_hoe(stack: &ItemStackData) -> bool {
+    let kind = DataComponentKind::BlockTransformer;
+    let hoe = pomme_item::defaults::get(ItemKind::WoodenHoe, kind);
+    hoe.is_some() && stack.component_bytes(kind) == hoe
+}
+
+/// `BlockTransformers.HOE` on the block `target` at `pos` clicked on `face`:
+/// the block it turns into. Neither result changes in
+/// `Block.updateFromNeighbourShapes`, and the rooted dirt's loot is the
+/// server's.
+fn hoe_transform(
+    world: &PlaceWorld,
+    pos: BlockPos,
+    face: Direction,
+    target: &str,
+) -> Option<&'static str> {
+    let tags = world.block_tags;
+    let air_above = tags.contains("minecraft:air", world.block_id(pos.relative(Direction::Up)));
+    if face != Direction::Down && air_above {
+        if tags.contains("minecraft:turns_into_farmland", target) {
+            return Some("farmland");
+        }
+        if target == "coarse_dirt" {
+            return Some("dirt");
+        }
+    }
+    (target == "rooted_dirt").then_some("dirt")
 }
 
 /// Vanilla `BlockSetType.canOpenByHand` for a door or trapdoor: every
@@ -2920,18 +2964,12 @@ mod tests {
     }
 
     #[test]
-    fn a_block_on_cooldown_places_nothing() {
+    fn an_item_on_cooldown_passes_before_its_use_on() {
         let mut state = InteractionState::new();
-        let stone = ItemStackData::new(ItemKind::Stone, 1);
-        let held = HandItem {
-            stack: Some(&stone),
-            place_block: Some(BlockState::AIR),
-            worn: Worn::default(),
-            projectile: false,
-        };
-        assert!(state.placed_block(&held).is_some());
-        state.item_cooldowns.set("minecraft:stone".into(), 20);
-        assert!(state.placed_block(&held).is_none());
+        state.item_cooldowns.set("minecraft:iron_hoe".into(), 20);
+        let hoe = Some(ItemKind::IronHoe);
+        let result = use_on_state(state, "grass_block", &[], hoe, Direction::Up).0;
+        assert_eq!(result, UseResult::Pass);
     }
 
     #[test]
@@ -3215,12 +3253,26 @@ mod tests {
         UseResult,
         tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
     ) {
+        use_on_state(InteractionState::new(), name, props, held, face)
+    }
+
+    /// As [`use_on_face`], by `state`.
+    fn use_on_state(
+        mut state: InteractionState,
+        name: &str,
+        props: &[(&str, &str)],
+        held: Option<ItemKind>,
+        face: Direction,
+    ) -> (
+        UseResult,
+        tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
+    ) {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let block_registry = BlockRegistry::native();
         let chunks = ChunkStore::with_origin_chunk();
         let table = block_registry.block_state_table();
-        let state = table.state_with(name, props).expect("block state");
-        chunks.set_block_state(1, 64, 1, state, table);
+        let block = table.state_with(name, props).expect("block state");
+        chunks.set_block_state(1, 64, 1, block, table);
         let hit = BlockHitResult {
             block_pos: BlockPos::new(1, 64, 1),
             face,
@@ -3229,16 +3281,18 @@ mod tests {
         let entities = EntityStore::new();
         let non_living = crate::entity::non_living::NonLivingStore::new();
         let player_aabb = Aabb::new(dvec3(1.2, 64.0, -0.8), dvec3(1.8, 65.8, -0.2));
+        let block_tags = place_tags(table);
         let world = PlaceWorld {
             chunks: &chunks,
             table,
+            block_tags: &block_tags,
             entities: &entities,
             non_living: &non_living,
             is_spectator: &|_| false,
             spectator: false,
             player_aabb,
         };
-        let result = InteractionState::new().use_item_on(
+        let result = state.use_item_on(
             &block_registry,
             &PacketSender::new(tx),
             &AudioEngine::silent(),
@@ -3248,6 +3302,7 @@ mod tests {
             None,
             held.map(|kind| ItemStackData::new(kind, 1)).as_ref(),
             &ItemTags::default(),
+            false,
             false,
             dvec3(1.5, 64.0, -0.5),
             player_aabb,
@@ -3267,24 +3322,67 @@ mod tests {
     }
 
     #[test]
-    fn an_item_frame_hangs_on_a_solid_wall_only() {
+    fn an_item_frame_hangs_on_any_solid_face() {
         let on = |name, face| use_on_face(name, &[], Some(ItemKind::ItemFrame), face).0;
-        assert_eq!(
-            on("stone", Direction::South),
-            UseResult::Success { swing: true }
+        let (hung, dropped) = (
+            UseResult::Success { swing: true },
+            UseResult::Success { swing: false },
         );
-        assert_eq!(on("stone", Direction::Up), UseResult::Fail);
-        assert_eq!(on("stone", Direction::Down), UseResult::Fail);
-        assert_eq!(
-            on("torch", Direction::South),
-            UseResult::Success { swing: false }
-        );
+        for face in [Direction::South, Direction::Up, Direction::Down] {
+            assert_eq!(on("stone", face), hung);
+        }
+        assert_eq!(on("torch", Direction::South), dropped);
+        assert_eq!(on("repeater", Direction::South), hung);
+        assert_eq!(on("repeater", Direction::Up), dropped);
+    }
+
+    #[test]
+    fn a_hoe_tills_what_its_block_transformer_takes() {
+        let swung = UseResult::Success { swing: true };
+        let hoe = |name, face| use_on_face(name, &[], Some(ItemKind::IronHoe), face).0;
+        assert_eq!(hoe("grass_block", Direction::Up), swung);
+        assert_eq!(hoe("coarse_dirt", Direction::North), swung);
+        assert_eq!(hoe("grass_block", Direction::Down), UseResult::Pass);
+        assert_eq!(hoe("rooted_dirt", Direction::Down), swung);
+        assert_eq!(hoe("stone", Direction::Up), UseResult::Pass);
+        let stick = use_on("grass_block", &[], Some(ItemKind::Stick)).0;
+        assert_eq!(stick, UseResult::Pass);
+    }
+
+    #[test]
+    fn a_shield_in_the_off_hand_keeps_the_main_hand_from_transforming() {
+        let shield = ItemStackData::new(ItemKind::Shield, 1);
+        let main = InteractionHand::MainHand;
+        assert!(blocking_intent(main, Some(&shield), false));
+        assert!(!blocking_intent(main, Some(&shield), true));
+        assert!(!blocking_intent(
+            InteractionHand::OffHand,
+            Some(&shield),
+            false
+        ));
+        let stick = ItemStackData::new(ItemKind::Stick, 1);
+        assert!(!blocking_intent(main, Some(&stick), false));
     }
 
     #[test]
     fn a_spawn_egg_swings_on_a_block() {
         let result = use_on("stone", &[], Some(ItemKind::PigSpawnEgg)).0;
         assert_eq!(result, UseResult::Success { swing: true });
+    }
+
+    /// The server's tags the item placements read.
+    fn place_tags(table: BlockStateTable) -> crate::world::block::BlockTags {
+        crate::world::block::block_tags_for_test(
+            table,
+            &[
+                (
+                    "rails",
+                    &["rail", "powered_rail", "detector_rail", "activator_rail"],
+                ),
+                ("turns_into_farmland", &["grass_block", "dirt_path", "dirt"]),
+                ("air", &["air", "void_air", "cave_air"]),
+            ],
+        )
     }
 
     /// A boat aimed down at (1, 64, 1), which holds `name`.
@@ -3311,9 +3409,11 @@ mod tests {
             entities.living.insert(1, entity);
         }
         let non_living = crate::entity::non_living::NonLivingStore::new();
+        let block_tags = place_tags(table);
         let world = PlaceWorld {
             chunks: &chunks,
             table,
+            block_tags: &block_tags,
             entities: &entities,
             non_living: &non_living,
             is_spectator: &|_| false,
