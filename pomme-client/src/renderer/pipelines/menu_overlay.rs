@@ -5901,15 +5901,8 @@ fn push_mc_text(
                     // renders the missing-font glyph.
                     gm.missing()
                 } else if span.obfuscated && ch != ' ' {
-                    let original = gm.glyph_in(font_set, ch);
-                    let random = gm.random_glyph(original.advance.ceil() as i32, font_set, |len| {
-                        obfuscation_rng.next_int(len)
-                    });
-                    GlyphInfo {
-                        advance: original.advance,
-                        bold_offset: original.bold_offset,
-                        ..random
-                    }
+                    let width = gm.glyph_in(font_set, ch).advance.ceil() as i32;
+                    gm.random_glyph(width, font_set, |len| obfuscation_rng.next_int(len))
                 } else {
                     gm.glyph_in(font_set, ch)
                 };
