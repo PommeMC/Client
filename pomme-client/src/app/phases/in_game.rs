@@ -3337,6 +3337,16 @@ fn run_ticks(
         if game.non_living_store.take_sky_flash() {
             game.sky_flash_time = SKY_FLASH_TIME;
         }
+        // `ShulkerBullet.tick`'s `END_ROD`.
+        for pos in game.non_living_store.take_end_rod() {
+            game.particle_store.add_server_particle(
+                ServerParticleKind::EndRod,
+                false,
+                pos,
+                glam::DVec3::ZERO,
+                camera_pos,
+            );
+        }
         // `ClientLevel.tick`'s explosion tracker, after the entities.
         game.particle_store.tick_explosions(
             &game.chunk_store,
@@ -8240,8 +8250,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
                     .unwrap_or_else(|| e.dimensions_box(*e.position)),
                 root: root(id),
                 is_player: false,
-                // `BlockAttachedEntity.hurtClient`.
-                takes_arrow: e.is_hanging(),
+                takes_arrow: e.hurt_client(),
             });
         }
     }
