@@ -1,0 +1,70 @@
+# A ravager from the side, then from above with the player on a barrier
+# over it. The mob is frozen with /tick.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/tp @s 7.5 -60 0.5 90 5"
+
+[[step]]
+expect = { player = { position = [7.5, -60.0, 0.5] } }
+
+[[step]]
+chat = "/summon ravager 0.5 -60 0.5 {NoAI:1b,Rotation:[0f,0f]}"
+
+[[step]]
+expect = { entity = "ravager" }
+
+# The vignette eases toward the light level by 1% a frame, so it takes
+# a few seconds to settle.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "side"
+
+[[step]]
+chat = "/setblock 0 -54 0 barrier"
+
+[[step]]
+chat = "/tp @s 0.5 -53 0.5 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -53.0, 0.5] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/setblock 0 -54 0 air"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/gamerule advance_time true"
+
+[[step]]
+chat = "/tick unfreeze"
