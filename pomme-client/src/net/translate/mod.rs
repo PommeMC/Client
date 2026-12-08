@@ -53,6 +53,9 @@
 //!   which has no older form and is not sent
 //! - `sign_update` moved the text side from a boolean before the four lines to
 //!   a `SignTextSlot` (0 back, 1 front) after them
+//! - TODO: a decorated pot's block entity NBT keeps `sherds` as 26.2's list of
+//!   item ids, where 26.3 saves a compound with a stack per side; it isn't
+//!   rewritten, so older servers' pots draw plain
 //!
 //! 26.1 -> 26.2 wire changes:
 //! - login `login_finished` gained a trailing session-id UUID
@@ -290,6 +293,13 @@
 //!   `update_mob_effect` has a byte amplifier plus trailing factor NBT
 //! - TODO: sign messages in block entity NBT are JSON strings, where 1.20.5
 //!   stores components; they aren't rewritten, so 765 signs show the JSON
+//! - TODO: item stacks in block entity NBT (a vault's display item, a spawner's
+//!   spawn data) keep their old form, `Count` and `tag`, and 1.21.4's
+//!   enchantment `levels` and dye `rgb` maps aren't rewritten. The client reads
+//!   only 26.3's layout, which rejects such a stack whole, so the vault shows
+//!   no item. Nor are spawn data's `ArmorItems` / `HandItems` lists (before
+//!   1.21.5) or the phantom's `Size` rewritten, so a spawner's mob shows
+//!   without its equipment and at its smallest size
 //! - `level_particles` leads with the particle type id; `chat_command` is
 //!   always the signed form (empty signatures appended), so
 //!   `chat_command_signed` goes out as it, checksum stripped

@@ -25,6 +25,7 @@ pub mod in_game;
 pub mod in_menu;
 pub mod non_living;
 pub mod saving;
+pub mod spawner;
 
 pub struct Gfx {
     // Renderer must be dropped before window, as it holds Vulkan resources that require the window
