@@ -32,6 +32,7 @@ use crate::player::inventory::held_stack;
 use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
 use crate::position::{BlockPos, ChunkPos};
+use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::buffer::section_bit;
 use crate::renderer::chunk::mesh_columns::MeshColumns;
@@ -3202,6 +3203,22 @@ fn render_death_time(death_time: u32, partial_tick: f32) -> f32 {
     }
 }
 
+/// `SkullBlock.getTicker`: the dragon and piglin heads animate while powered.
+fn tick_skulls(game: &mut GameState) {
+    let powered: Vec<(BlockPos, bool)> = game
+        .chunk_store
+        .block_entities
+        .skull_positions()
+        .filter_map(|pos| {
+            let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+            let data = game.block_registry.block_state_data(state);
+            let skull = crate::world::block_entity::SkullBlock::of(data.id(), data.properties())?;
+            skull.is_animated().then_some((*pos, skull.powered))
+        })
+        .collect();
+    game.chunk_store.block_entities.tick_skulls(powered);
+}
+
 /// Vanilla `Hud.tick`: the held-item tooltip timer resets to 40 when the
 /// selected item's type or hover name changes, clears when the slot empties,
 /// and otherwise counts down.
@@ -3340,6 +3357,7 @@ fn run_ticks(
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
         game.chunk_store.block_entities.tick_client();
+        tick_skulls(game);
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
@@ -5790,6 +5808,13 @@ pub fn update_game(
                     .chunk_section_shows_block_entities(column, section)
             })
     };
+    if !benchmark_running {
+        for (_, be) in game.chunk_store.block_entities.near(eye, 64.0) {
+            if let Some(owner) = &be.owner {
+                core.request_head(owner.clone());
+            }
+        }
+    }
     let (block_entity_renders, camera_block_entities) = if benchmark_running {
         (Vec::new(), 0)
     } else {
@@ -5813,6 +5838,15 @@ pub fn update_game(
                 }
                 let props = block_state_data.properties();
                 let banner = crate::world::block_entity::BannerBlock::of(id, props);
+                let skull = crate::world::block_entity::SkullBlock::of(id, props);
+                let head_skin = skull
+                    .filter(|skull| skull.kind == SkullKind::Player)
+                    .and(be.owner.as_ref())
+                    .and_then(|owner| {
+                        owner
+                            .skin_keys()
+                            .find(|key| gfx.renderer.has_block_entity_head_skin(key))
+                    });
                 let banner_render = |banner: crate::world::block_entity::BannerBlock,
                                      be: &crate::world::block_entity::StoredBlockEntity,
                                      pos: BlockPos| {
@@ -5875,8 +5909,15 @@ pub fn update_game(
                             .map(|sign| (sign.model_index(), sign.body_transformation()))
                             .or_else(|| {
                                 banner.map(|banner| (banner.model_index(), banner.transformation()))
+                            })
+                            .or_else(|| {
+                                skull.map(|skull| (skull.kind.index(), skull.transformation()))
                             }),
                         banner: banner.map(|banner| banner_render(banner, be, *pos)),
+                        skull_animation: skull
+                            .and(be.skull)
+                            .map(|animation| animation.value(partial_tick)),
+                        head_skin,
                     },
                 ))
             })
