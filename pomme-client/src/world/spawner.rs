@@ -13,44 +13,128 @@ const SPAWN_EVENT: u8 = 1;
 const SPIN_SPEED: f32 = 1000.0;
 const SPIN_BASE_DELAY: i32 = 200;
 const SPIN_TO_DEGREES: f32 = 10.0;
+const TRIAL_SLOW_SPIN: f64 = 200.0;
+const TRIAL_FAST_SPIN: f64 = 1000.0;
+
+/// The spinning mob of a spawner, `BaseSpawner.displayEntity` or
+/// `TrialSpawnerStateData.displayEntity`.
+#[derive(Clone, Default)]
+pub struct SpawnDisplay {
+    pub kind: Option<EntityKind>,
+    /// The display entity's whole compound, what `loadEntityRecursive` reads
+    /// its state from.
+    pub data: NbtCompound,
+    /// Built from `data` when first drawn.
+    entity: OnceLock<Arc<LivingEntity>>,
+}
+
+impl SpawnDisplay {
+    fn new(entity: Option<&NbtCompound>) -> Self {
+        Self {
+            kind: entity.and_then(|entity| entity.string("id")?.to_str().parse().ok()),
+            data: entity.cloned().unwrap_or_default(),
+            entity: OnceLock::new(),
+        }
+    }
+
+    /// `getOrCreateDisplayEntity`, with `build` making it.
+    pub fn entity(&self, build: impl FnOnce() -> LivingEntity) -> &LivingEntity {
+        self.entity.get_or_init(|| Arc::new(build()))
+    }
+}
+
+/// `BaseSpawner.spin` and `oSpin`.
+#[derive(Clone, Copy, Default)]
+struct Spin {
+    current: f64,
+    previous: f64,
+}
+
+impl Spin {
+    fn hold(&mut self) {
+        self.previous = self.current;
+    }
+
+    fn advance(&mut self, step: f64) {
+        self.previous = self.current;
+        self.current = (self.current + step) % 360.0;
+    }
+
+    fn degrees(self, partial_tick: f32) -> f32 {
+        (self.previous + (self.current - self.previous) * f64::from(partial_tick)) as f32
+            * SPIN_TO_DEGREES
+    }
+}
 
 #[derive(Clone)]
 pub struct Spawner {
     spawn_delay: i32,
     min_spawn_delay: i32,
     required_player_range: i32,
-    pub display: Option<EntityKind>,
-    /// The display entity's whole compound, what `loadEntityRecursive` reads
-    /// its state from.
-    pub display_data: NbtCompound,
-    /// `BaseSpawner.displayEntity`: built from `display_data` when first
-    /// drawn, and again after each reload.
-    display_entity: OnceLock<Arc<LivingEntity>>,
-    spin: f64,
-    o_spin: f64,
+    pub display: SpawnDisplay,
+    spin: Spin,
+}
+
+/// `TrialSpawnerState`, as far as the client reads it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TrialSpawnerState {
+    Inactive,
+    WaitingForPlayers,
+    Active,
+    WaitingForRewardEjection,
+    EjectingReward,
+    Cooldown,
+}
+
+impl TrialSpawnerState {
+    /// `TrialSpawnerBlockEntity.getState`: a block without the property is
+    /// inactive.
+    pub fn from_property(name: Option<&str>) -> Self {
+        match name {
+            Some("waiting_for_players") => Self::WaitingForPlayers,
+            Some("active") => Self::Active,
+            Some("waiting_for_reward_ejection") => Self::WaitingForRewardEjection,
+            Some("ejecting_reward") => Self::EjectingReward,
+            Some("cooldown") => Self::Cooldown,
+            _ => Self::Inactive,
+        }
+    }
+
+    /// `TrialSpawnerState.spinningMobSpeed`, none when
+    /// `hasSpinningMob` is false.
+    pub fn spinning_mob_speed(self) -> Option<f64> {
+        match self {
+            Self::WaitingForPlayers => Some(TRIAL_SLOW_SPIN),
+            Self::Active => Some(TRIAL_FAST_SPIN),
+            _ => None,
+        }
+    }
+}
+
+/// A trial spawner's display mob and spin.
+#[derive(Clone)]
+pub struct TrialSpawner {
+    pub display: SpawnDisplay,
+    next_mob_spawns_at: i64,
+    spin: Spin,
 }
 
 impl Spawner {
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
         let int = |key: &str, default: i32| saved_int(nbt, key).unwrap_or(default);
-        let entity = display_entity(nbt);
         Self {
             // `getShortOr` cuts it to a short.
             spawn_delay: i32::from(int("Delay", DEFAULT_SPAWN_DELAY) as i16),
             min_spawn_delay: int("MinSpawnDelay", DEFAULT_MIN_SPAWN_DELAY),
             required_player_range: int("RequiredPlayerRange", DEFAULT_REQUIRED_PLAYER_RANGE),
-            display: entity.and_then(|entity| entity.string("id")?.to_str().parse().ok()),
-            display_data: entity.cloned().unwrap_or_default(),
-            display_entity: OnceLock::new(),
-            spin: 0.0,
-            o_spin: 0.0,
+            display: SpawnDisplay::new(spawn_data_entity(nbt.compound("SpawnData"))),
+            spin: Spin::default(),
         }
     }
 
     /// `BaseSpawner.load` leaves the spin of the spawner it reloads alone.
     pub fn keep_spin(&mut self, old: &Self) {
         self.spin = old.spin;
-        self.o_spin = old.o_spin;
     }
 
     pub fn is_near_player(&self, pos: DVec3, mut players: impl Iterator<Item = DVec3>) -> bool {
@@ -63,18 +147,17 @@ impl Spawner {
     /// this tick.
     pub fn tick(&mut self, near_player: bool) -> bool {
         if !near_player {
-            self.o_spin = self.spin;
+            self.spin.hold();
             return false;
         }
-        if self.display.is_none() {
+        if self.display.kind.is_none() {
             return false;
         }
         if self.spawn_delay > 0 {
             self.spawn_delay -= 1;
         }
-        self.o_spin = self.spin;
         let step = SPIN_SPEED / (self.spawn_delay + SPIN_BASE_DELAY) as f32;
-        self.spin = (self.spin + f64::from(step)) % 360.0;
+        self.spin.advance(f64::from(step));
         true
     }
 
@@ -84,28 +167,64 @@ impl Spawner {
         }
     }
 
-    /// `getOrCreateDisplayEntity`, with `build` making it.
-    pub fn display_entity(&self, build: impl FnOnce() -> LivingEntity) -> &LivingEntity {
-        self.display_entity.get_or_init(|| Arc::new(build()))
+    pub fn spin_degrees(&self, partial_tick: f32) -> f32 {
+        self.spin.degrees(partial_tick)
+    }
+}
+
+impl TrialSpawner {
+    /// A trial spawner's update tag: `spawn_data` and, while active,
+    /// `next_mob_spawns_at`.
+    pub fn from_nbt(nbt: &NbtCompound) -> Self {
+        Self {
+            display: SpawnDisplay::new(
+                nbt.compound("spawn_data")
+                    .and_then(|spawn_data| spawn_data.compound("entity")),
+            ),
+            next_mob_spawns_at: nbt.long("next_mob_spawns_at").unwrap_or(0),
+            spin: Spin::default(),
+        }
+    }
+
+    /// `TrialSpawner.load` leaves the spin and the display entity it already
+    /// made alone.
+    pub fn keep_from(&mut self, old: &Self) {
+        self.spin = old.spin;
+        if old.display.entity.get().is_some() {
+            self.display = old.display.clone();
+        }
+    }
+
+    /// `TrialSpawner.tickClient`'s spin.
+    // TODO: `tickClient` also emits the state's flame and smoke particles and
+    // plays the ambient sound.
+    pub fn tick(&mut self, state: TrialSpawnerState, game_time: i64) {
+        if let Some(speed) = state.spinning_mob_speed() {
+            let delay = (self.next_mob_spawns_at - game_time).max(0) as f64;
+            self.spin
+                .advance(speed / (delay + f64::from(SPIN_BASE_DELAY)));
+        }
     }
 
     pub fn spin_degrees(&self, partial_tick: f32) -> f32 {
-        (self.o_spin + (self.spin - self.o_spin) * f64::from(partial_tick)) as f32 * SPIN_TO_DEGREES
+        self.spin.degrees(partial_tick)
     }
 }
 
 /// `SpawnData`'s `entity` compound, or `SpawnData` itself on servers from
 /// before that compound.
-fn display_entity(nbt: &NbtCompound) -> Option<&NbtCompound> {
-    let spawn_data = nbt.compound("SpawnData")?;
+fn spawn_data_entity(spawn_data: Option<&NbtCompound>) -> Option<&NbtCompound> {
+    let spawn_data = spawn_data?;
     Some(spawn_data.compound("entity").unwrap_or(spawn_data))
 }
 
 #[cfg(test)]
 mod tests {
     use simdnbt::owned::NbtTag;
+    use uuid::Uuid;
 
     use super::*;
+    use crate::entity::components::{LookDirection, Position};
 
     fn data(entity: &str, nested: bool) -> NbtCompound {
         let mut entity_tag = NbtCompound::new();
@@ -125,9 +244,9 @@ mod tests {
     fn reads_the_display_type_from_either_layout() {
         for nested in [true, false] {
             let spawner = Spawner::from_nbt(&data("minecraft:zombie", nested));
-            assert_eq!(spawner.display, Some(EntityKind::Zombie));
+            assert_eq!(spawner.display.kind, Some(EntityKind::Zombie));
         }
-        assert_eq!(Spawner::from_nbt(&NbtCompound::new()).display, None);
+        assert_eq!(Spawner::from_nbt(&NbtCompound::new()).display.kind, None);
         let mut spawn_data = data("minecraft:sheep", true);
         let entity = spawn_data
             .compound("SpawnData")
@@ -140,13 +259,16 @@ mod tests {
         let spawner = Spawner::from_nbt(&spawn_data);
         assert_eq!(
             spawner
-                .display_data
+                .display
+                .data
                 .string("id")
                 .map(|id| id.to_str().into_owned()),
             Some("minecraft:sheep".to_owned())
         );
         assert_eq!(
-            Spawner::from_nbt(&data("minecraft:nothing", true)).display,
+            Spawner::from_nbt(&data("minecraft:nothing", true))
+                .display
+                .kind,
             None
         );
     }
@@ -155,15 +277,15 @@ mod tests {
     fn spins_faster_as_the_delay_runs_out() {
         let mut spawner = Spawner::from_nbt(&data("zombie", true));
         assert!(spawner.tick(true));
-        let first = spawner.spin;
+        let first = spawner.spin.current;
         assert_eq!(first, f64::from(1000.0_f32 / 219.0));
         for _ in 0..19 {
             spawner.tick(true);
         }
-        let before = spawner.spin;
+        let before = spawner.spin.current;
         spawner.tick(true);
         assert_eq!(spawner.spawn_delay, 0);
-        assert!(spawner.spin - before > first);
+        assert!(spawner.spin.current - before > first);
         spawner.tick(true);
         assert_eq!(spawner.spawn_delay, 0);
     }
@@ -173,10 +295,13 @@ mod tests {
         let mut spawner = Spawner::from_nbt(&data("zombie", true));
         spawner.tick(true);
         assert!(!spawner.tick(false));
-        assert_eq!(spawner.spin_degrees(0.5), spawner.spin as f32 * 10.0);
+        assert_eq!(
+            spawner.spin_degrees(0.5),
+            spawner.spin.current as f32 * 10.0
+        );
         let mut empty = Spawner::from_nbt(&NbtCompound::new());
         assert!(!empty.tick(true));
-        assert_eq!(empty.spin, 0.0);
+        assert_eq!(empty.spin.current, 0.0);
     }
 
     #[test]
@@ -217,6 +342,67 @@ mod tests {
         let mut reloaded = Spawner::from_nbt(&data("skeleton", true));
         reloaded.keep_spin(&old);
         assert_eq!(reloaded.spin_degrees(1.0), old.spin_degrees(1.0));
-        assert_eq!(reloaded.display, Some(EntityKind::Skeleton));
+        assert_eq!(reloaded.display.kind, Some(EntityKind::Skeleton));
+    }
+
+    fn trial_data(entity: &str, next_mob_spawns_at: i64) -> NbtCompound {
+        let mut entity_tag = NbtCompound::new();
+        entity_tag.insert("id", NbtTag::String(entity.into()));
+        let mut spawn_data = NbtCompound::new();
+        spawn_data.insert("entity", NbtTag::Compound(entity_tag));
+        let mut nbt = NbtCompound::new();
+        nbt.insert("spawn_data", NbtTag::Compound(spawn_data));
+        nbt.insert("next_mob_spawns_at", NbtTag::Long(next_mob_spawns_at));
+        nbt
+    }
+
+    #[test]
+    fn a_trial_spawner_reads_its_display_from_its_update_tag() {
+        let trial = TrialSpawner::from_nbt(&trial_data("minecraft:zombie", 90));
+        assert_eq!(trial.display.kind, Some(EntityKind::Zombie));
+        assert_eq!(trial.next_mob_spawns_at, 90);
+        assert_eq!(
+            TrialSpawner::from_nbt(&NbtCompound::new()).display.kind,
+            None
+        );
+    }
+
+    #[test]
+    fn a_trial_spawner_spins_only_in_the_states_with_a_mob() {
+        let mut trial = TrialSpawner::from_nbt(&trial_data("zombie", 100));
+        trial.tick(TrialSpawnerState::Cooldown, 0);
+        assert_eq!(trial.spin.current, 0.0);
+        trial.tick(TrialSpawnerState::WaitingForPlayers, 100);
+        assert_eq!(trial.spin.current, 200.0 / 200.0);
+        trial.tick(TrialSpawnerState::Active, 0);
+        assert_eq!(trial.spin.current, 1.0 + 1000.0 / 300.0);
+        assert_eq!(trial.spin.previous, 1.0);
+    }
+
+    #[test]
+    fn a_trial_spawner_reads_its_state_from_the_block() {
+        let state = |name| TrialSpawnerState::from_property(name);
+        assert_eq!(state(None), TrialSpawnerState::Inactive);
+        assert_eq!(state(Some("active")), TrialSpawnerState::Active);
+        assert_eq!(state(Some("cooldown")).spinning_mob_speed(), None);
+        assert_eq!(state(Some("active")).spinning_mob_speed(), Some(1000.0));
+    }
+
+    #[test]
+    fn reloading_a_trial_spawner_keeps_its_spin_and_display_mob() {
+        let mut old = TrialSpawner::from_nbt(&trial_data("zombie", 0));
+        old.tick(TrialSpawnerState::Active, 0);
+        old.display.entity(|| {
+            LivingEntity::new(
+                EntityKind::Zombie,
+                Position::new(0.0, 0.0, 0.0),
+                LookDirection::new(0.0, 0.0),
+                Uuid::nil(),
+            )
+        });
+        let mut reloaded = TrialSpawner::from_nbt(&trial_data("skeleton", 0));
+        reloaded.keep_from(&old);
+        assert_eq!(reloaded.spin_degrees(1.0), old.spin_degrees(1.0));
+        assert_eq!(reloaded.display.kind, Some(EntityKind::Zombie));
     }
 }

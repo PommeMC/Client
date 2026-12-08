@@ -1,0 +1,53 @@
+# Trial spawners with a player in range, seen from above: the mob in each
+# cage turns while the spawner waits for players, and not once it is inactive.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -58 0.5 0 40"
+
+[[step]]
+expect = { player = { position = [0.5, -58.0, 0.5] } }
+
+[[step]]
+chat = "/fill 0 -60 0 0 -59 0 minecraft:stone"
+
+[[step]]
+chat = "/setblock -2 -60 3 minecraft:trial_spawner[trial_spawner_state=waiting_for_players]{spawn_data:{entity:{id:\"minecraft:zombie\"}}}"
+
+[[step]]
+chat = "/setblock 0 -60 3 minecraft:trial_spawner[trial_spawner_state=waiting_for_players,ominous=true]{spawn_data:{entity:{id:\"minecraft:skeleton\"}}}"
+
+[[step]]
+chat = "/setblock 2 -60 3 minecraft:trial_spawner[trial_spawner_state=inactive]{spawn_data:{entity:{id:\"minecraft:creeper\"}}}"
+
+[[step]]
+expect = { block = "trial_spawner", at = [2, -60, 3] }
+
+[[step]]
+look_at = [0.5, -59.5, 3.5]
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+screenshot = "trial_spawners"
+
+[[step]]
+chat = "/fill -2 -60 3 2 -60 3 minecraft:air"
+
+[[step]]
+chat = "/fill 0 -60 0 0 -59 0 minecraft:air"
+
+[[step]]
+chat = "/gamerule advance_time true"

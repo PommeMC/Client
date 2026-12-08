@@ -70,6 +70,7 @@ use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::spawner::TrialSpawnerState;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
 /// those skipped as occluded (the per-section occlusion win). Kept as each
@@ -6967,27 +6968,40 @@ fn spawner_renders(
         .block_entities
         .near(eye, BLOCK_ENTITY_VIEW_DISTANCE)
         .filter_map(|(&pos, be)| {
-            let spawner = be.spawner.as_ref()?;
+            let (display, spin_degrees) = if let Some(spawner) = &be.spawner {
+                (&spawner.display, spawner.spin_degrees(partial_tick))
+            } else {
+                let trial = be.trial_spawner.as_ref()?;
+                (&trial.display, trial.spin_degrees(partial_tick))
+            };
             // TODO: a spawner showing an entity that isn't a mob (an item,
             // TNT, a minecart) draws an empty cage.
-            let kind = spawner
-                .display
+            let kind = display
+                .kind
                 .filter(|kind| *kind != EntityKind::Player && is_living_mob(kind))?;
             if pos.center().distance_squared(eye) >= BLOCK_ENTITY_VIEW_DISTANCE.powi(2) {
                 return None;
             }
             let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
-            if game.block_registry.block_state_data(state).id() != "spawner" {
+            let block = game.block_registry.block_state_data(state);
+            let shown = match block.id() {
+                "spawner" => be.spawner.is_some(),
+                "trial_spawner" => trial_spawner_state(game, pos)
+                    .spinning_mob_speed()
+                    .is_some(),
+                _ => false,
+            };
+            if !shown {
                 return None;
             }
-            let entity = spawner.display_entity(|| {
+            let entity = display.entity(|| {
                 let mut entity = LivingEntity::new(
                     kind,
                     Position::new(0.0, 0.0, 0.0),
                     LookDirection::new(0.0, 0.0),
                     Uuid::nil(),
                 );
-                entity.apply_spawn_data(&spawner.display_data, &game.registries);
+                entity.apply_spawn_data(&display.data, &game.registries);
                 entity
             });
             let extras = entity_extras(
@@ -6997,10 +7011,7 @@ fn spawner_renders(
                 game.sky_state.game_time as i64,
                 game.recipe_book.item_tags(),
             );
-            let pose = spawner::body_transform(
-                spawner.spin_degrees(partial_tick),
-                living_entity_dimensions(entity),
-            );
+            let pose = spawner::body_transform(spin_degrees, living_entity_dimensions(entity));
             Some(EntityRenderInfo {
                 position: (pos.corner() + spawner::ENTITY_OFFSET).into(),
                 entity_kind: kind,
@@ -7032,8 +7043,28 @@ fn held_items(entity: &LivingEntity) -> [Option<ItemStackData>; 2] {
     [true, false].map(|right| entity.item_held_by_arm(right).and_then(held_stack))
 }
 
+fn trial_spawner_state(game: &GameState, pos: BlockPos) -> TrialSpawnerState {
+    let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+    let data = game.block_registry.block_state_data(state);
+    TrialSpawnerState::from_property(data.properties().get("trial_spawner_state"))
+}
+
+fn tick_trial_spawners(game: &mut GameState) {
+    let states: Vec<_> = game
+        .chunk_store
+        .block_entities
+        .trial_spawner_positions()
+        .into_iter()
+        .map(|pos| (pos, trial_spawner_state(game, pos)))
+        .collect();
+    game.chunk_store
+        .block_entities
+        .tick_trial_spawners(&states, game.sky_state.game_time as i64);
+}
+
 fn tick_spawners(game: &mut GameState, camera_pos: DVec3) {
     let players = spawner_players(game);
+    tick_trial_spawners(game);
     for pos in game.chunk_store.block_entities.tick_spawners(&players) {
         let at = pos.corner() + dvec3(fastrand::f64(), fastrand::f64(), fastrand::f64());
         game.particle_store.add_spawner_particles(at, camera_pos);
