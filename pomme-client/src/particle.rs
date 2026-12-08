@@ -437,7 +437,7 @@ pub struct ParticleSpriteSets(HashMap<ParticleKind, Vec<String>>);
 impl ParticleSpriteSets {
     pub(crate) fn load(resources: &dyn ResourceManager) -> io::Result<Self> {
         let mut sets = HashMap::new();
-        for kind in ServerParticleKind::ALL.map(ServerParticleKind::particle_kind) {
+        for kind in ServerParticleKind::SPRITE_KINDS {
             let name = Identifier::from(kind);
             let id = ResourceId::from_parts(
                 name.namespace(),
@@ -645,6 +645,17 @@ impl ServerParticleKind {
         Self::Flame,
         Self::Explosion,
         Self::ExplosionEmitter,
+    ];
+
+    /// The kinds drawn from a sprite set: `ExplosionEmitter` has no
+    /// `particles/*.json`, as it only spawns explosions.
+    pub const SPRITE_KINDS: [ParticleKind; 6] = [
+        ParticleKind::EndRod,
+        ParticleKind::Poof,
+        ParticleKind::Smoke,
+        ParticleKind::LargeSmoke,
+        ParticleKind::Flame,
+        ParticleKind::Explosion,
     ];
 
     /// Maps a native particle registry id; the version translation has
