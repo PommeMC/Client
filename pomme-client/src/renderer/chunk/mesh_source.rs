@@ -44,8 +44,9 @@ impl CpuMeshAssets {
         // No block cache, so a run neither reads a stale one nor rewrites the
         // real one.
         let render_assets = Arc::new(BlockRenderAssets::load(&inputs, None, false, None));
-        let (texture_names, generated_item_textures) = atlas_texture_names(&render_assets);
         let atlas_inputs = super::atlas::AtlasInputs::prepare(resources)?;
+        let (texture_names, generated_item_textures) =
+            atlas_texture_names(&render_assets, &atlas_inputs);
         let uv_map = TextureAtlas::build_cpu(
             &atlas_inputs,
             &texture_names,

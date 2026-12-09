@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::assets::AssetId;
-use crate::particle;
+use crate::particle::ParticleSpriteSets;
 use crate::renderer::{packing, rhi, util};
 use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId};
@@ -73,6 +73,7 @@ pub struct AtlasUVMap {
     /// Level-0 rectangles by sprite index, as `(x, y, width, height)`.
     rects: Vec<[u32; 4]>,
     missing: AtlasRegion,
+    particle_sprites: ParticleSpriteSets,
 }
 
 impl AtlasUVMap {
@@ -82,6 +83,7 @@ impl AtlasUVMap {
         sprite_pixels: HashMap<String, SpritePixels>,
         rects: Vec<[u32; 4]>,
         missing: AtlasRegion,
+        particle_sprites: ParticleSpriteSets,
     ) -> Self {
         let by_texture = TextureId::all_names()
             .into_iter()
@@ -94,6 +96,7 @@ impl AtlasUVMap {
             sprite_pixels,
             rects,
             missing,
+            particle_sprites,
         }
     }
 
@@ -106,6 +109,10 @@ impl AtlasUVMap {
             .get(texture.index())
             .copied()
             .unwrap_or_else(|| self.get_region(texture.name()))
+    }
+
+    pub fn particle_sprites(&self) -> &ParticleSpriteSets {
+        &self.particle_sprites
     }
 
     pub fn has_region(&self, name: &str) -> bool {
@@ -591,6 +598,7 @@ fn sprite_alpha_mask_from_rgba(
 /// the atlas workers, including metadata from the same winning resource floor.
 pub(crate) struct AtlasInputs {
     sprites: HashMap<ResourceId, SpriteInput>,
+    particle_sprites: ParticleSpriteSets,
 }
 
 struct SpriteInput {
@@ -611,7 +619,10 @@ impl AtlasInputs {
                 (id, selected)
             })
             .collect();
-        Ok(Self { sprites })
+        Ok(Self {
+            sprites,
+            particle_sprites: ParticleSpriteSets::load(resources)?,
+        })
     }
 }
 
@@ -669,14 +680,15 @@ fn load_source(name: &str, inputs: &AtlasInputs, retain_alpha_mask: bool) -> Sou
 
 /// Every texture the block atlas packs for `render_assets`, and the
 /// flat-generated item textures among them.
-pub(crate) fn atlas_texture_names(
-    render_assets: &BlockRenderAssets,
-) -> (HashSet<&str>, HashSet<&str>) {
+pub(crate) fn atlas_texture_names<'a>(
+    render_assets: &'a BlockRenderAssets,
+    atlas_inputs: &'a AtlasInputs,
+) -> (HashSet<&'a str>, HashSet<&'a str>) {
     let generated_item_textures: HashSet<&str> = render_assets.flat_item_textures().collect();
     let texture_names = render_assets
         .texture_names()
         .chain(generated_item_textures.iter().copied())
-        .chain(particle::atlas_sprites())
+        .chain(atlas_inputs.particle_sprites.sprite_names())
         .chain(FluidModel::sprites())
         .collect();
     (texture_names, generated_item_textures)
@@ -1011,6 +1023,7 @@ impl TextureAtlas {
             sprite_pixels,
             rects,
             missing_region,
+            inputs.particle_sprites.clone(),
         );
 
         AtlasCpu {
@@ -1590,7 +1603,14 @@ mod tests {
             ("test/region_before_build".to_owned(), named),
             ("test/region_after_build".to_owned(), late_named),
         ]);
-        let uv_map = AtlasUVMap::new(regions, HashMap::new(), HashMap::new(), Vec::new(), missing);
+        let uv_map = AtlasUVMap::new(
+            regions,
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            missing,
+            ParticleSpriteSets::default(),
+        );
         // Interned after the map was built: found through the name instead.
         let late = TextureId::intern("test/region_after_build");
         assert_eq!(uv_map.region(built).pixel_rect, named.pixel_rect);
