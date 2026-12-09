@@ -10,17 +10,15 @@ pub mod tab_list;
 
 use glam::{dvec2, dvec3};
 use inventory::Inventory;
-use pomme_registry::Identifier;
 
 use crate::attribute::{AttributeKind, AttributeMap};
 use crate::entity::HURT_DURATION;
 use crate::entity::components::{LookDirection, Position, Velocity};
+use crate::net::DAMAGE_TYPE_REGISTRY;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateTable, BlockTags, Fluid, FluidKind, fluid_flow};
-
-const DAMAGE_TYPE_REGISTRY: &str = "minecraft:damage_type";
 
 pub const MAX_AIR_SUPPLY: i32 = 300;
 // Vanilla stores player dimensions/eye heights as floats and only widens them
@@ -1009,7 +1007,7 @@ impl LocalPlayer {
 /// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`.
 pub fn hurt_sound(registries: &RegistryHolder, damage_type: u32) -> &'static str {
     let effects = registries
-        .entry(&Identifier::new(DAMAGE_TYPE_REGISTRY), damage_type)
+        .entry(&DAMAGE_TYPE_REGISTRY.into(), damage_type)
         .and_then(|(_, nbt)| nbt.string("effects").map(|s| s.to_str()));
     match effects.as_deref() {
         Some("drowning") => "entity.player.hurt_drown",
@@ -1022,6 +1020,7 @@ pub fn hurt_sound(registries: &RegistryHolder, damage_type: u32) -> &'static str
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::Identifier;
     use simdnbt::owned::{NbtCompound, NbtTag};
 
     use super::*;
@@ -1543,7 +1542,7 @@ mod tests {
             })
             .collect();
         let mut holder = RegistryHolder::default();
-        holder.append(Identifier::new(DAMAGE_TYPE_REGISTRY), entries);
+        holder.append(DAMAGE_TYPE_REGISTRY.into(), entries);
         holder
     }
 
