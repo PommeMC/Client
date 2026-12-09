@@ -10,9 +10,13 @@ chat = "/gamemode survival"
 [[step]]
 expect = { player = { game_mode = 0 } }
 
-# So the health checked after each hit doesn't regenerate.
+# So the health checked after each hit doesn't regenerate, under the rule's
+# name before 1.21.11 too.
 [[step]]
 chat = "/gamerule natural_health_regeneration false"
+
+[[step]]
+chat = "/gamerule naturalRegeneration false"
 
 [[step]]
 chat = "/damage @s 1 minecraft:generic"
@@ -23,9 +27,10 @@ expect = { player = { health = 19 } }
 [[step]]
 expect = { sound = "entity.player.hurt" }
 
-# Past the 10 ticks a hit leaves the player invulnerable for.
+# Well past the 10 ticks a hit leaves the player invulnerable for, so a slow
+# server still takes the next one.
 [[step]]
-wait_ms = 600
+wait_ms = 1000
 
 [[step]]
 chat = "/damage @s 1 minecraft:drown"
@@ -37,7 +42,7 @@ expect = { player = { health = 18 } }
 expect = { sound = "entity.player.hurt_drown" }
 
 [[step]]
-wait_ms = 600
+wait_ms = 1000
 
 [[step]]
 chat = "/damage @s 1 minecraft:on_fire"
@@ -49,7 +54,7 @@ expect = { player = { health = 17 } }
 expect = { sound = "entity.player.hurt_on_fire" }
 
 [[step]]
-wait_ms = 600
+wait_ms = 1000
 
 [[step]]
 chat = "/damage @s 1 minecraft:sweet_berry_bush"
@@ -61,7 +66,7 @@ expect = { player = { health = 16 } }
 expect = { sound = "entity.player.hurt_sweet_berry_bush" }
 
 [[step]]
-wait_ms = 600
+wait_ms = 1000
 
 [[step]]
 chat = "/damage @s 1 minecraft:freeze"
@@ -76,7 +81,4 @@ expect = { sound = "entity.player.hurt_freeze" }
 chat = "/gamerule natural_health_regeneration true"
 
 [[step]]
-chat = "/effect give @s minecraft:instant_health 1 5"
-
-[[step]]
-chat = "/gamemode creative"
+chat = "/gamerule naturalRegeneration true"

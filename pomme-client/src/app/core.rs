@@ -551,7 +551,7 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
 /// `LivingEntity.handleDamageEvent` and `handleEntityEvent(3)`: the server
 /// leaves the player out of its own hurt and death sound, so the client plays
 /// it.
-fn play_local_player_sound(audio: &crate::audio::AudioEngine, game: &GameState, sound: &str) {
+fn play_own_damage_sound(audio: &crate::audio::AudioEngine, game: &GameState, sound: &str) {
     let pitch = (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
     audio.play_world_sound(
         &crate::audio::SoundRef::event(sound),
@@ -4065,7 +4065,7 @@ impl AppCore {
                     hurt_entity(game, id, None);
                     if id == game.player.entity_id {
                         let sound = crate::player::hurt_sound(&game.registries, damage_type);
-                        play_local_player_sound(&self.audio, game, sound);
+                        play_own_damage_sound(&self.audio, game, sound);
                     }
                 }
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
@@ -4074,7 +4074,7 @@ impl AppCore {
                     // getDeathSound client-side; pomme has no per-kind death
                     // sound table yet, so only the player's is played here.
                     if id == game.player.entity_id {
-                        play_local_player_sound(&self.audio, game, "entity.player.death");
+                        play_own_damage_sound(&self.audio, game, "entity.player.death");
                     }
                     game.entity_store.mark_dead(id);
                     thrown_item_break(game, id, renderer.camera_render_position());
