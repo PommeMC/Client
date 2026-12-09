@@ -50,6 +50,10 @@ struct ScriptFile {
     /// `tools/ingame-test` reads them.
     #[serde(default, rename = "server_properties")]
     _server_properties: Option<toml::Value>,
+    /// The singleplayer save the script opens; `tools/ingame-test` copies it
+    /// in.
+    #[serde(default, rename = "save")]
+    _save: Option<String>,
 }
 
 /// One `[[step]]` table: exactly one action, plus an optional timeout.
