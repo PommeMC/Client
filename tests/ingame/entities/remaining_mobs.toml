@@ -90,6 +90,10 @@ screenshot = "warden_and_creaking"
 [[step]]
 chat = "/kill @e[type=!player]"
 
+# The killed mobs lie dying for 20 ticks.
+[[step]]
+wait_ticks = 25
+
 [[step]]
 chat = "/fill -6 -61 6 6 -55 12 minecraft:glass hollow"
 
@@ -107,6 +111,9 @@ expect = { entity = "guardian" }
 
 [[step]]
 expect = { entity = "elder_guardian" }
+
+[[step]]
+expect = { terrain = "settled" }
 
 [[step]]
 look_at = [0.5, -58.0, 9.5]

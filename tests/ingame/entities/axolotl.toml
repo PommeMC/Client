@@ -64,6 +64,10 @@ screenshot = "on_ground"
 [[step]]
 chat = "/kill @e[type=!player]"
 
+# The killed mobs lie dying for 20 ticks.
+[[step]]
+wait_ticks = 25
+
 # A two-deep pool cut into the dirt and grass.
 [[step]]
 chat = "/fill -2 -62 3 3 -61 7 minecraft:water"
@@ -82,6 +86,9 @@ chat = "/summon minecraft:axolotl 2 -61.6 4.5 {NoAI:1b,Variant:4,Age:-24000,Rota
 
 [[step]]
 expect = { entity = "axolotl", baby = true }
+
+[[step]]
+expect = { terrain = "settled" }
 
 [[step]]
 look_at = [0.5, -61.5, 5.0]

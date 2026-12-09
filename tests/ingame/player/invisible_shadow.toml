@@ -13,6 +13,10 @@ wait_ticks = 20
 [[step]]
 press = { action = "key.togglePerspective" }
 
+# The key takes effect on the next tick.
+[[step]]
+wait_ticks = 2
+
 [[step]]
 screenshot = "visible"
 
