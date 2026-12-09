@@ -95,10 +95,7 @@ screenshot = "pack_sun"
 chat = "/time set 18000"
 
 [[step]]
-wait_ms = 1000
-
-[[step]]
-wait_ticks = 60
+wait_ticks = 80
 
 [[step]]
 screenshot = "pack_night"
@@ -195,10 +192,7 @@ screenshot = "off_sun"
 chat = "/time set 18000"
 
 [[step]]
-wait_ms = 1000
-
-[[step]]
-wait_ticks = 60
+wait_ticks = 80
 
 [[step]]
 screenshot = "off_night"

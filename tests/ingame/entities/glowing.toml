@@ -91,6 +91,7 @@ chat = "/effect clear @e[tag=glow]"
 
 [[step]]
 expect = { entity = "pig", at = [28.5, -60, -29.5], glowing = false }
+
 [[step]]
 screenshot = "cleared"
 

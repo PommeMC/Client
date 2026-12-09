@@ -1,5 +1,4 @@
 # Granting an advancement reaches the client and announces it in chat.
-hide_chat = false
 
 [[step]]
 wait_ms = 2000

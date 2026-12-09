@@ -42,6 +42,7 @@ expect = { player = { position = [0.5, -57.0, 0.5] } }
 
 [[step]]
 look_at = [0.5, -60.0, 7.0]
+
 [[step]]
 screenshot = "above"
 

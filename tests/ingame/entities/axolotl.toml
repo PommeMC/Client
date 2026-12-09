@@ -85,6 +85,7 @@ expect = { entity = "axolotl", baby = true }
 
 [[step]]
 look_at = [0.5, -61.5, 5.0]
+
 [[step]]
 screenshot = "in_water"
 

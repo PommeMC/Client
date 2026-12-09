@@ -120,7 +120,3 @@ chat = "/fill 0 -60 0 2 -20 2 minecraft:air"
 
 [[step]]
 expect = { block = "air", at = [1, -20, 1] }
-
-[[step]]
-option = { render_distance = 12 }
-

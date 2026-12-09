@@ -45,6 +45,7 @@ expect = { entity = "ender_dragon" }
 
 [[step]]
 look_at = [0.5, -54.0, 12.0]
+
 [[step]]
 screenshot = "dragon_beam"
 

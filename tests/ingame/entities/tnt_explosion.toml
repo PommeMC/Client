@@ -33,41 +33,49 @@ wait_ms = 3700
 
 [[step]]
 screenshot = "blast_0"
+
 [[step]]
 wait_ms = 60
 
 [[step]]
 screenshot = "blast_1"
+
 [[step]]
 wait_ms = 60
 
 [[step]]
 screenshot = "blast_2"
+
 [[step]]
 wait_ms = 60
 
 [[step]]
 screenshot = "blast_3"
+
 [[step]]
 wait_ms = 60
 
 [[step]]
 screenshot = "blast_4"
+
 [[step]]
 wait_ms = 60
 
 [[step]]
 screenshot = "blast_5"
+
 [[step]]
 wait_ms = 60
 
 [[step]]
 screenshot = "blast_6"
+
 [[step]]
 wait_ms = 60
 
 [[step]]
 screenshot = "blast_7"
+
 [[step]]
 wait_ms = 60
 

@@ -4,9 +4,6 @@
 # both stand in loaded, drawn chunks.
 
 [[step]]
-option = { render_distance = 5 }
-
-[[step]]
 wait_ms = 2000
 
 [[step]]

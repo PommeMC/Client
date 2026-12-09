@@ -110,6 +110,7 @@ expect = { entity = "elder_guardian" }
 
 [[step]]
 look_at = [0.5, -58.0, 9.5]
+
 [[step]]
 screenshot = "guardians"
 

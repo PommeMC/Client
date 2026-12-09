@@ -51,6 +51,11 @@ chat = "/effect give @e[type=minecraft:illusioner] minecraft:invisibility infini
 
 [[step]]
 chat = "/damage @e[type=minecraft:illusioner,limit=1] 1"
+
+# Past the hurt flash, with the images spread.
+[[step]]
+wait_ticks = 20
+
 [[step]]
 screenshot = "illusions"
 

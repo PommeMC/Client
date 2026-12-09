@@ -47,7 +47,7 @@ The runner (`tools/ingame-test`):
    else `JAVA_HOME`, else `java` on `PATH`. A newer Java runs older servers.
 3. Runs a debug client per script, joining as that version, then resets the
    player for the next one, and the world to noon in clear weather with time
-   ticking.
+   frozen, random ticks off and no mob loot.
 
 With `--jobs N`, N workers per version each start their own server and world
 under `target/ingame/workers/<version>/<n>/` and take scripts from a shared
@@ -133,15 +133,10 @@ still and compare alike. A script about that noise itself (animated textures,
 particles) sets `deterministic = false` above its first step, and can turn it
 on later with the step.
 
-They also start with the chat overlay undrawn (`hide_chat`; messages are still
-received, so `expect = { chat }` works), so a command's reply never needs a
-wait to fade before a shot. A script that shows chat sets `hide_chat = false`
-above its first step, or uses the `hide_chat` step. The render distance starts
-at its minimum (2 chunks) and the chunk fade-in off; a script that needs
-other values sets them with `option`.
-The world's game rules are the same in pomme's runner and in Comparator:
-mob spawning and mob drops off, time frozen at noon, clear weather and random ticks off (`random_tick_speed 0`);
-a script that needs others sets them with `/gamerule`.
+Each script starts with no chunk fade-in; a script about it sets one with
+`option`. Like `option`, that saves the client's options, so a script run by
+hand takes a scratch `--game-dir`. A script that needs time, random ticks or mob loot sets
+the game rule itself.
 
 Each step has exactly one action:
 
@@ -227,10 +222,6 @@ option = { main_hand = "left" }               # sets client options, as the
                                               # in fixtures/resourcepacks to
                                               # select as the pack screen does,
                                               # "-name" to deselect)
-[[step]]
-hide_chat = true                              # the closed chat overlay undrawn
-                                              # (false draws it again)
-
 [[step]]
 deterministic = true                          # holds flicker, particles,
                                               # animated textures, clouds, view

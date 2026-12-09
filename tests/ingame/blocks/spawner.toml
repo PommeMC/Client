@@ -98,7 +98,6 @@ wait_ms = 500
 [[step]]
 screenshot = "spawner_close"
 
-
 [[step]]
 chat = "/fill 0 -60 4 0 -59 4 minecraft:stone"
 

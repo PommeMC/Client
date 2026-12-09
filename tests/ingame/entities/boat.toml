@@ -47,6 +47,10 @@ expect = { entity = "spruce_chest_boat", y_rot = -30.0 }
 [[step]]
 expect = { entity = "bamboo_raft", y_rot = 0.0 }
 
+# Floating, settled from the summon height.
+[[step]]
+expect = { entity = "oak_boat", at = [298.5, -60.48, 5.5] }
+
 [[step]]
 screenshot = "boats"
 

@@ -51,10 +51,7 @@ wait_ms = 500
 chat = "/kill @e[type=!player,tag=!lit]"
 
 [[step]]
-wait_ms = 500
-
-[[step]]
-wait_ticks = 60
+wait_ticks = 70
 
 [[step]]
 screenshot = "midnight"
@@ -95,10 +92,7 @@ expect = { player = { position = [61.5, -60.0, 55.5] } }
 expect = { entity = "cow" }
 
 [[step]]
-wait_ms = 1500
-
-[[step]]
-wait_ticks = 40
+wait_ticks = 70
 
 [[step]]
 screenshot = "torch"
@@ -106,6 +100,9 @@ screenshot = "torch"
 # The HUD back, so the arm shows, with a torch in the offhand.
 [[step]]
 chat = "/item replace entity @s weapon.offhand with minecraft:torch"
+
+[[step]]
+expect = { slot = 45, item = "torch" }
 
 [[step]]
 press = { action = "key.toggleGui" }

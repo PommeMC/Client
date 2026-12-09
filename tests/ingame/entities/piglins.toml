@@ -63,6 +63,7 @@ expect = { entity = "zombified_piglin", baby = true }
 
 [[step]]
 look_at = [0.0, -59.0, 5.5]
+
 [[step]]
 screenshot = "zombified_piglins"
 

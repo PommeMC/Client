@@ -25,6 +25,7 @@ chat = "/time set 18000"
 
 [[step]]
 expect = { player = { day_time = 18000 } }
+
 [[step]]
 wait_ticks = 60
 

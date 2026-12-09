@@ -13,10 +13,16 @@ chat = "/gamemode creative"
 chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
 
 [[step]]
+expect = { block = "stone", at = [0, -58, 0] }
+
+[[step]]
 chat = "/tp @s 0.5 -57 0.5 0 45.753849"
 
 [[step]]
 expect = { player = { position = [0.5, -57.0, 0.5] } }
+
+[[step]]
+expect = { terrain = "settled" }
 
 [[step]]
 screenshot = "grass_edge"

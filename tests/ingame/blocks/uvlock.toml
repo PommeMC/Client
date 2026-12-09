@@ -68,6 +68,7 @@ expect = { block = "air", at = [9, -60, 5] }
 [[step]]
 expect = { terrain = "settled" }
 timeout_ms = 30000
+
 [[step]]
 screenshot = "side"
 

@@ -744,8 +744,6 @@ impl Server {
         server.command("forceload add -48 -48 47 47");
         // Mobs spawning at night attack and push the test player mid-script.
         server.gamerule(["spawn_mobs", "doMobSpawning"], false);
-        // Killed mobs would leave their loot on the ground in later shots.
-        server.gamerule(["mob_drops", "doMobLoot"], false);
         server.reset_world();
         Ok(server)
     }
@@ -807,11 +805,13 @@ impl Server {
         Ok(())
     }
 
-    /// Noon, clear and frozen, so a script that doesn't set the time or
-    /// weather sees the same sky whether it runs first or after others.
+    /// Noon, clear and frozen, with no random ticks or mob loot (killed mobs'
+    /// drops would lie in later shots), so a script that doesn't set them
+    /// sees the same world whether it runs first or after others.
     fn reset_world(&mut self) {
         self.gamerule(["advance_time", "doDaylightCycle"], false);
         self.gamerule(["random_tick_speed", "randomTickSpeed"], 0);
+        self.gamerule(["mob_drops", "doMobLoot"], false);
         self.command("time set 6000");
         self.command("weather clear");
     }

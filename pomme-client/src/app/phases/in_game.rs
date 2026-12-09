@@ -360,9 +360,6 @@ pub struct GameState {
     pub show_chunk_borders: bool,
     /// F1 (vanilla `hideGui`): the HUD, chat, and overlays don't render.
     pub hide_gui: bool,
-    /// Set by the test harness's `hide_chat` step: the closed-chat overlay
-    /// isn't drawn.
-    pub hide_chat: bool,
     /// A chord fired while F3 was held, so releasing F3 must not toggle the
     /// overlay (vanilla `usedDebugKeyAsModifier`).
     pub f3_chord_consumed: bool,
@@ -717,7 +714,6 @@ impl GameState {
             show_debug: false,
             show_chunk_borders: false,
             hide_gui: false,
-            hide_chat: false,
             f3_chord_consumed: false,
             debug_overlay_pending: false,
             pending_chunk_reload: false,
@@ -4127,7 +4123,7 @@ pub fn update_game(
 
     // F1 hides the closed-chat overlay; an open chat is a screen and renders
     // regardless (vanilla Hud.extractChat vs ChatScreen).
-    if (!game.hide_gui && !game.hide_chat) || game.chat.is_focused() {
+    if !game.hide_gui || game.chat.is_focused() {
         let dialog_open = game.dialog_open();
         let command_tree = game.command_tree.clone();
         // Vanilla `ChatScreen.mouseClicked` offers the click to the chat's own
