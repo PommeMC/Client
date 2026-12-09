@@ -3431,7 +3431,8 @@ fn run_ticks(
         }
         // Vanilla Hud.updateVignetteBrightness: 1%-per-tick smoothing toward
         // the darkness of the eye block's light level; the harness's
-        // deterministic step sets it outright, so shots don't depend on time in game.
+        // deterministic step sets it outright, so shots don't depend on time
+        // in game.
         let target = (1.0 - eye_lightmap_brightness(game)).clamp(0.0, 1.0);
         let rate = if game.deterministic { 1.0 } else { 0.01 };
         game.vignette_brightness += (target - game.vignette_brightness) * rate;
