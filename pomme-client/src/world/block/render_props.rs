@@ -5,6 +5,7 @@
 use super::BlockStateData;
 use super::model::Direction;
 use crate::physics::block_shape::is_collision_shape_full_block;
+use crate::world::block_entity::{keeps_block_model, rendered_kind};
 
 /// How the chunk mesher draws a state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,7 +89,7 @@ fn mesh_kind(data: &BlockStateData) -> MeshKind {
         "water" | "bubble_column" => MeshKind::Water,
         "lava" => MeshKind::Lava,
         // Drawn by the block-entity pipeline; nothing to mesh.
-        id if crate::world::block_entity::rendered_kind(id).is_some() => MeshKind::Air,
+        id if rendered_kind(id).is_some_and(|kind| !keeps_block_model(kind)) => MeshKind::Air,
         _ => MeshKind::Solid,
     }
 }

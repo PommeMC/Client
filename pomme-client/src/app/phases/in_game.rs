@@ -20,6 +20,7 @@ use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
     UploadHandle, UploadStatus, upload_result,
 };
+use crate::chat_component::ClickEvent;
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
@@ -29,6 +30,7 @@ use crate::entity::{
     living_entity_dimensions,
 };
 use crate::net::connection::ConnectionHandle;
+use crate::net::user_properties;
 use crate::particle::ServerParticleKind;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
@@ -124,6 +126,7 @@ pub enum ContainerScreen {
     Smithing,
     Stonecutter,
     Merchant,
+    Lectern,
 }
 
 impl ContainerScreen {
@@ -144,6 +147,7 @@ impl ContainerScreen {
             Self::Smithing => ContainerKind::Smithing(None),
             Self::Stonecutter => ContainerKind::Stonecutter(None),
             Self::Merchant => ContainerKind::Merchant,
+            Self::Lectern => ContainerKind::Lectern,
         }
     }
 }
@@ -2280,6 +2284,31 @@ fn handle_chat_ui_action(
     }
 }
 
+/// `BookViewScreen.handleClickEvent` for the events its pages don't turn
+/// themselves; `Screen.defaultHandleGameClickEvent` for the rest.
+fn handle_book_click(
+    click: ClickEvent,
+    core: &mut AppCore,
+    connection: &ConnectionHandle,
+    game: &mut GameState,
+) {
+    let action = match click {
+        ClickEvent::OpenUrl(url) => game.chat.request_open_url(url),
+        ClickEvent::RunCommand(command) => Some(ChatUiAction::RunCommand(command)),
+        ClickEvent::CopyToClipboard(value) => {
+            common::set_clipboard(&value);
+            None
+        }
+        ClickEvent::ShowDialog(dialog) => Some(ChatUiAction::ShowDialog(dialog)),
+        ClickEvent::Custom { id, payload } => Some(ChatUiAction::Custom { id, payload }),
+        // `Screen.insertText` does nothing on a book.
+        ClickEvent::SuggestCommand(_) | ClickEvent::ChangePage(_) => None,
+    };
+    if let Some(action) = action {
+        handle_chat_ui_action(action, core, connection, game);
+    }
+}
+
 fn handle_unattended_command(command: &str, connection: &ConnectionHandle, game: &mut GameState) {
     use crate::net::commands::UnattendedCommandCheck;
     use crate::ui::chat::CommandConfirmationKind;
@@ -3711,6 +3740,7 @@ pub fn update_game(
     }
 
     let mut close_inventory = false;
+    let mut book_click = None;
     let mut pause_action = PauseAction::None;
     let mut death_action = DeathAction::None;
 
@@ -4921,6 +4951,39 @@ pub fn update_game(
                     }
                     frame.container
                 }
+                ContainerScreen::Lectern => {
+                    use winit::keyboard::KeyCode as Key;
+                    let modal_open = game.chat.has_pending_modal_prompt();
+                    let mut frame = crate::ui::lectern::build_lectern(
+                        &mut elements,
+                        sw,
+                        sh,
+                        gs,
+                        core.input.cursor_pos(),
+                        &crate::ui::lectern::LecternInput {
+                            left_pressed: input.left_pressed && !modal_open,
+                            right_pressed: input.right_pressed && !modal_open,
+                            left_arrow: core.input.key_just_pressed(Key::ArrowLeft) && !modal_open,
+                            right_arrow: core.input.key_just_pressed(Key::ArrowRight)
+                                && !modal_open,
+                        },
+                        &container.slots[0],
+                        container.data[0],
+                        crate::player::may_build(game.player.game_mode),
+                        user_properties::text_filtering_enabled(),
+                        &|spans, s| gfx.renderer.menu_spans_width(spans, s),
+                    );
+                    if frame.click_sound {
+                        core.audio.play_ui_sound("ui.button.click", 1.0, 1.0);
+                    }
+                    // `BookViewScreen.handleClickEvent`: a command closes the
+                    // container before it runs.
+                    if let Some(ClickEvent::RunCommand(_)) = &frame.click_event {
+                        frame.container.clicked_outside = true;
+                    }
+                    book_click = frame.click_event;
+                    frame.container
+                }
                 ContainerScreen::Enchantment => {
                     let result = crate::ui::enchantment::build_enchantment(
                         &mut elements,
@@ -5915,6 +5978,11 @@ pub fn update_game(
                         .collect(),
                     }
                 };
+                let lectern_book = (be.kind == BlockEntityKind::Lectern)
+                    .then(|| crate::world::block_entity::lectern_book_transformation(props));
+                if lectern_book == Some(None) {
+                    return None;
+                }
                 let variant = block_entity::variant_for_block(be.kind, id, props);
                 let yaw = block_entity::yaw_for_block(be.kind, props);
                 let openness_at = |p: &BlockPos| {
@@ -5955,6 +6023,11 @@ pub fn update_game(
                             .map(|sign| (sign.model_index(), sign.body_transformation()))
                             .or_else(|| {
                                 banner.map(|banner| (banner.model_index(), banner.transformation()))
+                            })
+                            .or_else(|| {
+                                lectern_book
+                                    .flatten()
+                                    .map(|transformation| (0, transformation))
                             })
                             .or_else(|| {
                                 (be.kind == BlockEntityKind::DecoratedPot)
@@ -6270,6 +6343,10 @@ pub fn update_game(
         game.close_menu();
         game.close_creative_inventory();
         core.apply_cursor_grab(&gfx.window, Some(game));
+    }
+
+    if let Some(click) = book_click {
+        handle_book_click(click, core, connection, game);
     }
 
     // Tell the server when a container menu closes so it returns/drops the

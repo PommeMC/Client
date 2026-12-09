@@ -223,10 +223,17 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         s if s == "shulker_box" || s.ends_with("_shulker_box") => Some(BlockEntityKind::ShulkerBox),
         s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
         "decorated_pot" => Some(BlockEntityKind::DecoratedPot),
+        "lectern" => Some(BlockEntityKind::Lectern),
         "end_portal" => Some(BlockEntityKind::EndPortal),
         "end_gateway" => Some(BlockEntityKind::EndGateway),
         _ => None,
     }
+}
+
+/// Whether the chunk mesh still draws the block's model under what the
+/// pipeline adds: a lectern's stand holds the book it draws.
+pub fn keeps_block_model(kind: BlockEntityKind) -> bool {
+    kind == BlockEntityKind::Lectern
 }
 
 /// Whether the block-entity pipeline draws a block of `kind`. A sign is its
@@ -265,6 +272,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::ShulkerBox
             | BlockEntityKind::Banner
             | BlockEntityKind::DecoratedPot
+            | BlockEntityKind::Lectern
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
     )
@@ -685,6 +693,28 @@ pub fn decorated_pot_transformation(props: &PropMap, wobble: Option<f32>) -> Opt
     })
 }
 
+/// `LecternRenderer.submit`'s pose of the book, in block-local space: on the
+/// lectern's top, turned to its facing and tilted onto the reading slope.
+/// `None` for a lectern without a book.
+pub fn lectern_book_transformation(props: &PropMap) -> Option<Mat4> {
+    if props.get("has_book") != Some("true") {
+        return None;
+    }
+    let y_rot = match props.get("facing")? {
+        "east" => 0.0,
+        "south" => 90.0,
+        "west" => 180.0,
+        "north" => 270.0,
+        _ => return None,
+    };
+    Some(
+        Mat4::from_translation(Vec3::new(0.5, 1.0625, 0.5))
+            * Mat4::from_rotation_y(f32::to_radians(-y_rot))
+            * Mat4::from_rotation_z(67.5f32.to_radians())
+            * Mat4::from_translation(Vec3::new(0.0, -0.125, 0.0)),
+    )
+}
+
 /// `DecoratedPotBlockEntity.loadAdditional`'s `sherds` (`PotDecorations.CODEC`,
 /// each side an `ItemStackTemplate` by its id alone or in full), as the
 /// `asset_id` of each side's pattern (`DecoratedPotRenderer.getSideSprite`)
@@ -1053,6 +1083,26 @@ mod tests {
             Vec3::ZERO
         );
         assert!(decorated_pot_transformation(&props("up"), None).is_none());
+    }
+
+    #[test]
+    fn a_lectern_book_sits_on_the_top_and_only_with_a_book() {
+        let props = |facing, has_book| {
+            crate::world::block::PropMap::from_pairs(vec![
+                ("facing", facing),
+                ("has_book", has_book),
+            ])
+        };
+        assert!(lectern_book_transformation(&props("north", "false")).is_none());
+        assert!(lectern_book_transformation(&props("up", "true")).is_none());
+        let book = |facing| lectern_book_transformation(&props(facing, "true")).unwrap();
+        let hinge = Vec3::new(0.0, 1.0, 0.0);
+        assert!(book("east").transform_point3(Vec3::ZERO).abs_diff_eq(
+            Vec3::new(0.5, 1.0625, 0.5) + Vec3::new(0.0, -0.125, 0.0) * 0.3827,
+            0.2
+        ));
+        assert!(book("east").transform_vector3(hinge).x < 0.0);
+        assert!(book("west").transform_vector3(hinge).x > 0.0);
     }
 
     #[test]

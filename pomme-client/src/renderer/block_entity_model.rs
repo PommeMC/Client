@@ -2,7 +2,7 @@ use glam::Vec3;
 
 use super::entity_model::{
     BakedEntityModel, EntityPart, FACE_ALL, FACE_NEG_X, FACE_POS_X, ModelConvention, ModelCube,
-    bake_model, bake_model_y_up, generate_cube_vertices,
+    PartAnim, bake_model, bake_model_y_up, generate_cube_vertices,
 };
 
 /// Shulker box, closed state. Matches vanilla `ShulkerModel`: a 16x12x16 lid
@@ -134,6 +134,82 @@ pub fn bake_banner_models() -> [BakedEntityModel; 2] {
         bake_literal(parts, (64, 64), FACE_ALL)
     };
     [model(true), model(false)]
+}
+
+/// `BookModel.createBodyLayer` on the 64x32 `enchanting_table_book` texture:
+/// the lids, seam, two page stacks and two flipping pages, in [`book_y_rots`]'s
+/// order.
+pub fn bake_book_model() -> BakedEntityModel {
+    use std::f32::consts::FRAC_PI_2;
+
+    let page = cube([0.0, -4.0, 0.0], [5.0, 8.0, 0.005], (24, 10));
+    let parts = [
+        (
+            "left_lid",
+            Vec3::new(0.0, 0.0, -1.0),
+            0.0,
+            cube([-6.0, -5.0, -0.005], [6.0, 10.0, 0.005], (0, 0)),
+        ),
+        (
+            "right_lid",
+            Vec3::new(0.0, 0.0, 1.0),
+            0.0,
+            cube([0.0, -5.0, -0.005], [6.0, 10.0, 0.005], (16, 0)),
+        ),
+        (
+            "seam",
+            Vec3::ZERO,
+            FRAC_PI_2,
+            cube([-1.0, -5.0, 0.0], [2.0, 10.0, 0.005], (12, 0)),
+        ),
+        (
+            "left_pages",
+            Vec3::ZERO,
+            0.0,
+            cube([0.0, -4.0, -0.99], [5.0, 8.0, 1.0], (0, 10)),
+        ),
+        (
+            "right_pages",
+            Vec3::ZERO,
+            0.0,
+            cube([0.0, -4.0, -0.01], [5.0, 8.0, 1.0], (12, 10)),
+        ),
+        ("flip_page1", Vec3::ZERO, 0.0, page),
+        ("flip_page2", Vec3::ZERO, 0.0, page),
+    ];
+    bake_literal(&parts, (64, 32), FACE_ALL)
+}
+
+/// `BookModel.setupAnim`'s Y rotation of each part of [`bake_book_model`].
+pub fn book_y_rots(openness: f32, page_flip1: f32, page_flip2: f32) -> [f32; 7] {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    [
+        PI + openness,
+        -openness,
+        FRAC_PI_2,
+        openness,
+        -openness,
+        openness - openness * 2.0 * page_flip1,
+        openness - openness * 2.0 * page_flip2,
+    ]
+}
+
+/// `BookModel.State.forAnimation(0, 0.1, 0.9, 1.2)`, the book a lectern
+/// holds, as `BookModel.setupAnim` poses it.
+pub fn lectern_book_pose() -> PartAnim {
+    const OPENNESS: f32 = 1.25 * 1.2;
+    let y_rots = book_y_rots(OPENNESS, 0.1, 0.9);
+    let page_x = Vec3::new(OPENNESS.sin(), 0.0, 0.0);
+    PartAnim {
+        rotation: y_rots
+            .iter()
+            .enumerate()
+            .map(|(part, &y)| (part, Vec3::new(0.0, y, 0.0)))
+            .collect(),
+        translation: (3..7).map(|part| (part, page_x)).collect(),
+        ..Default::default()
+    }
 }
 
 /// `BannerFlagModel`'s waving part, the one the pattern layers draw over.
@@ -537,6 +613,18 @@ pub fn bake_skull_model(kind: SkullKind) -> BakedEntityModel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_book_is_seven_parts_posed_by_its_y_rotations() {
+        let model = bake_book_model();
+        assert_eq!(model.parts.len(), 7);
+        let pose = lectern_book_pose();
+        assert_eq!(pose.rotation.len(), 7);
+        assert_eq!(pose.translation.len(), 4);
+        let left_pages = pose.rotation[3].1.y;
+        assert!((left_pages - 1.5).abs() < 1e-6);
+        assert!((pose.translation[0].1.x - 1.5f32.sin()).abs() < 1e-6);
+    }
 
     #[test]
     fn a_decorated_pot_is_its_base_then_four_one_face_sides() {

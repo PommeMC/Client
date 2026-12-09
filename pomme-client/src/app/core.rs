@@ -2998,6 +2998,7 @@ impl AppCore {
                         MenuKind::Smithing => Some(ContainerScreen::Smithing),
                         MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
                         MenuKind::Merchant => Some(ContainerScreen::Merchant),
+                        MenuKind::Lectern => Some(ContainerScreen::Lectern),
                         _ => None,
                     };
                     tracing::info!("The server opened menu {container_id}");

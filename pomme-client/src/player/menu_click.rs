@@ -189,6 +189,8 @@ pub enum ContainerKind<'a> {
     Stonecutter(Option<&'a RecipeBookState>),
     /// The trading menu: two payments, the result, then the inventory.
     Merchant,
+    /// The lectern's book, the only slot; the menu has no inventory.
+    Lectern,
 }
 
 impl ContainerKind<'_> {
@@ -205,6 +207,7 @@ impl ContainerKind<'_> {
             Self::Smithing(_) => 40,
             Self::Stonecutter(_) => 38,
             Self::Merchant => 39,
+            Self::Lectern => 1,
         }
     }
 
@@ -222,13 +225,17 @@ impl ContainerKind<'_> {
             Self::Smithing(_) => 4,
             Self::Stonecutter(_) => 2,
             Self::Merchant => 3,
+            Self::Lectern => 1,
         }
     }
 
     /// End (exclusive) of the player-inventory slots. Only the crafter puts a
     /// slot after them, its result.
     pub fn inv_end(self) -> usize {
-        self.inv_start() + 36
+        match self {
+            Self::Lectern => self.inv_start(),
+            _ => self.inv_start() + 36,
+        }
     }
 
     /// Vanilla `canTakeItemForPickAll` (`InventoryMenu`, `CraftingMenu`,
@@ -258,6 +265,7 @@ impl ContainerKind<'_> {
             Self::Crafter { .. } => Some(45),
             Self::Furnace
             | Self::Merchant
+            | Self::Lectern
             | Self::Chest { .. }
             | Self::ShulkerBox
             | Self::Enchantment
@@ -991,6 +999,7 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
             }
             ContainerKind::Stonecutter(recipes) => stonecutter_quick_move(kind, recipes, menu, s),
             ContainerKind::Merchant => merchant_quick_move(kind, menu, s),
+            ContainerKind::Lectern => break,
             ContainerKind::Furnace => {
                 move_item_stack_to(kind, menu, s, 3..menu.len(), s == 2);
             }

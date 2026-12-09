@@ -12,6 +12,7 @@ use super::skin_preview::{
     push_preview_style, write_uniform,
 };
 use crate::assets::load_resource_image;
+use crate::renderer::block_entity_model::book_y_rots;
 use crate::renderer::{BookPreview, rhi, util};
 use crate::resources::{ResourceManager, resource_id};
 
@@ -154,15 +155,7 @@ impl BookPreviewPipeline {
         let page1 = (frac(p.flip + 0.25) * 1.6 - 0.3).clamp(0.0, 1.0);
         let page2 = (frac(p.flip + 0.75) * 1.6 - 0.3).clamp(0.0, 1.0);
         let page_x = o.sin();
-        let y_rots = [
-            std::f32::consts::PI + o,    // left_lid
-            -o,                          // right_lid
-            std::f32::consts::FRAC_PI_2, // seam (static)
-            o,                           // left_pages
-            -o,                          // right_pages
-            o - o * 2.0 * page1,         // flip_page1
-            o - o * 2.0 * page2,         // flip_page2
-        ];
+        let y_rots = book_y_rots(o, page1, page2);
         let x_offsets = [0.0, 0.0, 0.0, page_x, page_x, page_x, page_x];
 
         let mut verts = Vec::with_capacity(self.vert_count as usize);
