@@ -84,6 +84,8 @@ pub struct WorldHandle {
 /// Whether steel can open the save without losing any of it. It has no
 /// upgrade path: a region file from another format version is set aside and
 /// generated again, so one stale region is enough to refuse the save.
+// TODO: also check the player files' storage version, which steel keeps
+// private. One bumped on its own passes this check and then fails the join.
 #[must_use]
 pub fn can_open(save_path: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(save_path) else {
