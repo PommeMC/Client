@@ -226,7 +226,8 @@ option = { main_hand = "left" }               # sets client options, as the
 deterministic = true                          # holds flicker, particles,
                                               # animated textures, clouds, view
                                               # bobbing and the autosave
-                                              # indicator still for the rest of
+                                              # indicator still, and the vignette
+                                              # at its target, for the rest of
                                               # a script that started without
 [[step]]
 hold_packets = true                           # incoming packets wait unhandled

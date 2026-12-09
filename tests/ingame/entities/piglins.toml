@@ -52,6 +52,10 @@ screenshot = "piglins"
 [[step]]
 chat = "/kill @e[type=!player]"
 
+# The killed mobs lie dying for 20 ticks.
+[[step]]
+wait_ticks = 25
+
 [[step]]
 chat = '/summon minecraft:zombified_piglin -2 -60 6 {NoAI:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:golden_sword",count:1}}}'
 

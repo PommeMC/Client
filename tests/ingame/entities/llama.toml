@@ -34,6 +34,10 @@ chat = '/summon minecraft:llama 3 -60 6.5 {NoAI:1b,Variant:3,ChestedHorse:1b,equ
 [[step]]
 expect = { entity = "llama", baby = false }
 
+# That is the first llama; the other three follow within a few ticks.
+[[step]]
+wait_ticks = 10
+
 [[step]]
 look_at = [0.0, -59.0, 6.5]
 
