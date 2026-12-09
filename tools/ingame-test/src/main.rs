@@ -775,10 +775,12 @@ impl Server {
         Ok(())
     }
 
-    /// Noon, clear and ticking, so a script that doesn't set the time or
-    /// weather sees the same sky whether it runs first or after others.
+    /// Noon, clear, ticking and regenerating, so a script that doesn't set
+    /// these sees the same world whether it runs first or after others, even
+    /// after one that failed before restoring them.
     fn reset_world(&mut self) {
         self.gamerule(["advance_time", "doDaylightCycle"], true);
+        self.gamerule(["natural_health_regeneration", "naturalRegeneration"], true);
         self.command("time set 6000");
         self.command("weather clear");
     }

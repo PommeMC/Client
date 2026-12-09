@@ -9,9 +9,12 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode survival"
 
-# So the hit's 2 health stays off.
+# So the hit's 2 health stays off, under the rule's name before 1.21.11 too.
 [[step]]
 chat = "/gamerule natural_health_regeneration false"
+
+[[step]]
+chat = "/gamerule naturalRegeneration false"
 
 [[step]]
 chat = "/forceload add 139 139 141 141"
@@ -78,9 +81,6 @@ expect = { block = "grass_block", at = [140, -61, 140] }
 
 [[step]]
 chat = "/forceload remove 139 139 141 141"
-
-[[step]]
-chat = "/gamerule natural_health_regeneration true"
 
 [[step]]
 chat = "/effect give @s minecraft:instant_health 1 0 true"
