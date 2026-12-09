@@ -124,6 +124,7 @@ pub enum ContainerScreen {
     Smithing,
     Stonecutter,
     Merchant,
+    Lectern,
 }
 
 impl ContainerScreen {
@@ -144,6 +145,7 @@ impl ContainerScreen {
             Self::Smithing => ContainerKind::Smithing(None),
             Self::Stonecutter => ContainerKind::Stonecutter(None),
             Self::Merchant => ContainerKind::Merchant,
+            Self::Lectern => ContainerKind::Lectern,
         }
     }
 }
@@ -4910,6 +4912,30 @@ pub fn update_game(
                         connection.packet_tx.send(GamePacket::SelectTrade {
                             index: server_index,
                         });
+                    }
+                    frame.container
+                }
+                ContainerScreen::Lectern => {
+                    use winit::keyboard::KeyCode as Key;
+                    let frame = crate::ui::lectern::build_lectern(
+                        &mut elements,
+                        sw,
+                        sh,
+                        gs,
+                        core.input.cursor_pos(),
+                        &crate::ui::lectern::LecternInput {
+                            left_pressed: input.left_pressed,
+                            right_pressed: input.right_pressed,
+                            left_arrow: core.input.key_just_pressed(Key::ArrowLeft),
+                            right_arrow: core.input.key_just_pressed(Key::ArrowRight),
+                        },
+                        &container.slots[0],
+                        container.data[0],
+                        crate::player::may_build(game.player.game_mode),
+                        &|spans, s| gfx.renderer.menu_spans_width(spans, s),
+                    );
+                    if frame.click_sound {
+                        core.audio.play_ui_sound("ui.button.click", 1.0, 1.0);
                     }
                     frame.container
                 }

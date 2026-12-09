@@ -41,8 +41,16 @@ pub fn is_survival(game_mode: u8) -> bool {
 
 /// `GameType.CREATIVE`'s id.
 pub const CREATIVE: u8 = 1;
+/// `GameType.ADVENTURE`'s id.
+pub const ADVENTURE: u8 = 2;
 /// `GameType.SPECTATOR`'s id, the last.
 pub const SPECTATOR: u8 = 3;
+
+/// `GameType.updatePlayerAbilities`'s `mayBuild`: not in adventure or
+/// spectator.
+pub fn may_build(game_mode: u8) -> bool {
+    !matches!(game_mode, ADVENTURE | SPECTATOR)
+}
 
 /// Matches vanilla GameType.isCreative(): Creative (1).
 pub fn is_creative(game_mode: u8) -> bool {

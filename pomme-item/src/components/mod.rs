@@ -2,6 +2,7 @@
 //! `STREAM_CODEC`.
 
 mod basic;
+mod book;
 mod codec;
 mod combat;
 mod consume;
@@ -10,6 +11,7 @@ mod forms;
 mod misc;
 
 pub use basic::*;
+pub use book::*;
 pub use codec::{CustomSound, Nbt, Sound, Text, nbt_int};
 pub(crate) use codec::{nbt_elements, parse_identifier};
 pub use combat::*;

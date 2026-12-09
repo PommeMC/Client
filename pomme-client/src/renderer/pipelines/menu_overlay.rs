@@ -2819,6 +2819,11 @@ pub enum SpriteId {
     RecipeBookSlotUncraftable,
     RecipeBookSlotManyCraftable,
     RecipeBookSlotManyUncraftable,
+    Book,
+    PageForward,
+    PageForwardHighlighted,
+    PageBackward,
+    PageBackwardHighlighted,
     RecipeBookPageForward,
     RecipeBookPageForwardHighlighted,
     RecipeBookPageBackward,
@@ -3889,6 +3894,31 @@ fn build_sprite_atlas(
         (
             SpriteId::RecipeBookSlotManyUncraftable,
             resource_id!("minecraft:textures/gui/sprites/recipe_book/slot_many_uncraftable.png"),
+            0.0,
+        ),
+        (
+            SpriteId::Book,
+            resource_id!("minecraft:textures/gui/book.png"),
+            0.0,
+        ),
+        (
+            SpriteId::PageForward,
+            resource_id!("minecraft:textures/gui/sprites/widget/page_forward.png"),
+            0.0,
+        ),
+        (
+            SpriteId::PageForwardHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/widget/page_forward_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::PageBackward,
+            resource_id!("minecraft:textures/gui/sprites/widget/page_backward.png"),
+            0.0,
+        ),
+        (
+            SpriteId::PageBackwardHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/widget/page_backward_highlighted.png"),
             0.0,
         ),
         (

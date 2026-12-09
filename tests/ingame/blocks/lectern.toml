@@ -24,16 +24,16 @@ timeout_ms = 30000
 chat = "/fill 1546 -60 -2 1556 -57 -2 minecraft:stone"
 
 [[step]]
-chat = "/setblock 1547 -60 1 minecraft:lectern[facing=north,has_book=true]"
+chat = "/setblock 1547 -60 1 minecraft:lectern[facing=north,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
 
 [[step]]
-chat = "/setblock 1549 -60 1 minecraft:lectern[facing=east,has_book=true]"
+chat = "/setblock 1549 -60 1 minecraft:lectern[facing=east,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
 
 [[step]]
-chat = "/setblock 1551 -60 1 minecraft:lectern[facing=south,has_book=true]"
+chat = "/setblock 1551 -60 1 minecraft:lectern[facing=south,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
 
 [[step]]
-chat = "/setblock 1553 -60 1 minecraft:lectern[facing=west,has_book=true]"
+chat = "/setblock 1553 -60 1 minecraft:lectern[facing=west,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
 
 [[step]]
 chat = "/setblock 1555 -60 1 minecraft:lectern[facing=south]"
@@ -55,6 +55,43 @@ wait_ms = 1000
 
 [[step]]
 screenshot = "lecterns_above"
+
+# Reading the book: the page it opens on, then the next one.
+[[step]]
+chat = "/tp @s 1551.5 -60 2.8 180 0"
+
+[[step]]
+expect = { player = { position = [1551.5, -60.0, 2.8] } }
+
+[[step]]
+look_at = [1551.5, -59.2, 1.5]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "book_page_one"
+
+[[step]]
+press = { key = "key.keyboard.right" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "book_page_two"
+
+[[step]]
+press = { key = "key.keyboard.escape" }
 
 [[step]]
 chat = "/fill 1546 -60 -2 1556 -57 4 minecraft:air"
