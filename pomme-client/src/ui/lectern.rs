@@ -60,18 +60,21 @@ pub struct LecternFrame {
     pub container: ContainerResult,
     /// A plain button was clicked, which plays `ui.button.click`.
     pub click_sound: bool,
+    /// The click event of the text that was right-clicked, other than a page
+    /// change, which the screen resolves itself.
+    pub click_event: Option<ClickEvent>,
 }
 
-/// `BookViewScreen.BookAccess.fromItem`'s pages, unfiltered; `None` for a
-/// stack that isn't a book.
-fn pages_of(book: &ItemStack) -> Option<Vec<Vec<TextSpan>>> {
+/// `BookViewScreen.BookAccess.fromItem`'s pages, filtered when the account
+/// filters text; `None` for a stack that isn't a book.
+fn pages_of(book: &ItemStack, filtering: bool) -> Option<Vec<Vec<TextSpan>>> {
     if let Some(written) = book.component::<WrittenBookContent>() {
         return Some(
             written
                 .pages
                 .iter()
                 .map(|page| {
-                    page.get(false)
+                    page.get(filtering)
                         .component()
                         .map_or_else(Vec::new, |text| page_spans(&text))
                 })
@@ -83,7 +86,7 @@ fn pages_of(book: &ItemStack) -> Option<Vec<Vec<TextSpan>>> {
         writable
             .pages
             .iter()
-            .map(|page| vec![TextSpan::new(page.get(false).clone(), PAGE_TEXT_COLOR)])
+            .map(|page| vec![TextSpan::new(page.get(filtering).clone(), PAGE_TEXT_COLOR)])
             .collect(),
     )
 }
@@ -150,11 +153,12 @@ pub fn build_lectern(
     book: &ItemStack,
     menu_page: i16,
     may_build: bool,
+    filtering: bool,
     spans_width: &dyn Fn(&[TextSpan], f32) -> f32,
 ) -> LecternFrame {
     push_transparent_background(elements, screen_w, screen_h);
     let width = |spans: &[TextSpan]| spans_width(spans, FONT_SIZE);
-    let pages = pages_of(book).unwrap_or_default();
+    let pages = pages_of(book, filtering).unwrap_or_default();
     let page_count = pages.len() as i32;
     let page = if page_count == 0 {
         0
@@ -268,8 +272,7 @@ pub fn build_lectern(
     }
 
     // `mouseClicked`: a right click on text with a click event.
-    // TODO: `handleClickEvent`'s other events (run command, open URL,
-    // suggest command, copy to clipboard, show dialog, custom).
+    let mut click_event = None;
     if input.right_pressed {
         let line = ((cursor.1 / gs - top - PAGE_TEXT_OFFSET.1) / LINE_HEIGHT).floor();
         if line >= 0.0
@@ -280,11 +283,16 @@ pub fn build_lectern(
                 &width,
             )
             && let Some(style) = &span.component_style
-            && let Some(ClickEvent::ChangePage(target)) = &style.click_event
+            && let Some(event) = &style.click_event
         {
-            let target = target - 1;
-            if target != i32::from(menu_page) {
-                button = u32::try_from(BUTTON_PAGE_JUMP_RANGE_START + target).ok();
+            match event {
+                ClickEvent::ChangePage(target) => {
+                    let target = target - 1;
+                    if target != i32::from(menu_page) {
+                        button = u32::try_from(BUTTON_PAGE_JUMP_RANGE_START + target).ok();
+                    }
+                }
+                other => click_event = Some(other.clone()),
             }
         }
     }
@@ -337,6 +345,7 @@ pub fn build_lectern(
             pointer,
         },
         click_sound,
+        click_event,
     }
 }
 

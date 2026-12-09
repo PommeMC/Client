@@ -142,6 +142,10 @@ pub async fn connect_to_server(
         skin_options,
     } = args;
 
+    if let Some(token) = &access_token {
+        super::user_properties::load(token).await;
+    }
+
     let (mut conn, wire) = match transport {
         Transport::Remote { server, protocol } => {
             let server_addr = ServerAddr::parse(&server)

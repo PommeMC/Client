@@ -34,7 +34,7 @@ pub fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn http_client() -> Result<reqwest::Client, String> {
+pub(super) fn http_client() -> Result<reqwest::Client, String> {
     super::http::builder()
         .timeout(Duration::from_secs(8))
         .build()
@@ -42,7 +42,7 @@ fn http_client() -> Result<reqwest::Client, String> {
 }
 
 /// Sends `request` and decodes its JSON body; `what` names it in errors.
-async fn fetch_json<T: serde::de::DeserializeOwned>(
+pub(super) async fn fetch_json<T: serde::de::DeserializeOwned>(
     request: reqwest::RequestBuilder,
     what: &str,
 ) -> Result<T, String> {

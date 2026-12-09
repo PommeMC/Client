@@ -37,6 +37,7 @@ mod session;
 mod sound_wire;
 pub mod stream;
 pub mod translate;
+pub(crate) mod user_properties;
 mod waypoint_wire;
 #[cfg(test)]
 mod wire_corpus;
@@ -824,7 +825,7 @@ pub fn client_information(
         chat_colors: chat_options.colors,
         model_customisation: skin.model_parts(),
         main_hand: u32::from(skin.main_hand_right),
-        text_filtering_enabled: false,
+        text_filtering_enabled: user_properties::text_filtering_enabled(),
         allows_listing: true,
         particle_status: 0,
     }
