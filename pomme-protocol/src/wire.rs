@@ -175,6 +175,12 @@ pub fn write_utf(buf: &mut Vec<u8>, s: &str) {
     buf.extend_from_slice(s.as_bytes());
 }
 
+/// `FriendlyByteBuf.writeByteArray`: a varint length, then the bytes.
+pub fn write_byte_array(buf: &mut Vec<u8>, bytes: &[u8]) {
+    write_varint(buf, bytes.len() as u32);
+    buf.extend_from_slice(bytes);
+}
+
 /// Vanilla `LpVec3.write`: a low-precision vec3. Each component is quantized
 /// to 15 bits of the fraction `component / scale`, packed with the scale's low
 /// 2 bits (plus a continuation flag and varint for larger scales) into 6

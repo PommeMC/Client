@@ -1,0 +1,18 @@
+{
+  "version": "26.4",
+  "protocol": 778,
+  "cases": {
+    "key_exchange/client_scalar": "1111111111111111111111111111111111111111111111111111111111111111",
+    "key_exchange/server_scalar": "7777777777777777777777777777777777777777777777777777777777777777",
+    "key_exchange/integrity_digest": "5f73b79d2e2415ef4955ff5aeb12bcf4c4118f939e941aae2446fd66edff1997",
+    "key_exchange/authentication_digest": "3835544e514c48513552494455374851334c444e55545538464d394a454341414c43323956525152",
+    "key_exchange/server_to_client": "673afd13099262b9041c3accf14622869e66c77f9a6721d398e55b3b3b30034e66e1ce72661d225f",
+    "key_exchange/client_to_server": "1dad3ca3061babe5dec98edd87961e5fa36cbc388055d8306d0bd694e5c1b1e619b4c2d3bc1ede39",
+    "login/clientbound/key": "fedcba9876543210067365727665722c302a300506032b656e0321001cf579aba45a10ba1d1ef06d91fca2aa9ed0a1150515653155405d0b18cb9a6701",
+    "login/clientbound/setup_compression": "8002",
+    "login/clientbound/apply_options": "01",
+    "login/clientbound/login_finished": "0123456789abcdeffedcba987654321006506c61796572000123456789abcdeffedcba987654321002",
+    "login/serverbound/key": "2c302a300506032b656e0321007b4e909bbe7ffe44c465a220037d608ee35897d31ef972f07f74892cb0f73f135f73b79d2e2415ef4955ff5aeb12bcf4c4118f939e941aae2446fd66edff1997",
+    "login/serverbound/options_applied": ""
+  }
+}

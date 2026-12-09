@@ -1,11 +1,12 @@
 //! The login phase, as vanilla 26.2 lays it out
 //! (`net/minecraft/network/protocol/login`, and the cookie packets it shares
-//! with later phases in `protocol/cookie`).
+//! with later phases in `protocol/cookie`), and 26.4's key exchange, whose
+//! handshake no older layout can express.
 
 use crate::codec::{DecodeResult, Reader};
-use crate::packets::{PacketTable, Phase};
+use crate::packets::{Direction, PacketTable, Phase};
 use crate::player_info::{Property, property};
-use crate::wire::{write_utf, write_varint};
+use crate::wire::{write_byte_array, write_utf, write_varint};
 
 /// `ClientboundLoginDisconnectPacket`'s `lenientJson(262144)`.
 const MAX_REASON_LENGTH: usize = 262_144;
@@ -25,6 +26,14 @@ pub enum ServerboundLogin {
         key: Vec<u8>,
         encrypted_challenge: Vec<u8>,
     },
+    /// 26.4's `ServerboundKeyPacket`: the client's X.509-encoded X25519 key
+    /// and the integrity digest both ends derive.
+    ExchangeKey {
+        public_key: Vec<u8>,
+        signature: [u8; 32],
+    },
+    /// 26.4's `ServerboundOptionsAppliedPacket`.
+    OptionsApplied,
     /// `ServerboundCustomQueryAnswerPacket` with no payload, the answer
     /// vanilla gives every query.
     CustomQueryAnswer { transaction_id: i32 },
@@ -42,16 +51,18 @@ impl ServerboundLogin {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Hello { .. } => "hello",
-            Self::Key { .. } => "key",
+            Self::Key { .. } | Self::ExchangeKey { .. } => "key",
+            Self::OptionsApplied => "options_applied",
             Self::CustomQueryAnswer { .. } => "custom_query_answer",
             Self::LoginAcknowledged => "login_acknowledged",
             Self::CookieResponse { .. } => "cookie_response",
         }
     }
 
-    /// The native frame: the packet id, then the body.
-    pub fn encode(&self) -> Vec<u8> {
-        let mut buf = PacketTable::native()
+    /// The frame with `table`'s id for the packet ([`table_for`] the wire),
+    /// then the body.
+    pub fn encode(&self, table: &PacketTable) -> Vec<u8> {
+        let mut buf = table
             .serverbound_frame(Phase::Login, self.name())
             .unwrap_or_else(|| panic!("{} missing from packet table", self.name()));
         match self {
@@ -63,9 +74,17 @@ impl ServerboundLogin {
                 key,
                 encrypted_challenge,
             } => {
-                byte_array(&mut buf, key);
-                byte_array(&mut buf, encrypted_challenge);
+                write_byte_array(&mut buf, key);
+                write_byte_array(&mut buf, encrypted_challenge);
             }
+            Self::ExchangeKey {
+                public_key,
+                signature,
+            } => {
+                write_byte_array(&mut buf, public_key);
+                buf.extend_from_slice(signature);
+            }
+            Self::OptionsApplied => {}
             Self::CustomQueryAnswer { transaction_id } => {
                 write_varint(&mut buf, *transaction_id as u32);
                 buf.push(0);
@@ -84,14 +103,8 @@ pub(crate) fn cookie_response(buf: &mut Vec<u8>, key: &str, payload: Option<&[u8
     write_utf(buf, key);
     buf.push(u8::from(payload.is_some()));
     if let Some(payload) = payload {
-        byte_array(buf, payload);
+        write_byte_array(buf, payload);
     }
-}
-
-/// `FriendlyByteBuf.writeByteArray`.
-fn byte_array(buf: &mut Vec<u8>, bytes: &[u8]) {
-    write_varint(buf, bytes.len() as u32);
-    buf.extend_from_slice(bytes);
 }
 
 /// What the server sends while the client logs in.
@@ -102,9 +115,16 @@ pub enum LoginPacket {
     // that `serde_json` rejects.
     Disconnect(serde_json::Value),
     Hello(Hello),
+    /// 26.4's `ClientboundKeyPacket`, which replaced the hello.
+    Key(KeyRequest),
     Finished(Finished),
     /// The size from which frames are compressed; negative for never.
     Compression(i32),
+    /// 26.4's `ClientboundSetupCompressionPacket`: the same size, kept until
+    /// the options that turn compression on.
+    SetupCompression(i32),
+    /// 26.4's `ClientboundApplyOptionsPacket`.
+    ApplyOptions(ConnectionOptions),
     /// `ClientboundCustomQueryPacket`; vanilla discards the payload too.
     CustomQuery {
         transaction_id: i32,
@@ -122,11 +142,41 @@ pub struct Hello {
     pub should_authenticate: bool,
 }
 
+/// 26.4's `ClientboundKeyPacket`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyRequest {
+    pub salt: i64,
+    pub server_id: String,
+    /// X.509-encoded X25519.
+    pub server_key: Vec<u8>,
+    pub should_authenticate: bool,
+}
+
+/// `ConnectionOptionsPacket`'s flags: what 26.4's login turns on once both
+/// ends are ready for it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ConnectionOptions(pub u8);
+
+impl ConnectionOptions {
+    pub const ENCRYPTION: Self = Self(1);
+    pub const COMPRESSION: Self = Self(2);
+
+    pub fn encryption(self) -> bool {
+        self.0 & Self::ENCRYPTION.0 != 0
+    }
+
+    pub fn compression(self) -> bool {
+        self.0 & Self::COMPRESSION.0 != 0
+    }
+}
+
 /// `ClientboundLoginFinishedPacket`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
     pub profile: GameProfile,
     pub session_id: u128,
+    /// Empty before 26.4, which added them.
+    pub options: ConnectionOptions,
 }
 
 /// `ByteBufCodecs.GAME_PROFILE`.
@@ -146,8 +196,13 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<LoginPacket>> {
                 .map_err(|_| r.error("reason isn't JSON"))
         }),
         "hello" => hello(r).map(LoginPacket::Hello),
+        "key" => key_request(r).map(LoginPacket::Key),
         "login_finished" => finished(r).map(LoginPacket::Finished),
         "login_compression" => r.var_i32().map(LoginPacket::Compression),
+        "setup_compression" => r.var_i32().map(LoginPacket::SetupCompression),
+        "apply_options" => r
+            .u8()
+            .map(|o| LoginPacket::ApplyOptions(ConnectionOptions(o))),
         "custom_query" => custom_query(r),
         "cookie_request" => r
             .identifier()
@@ -156,9 +211,44 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<LoginPacket>> {
     })
 }
 
-/// Decodes a whole clientbound login frame, its id first.
-pub fn read_frame(frame: &[u8]) -> DecodeResult<LoginPacket> {
-    PacketTable::native().read_clientbound(Phase::Login, frame, read)
+/// [`read`] for 26.4 on, whose `login_finished` ends in the options to apply.
+fn read_with_options(name: &str, r: &mut Reader) -> Option<DecodeResult<LoginPacket>> {
+    if name != "login_finished" {
+        return read(name, r);
+    }
+    Some(finished(r).and_then(|finished| {
+        Ok(LoginPacket::Finished(Finished {
+            options: ConnectionOptions(r.u8()?),
+            ..finished
+        }))
+    }))
+}
+
+/// Decodes a whole clientbound login frame, its id first, as [`table_for`]'s
+/// table lays it out.
+pub fn read_frame(table: &PacketTable, frame: &[u8]) -> DecodeResult<LoginPacket> {
+    let read = if has_connection_options(table) {
+        read_with_options
+    } else {
+        read
+    };
+    table.read_clientbound(Phase::Login, frame, read)
+}
+
+/// The table login frames are read and written with on `protocol`'s wire:
+/// its own from 26.4, whose key exchange nothing older can express, and the
+/// native one before, whose layout the translation rewrites them to.
+pub fn table_for(protocol: i32) -> &'static PacketTable {
+    PacketTable::for_protocol(protocol)
+        .filter(|table| has_connection_options(table))
+        .unwrap_or_else(PacketTable::native)
+}
+
+/// Whether `table`'s login applies [`ConnectionOptions`] (26.4 on).
+fn has_connection_options(table: &PacketTable) -> bool {
+    table
+        .id(Phase::Login, Direction::Clientbound, "apply_options")
+        .is_some()
 }
 
 fn hello(r: &mut Reader) -> DecodeResult<Hello> {
@@ -166,6 +256,18 @@ fn hello(r: &mut Reader) -> DecodeResult<Hello> {
         server_id: r.utf(20)?.to_owned(),
         public_key: whole_byte_array(r)?,
         challenge: whole_byte_array(r)?,
+        should_authenticate: r.bool()?,
+    })
+}
+
+fn key_request(r: &mut Reader) -> DecodeResult<KeyRequest> {
+    /// `ByteBufCodecs.X509_XDH_PUBLIC_KEY`'s `byteArray(256 + 128)`.
+    const MAX_KEY_LENGTH: usize = 384;
+
+    Ok(KeyRequest {
+        salt: r.i64()?,
+        server_id: r.utf(20)?.to_owned(),
+        server_key: r.byte_array(MAX_KEY_LENGTH)?.to_vec(),
         should_authenticate: r.bool()?,
     })
 }
@@ -183,6 +285,7 @@ fn finished(r: &mut Reader) -> DecodeResult<Finished> {
             properties: r.list(MAX_PROPERTIES, property)?,
         },
         session_id: r.uuid()?,
+        options: ConnectionOptions::default(),
     })
 }
 
@@ -204,8 +307,7 @@ fn custom_query(r: &mut Reader) -> DecodeResult<LoginPacket> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packets::Direction;
-    use crate::vanilla_fixtures::case;
+    use crate::vanilla_fixtures::{case, case_26_4};
 
     const UUID: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
 
@@ -235,7 +337,7 @@ mod tests {
     #[test]
     fn serverbound_packets_encode_as_vanilla_does() {
         for packet in packets() {
-            let frame = packet.encode();
+            let frame = packet.encode(PacketTable::native());
             assert_eq!(
                 frame[1..],
                 case(&format!("login/serverbound/{}", packet.name())),
@@ -251,27 +353,40 @@ mod tests {
             key: "a".into(),
             payload: None,
         };
-        assert_eq!(absent.encode(), [4, 1, b'a', 0]);
+        assert_eq!(absent.encode(PacketTable::native()), [4, 1, b'a', 0]);
     }
 
     /// The clientbound frame of fixture `name`.
     fn frame(name: &str) -> Vec<u8> {
-        let id = PacketTable::native()
+        frame_in(
+            PacketTable::native(),
+            &case(&format!("login/clientbound/{name}")),
+            name,
+        )
+    }
+
+    /// `payload` behind `table`'s id for clientbound packet `name`.
+    fn frame_in(table: &PacketTable, payload: &[u8], name: &str) -> Vec<u8> {
+        let id = table
             .id(Phase::Login, Direction::Clientbound, name)
             .unwrap();
         let mut frame = vec![id as u8];
-        frame.extend(case(&format!("login/clientbound/{name}")));
+        frame.extend(payload);
         frame
+    }
+
+    fn native(frame: &[u8]) -> DecodeResult<LoginPacket> {
+        read_frame(PacketTable::native(), frame)
     }
 
     #[test]
     fn clientbound_packets_match_vanilla_encoder() {
         assert_eq!(
-            read_frame(&frame("login_disconnect")),
+            native(&frame("login_disconnect")),
             Ok(LoginPacket::Disconnect("Kicked".into()))
         );
         assert_eq!(
-            read_frame(&frame("hello")),
+            native(&frame("hello")),
             Ok(LoginPacket::Hello(Hello {
                 server_id: "server".into(),
                 public_key: vec![1, 2, 3],
@@ -280,7 +395,7 @@ mod tests {
             }))
         );
         assert_eq!(
-            read_frame(&frame("login_finished")),
+            native(&frame("login_finished")),
             Ok(LoginPacket::Finished(Finished {
                 profile: GameProfile {
                     id: UUID,
@@ -292,29 +407,96 @@ mod tests {
                     }],
                 },
                 session_id: UUID.swap_bytes(),
+                options: ConnectionOptions::default(),
             }))
         );
         assert_eq!(
-            read_frame(&frame("login_compression")),
+            native(&frame("login_compression")),
             Ok(LoginPacket::Compression(256))
         );
         assert_eq!(
-            read_frame(&frame("custom_query")),
+            native(&frame("custom_query")),
             Ok(LoginPacket::CustomQuery {
                 transaction_id: 300
             })
         );
         assert_eq!(
-            read_frame(&frame("cookie_request")),
+            native(&frame("cookie_request")),
             Ok(LoginPacket::CookieRequest("minecraft:session".into()))
         );
     }
 
     #[test]
     fn a_frame_that_isnt_a_login_packet_is_an_error() {
-        assert!(read_frame(&[9]).is_err());
+        assert!(native(&[9]).is_err());
         // Compression with a byte left over.
-        assert!(read_frame(&[3, 0, 0]).is_err());
-        assert!(read_frame(&[0, 1, b'{']).is_err());
+        assert!(native(&[3, 0, 0]).is_err());
+        assert!(native(&[0, 1, b'{']).is_err());
+    }
+
+    fn table_26_4() -> &'static PacketTable {
+        PacketTable::for_protocol(778).unwrap()
+    }
+
+    /// 26.4's clientbound frame of fixture `name`.
+    fn frame_26_4(name: &str) -> Vec<u8> {
+        frame_in(
+            table_26_4(),
+            &case_26_4(&format!("login/clientbound/{name}")),
+            name,
+        )
+    }
+
+    #[test]
+    fn the_key_exchange_reads_as_26_4_encodes_it() {
+        let read = |name| read_frame(table_26_4(), &frame_26_4(name));
+        let Ok(LoginPacket::Key(key)) = read("key") else {
+            panic!("not a key request");
+        };
+        assert_eq!(key.salt, 0xfedc_ba98_7654_3210_u64 as i64);
+        assert_eq!(key.server_id, "server");
+        assert_eq!(key.server_key.len(), 44, "X.509 around 32 key bytes");
+        assert!(key.should_authenticate);
+        assert_eq!(
+            read("setup_compression"),
+            Ok(LoginPacket::SetupCompression(256))
+        );
+        assert_eq!(
+            read("apply_options"),
+            Ok(LoginPacket::ApplyOptions(ConnectionOptions::ENCRYPTION))
+        );
+        let Ok(LoginPacket::Finished(finished)) = read("login_finished") else {
+            panic!("not login_finished");
+        };
+        assert_eq!(finished.profile.name, "Player");
+        assert_eq!(finished.options, ConnectionOptions::COMPRESSION);
+    }
+
+    #[test]
+    fn the_key_exchange_answers_encode_as_26_4_does() {
+        let key = case_26_4("login/serverbound/key");
+        let (public_key, signature) = key[1..].split_at(44);
+        let packets = [
+            ServerboundLogin::ExchangeKey {
+                public_key: public_key.to_vec(),
+                signature: signature.try_into().unwrap(),
+            },
+            ServerboundLogin::OptionsApplied,
+        ];
+        for packet in packets {
+            assert_eq!(
+                packet.encode(table_26_4())[1..],
+                case_26_4(&format!("login/serverbound/{}", packet.name())),
+                "{}",
+                packet.name()
+            );
+        }
+    }
+
+    #[test]
+    fn only_26_4_reads_and_writes_login_with_its_own_table() {
+        assert!(std::ptr::eq(table_for(778), table_26_4()));
+        assert!(std::ptr::eq(table_for(777), PacketTable::native()));
+        assert!(std::ptr::eq(table_for(763), PacketTable::native()));
     }
 }

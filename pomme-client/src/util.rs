@@ -80,6 +80,17 @@ impl JavaRandom {
         (i64::from(self.next(32)) << 32).wrapping_add(i64::from(self.next(32)))
     }
 
+    /// Matches `Random.nextBytes`: one int per four bytes, low byte first.
+    pub fn next_bytes(&mut self, bytes: &mut [u8]) {
+        for chunk in bytes.chunks_mut(4) {
+            let mut random = self.next(32);
+            for byte in chunk {
+                *byte = random as u8;
+                random >>= 8;
+            }
+        }
+    }
+
     /// Matches `Random.nextFloat`: `next(24) / 2^24`, in `[0, 1)`.
     pub fn next_float(&mut self) -> f32 {
         self.next(24) as f32 / (1u32 << 24) as f32

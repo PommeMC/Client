@@ -69,16 +69,31 @@ pub fn case(name: &str) -> Vec<u8> {
 /// Case `name` as 26.2 encoded it, for the rewrites that lift its layouts.
 pub fn case_26_2(name: &str) -> Vec<u8> {
     static CASES: OnceLock<Cases> = OnceLock::new();
-    let cases = CASES.get_or_init(|| {
+    bytes(
+        other_version(&CASES, include_str!("data/codec-fixtures-26.2.json")),
+        name,
+    )
+}
+
+/// Case `name` from 26.4's login key exchange (`just key-exchange-fixtures`).
+pub fn case_26_4(name: &str) -> Vec<u8> {
+    static CASES: OnceLock<Cases> = OnceLock::new();
+    bytes(
+        other_version(&CASES, include_str!("data/codec-fixtures-26.4.json")),
+        name,
+    )
+}
+
+/// The cases of another version's fixture file, parsed once into `cases`.
+fn other_version(cases: &'static OnceLock<Cases>, json: &str) -> &'static Cases {
+    cases.get_or_init(|| {
         #[derive(Deserialize)]
-        struct Older {
+        struct Other {
             cases: Cases,
         }
-        let older: Older = serde_json::from_str(include_str!("data/codec-fixtures-26.2.json"))
-            .expect("codec fixtures parse");
-        older.cases
-    });
-    bytes(cases, name)
+        let other: Other = serde_json::from_str(json).expect("codec fixtures parse");
+        other.cases
+    })
 }
 
 fn bytes(cases: &Cases, name: &str) -> Vec<u8> {

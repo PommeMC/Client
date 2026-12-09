@@ -210,6 +210,11 @@ codec-fixtures:
     jar=$(cargo run -q -p ingame-test -- --fetch-server)
     "{{ just_executable() }}" _oracle "$jar" CodecOracle pomme-protocol/src/data/codec-fixtures-26.3.json
 
+# Runs 26.4's login key exchange on fixed keys (tools/codec-oracle/KeyExchangeOracle.java)
+# from its reference server jar, which pomme's key exchange is tested against.
+key-exchange-fixtures:
+    "{{ just_executable() }}" _oracle reference/26.4/server.jar KeyExchangeOracle pomme-protocol/src/data/codec-fixtures-26.4.json
+
 # Compiles `tools/codec-oracle/<tool>.java` against the game classes and
 # libraries in a server bundler jar and runs it with `args`.
 _oracle jar tool +args:

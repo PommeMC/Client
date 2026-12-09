@@ -1,7 +1,7 @@
 use crossbeam_channel::Sender;
 use pomme_protocol::configuration::{ConfigPacket, ServerboundConfig};
 use pomme_protocol::lifecycle::LifecyclePacket;
-use pomme_protocol::login::{self, LoginPacket, ServerboundLogin};
+use pomme_protocol::login::{self, ConnectionOptions, LoginPacket, ServerboundLogin};
 use pomme_protocol::serverbound::GamePacket;
 use pomme_protocol::status::ClientIntent;
 use pomme_protocol::tags::Tags;
@@ -15,6 +15,7 @@ use super::chat::ChatPacketError;
 use super::chat_security::{ChatSender, ProfileKeyPair};
 use super::config_wire::{ConfigFrame, Registries};
 use super::conn::{Conn, MemoryEnd, RawWriter};
+use super::crypt::{IvPair, SessionCommonInfo, SessionKeyExchange, SessionKeys, Side};
 use super::handler::{handle_raw_game_packet, send_ordered};
 use super::sender::{Outbound, PacketSender};
 use crate::chat_component::ComponentText;
@@ -168,11 +169,12 @@ pub async fn connect_to_server(
     conn.translation =
         super::translate::TranslationSession::for_protocol(wire).map(std::sync::Arc::new);
 
+    let login_table = login::table_for(wire);
     let frame = ServerboundLogin::Hello {
         name: username.clone(),
         profile_id: uuid.as_u128(),
     }
-    .encode();
+    .encode(login_table);
     let frame = match conn.translation.as_deref() {
         Some(t) => t.translate_outbound_login_frame(frame),
         None => frame,
@@ -188,8 +190,6 @@ pub async fn connect_to_server(
         );
     }
 
-    let profile_id = login_sequence(&mut conn, &uuid, access_token.as_deref()).await?;
-
     // 1.20.1 and older have no configuration phase: the server enters play as
     // soon as it has sent the profile, and the registries ride in the game
     // login packet rather than in registry_data packets.
@@ -197,9 +197,18 @@ pub async fn connect_to_server(
         .translation
         .as_deref()
         .is_some_and(|t| t.no_config_phase());
-    if !no_config {
-        send_login(&mut conn, ServerboundLogin::LoginAcknowledged).await?;
-    }
+    let profile_id = login_sequence(
+        &mut conn,
+        Login {
+            table: login_table,
+            protocol: wire,
+            username: &username,
+            uuid: &uuid,
+            access_token: access_token.as_deref(),
+            acknowledge: !no_config,
+        },
+    )
+    .await?;
     send_ordered(&event_tx, NetworkEvent::LoggedIn);
 
     let joined = if no_config {
@@ -386,12 +395,31 @@ fn resolve_wire(probed: Option<i32>, selected: i32) -> Result<i32, i32> {
     }
 }
 
-/// Returns the game profile id the server logged us in as.
-async fn login_sequence(
-    conn: &mut Conn,
-    uuid: &uuid::Uuid,
-    access_token: Option<&str>,
-) -> Result<uuid::Uuid, ConnectionError> {
+/// Who logs in, and on which wire.
+struct Login<'a> {
+    /// [`login::table_for`] the wire.
+    table: &'static PacketTable,
+    protocol: i32,
+    username: &'a str,
+    uuid: &'a uuid::Uuid,
+    access_token: Option<&'a str>,
+    /// Whether the login ends in `login_acknowledged`: every version with a
+    /// configuration phase.
+    acknowledge: bool,
+}
+
+/// What 26.4's server asks for before it turns it on, vanilla's
+/// `pendingSessionKeys`, `pendingIvSeeds` and `pendingCompressionThreshold`.
+#[derive(Default)]
+struct PendingOptions {
+    keys: Option<(SessionKeys, IvPair)>,
+    compression_threshold: i32,
+}
+
+/// Returns the game profile id the server logged us in as, once the login is
+/// acknowledged.
+async fn login_sequence(conn: &mut Conn, login: Login<'_>) -> Result<uuid::Uuid, ConnectionError> {
+    let mut pending = PendingOptions::default();
     loop {
         // Older-version layouts are rewritten before the decode (26.1's
         // login_finished lacks the trailing session id).
@@ -401,19 +429,32 @@ async fn login_sequence(
             Some(t) => t.translate_login_frame(raw),
             None => raw,
         };
-        let packet = login::read_frame(&raw)?;
+        let packet = login::read_frame(login.table, &raw)?;
         tracing::info!("Login packet: {:?}", std::mem::discriminant(&packet));
         match packet {
             LoginPacket::Hello(hello) => {
-                handle_encryption(conn, &hello, uuid, access_token).await?;
+                handle_encryption(conn, &hello, &login).await?;
+            }
+            LoginPacket::Key(request) => {
+                pending.keys = Some(handle_key(conn, &request, &login).await?);
             }
             LoginPacket::Compression(threshold) => {
                 conn.set_compression_threshold(threshold);
                 tracing::info!("Compression enabled (threshold: {threshold})");
             }
+            LoginPacket::SetupCompression(threshold) => pending.compression_threshold = threshold,
+            LoginPacket::ApplyOptions(options) => {
+                let applied = Some(ServerboundLogin::OptionsApplied);
+                apply_connection_options(conn, login.table, &mut pending, options, applied).await?;
+            }
             LoginPacket::Finished(finished) => {
                 let id = uuid::Uuid::from_u128(finished.profile.id);
                 tracing::info!("Login success: {} ({id})", finished.profile.name);
+                let ack = login
+                    .acknowledge
+                    .then_some(ServerboundLogin::LoginAcknowledged);
+                apply_connection_options(conn, login.table, &mut pending, finished.options, ack)
+                    .await?;
                 return Ok(id);
             }
             LoginPacket::Disconnect(reason) => {
@@ -424,47 +465,53 @@ async fn login_sequence(
             }
             // TODO: vanilla answers from the cookies an earlier transfer stored.
             LoginPacket::CookieRequest(key) => {
-                send_login(
-                    conn,
-                    ServerboundLogin::CookieResponse { key, payload: None },
-                )
-                .await?;
+                let response = ServerboundLogin::CookieResponse { key, payload: None };
+                send_login(conn, login.table, response).await?;
             }
             // Vanilla `handleCustomQuery`: every query is answered as not
             // understood, which a server waiting on one needs to carry on.
             LoginPacket::CustomQuery { transaction_id } => {
-                send_login(conn, ServerboundLogin::CustomQueryAnswer { transaction_id }).await?;
+                let answer = ServerboundLogin::CustomQueryAnswer { transaction_id };
+                send_login(conn, login.table, answer).await?;
             }
         }
     }
 }
 
-async fn send_login(conn: &mut Conn, packet: ServerboundLogin) -> std::io::Result<()> {
-    conn.writer.write(&packet.encode()).await
+async fn send_login(
+    conn: &mut Conn,
+    table: &PacketTable,
+    packet: ServerboundLogin,
+) -> std::io::Result<()> {
+    conn.writer.write(&packet.encode(table)).await
+}
+
+/// `authenticateServer`: tells the session server we're joining the server
+/// `server_id` names.
+// TODO: vanilla logs a failure and carries on for a LAN server.
+async fn join_session(login: &Login<'_>, server_id: &str) -> Result<(), ConnectionError> {
+    let access_token = login.access_token.ok_or_else(|| {
+        ConnectionError::Auth("server requires authentication but no access token provided".into())
+    })?;
+    tracing::info!("Authenticating with session server (uuid: {})", login.uuid);
+    super::session::join(access_token, login.uuid, server_id)
+        .await
+        .map_err(ConnectionError::Auth)?;
+    tracing::info!("Session server authentication successful");
+    Ok(())
 }
 
 async fn handle_encryption(
     conn: &mut Conn,
     hello: &login::Hello,
-    uuid: &uuid::Uuid,
-    access_token: Option<&str>,
+    login: &Login<'_>,
 ) -> Result<(), ConnectionError> {
     let e = super::crypt::key_exchange(&hello.public_key, &hello.challenge)
         .map_err(ConnectionError::Encryption)?;
 
     if hello.should_authenticate {
-        let access_token = access_token.ok_or_else(|| {
-            ConnectionError::Auth(
-                "server requires authentication but no access token provided".into(),
-            )
-        })?;
-
-        tracing::info!("Authenticating with session server (uuid: {uuid})");
         let hash = super::session::server_hash(&hello.server_id, &e.secret_key, &hello.public_key);
-        super::session::join(access_token, uuid, &hash)
-            .await
-            .map_err(ConnectionError::Auth)?;
-        tracing::info!("Session server authentication successful");
+        join_session(login, &hash).await?;
     } else {
         tracing::info!("Server does not require authentication");
     }
@@ -473,10 +520,82 @@ async fn handle_encryption(
         key: e.encrypted_secret_key,
         encrypted_challenge: e.encrypted_challenge,
     };
-    send_login(conn, key).await?;
+    send_login(conn, login.table, key).await?;
 
     conn.set_encryption_key(e.secret_key);
     tracing::info!("Encryption enabled");
+    Ok(())
+}
+
+/// 26.4's `handleKey`: derives the session keys from the server's, joins the
+/// session when the server authenticates, and answers with the client's key
+/// and the integrity digest. Encryption waits for the server's options.
+async fn handle_key(
+    conn: &mut Conn,
+    request: &login::KeyRequest,
+    login: &Login<'_>,
+) -> Result<(SessionKeys, IvPair), ConnectionError> {
+    let common = SessionCommonInfo {
+        protocol: login.protocol,
+        salt: request.salt,
+        authentication_requested: request.should_authenticate,
+    };
+    let exchange = SessionKeyExchange::client_side(login.username, common);
+    let keys = exchange
+        .session_keys(&request.server_key, &request.server_id)
+        .map_err(ConnectionError::Encryption)?;
+    let signature = keys.integrity_digest();
+    let ivs = super::crypt::iv_pair(&signature);
+    if request.should_authenticate {
+        join_session(login, &keys.authentication_digest()).await?;
+    }
+    let key = ServerboundLogin::ExchangeKey {
+        public_key: exchange.public_key(),
+        signature,
+    };
+    send_login(conn, login.table, key).await?;
+    Ok((keys, ivs))
+}
+
+/// 26.4's `applyConnectionOptions`: what the server turns on is turned on
+/// inbound, then `response` goes out, then outbound, so the response reaches
+/// the server in the form it still reads.
+async fn apply_connection_options(
+    conn: &mut Conn,
+    table: &PacketTable,
+    pending: &mut PendingOptions,
+    options: ConnectionOptions,
+    response: Option<ServerboundLogin>,
+) -> Result<(), ConnectionError> {
+    let keys = if options.encryption() {
+        let keys = pending.keys.take();
+        Some(keys.ok_or_else(|| ConnectionError::Encryption("Key not initialized".into()))?)
+    } else {
+        None
+    };
+    if let Some((keys, ivs)) = &keys {
+        let key = keys.inbound_key(Side::B);
+        conn.reader
+            .set_cipher(super::crypt::decryptor(key, &ivs.server_to_client));
+    }
+    // Unlike the two-way setup, these don't check the sign: below 0, every
+    // frame is compressed.
+    let threshold = Some(pending.compression_threshold.max(0) as u32);
+    if options.compression() {
+        conn.reader.set_compression_threshold(threshold);
+    }
+    if let Some(response) = response {
+        send_login(conn, table, response).await?;
+    }
+    if let Some((keys, ivs)) = &keys {
+        let key = keys.outbound_key(Side::B);
+        conn.writer
+            .set_cipher(super::crypt::encryptor(key, &ivs.client_to_server));
+        tracing::info!("Encryption enabled");
+    }
+    if options.compression() {
+        conn.writer.set_compression_threshold(threshold);
+    }
     Ok(())
 }
 
@@ -1185,11 +1304,39 @@ mod tests {
 
     /// Clientbound packet `name` of `phase`: its id, then `payload`.
     fn frame(phase: Phase, name: &str, payload: &[u8]) -> Vec<u8> {
-        let id = PacketTable::native().id(phase, Direction::Clientbound, name);
+        frame_in(PacketTable::native(), phase, name, payload)
+    }
+
+    fn frame_in(table: &PacketTable, phase: Phase, name: &str, payload: &[u8]) -> Vec<u8> {
+        let id = table.id(phase, Direction::Clientbound, name);
         let mut frame = Vec::new();
         pomme_protocol::wire::write_varint(&mut frame, id.unwrap());
         frame.extend(payload);
         frame
+    }
+
+    /// The payload of the next packet the client sent `peer`, which is `name`
+    /// of `phase` in `table`.
+    async fn sent(peer: &mut Conn, table: &PacketTable, phase: Phase, name: &str) -> Vec<u8> {
+        let frame = peer.reader.read().await.unwrap();
+        let mut r = pomme_protocol::codec::Reader::new(&frame);
+        let id = r.varint().unwrap();
+        assert_eq!(table.name_of(phase, Direction::Serverbound, id), Some(name));
+        frame[r.pos()..].to_vec()
+    }
+
+    async fn send(peer: &mut Conn, table: &PacketTable, phase: Phase, name: &str, payload: &[u8]) {
+        let frame = frame_in(table, phase, name, payload);
+        peer.writer.write(&frame).await.unwrap();
+    }
+
+    /// Steve's profile with no properties, then the session id.
+    fn steve_finished() -> Vec<u8> {
+        let mut finished = uuid::Uuid::nil().as_bytes().to_vec();
+        pomme_protocol::wire::write_utf(&mut finished, "Steve");
+        finished.push(0);
+        finished.extend(uuid::Uuid::nil().as_bytes());
+        finished
     }
 
     /// Game-phase `update_tags` and `start_configuration` read raw, from the
@@ -1367,35 +1514,11 @@ mod tests {
     /// compression.
     async fn joins_over_the_pipe(encrypted: bool) {
         use pomme_protocol::codec::Reader;
-        use pomme_protocol::wire::{write_utf, write_varint};
         use uuid::Uuid;
 
         use crate::net::conn::memory_pipes;
 
-        /// The payload of the next packet the client sent, which is `name`
-        /// of `phase`.
-        async fn sent(peer: &mut Conn, phase: Phase, name: &str) -> Vec<u8> {
-            let frame = peer.reader.read().await.unwrap();
-            let mut r = Reader::new(&frame);
-            assert_eq!(
-                PacketTable::native().name_of(phase, Direction::Serverbound, r.varint().unwrap()),
-                Some(name)
-            );
-            frame[r.pos()..].to_vec()
-        }
-
-        async fn send(peer: &mut Conn, phase: Phase, name: &str, payload: &[u8]) {
-            peer.writer
-                .write(&frame(phase, name, payload))
-                .await
-                .unwrap();
-        }
-
-        fn byte_array(out: &mut Vec<u8>, bytes: &[u8]) {
-            write_varint(out, bytes.len() as u32);
-            out.extend(bytes);
-        }
-
+        let native = PacketTable::native();
         let (client_end, server_end) = memory_pipes();
         let mut peer = Conn::from_memory(server_end);
 
@@ -1420,9 +1543,9 @@ mod tests {
             packet_rx,
         ));
 
-        let intention = sent(&mut peer, Phase::Handshake, "intention").await;
+        let intention = sent(&mut peer, native, Phase::Handshake, "intention").await;
         assert_eq!(Reader::new(&intention).var_i32(), Ok(NATIVE.protocol));
-        let hello = sent(&mut peer, Phase::Login, "hello").await;
+        let hello = sent(&mut peer, native, Phase::Login, "hello").await;
         assert_eq!(Reader::new(&hello).utf(16), Ok("Steve"));
 
         if encrypted {
@@ -1431,35 +1554,56 @@ mod tests {
             // An empty server id, the key, the challenge, and no
             // authentication.
             let mut hello = vec![0];
-            byte_array(&mut hello, &server.public_key);
-            byte_array(&mut hello, &challenge);
+            pomme_protocol::wire::write_byte_array(&mut hello, &server.public_key);
+            pomme_protocol::wire::write_byte_array(&mut hello, &challenge);
             hello.push(0);
-            send(&mut peer, Phase::Login, "hello", &hello).await;
+            send(&mut peer, native, Phase::Login, "hello", &hello).await;
 
-            let key = sent(&mut peer, Phase::Login, "key").await;
+            let key = sent(&mut peer, native, Phase::Login, "key").await;
             let mut r = Reader::new(&key);
             let secret = server.decrypt(r.byte_array(256).unwrap());
             assert_eq!(server.decrypt(r.byte_array(256).unwrap()), challenge);
             peer.set_encryption_key(secret.try_into().unwrap());
         }
 
-        // Steve's profile with no properties, then the session id.
-        let mut finished = Uuid::nil().as_bytes().to_vec();
-        write_utf(&mut finished, "Steve");
-        finished.push(0);
-        finished.extend(Uuid::nil().as_bytes());
-        send(&mut peer, Phase::Login, "login_finished", &finished).await;
+        send(
+            &mut peer,
+            native,
+            Phase::Login,
+            "login_finished",
+            &steve_finished(),
+        )
+        .await;
 
-        sent(&mut peer, Phase::Login, "login_acknowledged").await;
-        let brand = sent(&mut peer, Phase::Configuration, "custom_payload").await;
+        sent(&mut peer, native, Phase::Login, "login_acknowledged").await;
+        let brand = sent(&mut peer, native, Phase::Configuration, "custom_payload").await;
         assert_eq!(Reader::new(&brand).identifier(), Ok("minecraft:brand"));
-        let information = sent(&mut peer, Phase::Configuration, "client_information").await;
+        let information = sent(
+            &mut peer,
+            native,
+            Phase::Configuration,
+            "client_information",
+        )
+        .await;
         let mut r = Reader::new(&information);
         r.utf(16).unwrap();
         assert_eq!(r.u8(), Ok(8), "the view distance");
 
-        send(&mut peer, Phase::Configuration, "finish_configuration", &[]).await;
-        sent(&mut peer, Phase::Configuration, "finish_configuration").await;
+        send(
+            &mut peer,
+            native,
+            Phase::Configuration,
+            "finish_configuration",
+            &[],
+        )
+        .await;
+        sent(
+            &mut peer,
+            native,
+            Phase::Configuration,
+            "finish_configuration",
+        )
+        .await;
 
         // Protocol selection and the end of login precede configuration; the
         // remaining events arrive as soon as configuration ends, before any
@@ -1475,5 +1619,73 @@ mod tests {
         assert!(matches!(events[3], NetworkEvent::Connected));
 
         client.abort();
+    }
+
+    /// 26.4's login against a peer that asks for encryption, then
+    /// compression: the client signs its key, answers each set of options in
+    /// the form the server still reads, and ends with both on both ways.
+    #[tokio::test]
+    async fn logs_in_through_26_4s_key_exchange() {
+        use crate::net::conn::memory_pipes;
+        use crate::net::crypt::{decryptor, encryptor, iv_pair};
+
+        let table = login::table_for(778);
+        let (client_end, server_end) = memory_pipes();
+        let mut peer = Conn::from_memory(server_end);
+        let client = tokio::spawn(async move {
+            let mut client = Conn::from_memory(client_end);
+            let uuid = uuid::Uuid::nil();
+            let login = Login {
+                table,
+                protocol: 778,
+                username: "Steve",
+                uuid: &uuid,
+                access_token: None,
+                acknowledge: true,
+            };
+            let id = login_sequence(&mut client, login).await.unwrap();
+            (client, id)
+        });
+
+        let common = SessionCommonInfo {
+            protocol: 778,
+            salt: -5,
+            authentication_requested: false,
+        };
+        let server = SessionKeyExchange::new(common, Side::A, "server", [0x77; 32]);
+        let mut request = common.salt.to_be_bytes().to_vec();
+        pomme_protocol::wire::write_utf(&mut request, "server");
+        pomme_protocol::wire::write_byte_array(&mut request, &server.public_key());
+        request.push(0);
+        send(&mut peer, table, Phase::Login, "key", &request).await;
+
+        let key = sent(&mut peer, table, Phase::Login, "key").await;
+        let (client_key, signature) = key[1..].split_at(44);
+        let keys = server.session_keys(client_key, "Steve").unwrap();
+        assert_eq!(signature, keys.integrity_digest(), "the client's signature");
+        let ivs = iv_pair(signature);
+
+        send(&mut peer, table, Phase::Login, "apply_options", &[1]).await;
+        sent(&mut peer, table, Phase::Login, "options_applied").await;
+        peer.reader
+            .set_cipher(decryptor(keys.inbound_key(Side::A), &ivs.client_to_server));
+        peer.writer
+            .set_cipher(encryptor(keys.outbound_key(Side::A), &ivs.server_to_client));
+
+        send(&mut peer, table, Phase::Login, "setup_compression", &[64]).await;
+        let mut finished = steve_finished();
+        finished.push(2);
+        send(&mut peer, table, Phase::Login, "login_finished", &finished).await;
+        sent(&mut peer, table, Phase::Login, "login_acknowledged").await;
+        peer.set_compression_threshold(64);
+
+        let (mut client, id) = client.await.unwrap();
+        assert_eq!(id, uuid::Uuid::nil());
+        // Past the threshold, so each end has to inflate what the other sent.
+        let packet: Vec<u8> = (0..200).map(|i| i as u8).collect();
+        client.writer.write(&packet).await.unwrap();
+        assert_eq!(*peer.reader.read().await.unwrap(), packet[..]);
+        peer.writer.write(&packet).await.unwrap();
+        assert_eq!(*client.reader.read().await.unwrap(), packet[..]);
     }
 }

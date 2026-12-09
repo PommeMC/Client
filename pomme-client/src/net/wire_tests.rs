@@ -264,7 +264,8 @@ fn translate_login_finished_26_1() {
     old.push(0); // no properties
 
     let translated = translation_for(775).translate_login_frame(old.into_boxed_slice());
-    let Ok(LoginPacket::Finished(finished)) = login::read_frame(&translated) else {
+    let Ok(LoginPacket::Finished(finished)) = login::read_frame(PacketTable::native(), &translated)
+    else {
         panic!("wrong packet");
     };
     assert_eq!(finished.profile.name, "Purdze");
