@@ -40,6 +40,9 @@ chat = "/setblock 198 -59 3 minecraft:oak_wall_sign[facing=north]{front_text:{me
 expect = { block = "oak_wall_sign", at = [198, -59, 3], block_entity = "sign" }
 
 [[step]]
+expect = { terrain = "settled" }
+
+[[step]]
 screenshot = "signs"
 
 [[step]]
