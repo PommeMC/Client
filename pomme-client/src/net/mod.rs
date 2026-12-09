@@ -735,7 +735,8 @@ pub enum NetworkEvent {
     },
     EntityDamaged {
         id: i32,
-        player_hurt_sound: &'static str,
+        /// Its protocol id in the synced `damage_type` registry.
+        damage_type: u32,
     },
     EntityDied {
         id: i32,

@@ -4061,13 +4061,11 @@ impl AppCore {
                         game.entity_store.start_swing(id);
                     }
                 }
-                NetworkEvent::EntityDamaged {
-                    id,
-                    player_hurt_sound,
-                } => {
+                NetworkEvent::EntityDamaged { id, damage_type } => {
                     hurt_entity(game, id, None);
                     if id == game.player.entity_id {
-                        play_local_player_sound(&self.audio, game, player_hurt_sound);
+                        let sound = crate::player::hurt_sound(&game.registries, damage_type);
+                        play_local_player_sound(&self.audio, game, sound);
                     }
                 }
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
