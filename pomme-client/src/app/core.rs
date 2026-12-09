@@ -548,6 +548,21 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
     .then(|| game.player.bounding_box())
 }
 
+/// `LivingEntity.handleDamageEvent` and `handleEntityEvent(3)`: the server
+/// leaves the player out of its own hurt and death sound, so the client plays
+/// it.
+fn play_own_damage_sound(audio: &crate::audio::AudioEngine, game: &GameState, sound: &str) {
+    let pitch = (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
+    audio.play_world_sound(
+        &crate::audio::SoundRef::event(sound),
+        crate::audio::CATEGORY_PLAYERS,
+        game.player.position,
+        1.0,
+        pitch,
+        fastrand::u64(..),
+    );
+}
+
 /// Starts an entity's hurt animation, with a direction for the packets that
 /// carry one. The local player lives outside the entity store.
 fn hurt_entity(game: &mut GameState, id: i32, dir: Option<f32>) {
@@ -4046,22 +4061,20 @@ impl AppCore {
                         game.entity_store.start_swing(id);
                     }
                 }
-                NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
+                NetworkEvent::EntityDamaged { id, damage_type } => {
+                    hurt_entity(game, id, None);
+                    if id == game.player.entity_id {
+                        let sound = crate::player::hurt_sound(&game.registries, damage_type);
+                        play_own_damage_sound(&self.audio, game, sound);
+                    }
+                }
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
                 NetworkEvent::EntityDied { id } => {
                     // TODO: vanilla's event 3 plays every living entity's
                     // getDeathSound client-side; pomme has no per-kind death
                     // sound table yet, so only the player's is played here.
                     if id == game.player.entity_id {
-                        let pitch = (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
-                        self.audio.play_world_sound(
-                            &crate::audio::SoundRef::event("entity.player.death"),
-                            crate::audio::CATEGORY_PLAYERS,
-                            game.player.position,
-                            1.0,
-                            pitch,
-                            fastrand::u64(..),
-                        );
+                        play_own_damage_sound(&self.audio, game, "entity.player.death");
                     }
                     game.entity_store.mark_dead(id);
                     thrown_item_break(game, id, renderer.camera_render_position());

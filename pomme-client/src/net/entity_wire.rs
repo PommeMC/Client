@@ -145,7 +145,9 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
         },
         EntityPacket::Event { id, event } => entity_event(id, event)?,
         EntityPacket::HurtAnimation { id, yaw } => NetworkEvent::HurtAnimation { id, yaw },
-        EntityPacket::Damage { id, .. } => NetworkEvent::EntityDamaged { id },
+        EntityPacket::Damage {
+            id, damage_type, ..
+        } => NetworkEvent::EntityDamaged { id, damage_type },
         EntityPacket::TakeItem {
             item,
             collector,
