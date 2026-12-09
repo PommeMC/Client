@@ -11,10 +11,10 @@ use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
 use uuid::Uuid;
 
 use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
+use crate::app::input;
 use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
 use crate::app::phases::{Gfx, spawner};
-use crate::app::{TICK_RATE, input};
 use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
@@ -781,6 +781,28 @@ impl GameState {
 
     /// The ridden vehicle when it is living; the living-store lookup is
     /// vanilla's `instanceof LivingEntity` gate.
+    /// The entities `TickRateManager.isEntityFrozen` holds: everything but
+    /// players and what carries one.
+    pub fn frozen_entities(&self) -> HashSet<i32> {
+        if self.tick_rate.runs_normally() {
+            return HashSet::new();
+        }
+        let is_player = |id: &i32| self.entity_kinds.get(id) == Some(&EntityKind::Player);
+        self.entity_kinds
+            .keys()
+            .filter(|&&id| {
+                let carries_player = self.riding_vehicle_id == Some(id)
+                    || self
+                        .vehicle_passengers
+                        .get(&id)
+                        .is_some_and(|passengers| passengers.iter().any(is_player));
+                self.tick_rate
+                    .is_entity_frozen(is_player(&id), carries_player)
+            })
+            .copied()
+            .collect()
+    }
+
     fn riding_vehicle(&self) -> Option<&crate::entity::LivingEntity> {
         self.riding_vehicle_id
             .and_then(|id| self.entity_store.living.get(&id))
@@ -3278,12 +3300,12 @@ fn tick_tool_highlight(core: &AppCore, game: &mut GameState) {
 }
 
 /// Vanilla `DeltaTracker.Timer.advanceGameTime` and `runTick`'s
-/// `min(10, ticksToDo)`: every whole tick owed leaves the accumulator and at
-/// most ten run.
+/// `min(10, ticksToDo)`: every whole tick owed (the accumulator counts ticks)
+/// leaves the accumulator and at most ten run.
 pub(super) fn ticks_to_run(accumulator: &mut f32) -> u32 {
     let mut owed = 0;
-    while *accumulator >= TICK_RATE {
-        *accumulator -= TICK_RATE;
+    while *accumulator >= 1.0 {
+        *accumulator -= 1.0;
         owed += 1;
     }
     owed.min(10)
@@ -3299,15 +3321,13 @@ fn run_ticks(
     ticks: u32,
 ) {
     // Vanilla `Minecraft.runTick` ticks textures once per frame that runs any
-    // ticks, before them.
-    // TODO: vanilla also skips this while singleplayer is paused and under
-    // `/tick freeze` (`isLevelRunningNormally`); pomme tracks neither yet.
+    // ticks, before them, unless the game is frozen.
     if ticks == 0 {
         return;
     }
     if game.deterministic {
         gfx.renderer.hold_texture_animations();
-    } else {
+    } else if game.tick_rate.runs_normally() {
         gfx.renderer.tick_texture_animations();
     }
     for _ in 0..ticks {
@@ -3340,6 +3360,7 @@ fn run_ticks(
         }
         let local_player_was_removed = game.dead && game.player.death_animation_finished();
         core.tick_physics(&mut gfx.renderer, connection, game);
+        let running = game.tick_rate.runs_normally();
         // `LocalPlayer.tick` returns before `super.tick()` until the client has
         // loaded, so the player's own baseTick state waits with it.
         if game.client_loaded && !local_player_was_removed {
@@ -3349,10 +3370,17 @@ fn run_ticks(
             game.player.effects.tick();
             game.player.tick_sleep();
         }
-        game.item_entity_store
-            .tick(&game.chunk_store, game.block_registry.block_state_table());
+        let frozen = game.frozen_entities();
+        game.item_entity_store.tick(
+            &game.chunk_store,
+            game.block_registry.block_state_table(),
+            &|id| frozen.contains(&id),
+        );
         game.drop_non_living_rider_motion();
         let discarded = tick_non_living(game, core.user.uuid);
+        if running {
+            tick_pickups(game);
+        }
         core.remove_entities(&mut gfx.renderer, game, &discarded);
         game.position_non_living_riders();
         let camera_pos = gfx.renderer.camera_render_position();
@@ -3385,25 +3413,39 @@ fn run_ticks(
                 camera_pos,
             );
         }
-        // `ClientLevel.tick`'s explosion tracker, after the entities.
+        // `ClientLevel.tick`: the border and the time while the game runs, then the
+        // explosion tracker, after the entities.
+        if !(game.singleplayer && game.paused) {
+            if running {
+                game.world_border.tick();
+                game.sky_state.game_time = game.sky_state.game_time.wrapping_add(1);
+                game.clocks.tick(game.sky_state.game_time);
+                game.sync_day_time();
+            }
+            game.sample_biomes(camera_pos);
+            game.environment_probe.tick(game.resolve_environment());
+        }
         game.particle_store.tick_explosions(
             &game.chunk_store,
             game.block_registry.block_state_table(),
             camera_pos,
         );
-        if !game.deterministic {
-            game.level_runtime.animate_tick(
-                &game.block_registry,
-                &game.chunk_store,
-                *game.player.position,
-            );
+        if running {
+            if !game.deterministic {
+                game.level_runtime.animate_tick(
+                    &game.block_registry,
+                    &game.chunk_store,
+                    *game.player.position,
+                );
+            }
+            game.particle_store
+                .tick(&game.chunk_store, game.block_registry.block_state_table());
+            game.item_entity_store.tick_pickups();
+            game.block_entity_anim.tick();
+            game.chunk_store.block_entities.tick_client();
+            tick_spawners(game, gfx.renderer.camera_render_position());
+            crate::app::core::tick_moving_pistons(game);
         }
-        game.particle_store
-            .tick(&game.chunk_store, game.block_registry.block_state_table());
-        game.block_entity_anim.tick();
-        game.chunk_store.block_entities.tick_client();
-        tick_spawners(game, gfx.renderer.camera_render_position());
-        crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
         crate::app::core::tick_elytra_winds(&core.audio, game);
@@ -3458,7 +3500,7 @@ fn run_ticks(
     gfx.renderer.tick_lightmap(lightmap_info(
         game,
         core.menu.brightness,
-        sky_partial_tick(core),
+        sky_partial_tick(core, game),
     ));
 }
 
@@ -3538,7 +3580,7 @@ pub fn update_game(
     run_ticks(core, gfx, connection, game, carried);
 
     // Added before the drain, which takes every packet when a tick is owed.
-    core.tick_accumulator += dt;
+    core.tick_accumulator += dt / game.tick_rate.client_tick_seconds();
     let disconnect_reason =
         core.drain_network_events(connection, None, &mut gfx.renderer, &gfx.window, game);
     crate::ui::menu::sync_resource_packs(core);
@@ -3552,19 +3594,6 @@ pub fn update_game(
     }
 
     game.drain_and_upload_meshes(&mut gfx.renderer);
-
-    // Sky time ticks unconditionally so it keeps flowing in menus.
-    core.time_tick_accumulator = (core.time_tick_accumulator + dt).min(1.0);
-    while core.time_tick_accumulator >= TICK_RATE {
-        // `ClientLevel.tick` moves the border before the time.
-        game.world_border.tick();
-        game.sky_state.game_time = game.sky_state.game_time.wrapping_add(1);
-        game.clocks.tick(game.sky_state.game_time);
-        game.sync_day_time();
-        game.sample_biomes(gfx.renderer.camera_render_position());
-        game.environment_probe.tick(game.resolve_environment());
-        core.time_tick_accumulator -= TICK_RATE;
-    }
 
     if game.input_live() && game.chunk_load_bench.is_none() {
         gfx.renderer.update_camera(
@@ -3626,7 +3655,9 @@ pub fn update_game(
         game.pending_load_rescan = true;
     }
 
-    let partial_tick = core.tick_accumulator / TICK_RATE;
+    let partial_tick = core.tick_accumulator;
+    let world_partial_tick = game.tick_rate.partial_tick(partial_tick, false);
+    let frozen_entities = game.frozen_entities();
 
     let enter = core.input.enter_pressed();
     let tab = core.input.tab_pressed();
@@ -3720,8 +3751,12 @@ pub fn update_game(
     // Vanilla `Camera.setup` follows the camera entity: a spectated mob's
     // eye and view rotation, else the local player's.
     let spectated = game.spectated();
+    let camera_entity_partial = game.camera_entity.map_or(partial_tick, |id| {
+        game.tick_rate
+            .partial_tick(partial_tick, !frozen_entities.contains(&id))
+    });
     let camera_pivot = match spectated {
-        Some(e) => e.eye_position(partial_tick),
+        Some(e) => e.eye_position(camera_entity_partial),
         None => {
             riding_cart_eye(game, partial_tick).unwrap_or_else(|| {
                 game.player
@@ -3734,7 +3769,7 @@ pub fn update_game(
     gfx.renderer
         .set_camera_yaw_ease(game.rider_yaw_turn * (1.0 - partial_tick));
     gfx.renderer
-        .set_entity_camera_look(spectated.map(|e| e.view_look(partial_tick)));
+        .set_entity_camera_look(spectated.map(|e| e.view_look(camera_entity_partial)));
     gfx.renderer.set_sleeping_camera_look(is_sleeping.then(|| {
         sleeping_direction
             .map(BedDirection::camera_yaw_deg)
@@ -5377,6 +5412,9 @@ pub fn update_game(
             .iter()
             .filter(|&(&id, _)| !(first_person && game.camera_entity == Some(id)))
             .map(|(&entity_id, e)| {
+                let partial_tick = game
+                    .tick_rate
+                    .partial_tick(partial_tick, !frozen_entities.contains(&entity_id));
                 let interp_pos = e.prev_position.lerp(e.position, partial_tick as f64);
                 let extras = entity_extras(
                     entity_id,
@@ -5665,7 +5703,7 @@ pub fn update_game(
         });
     }
 
-    let clock_partial_tick = sky_partial_tick(core);
+    let clock_partial_tick = sky_partial_tick(core, game);
     let min_y = game.chunk_store.min_y();
     // `ClientLevelData.getHorizonHeight`.
     let horizon = if game.flat { f64::from(min_y) } else { 63.0 };
@@ -5711,7 +5749,7 @@ pub fn update_game(
             &mut gfx.renderer,
             camera,
             anchor,
-            partial_tick,
+            world_partial_tick,
             |item| {
                 outline(item.is_glowing, false, &|| {
                     scoreboard_name(&game.tab_list, item.uuid, None)
@@ -5731,12 +5769,15 @@ pub fn update_game(
             &mut gfx.renderer,
             eye,
             anchor,
-            partial_tick,
+            world_partial_tick,
         ));
     }
 
-    let mut moving_block_renders =
-        moving_block_renders(game, gfx.renderer.camera_render_position(), partial_tick);
+    let mut moving_block_renders = moving_block_renders(
+        game,
+        gfx.renderer.camera_render_position(),
+        world_partial_tick,
+    );
 
     let flames =
         super::flame::Flames::new(gfx.renderer.uv_map(), gfx.renderer.camera_orientation());
@@ -5751,6 +5792,8 @@ pub fn update_game(
             orientation: gfx.renderer.camera_orientation(),
             camera_rot: gfx.renderer.camera_rotation_deg(),
             partial: partial_tick,
+            world_partial: world_partial_tick,
+            is_frozen: &|id| frozen_entities.contains(&id),
             flames,
             block_render: game.block_registry.render_view(),
             mesh_dispatcher: &game.mesh_dispatcher,
@@ -5767,7 +5810,7 @@ pub fn update_game(
         entity_renders.extend(spawner_renders(
             game,
             &world_light,
-            partial_tick,
+            world_partial_tick,
             gfx.renderer.camera_render_position(),
         ));
     }
@@ -5799,7 +5842,7 @@ pub fn update_game(
             &entity_renders,
             &game.item_entity_store,
             *gfx.renderer.camera_pivot_position(),
-            partial_tick,
+            world_partial_tick,
         )
     } else {
         Vec::new()
@@ -5896,7 +5939,7 @@ pub fn update_game(
                         phase: crate::world::block_entity::banner_phase(
                             pos,
                             game.sky_state.game_time as i64,
-                            partial_tick,
+                            world_partial_tick,
                         ),
                         layers: std::iter::once(layer(
                             crate::renderer::pipelines::block_entity::BANNER_PATTERN_BASE.into(),
@@ -5911,7 +5954,7 @@ pub fn update_game(
                 let openness_at = |p: &BlockPos| {
                     game.block_entity_anim
                         .container(p)
-                        .map(|a| a.openness(partial_tick))
+                        .map(|a| a.openness(world_partial_tick))
                         .unwrap_or(0.0)
                 };
                 let light_at =
@@ -5955,7 +5998,7 @@ pub fn update_game(
                                             be.pot_wobble.and_then(|wobble| {
                                                 wobble.angle(
                                                     game.sky_state.game_time as i64,
-                                                    partial_tick,
+                                                    world_partial_tick,
                                                 )
                                             }),
                                         )
@@ -6004,7 +6047,7 @@ pub fn update_game(
                     &mut custom_quads,
                     gateway,
                     origin,
-                    partial_tick,
+                    world_partial_tick,
                     game.sky_state.game_time,
                     game.chunk_store.min_y() + game.chunk_store.height() as i32 - 1,
                 );
@@ -6018,7 +6061,7 @@ pub fn update_game(
     }
     gfx.renderer.set_custom_geometry(
         custom_quads,
-        ((game.sky_state.game_time % 24000) as f32 + partial_tick) / 24000.0,
+        ((game.sky_state.game_time % 24000) as f32 + world_partial_tick) / 24000.0,
     );
 
     let weather_columns = if benchmark_running {
@@ -6040,8 +6083,11 @@ pub fn update_game(
     let particle_quads = if no_ambience {
         Vec::new()
     } else {
-        game.particle_store
-            .extract(partial_tick, gfx.renderer.camera_anchor(), &world_light)
+        game.particle_store.extract(
+            world_partial_tick,
+            gfx.renderer.camera_anchor(),
+            &world_light,
+        )
     };
 
     let effective_rd = if game.server_render_distance > 0 {
@@ -6065,6 +6111,9 @@ pub fn update_game(
         let camera = gfx.renderer.camera_render_position();
         let mut list = Vec::new();
         for (&entity_id, entity) in &game.entity_store.living {
+            let partial_tick = game
+                .tick_rate
+                .partial_tick(partial_tick, !frozen_entities.contains(&entity_id));
             // The camera entity never shows its own name.
             if entity.player_uuid == Some(core.user.uuid) {
                 continue;
@@ -6233,7 +6282,7 @@ pub fn update_game(
         &nameplate_renders,
         &sign_renders,
         &weather_columns,
-        &game.world_border.render_state(sky_partial_tick(core)),
+        &game.world_border.render_state(sky_partial_tick(core, game)),
         if no_ambience {
             crate::renderer::CloudMode::Off
         } else {
@@ -8278,8 +8327,9 @@ fn tick_block_light_flicker(flicker: f32) -> f32 {
 }
 
 /// How far the clock is between its last tick and the next.
-fn sky_partial_tick(core: &AppCore) -> f32 {
-    (core.time_tick_accumulator / TICK_RATE).clamp(0.0, 1.0)
+fn sky_partial_tick(core: &AppCore, game: &GameState) -> f32 {
+    game.tick_rate
+        .partial_tick(core.tick_accumulator.clamp(0.0, 1.0), false)
 }
 
 /// Vanilla `LightmapRenderStateExtractor.extract`, which samples the
@@ -8303,7 +8353,6 @@ mod tests {
         MeshGate, detached_distance, has_red_overlay, scroll_wheel, section_bit, section_bits,
         tick_block_light_flicker, ticks_to_run, vehicle_chain,
     };
-    use crate::app::TICK_RATE;
 
     /// The chain climbs from a rider to its root vehicle, and a loop stops
     /// after as many steps as there are riders.
@@ -8318,16 +8367,16 @@ mod tests {
 
     #[test]
     fn owed_ticks_run_and_keep_the_residual() {
-        let mut acc = 2.5 * TICK_RATE;
+        let mut acc = 2.5;
         assert_eq!(ticks_to_run(&mut acc), 2);
-        assert!((acc - 0.5 * TICK_RATE).abs() < 1e-4);
+        assert!((acc - 0.5).abs() < 1e-4);
     }
 
     #[test]
     fn owed_ticks_cap_at_ten_and_drop_the_rest() {
-        let mut acc = 25.5 * TICK_RATE;
+        let mut acc = 25.5;
         assert_eq!(ticks_to_run(&mut acc), 10);
-        assert!(acc < TICK_RATE);
+        assert!(acc < 1.0);
     }
 
     #[test]
@@ -8544,6 +8593,13 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
 
 /// The non-living entities' client tick, after the item entities'; the ids
 /// it discarded.
+/// `ItemPickupParticle.tick` for the pickups of non-item entities.
+fn tick_pickups(game: &mut GameState) {
+    let (local_player, entities) = (&game.player, &game.entity_store);
+    let target_of = |id: i32| pickup_target(local_player, entities, id);
+    game.non_living_store.tick_pickups(&target_of);
+}
+
 fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
     use crate::entity::non_living::OrbTarget;
     // `ExperienceOrb.followNearbyPlayer` skips spectators.
@@ -8593,10 +8649,9 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
                 ),
             })
     };
-    let local_player = &game.player;
-    let entities = &game.entity_store;
-    let pickup_target_of = |id: i32| pickup_target(local_player, entities, id);
     let targets = hit_targets(game);
+    let frozen = game.frozen_entities();
+    let is_frozen = |id: i32| frozen.contains(&id);
     // Players' scoreboard names, for their teams.
     let player_name = |id: i32| {
         if id == player_id {
@@ -8622,9 +8677,9 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
         tags: game.block_registry.tags(),
         players: &players,
         owner_of: &owner_of,
-        pickup_target_of: &pickup_target_of,
         targets: &targets,
         teams_allow_damage: &teams_allow_damage,
+        is_frozen: &is_frozen,
     };
     let discarded = game.non_living_store.tick(&world);
     for _ in 0..game.non_living_store.rockets_attached_to(player_id) {

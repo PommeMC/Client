@@ -325,11 +325,11 @@ fn water_level_above(
 /// `Entity.commonTick`, which every client entity runs before its tick:
 /// the old pose kept, then a step toward a pose the server sent. A boat's
 /// yaw is its body yaw.
-fn interpolate(boat: &mut LivingEntity) {
+fn interpolate(boat: &mut LivingEntity, world: CollisionWorld<'_>) {
     boat.prev_position = boat.position;
     boat.prev_look_dir = boat.look_dir;
     boat.prev_body_y_rot_deg = boat.body_y_rot_deg;
-    if boat.interpolate() {
+    if boat.interpolate(1.0, world) {
         boat.body_y_rot_deg = boat.look_dir.y_rot_deg();
     }
 }
@@ -374,7 +374,7 @@ fn tick_bubbles_and_paddles(sim: &mut BoatSim) {
 /// Vanilla `tick` for a boat this client doesn't steer: it follows the
 /// server, so its own motion and turn are dropped.
 pub fn tick_client(boat: &mut LivingEntity, chunk_store: &ChunkStore, table: BlockStateTable) {
-    interpolate(boat);
+    interpolate(boat, CollisionWorld::new(chunk_store, table));
     tick_status(boat, chunk_store, table);
     boat.velocity = DVec3::ZERO;
     boat.boat_sim.delta_rotation = 0.0;
@@ -394,7 +394,7 @@ pub fn tick_controlled(
     table: BlockStateTable,
     tags: &BlockTags,
 ) -> [bool; 2] {
-    interpolate(boat);
+    interpolate(boat, CollisionWorld::new(chunk_store, table));
     tick_status(boat, chunk_store, table);
 
     // `Entity.updateFluidInteraction` from `super.tick()`.

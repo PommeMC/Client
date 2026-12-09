@@ -9,6 +9,7 @@ pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
+pub mod interpolation;
 pub mod light;
 pub mod minecart;
 pub mod minecart_lerp;
@@ -32,19 +33,24 @@ use simdnbt::owned::NbtCompound;
 
 use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
+use crate::entity::interpolation::{
+    Interpolation, LinearInterpolation, Pose, PositionPath, SteppedInterpolation,
+};
 use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::net::handler::named_variant_index;
 use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
-use crate::physics::collision::resolve_collision;
+use crate::physics::collision::{CollisionWorld, no_collision, resolve_collision};
+use crate::physics::movement::{PistonDeltas, push_living_by_moving_piston};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::pipelines::entity_renderer::{
     ARMOR_SLOTS, ArmorRenderInfo, armor_render_info,
 };
 use crate::world::block::{BlockStateTable, FluidKind};
 use crate::world::chunk::ChunkStore;
+use crate::world::piston::MovingPiston;
 
 /// `Entity.FLAG_ONFIRE` (bit 0) of the shared entity flags byte (index 0).
 const SHARED_FLAG_ON_FIRE: u8 = 0x01;
@@ -809,6 +815,26 @@ fn normalize_player_index_at(kind: EntityKind, index: u8, protocol: i32) -> u8 {
 }
 
 const INTERPOLATION_STEPS: i32 = 3;
+
+/// `EntityType.updateInterval`: the ticks a living entity takes to reach an
+/// update.
+fn update_interval(kind: EntityKind) -> u32 {
+    match kind {
+        EntityKind::Allay | EntityKind::Player => 2,
+        _ => INTERPOLATION_STEPS as u32,
+    }
+}
+
+/// A boat's `AbstractBoat.createInterpolationHandler` is linear; every other
+/// living entity takes `LivingEntity`'s stepped one.
+fn new_interpolation(kind: EntityKind, pose: Pose) -> Interpolation {
+    if is_boat(kind) {
+        Interpolation::Linear(LinearInterpolation::new(INTERPOLATION_STEPS as u32, pose))
+    } else {
+        Interpolation::Stepped(SteppedInterpolation::new(update_interval(kind), pose))
+    }
+}
+
 /// Vanilla `LivingEntity.hurtDuration`, never assigned anything but 10.
 pub const HURT_DURATION: u8 = 10;
 /// Vanilla default arm-swing duration in ticks
@@ -1081,12 +1107,11 @@ pub struct LivingEntity {
     tentacle_movement: f32,
     tentacle_speed: f32,
     rotate_speed: f32,
-    interp_target: Position,
     /// The position the server's relative moves decode against
     /// (`Entity.getPositionCodec`).
     position_base: Position,
-    interp_look_dir: LookDirection,
-    interp_steps: i32,
+    interpolation: Interpolation,
+    pub(crate) piston_deltas: PistonDeltas,
     interp_head_y_rot_deg: f32,
     interp_head_y_rot_steps: i32,
 }
@@ -1320,9 +1345,13 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
 }
 
 pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
-    let dims = living_entity_dimensions(entity);
+    make_bounding_box(living_entity_dimensions(entity), entity.position.into())
+}
+
+/// `Entity.makeBoundingBox`.
+fn make_bounding_box(dims: EntityDimensions, position: DVec3) -> Aabb {
     Aabb::from_center(
-        entity.position.into(),
+        position,
         f64::from(dims.width) * 0.5,
         f64::from(dims.height) * 0.5,
     )
@@ -1566,10 +1595,16 @@ impl LivingEntity {
             tentacle_movement: 0.0,
             tentacle_speed: 1.0 / (fastrand::f32() + 1.0) * 0.2,
             rotate_speed: 0.0,
-            interp_target: position,
             position_base: position,
-            interp_look_dir: look_dir,
-            interp_steps: 0,
+            piston_deltas: PistonDeltas::default(),
+            interpolation: new_interpolation(
+                entity_type,
+                Pose {
+                    position: *position,
+                    y_rot: look_dir.y_rot_deg(),
+                    x_rot: look_dir.x_rot_deg(),
+                },
+            ),
             interp_head_y_rot_deg: y_rot_deg,
             interp_head_y_rot_steps: 0,
         }
@@ -1627,44 +1662,56 @@ impl LivingEntity {
         )
     }
 
-    fn interpolate_to_pos(&mut self, pos: Position) {
-        self.interp_target = pos;
-        self.position_base = pos;
-        self.interp_steps = INTERPOLATION_STEPS;
+    fn pose(&self) -> Pose {
+        Pose {
+            position: *self.position,
+            y_rot: self.look_dir.y_rot_deg(),
+            x_rot: self.look_dir.x_rot_deg(),
+        }
+    }
+
+    /// `Entity.moveOrInterpolateTo`: a position path and a rotation, either of
+    /// which the packet may leave out. `base` is where the server's
+    /// relative moves decode against next.
+    pub fn move_or_interpolate_to(
+        &mut self,
+        path: Option<PositionPath>,
+        rotation: Option<(f32, f32)>,
+    ) {
+        if let Some(path) = &path {
+            self.position_base = Position::from(path.end(*self.position_base));
+        }
+        self.interpolation
+            .interpolate_to(self.pose(), path.as_ref(), rotation);
     }
 
     /// Vanilla `getClientPosition`: where it's interpolating to, or where it
     /// is.
     pub fn client_position(&self) -> Position {
-        if self.interp_steps > 0 {
-            self.interp_target
-        } else {
-            self.position
-        }
+        self.interpolation
+            .target()
+            .map_or(self.position, |pose| Position::from(pose.position))
     }
 
     /// `InterpolationHandler.interpolate`: one step toward the server's pose;
     /// false when none is left.
-    pub fn interpolate(&mut self) -> bool {
-        if self.interp_steps == 0 {
+    pub fn interpolate(&mut self, relative_tick_speed: f32, world: CollisionWorld<'_>) -> bool {
+        let entity = self.pose();
+        let context = CollisionContext::entity(self.position.y, self.is_crouching, false);
+        let dims = living_entity_dimensions(self);
+        let fits = |position| no_collision(world, &make_bounding_box(dims, position), &context);
+        let Some(pose) = self
+            .interpolation
+            .interpolate(entity, relative_tick_speed, fits)
+        else {
             return false;
-        }
-        let alpha = 1.0 / self.interp_steps as f64;
-        self.position = self.position.lerp(self.interp_target, alpha);
-        let y_rot = lerp_angle(
-            self.look_dir.y_rot_deg(),
-            self.interp_look_dir.y_rot_deg(),
-            1.0 / self.interp_steps as f32,
-        );
-        let x_rot = self.look_dir.x_rot_deg()
-            + (self.interp_look_dir.x_rot_deg() - self.look_dir.x_rot_deg())
-                / self.interp_steps as f32;
-        self.look_dir = LookDirection::new(y_rot, x_rot);
-        self.interp_steps -= 1;
+        };
+        self.position = Position::from(pose.position);
+        self.look_dir = LookDirection::new(pose.y_rot, pose.x_rot);
         true
     }
 
-    pub fn tick_interpolation(&mut self) {
+    pub fn tick_interpolation(&mut self, relative_tick_speed: f32, world: CollisionWorld<'_>) {
         self.prev_position = self.position;
         self.prev_look_dir = self.look_dir;
         self.prev_head_y_rot_deg = self.head_y_rot_deg;
@@ -1672,7 +1719,7 @@ impl LivingEntity {
         self.prev_velocity = self.velocity;
         self.fall_fly_ticks = next_fall_fly_ticks(self.fall_fly_ticks, self.is_fall_flying);
 
-        let interpolated = self.interpolate();
+        let interpolated = self.interpolate(relative_tick_speed, world);
         // `EnderDragon.aiStep` replaces `LivingEntity.aiStep`.
         if self.entity_type == EntityKind::EnderDragon {
             return;
@@ -2500,12 +2547,20 @@ impl ItemEntityStore {
         &mut self,
         chunk_store: &ChunkStore,
         block_state_table: crate::world::block::BlockStateTable,
+        is_frozen: &dyn Fn(i32) -> bool,
     ) {
         for (&id, entity) in self.items.iter_mut() {
+            if is_frozen(id) {
+                continue;
+            }
             entity.prev_position = entity.position;
             tick_item_physics(id, entity, chunk_store, block_state_table);
             entity.age += 1;
         }
+    }
+
+    /// `ItemPickupParticle.tick`.
+    pub fn tick_pickups(&mut self) {
         for pickup in &mut self.pickups {
             pickup.life += 1;
         }
@@ -2669,17 +2724,57 @@ impl EntityStore {
             .insert(id, LivingEntity::new(entity_type, position, look_dir, uuid));
     }
 
-    pub fn move_living_delta(&mut self, id: i32, dx: f64, dy: f64, dz: f64, on_ground: bool) {
-        if let Some(entity) = self.living.get_mut(&id) {
-            let target = entity.position_base + DVec3::new(dx, dy, dz);
-            entity.interpolate_to_pos(target);
-            entity.on_ground = on_ground;
-        }
+    /// `handleMoveEntity`: `steps` are the deltas of a stepped move, each from
+    /// the position before it with the ticks it takes; none for a move in
+    /// one piece.
+    pub fn move_living(
+        &mut self,
+        id: i32,
+        delta: Option<(DVec3, &[(DVec3, u32)])>,
+        rotation: Option<(f32, f32)>,
+        on_ground: bool,
+    ) {
+        let Some(entity) = self.living.get_mut(&id) else {
+            return;
+        };
+        let path = delta.map(|(total, steps)| {
+            let base = *entity.position_base;
+            if steps.is_empty() {
+                return PositionPath::Linear(base + total);
+            }
+            let mut at = base;
+            PositionPath::Stepped(
+                steps
+                    .iter()
+                    .map(|&(step, ticks)| {
+                        at += step;
+                        (at, ticks)
+                    })
+                    .collect(),
+            )
+        });
+        entity.move_or_interpolate_to(path, rotation);
+        entity.on_ground = on_ground;
     }
 
-    pub fn teleport_living(&mut self, id: i32, position: Position, on_ground: bool) {
+    /// `handleTeleportEntity` and `handleEntityPositionSync`: `steps` is a
+    /// stepped path's positions with the ticks to each, none for a single
+    /// one.
+    pub fn teleport_living(
+        &mut self,
+        id: i32,
+        position: Position,
+        steps: &[(DVec3, u32)],
+        rotation: (f32, f32),
+        on_ground: bool,
+    ) {
         if let Some(entity) = self.living.get_mut(&id) {
-            entity.interpolate_to_pos(position);
+            let path = if steps.is_empty() {
+                PositionPath::Linear(*position)
+            } else {
+                PositionPath::Stepped(steps.to_vec())
+            };
+            entity.move_or_interpolate_to(Some(path), Some(rotation));
             entity.on_ground = on_ground;
         }
     }
@@ -3007,7 +3102,7 @@ impl EntityStore {
     ) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.position_base = position;
-            entity.interp_steps = 0;
+            entity.interpolation.cancel();
             entity.position = position;
             entity.prev_position = position;
             entity.body_y_rot_deg = look.y_rot_deg();
@@ -3176,17 +3271,6 @@ impl EntityStore {
         }
     }
 
-    /// Rotation half of any movement packet: rotation plus onGround. Extends
-    /// any in-flight position lerp instead of re-targeting it (vanilla
-    /// `moveOrInterpolateTo` rotation overloads).
-    pub fn rotate_living(&mut self, id: i32, y_rot_deg: f32, x_rot_deg: f32, on_ground: bool) {
-        if let Some(entity) = self.living.get_mut(&id) {
-            entity.interp_look_dir = LookDirection::new(y_rot_deg, x_rot_deg);
-            entity.interp_steps = entity.interp_steps.max(INTERPOLATION_STEPS);
-            entity.on_ground = on_ground;
-        }
-    }
-
     pub fn update_head_rotation(&mut self, id: i32, head_y_rot_deg: f32) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.interp_head_y_rot_deg = head_y_rot_deg;
@@ -3232,6 +3316,20 @@ impl EntityStore {
         }
     }
 
+    /// `PistonMovingBlockEntity.tick`'s push of every mob and boat in the way.
+    pub fn push_by_moving_piston(
+        &mut self,
+        world: CollisionWorld<'_>,
+        pos: BlockPos,
+        piston: &MovingPiston,
+        new_progress: f32,
+        tick: u64,
+    ) {
+        for entity in self.living.values_mut() {
+            push_living_by_moving_piston(entity, world, pos, piston, new_progress, tick);
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn tick_living(
         &mut self,
@@ -3242,10 +3340,15 @@ impl EntityStore {
         pusher_allowed: impl Fn(i32, &LivingEntity) -> bool,
         simulation_distance: u32,
         controlled_vehicle_id: Option<i32>,
+        is_frozen: &dyn Fn(i32) -> bool,
+        relative_tick_speed: f32,
     ) -> DVec3 {
         let mut local_push = DVec3::ZERO;
         let thundering = self.thundering;
         for (&id, entity) in &mut self.living {
+            if is_frozen(id) {
+                continue;
+            }
             if is_boat(entity.entity_type) {
                 // The boat the player steers ticks before its rider.
                 if Some(id) == controlled_vehicle_id {
@@ -3267,7 +3370,10 @@ impl EntityStore {
                 }
                 continue;
             }
-            entity.tick_interpolation();
+            entity.tick_interpolation(
+                relative_tick_speed,
+                CollisionWorld::new(chunks, block_state_table),
+            );
             let dx = entity.position.x - entity.prev_position.x;
             let dz = entity.position.z - entity.prev_position.z;
             entity.tick_body_rotation(dx, dz);
@@ -3610,6 +3716,7 @@ mod tests {
     use simdnbt::owned::NbtTag;
 
     use super::*;
+    use crate::world::block::model::Direction;
 
     fn compound(fields: Vec<(&str, NbtTag)>) -> NbtCompound {
         let mut compound = NbtCompound::new();
@@ -4073,7 +4180,7 @@ mod tests {
         store.set_living_motion(2, DVec3::new(0.002, 0.002, 0.002));
         let velocity = |store: &mut EntityStore, id| {
             let e = store.living.get_mut(&id).unwrap();
-            e.tick_interpolation();
+            e.tick_interpolation(1.0, world());
             e.velocity
         };
         let v = velocity(&mut store, 1);
@@ -4497,6 +4604,13 @@ mod tests {
         assert!(strider.is_baby && strider.is_suffocating);
     }
 
+    fn world() -> CollisionWorld<'static> {
+        CollisionWorld::new(
+            Box::leak(Box::new(ChunkStore::new(2))),
+            BlockStateTable::native(),
+        )
+    }
+
     fn tick(store: &mut EntityStore) {
         store.tick_living(
             &ChunkStore::new(2),
@@ -4506,7 +4620,85 @@ mod tests {
             |_, _| true,
             10,
             None,
+            &|_| false,
+            1.0,
         );
+    }
+
+    /// A player's update takes two ticks, another mob's three
+    /// (`EntityType.updateInterval`).
+    #[test]
+    fn a_player_reaches_an_update_in_two_ticks_and_a_pig_in_three() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Player, Position::default());
+        spawn(&mut store, 2, EntityKind::Pig, Position::default());
+        for id in [1, 2] {
+            store.move_living(id, Some((DVec3::new(6.0, 0.0, 0.0), &[])), None, true);
+        }
+        let xs = |store: &EntityStore| [1, 2].map(|id| store.living[&id].position.x.round());
+        tick(&mut store);
+        assert_eq!(xs(&store), [3.0, 2.0]);
+        tick(&mut store);
+        assert_eq!(xs(&store), [6.0, 4.0]);
+        tick(&mut store);
+        assert_eq!(xs(&store), [6.0, 6.0]);
+    }
+
+    /// A stepped move is walked step by step and decodes against the end of the
+    /// path.
+    /// An extending piston carries a mob in its way along, without waiting for
+    /// the server.
+    #[test]
+    fn a_piston_pushes_a_mob_in_its_way() {
+        let mut store = EntityStore::new();
+        spawn(
+            &mut store,
+            1,
+            EntityKind::Pig,
+            Position::new(8.7, 64.0, 8.5),
+        );
+        let stone = BlockStateTable::native().find_state("stone", &[]);
+        let mut piston = MovingPiston::new(stone, Direction::East, true, false);
+        piston.progress = 0.5;
+        store.push_by_moving_piston(world(), BlockPos::new(8, 64, 8), &piston, 1.0, 1);
+        assert!(store.living[&1].position.x > 8.7);
+    }
+
+    #[test]
+    fn a_stepped_move_walks_its_steps() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Pig, Position::default());
+        let steps = [
+            (DVec3::new(1.0, 0.0, 0.0), 1),
+            (DVec3::new(2.0, 0.0, 0.0), 2),
+        ];
+        store.move_living(1, Some((DVec3::new(3.0, 0.0, 0.0), &steps)), None, true);
+        tick(&mut store);
+        assert_eq!(store.living[&1].position.x, 1.0);
+        tick(&mut store);
+        tick(&mut store);
+        assert_eq!(store.living[&1].position.x, 3.0);
+        assert_eq!(store.living[&1].position_base.x, 3.0);
+    }
+
+    #[test]
+    fn a_frozen_mob_does_not_age() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Pig, Position::default());
+        store.tick_living(
+            &ChunkStore::new(2),
+            BlockStateTable::native(),
+            Position::default(),
+            None,
+            |_, _| true,
+            10,
+            None,
+            &|id| id == 1,
+            1.0,
+        );
+        assert_eq!(store.living[&1].age_in_ticks, 0);
+        tick(&mut store);
+        assert_eq!(store.living[&1].age_in_ticks, 1);
     }
 
     #[test]
@@ -4603,6 +4795,8 @@ mod tests {
             |id, _| id != 5,
             10,
             None,
+            &|_| false,
+            1.0,
         );
         let expected = f64::from(0.05_f32) * 0.5;
 
@@ -4631,12 +4825,12 @@ mod tests {
             Position::new(0.0, 64.0, 0.0),
         );
         store.set_living_motion(1, DVec3::new(1.0, 0.0, 0.0));
-        store.move_living_delta(1, 1.0, 0.0, 0.0, true);
+        store.move_living(1, Some((DVec3::X, &[])), None, true);
         tick(&mut store);
         assert_eq!(store.living[&1].velocity, DVec3::new(1.0, 0.0, 0.0));
 
         let entity = store.living.get_mut(&1).unwrap();
-        entity.interp_steps = 0;
+        entity.interpolation.cancel();
         tick(&mut store);
         assert_eq!(store.living[&1].velocity, DVec3::new(0.98, 0.0, 0.0));
     }
@@ -4690,7 +4884,7 @@ mod tests {
             EntityKind::Zombie,
             Position::new(0.0, 64.0, 0.0),
         );
-        store.move_living_delta(1, 3.0, 0.0, 0.0, true);
+        store.move_living(1, Some((DVec3::new(3.0, 0.0, 0.0), &[])), None, true);
         let before = store.living[&1].position;
 
         tick(&mut store);
@@ -4792,7 +4986,7 @@ mod tests {
         items.spawn_item(2, uuid::Uuid::nil(), start, DVec3::ZERO);
         items.apply_entity_data(2, 5, MetaValue::Bool(true));
         for _ in 0..5 {
-            items.tick(&chunks, BlockStateTable::native());
+            items.tick(&chunks, BlockStateTable::native(), &|_| false);
         }
         assert!(items.items[&1].position.y < start.y);
         assert_eq!(items.items[&2].position.y, start.y);
@@ -4806,14 +5000,14 @@ mod tests {
         let player = store.living.get_mut(&1).unwrap();
         assert!(player.is_fall_flying);
         player.velocity = DVec3::new(0.0, -0.2, 1.0);
-        player.tick_interpolation();
+        player.tick_interpolation(1.0, world());
         let before = player.velocity;
-        player.tick_interpolation();
+        player.tick_interpolation(1.0, world());
         assert_eq!(player.fall_fly_ticks, 2);
         assert_eq!(player.prev_velocity, before);
         store.apply_entity_data(1, 0, MetaValue::Byte(0));
         let player = store.living.get_mut(&1).unwrap();
-        player.tick_interpolation();
+        player.tick_interpolation(1.0, world());
         assert_eq!(player.fall_fly_ticks, 0);
     }
 

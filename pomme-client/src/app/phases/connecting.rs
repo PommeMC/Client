@@ -38,7 +38,7 @@ pub fn update_connecting(
 
     // Added before the drain, which takes everything once a tick is owed.
     if matches!(connect_phase, ConnectionPhase::Loading) && game.level_load.is_some() {
-        core.tick_accumulator += dt;
+        core.tick_accumulator += dt / game.tick_rate.client_tick_seconds();
     }
     let disconnect_reason = core.drain_network_events(
         connection,

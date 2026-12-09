@@ -1,0 +1,80 @@
+# A boat a piston pushes under /tick freeze moves only on the ticks /tick step
+# lets through.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -57 4.5 0 40"
+
+[[step]]
+chat = "/setblock 0 -60 6 minecraft:piston[facing=east]"
+
+[[step]]
+chat = "/summon minecraft:oak_boat 1.9 -60 6.5 {Rotation:[90f,0f]}"
+
+[[step]]
+expect = { entity = "oak_boat" }
+
+[[step]]
+look_at = [1.9, -59.8, 6.5]
+
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/setblock 0 -60 5 minecraft:redstone_block"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "frozen"
+
+[[step]]
+chat = "/tick step 1"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "step1"
+
+[[step]]
+chat = "/tick step 1"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "step2"
+
+[[step]]
+chat = "/tick step 3"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "pushed"
+
+[[step]]
+chat = "/tick unfreeze"
+
+[[step]]
+chat = "/kill @e[type=oak_boat]"
+
+[[step]]
+chat = "/fill 0 -60 5 2 -60 6 minecraft:air"
+
+[[step]]
+chat = "/gamerule advance_time true"
