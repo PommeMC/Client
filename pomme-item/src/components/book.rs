@@ -44,7 +44,7 @@ fn read_string(max: usize) -> impl Fn(&mut Reader) -> DecodeResult<String> {
     move |r| r.utf(max).map(str::to_owned)
 }
 
-fn write_string(buf: &mut Vec<u8>, value: &String) {
+fn write_string(buf: &mut Vec<u8>, value: &str) {
     write_utf(buf, value);
 }
 
