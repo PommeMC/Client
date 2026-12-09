@@ -24,16 +24,16 @@ timeout_ms = 30000
 chat = "/fill 1546 -60 -2 1556 -57 -2 minecraft:stone"
 
 [[step]]
-chat = "/setblock 1547 -60 1 minecraft:lectern[facing=north,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
+chat = '''/setblock 1547 -60 1 minecraft:lectern[facing=north,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:[{text:"The first page of the test book, long enough to wrap onto a second line."},{text:"Second page",color:"dark_red"},{text:"Third page"}]}}},Page:0}'''
 
 [[step]]
-chat = "/setblock 1549 -60 1 minecraft:lectern[facing=east,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
+chat = '''/setblock 1549 -60 1 minecraft:lectern[facing=east,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:[{text:"The first page of the test book, long enough to wrap onto a second line."},{text:"Second page",color:"dark_red"},{text:"Third page"}]}}},Page:0}'''
 
 [[step]]
-chat = "/setblock 1551 -60 1 minecraft:lectern[facing=south,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
+chat = '''/setblock 1551 -60 1 minecraft:lectern[facing=south,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:[{text:"The first page of the test book, long enough to wrap onto a second line."},{text:"Second page",color:"dark_red"},{text:"Third page"}]}}},Page:0}'''
 
 [[step]]
-chat = "/setblock 1553 -60 1 minecraft:lectern[facing=west,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:['{"text":"The first page of the test book, long enough to wrap onto a second line."}','{"text":"Second page","color":"dark_red"}','{"text":"Third page"}']}}},Page:0}"
+chat = '''/setblock 1553 -60 1 minecraft:lectern[facing=west,has_book=true]{Book:{id:"minecraft:written_book",count:1,components:{"minecraft:written_book_content":{title:"Test",author:"Pomme",pages:[{text:"The first page of the test book, long enough to wrap onto a second line."},{text:"Second page",color:"dark_red"},{text:"Third page"}]}}},Page:0}'''
 
 [[step]]
 chat = "/setblock 1555 -60 1 minecraft:lectern[facing=south]"

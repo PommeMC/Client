@@ -230,6 +230,12 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
     }
 }
 
+/// Whether the chunk mesh still draws the block's model under what the
+/// pipeline adds: a lectern's stand holds the book it draws.
+pub fn keeps_block_model(kind: BlockEntityKind) -> bool {
+    kind == BlockEntityKind::Lectern
+}
+
 /// Whether the block-entity pipeline draws a block of `kind`. A sign is its
 /// to draw only without a block model (assets from before 26.2): the old
 /// sign textures alone don't say so, as a resource pack can carry them onto
