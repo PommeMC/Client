@@ -73,7 +73,7 @@ impl Component for WritableBookContent {
 
     fn write(&self, buf: &mut Vec<u8>) {
         write_list(buf, &self.pages, |buf, page| {
-            write_filterable(buf, page, write_string);
+            write_filterable(buf, page, |buf, s| write_string(buf, s));
         });
     }
 
@@ -113,7 +113,7 @@ impl Component for WrittenBookContent {
     }
 
     fn write(&self, buf: &mut Vec<u8>) {
-        write_filterable(buf, &self.title, write_string);
+        write_filterable(buf, &self.title, |buf, s| write_string(buf, s));
         write_utf(buf, &self.author);
         write_var_i32(buf, self.generation);
         write_list(buf, &self.pages, |buf, page| {
