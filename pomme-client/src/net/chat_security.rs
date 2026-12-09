@@ -7,7 +7,7 @@ use parking_lot::Mutex;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::Pkcs1v15Sign;
 use rsa::pkcs8::{DecodePrivateKey, DecodePublicKey};
-use rsa::{RsaPrivateKey, RsaPublicKey};
+use rsa::{PrivateKey, PublicKey};
 use serde::Deserialize;
 use serde_json::Value;
 use sha1::Sha1;
@@ -149,7 +149,7 @@ impl LastSeenTracker {
 /// signature over its public half.
 #[derive(Debug)]
 pub struct ProfileKeyPair {
-    private_key: RsaPrivateKey,
+    private_key: PrivateKey,
     public_key_der: Vec<u8>,
     key_signature: Vec<u8>,
     expires_at_ms: u64,
@@ -196,11 +196,11 @@ impl ProfileKeyPair {
         .await?;
 
         let private_der = decode_pem_body(&response.key_pair.private_key)?;
-        let private_key = RsaPrivateKey::from_pkcs8_der(&private_der)
-            .or_else(|_| RsaPrivateKey::from_pkcs1_der(&private_der))
+        let private_key = PrivateKey::from_pkcs8_der(&private_der)
+            .or_else(|_| PrivateKey::from_pkcs1_der(&private_der))
             .map_err(|e| format!("player chat private key is malformed: {e}"))?;
         let public_key_der = decode_pem_body(&response.key_pair.public_key)?;
-        RsaPublicKey::from_public_key_der(&public_key_der)
+        PublicKey::from_public_key_der(&public_key_der)
             .map_err(|e| format!("player chat public key is malformed: {e}"))?;
         let key_signature = base64::engine::general_purpose::STANDARD
             .decode(response.public_key_signature_v2.as_bytes())
@@ -539,7 +539,7 @@ impl ChatSender {
 pub struct ValidatedChatSession {
     pub session_id: Uuid,
     pub expires_at_ms: u64,
-    pub public_key: RsaPublicKey,
+    pub public_key: PublicKey,
 }
 
 impl ValidatedChatSession {
@@ -567,7 +567,7 @@ pub struct SignedChatBody {
 
 #[derive(Clone, Debug, Default)]
 pub struct ProfileKeyServices {
-    keys: Vec<RsaPublicKey>,
+    keys: Vec<PublicKey>,
 }
 
 enum ServicesState {
@@ -641,7 +641,7 @@ impl ProfileKeyServices {
         profile_id: Uuid,
         data: &pomme_protocol::player_info::ChatSession,
     ) -> Result<ValidatedChatSession, String> {
-        let key = RsaPublicKey::from_public_key_der(&data.key)
+        let key = PublicKey::from_public_key_der(&data.key)
             .map_err(|e| format!("player profile public key is malformed: {e}"))?;
 
         let mut payload = Vec::with_capacity(24 + data.key.len());
@@ -721,9 +721,9 @@ fn decode_pem_body(pem: &str) -> Result<Vec<u8>, String> {
         .map_err(|e| format!("invalid PEM base64: {e}"))
 }
 
-fn decode_rsa_public_key_pem(pem: &str) -> Result<RsaPublicKey, String> {
+fn decode_rsa_public_key_pem(pem: &str) -> Result<PublicKey, String> {
     let der = decode_pem_body(pem)?;
-    RsaPublicKey::from_public_key_der(&der)
+    PublicKey::from_public_key_der(&der)
         .map_err(|e| format!("invalid services RSA public key: {e}"))
 }
 
@@ -813,7 +813,7 @@ L59jqlQpPBBT3EAbN66KEao=
     fn test_key_pair() -> Arc<ProfileKeyPair> {
         let der = decode_pem_body(TEST_KEY).unwrap();
         Arc::new(ProfileKeyPair {
-            private_key: RsaPrivateKey::from_pkcs8_der(&der).unwrap(),
+            private_key: PrivateKey::from_pkcs8_der(&der).unwrap(),
             public_key_der: vec![1, 2, 3],
             key_signature: vec![4, 5],
             expires_at_ms: 1_000,
@@ -837,7 +837,7 @@ L59jqlQpPBBT3EAbN66KEao=
         let remote = ValidatedChatSession {
             session_id: session.session_id,
             expires_at_ms: 0,
-            public_key: RsaPublicKey::from(&key_pair.private_key),
+            public_key: PublicKey::from(&key_pair.private_key),
         };
         let mut body = SignedChatBody {
             content: "hi".into(),

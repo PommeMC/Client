@@ -1352,7 +1352,8 @@ fn available_items(slots: &[ItemStack], spec: RecipeBookScreenSpec) -> HashMap<u
             }
         }
         CraftabilitySource::CraftingTable => {
-            // CraftingMenu: 3x3 crafting inputs 1..9 and player inventory 10..45.
+            // CraftingMenu: 3x3 crafting inputs 1..9 and player inventory
+            // 10..45.
             for index in 1..46 {
                 account_simple_stack(slots.get(index), &mut counts);
             }
@@ -2564,7 +2565,8 @@ fn render_overlay(
                 continue;
             }
             // Vanilla scales a normal 16px item by 0.375 around the ingredient
-            // grid position. This resolves to a 6px icon at button + 2 + 7*grid.
+            // grid position. This resolves to a 6px icon at button + 2 +
+            // 7*grid.
             push_book_stack(
                 elements,
                 rect[0] + (2.0 + *grid_x as f32 * 7.0) * scale,

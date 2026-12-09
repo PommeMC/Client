@@ -123,7 +123,8 @@ pub async fn resolve_candidates(server: &ServerAddr) -> Result<Vec<SocketAddr>, 
     }
     candidates.extend(extra);
 
-    // IPv4 before IPv6 (stable, so the SRV-correct entries stay ahead), deduped.
+    // IPv4 before IPv6 (stable, so the SRV-correct entries stay ahead),
+    // deduped.
     candidates.sort_by_key(SocketAddr::is_ipv6);
     let mut seen = HashSet::new();
     candidates.retain(|a| seen.insert(*a));

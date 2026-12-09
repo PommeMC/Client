@@ -109,7 +109,8 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             x_rot_deg: x_rot,
             on_ground,
         },
-        // TODO: apply `relative` (vanilla `PositionMoveRotation.calculateAbsolute`).
+        // TODO: apply `relative` (vanilla
+        // `PositionMoveRotation.calculateAbsolute`).
         EntityPacket::Teleport {
             id,
             change,

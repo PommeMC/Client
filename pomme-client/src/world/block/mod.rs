@@ -399,7 +399,8 @@ impl BlockStateData {
     }
 
     /// Cached `legacySolid`, falling back to `BlockBehaviour.calculateSolid`.
-    // TODO: older tables lack forceSolidOn/forceSolidOff (cobweb, bamboo_sapling).
+    // TODO: older tables lack forceSolidOn/forceSolidOff (cobweb,
+    // bamboo_sapling).
     pub(crate) fn legacy_solid(&self) -> bool {
         self.legacy_solid
             .unwrap_or_else(|| calculate_solid(self.shape))
@@ -475,7 +476,8 @@ impl BlockStateData {
             .map(|mask| mask & (1 << direction as u8) != 0)
     }
 
-    // TODO: read friction, speed and jump factors from the generated state table.
+    // TODO: read friction, speed and jump factors from the generated state
+    // table.
     pub(crate) fn movement_friction(&self) -> f32 {
         match self.id() {
             "ice" | "packed_ice" | "frosted_ice" => 0.98,

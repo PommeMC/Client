@@ -69,8 +69,9 @@ impl FolderRepositorySource {
 impl RepositorySource for FolderRepositorySource {
     fn load_packs(&mut self) -> io::Result<Vec<Pack>> {
         let (packs, discovered) = {
-            // No state borrow escapes into a pack or supplier. Avoid copying the
-            // entire ID cache/configuration just to stage a synchronous scan.
+            // No state borrow escapes into a pack or supplier. Avoid copying
+            // the entire ID cache/configuration just to stage a synchronous
+            // scan.
             let state = self.state.borrow();
             let mut roots = HashSet::new();
             let mut entries_seen = HashSet::new();
@@ -87,7 +88,8 @@ impl RepositorySource for FolderRepositorySource {
                     continue;
                 }
                 // Like Java, an unlistable optional root contributes no packs.
-                // COMPAT: Directory creation belongs to AppCore, not this source.
+                // COMPAT: Directory creation belongs to AppCore, not this
+                // source.
                 let entries = match std::fs::read_dir(root) {
                     Ok(entries) => entries,
                     Err(error) => {
@@ -146,7 +148,8 @@ impl RepositorySource for FolderRepositorySource {
                             continue;
                         }
                     };
-                    // Allocate only after metadata and its independent close succeed.
+                    // Allocate only after metadata and its independent close
+                    // succeed.
                     let id = state
                         .discovered
                         .get(&path)

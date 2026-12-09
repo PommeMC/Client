@@ -1763,7 +1763,8 @@ fn mob_definitions() -> Vec<MobDef> {
             baby_overlays: vec![],
         },
         // Vanilla `HappyGhastRenderer`. Slot 0 is `RopesLayer`; the harness
-        // draws in the equipment pass (`EntityRenderInfo::happy_ghast_harness`).
+        // draws in the equipment pass
+        // (`EntityRenderInfo::happy_ghast_harness`).
         MobDef {
             kind: EntityKind::HappyGhast,
             anim: AnimationType::Ghast,
@@ -1863,9 +1864,10 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![],
             baby_overlays: vec![],
         },
-        // TODO: `BeeStingerLayer` (stingers stuck in players, `BeeStingerModel`).
-        // TODO: `BeeFlyingSoundInstance` / `BeeAggressiveSoundInstance`, the
-        // looping buzz `postAddEntitySoundInstance` starts per bee; its volume
+        // TODO: `BeeStingerLayer` (stingers stuck in players,
+        // `BeeStingerModel`). TODO: `BeeFlyingSoundInstance` /
+        // `BeeAggressiveSoundInstance`, the looping buzz
+        // `postAddEntitySoundInstance` starts per bee; its volume
         // and pitch follow the bee's speed each tick, which the audio engine
         // can't change on a playing sound yet.
         MobDef {
@@ -2160,8 +2162,8 @@ fn mob_definitions() -> Vec<MobDef> {
             anim: AnimationType::Quadruped,
             adult: vec![opaque(entity_model::bake_creeper_model(), CREEPER_TEX, 64)],
             baby: None,
-            // Slot 0: charged-creeper energy swirl (additive, scrolling), shown only
-            // when `powered` (gated via overlay_tints in entity_extras).
+            // Slot 0: charged-creeper energy swirl (additive, scrolling), shown
+            // only when `powered` (gated via overlay_tints in entity_extras).
             adult_overlays: vec![swirl(entity_model::bake_creeper_model(), CREEPER_ARMOR_TEX)],
             baby_overlays: vec![],
         },
@@ -2212,8 +2214,8 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![eyes(entity_model::bake_spider_model(), SPIDER_EYES_TEX, 64)],
             baby_overlays: vec![],
         },
-        // Vanilla `CaveSpiderRenderer`: the spider's renderer with the 0.7-scaled
-        // model, its own texture and the same eyes layer.
+        // Vanilla `CaveSpiderRenderer`: the spider's renderer with the
+        // 0.7-scaled model, its own texture and the same eyes layer.
         MobDef {
             kind: EntityKind::CaveSpider,
             anim: AnimationType::Spider,
@@ -2760,7 +2762,8 @@ fn mob_definitions() -> Vec<MobDef> {
         )
     };
     defs.extend([
-        // `TippableArrowRenderer` (variant 1 tipped) and `SpectralArrowRenderer`.
+        // `TippableArrowRenderer` (variant 1 tipped) and
+        // `SpectralArrowRenderer`.
         single(
             EntityKind::Arrow,
             AnimationType::Arrow,
@@ -2870,7 +2873,8 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
         ),
-        // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent` over it.
+        // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent`
+        // over it.
         MobDef {
             kind: EntityKind::ShulkerBullet,
             anim: AnimationType::Static,
@@ -2988,8 +2992,9 @@ impl EntityRenderer {
         };
         let (camera_sets, camera_buffers) = camera_uniforms("entity_camera_uniform");
         let (gui_camera_sets, gui_camera_buffers) = camera_uniforms("entity_gui_camera_uniform");
-        // Per-instance data is a vertex buffer (bound at binding 1), not an SSBO:
-        // MoltenVK can't translate a storage-buffer read in a vertex shader.
+        // Per-instance data is a vertex buffer (bound at binding 1), not an
+        // SSBO: MoltenVK can't translate a storage-buffer read in a vertex
+        // shader.
         let instances = |label| {
             util::create_per_frame_host_buffers(
                 device,
@@ -3023,7 +3028,7 @@ impl EntityRenderer {
             };
             let adult_variants: Vec<MobVariant> =
                 def.adult.into_iter().flat_map(&mut build).collect();
-            let baby_variants = def.baby.map(&mut build);
+            let baby_variants = def.baby.map(build);
             let mut adult_overlays: Vec<Vec<MobVariant>> =
                 def.adult_overlays.into_iter().map(&mut build).collect();
             let mut baby_overlays: Vec<Vec<MobVariant>> =
@@ -3880,9 +3885,10 @@ impl EntityRenderer {
         // body_transform sits before the parts (whose root transforms carry
         // the convention's X flip), matching vanilla's setupRotations order.
         let base = info.body_transform.map_or(base, |m| base * m);
-        // AvatarRenderer applies its fixed player scale after setupRotations and
-        // before the model's -1.501 Y translation. Pomme's part transforms own
-        // that rebase, so the scale belongs immediately before the parts here.
+        // AvatarRenderer applies its fixed player scale after setupRotations
+        // and before the model's -1.501 Y translation. Pomme's part transforms
+        // own that rebase, so the scale belongs immediately before the parts
+        // here.
         if info.entity_kind == EntityKind::Player {
             base * glam::Mat4::from_scale(glam::Vec3::splat(PLAYER_MODEL_SCALE))
         } else {
@@ -4086,8 +4092,9 @@ impl EntityRenderer {
 
         // Build the per-frame instance buffer + draw records on the CPU
         // (immutable reads of self.mobs), grouped by variant so each (variant,
-        // part) becomes a single instanced draw. `vis`/`groups` borrow self.mobs
-        // and are dropped at the end of this block, before the buffer write below.
+        // part) becomes a single instanced draw. `vis`/`groups` borrow
+        // self.mobs and are dropped at the end of this block, before the buffer
+        // write below.
         let mut instances = Instances::default();
         let (opaque, armor, culled, translucent, body, eyes, swirl, water_mask, outline) = {
             let mut vis: Vec<VisEntity> = Vec::new();
@@ -4225,8 +4232,9 @@ impl EntityRenderer {
             )
         };
 
-        // Write the instance buffer (clamped to capacity; the cap is far above any
-        // realistic entity count, so overflow only drops the tail with a warning).
+        // Write the instance buffer (clamped to capacity; the cap is far above
+        // any realistic entity count, so overflow only drops the tail with a
+        // warning).
         let count = instances.len().min(MAX_INSTANCES);
         if instances.len() > MAX_INSTANCES {
             tracing::warn!(

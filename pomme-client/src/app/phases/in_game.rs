@@ -3343,8 +3343,9 @@ fn run_ticks(
         // `LocalPlayer.tick` returns before `super.tick()` until the client has
         // loaded, so the player's own baseTick state waits with it.
         if game.client_loaded && !local_player_was_removed {
-            // LivingEntity.baseTick hurt/effects and Player.tick sleep state still
-            // run on the tick-20 removal tick, then stop with future entity ticks.
+            // LivingEntity.baseTick hurt/effects and Player.tick sleep state
+            // still run on the tick-20 removal tick, then stop with future
+            // entity ticks.
             game.player.tick_hurt();
             game.player.effects.tick();
             game.player.tick_sleep();
@@ -3470,8 +3471,9 @@ pub fn update_game(
     connection: &ConnectionHandle,
     game: &mut GameState,
 ) -> GameUpdateResult {
-    // Snapshot last frame's phase timings before this frame overwrites them: they
-    // align with `raw_dt`, which measures the previous frame's full duration.
+    // Snapshot last frame's phase timings before this frame overwrites them:
+    // they align with `raw_dt`, which measures the previous frame's full
+    // duration.
     let frame_start = std::time::Instant::now();
     let prev_phases = game.last_update_phases;
 
@@ -3711,7 +3713,8 @@ pub fn update_game(
 
     let sleeping_direction = bed_orientation(game, game.player.sleeping_pos);
     let is_sleeping = game.player.is_sleeping();
-    // `Camera.alignWithEntity`, then the first-person sleeping `move(0, 0.15, 0)`.
+    // `Camera.alignWithEntity`, then the first-person sleeping `move(0, 0.15,
+    // 0)`.
     let first_person_lift = if is_sleeping && gfx.renderer.is_first_person() {
         0.15
     } else {
@@ -3740,7 +3743,8 @@ pub fn update_game(
             .map(BedDirection::camera_yaw_deg)
             .unwrap_or(0.0)
     }));
-    // Per-frame FOV interpolation; set before the frustum/view-projection reads.
+    // Per-frame FOV interpolation; set before the frustum/view-projection
+    // reads.
     gfx.renderer.set_render_partial_tick(partial_tick);
     gfx.renderer.set_death_time(if game.dead {
         game.player.death_time as f32 + partial_tick
@@ -3752,8 +3756,9 @@ pub fn update_game(
         game.player.hurt_dir,
         core.menu.damage_tilt_strength,
     );
-    // Plain lerp (vanilla getInterpolatedWalkDistance); the forward-extrapolating
-    // camera variant judders across tick boundaries when per-tick speed varies.
+    // Plain lerp (vanilla getInterpolatedWalkDistance); the
+    // forward-extrapolating camera variant judders across tick boundaries when
+    // per-tick speed varies.
     let bob_walk = game
         .player
         .prev_walk_dist
@@ -3887,9 +3892,9 @@ pub fn update_game(
         };
         hud::build_debug_overlay(&mut debug, &info);
     }
-    // The chunk-load benchmark renders a clean top-down view: only terrain, no HUD,
-    // entities/player, held item, clouds, or weather — and skipping them also keeps
-    // the measured frame times honest.
+    // The chunk-load benchmark renders a clean top-down view: only terrain, no
+    // HUD, entities/player, held item, clouds, or weather — and skipping them
+    // also keeps the measured frame times honest.
     let benchmark_running = game.chunk_load_bench.is_some();
     // Underwater overlay (vanilla ScreenEffectRenderer.submitWater): part of
     // the 3D pass in vanilla, so it shows even with the GUI hidden, but not
@@ -5545,7 +5550,8 @@ pub fn update_game(
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
                     attack_time: e.swing_progress(partial_tick),
                     // `EnderDragonRenderer.affectedByCulling`, and a guardian's
-                    // beam drawing off screen (`GuardianRenderer.shouldRender`).
+                    // beam drawing off screen
+                    // (`GuardianRenderer.shouldRender`).
                     skip_cull: e.entity_type == EntityKind::EnderDragon
                         || e.guardian.attack_target != 0,
                     shadow: ShadowCaster {
@@ -6165,7 +6171,8 @@ pub fn update_game(
         [held_stack(main_stack), held_stack(inventory.offhand())]
     };
     // Recompute after this frame's state changes (a finished benchmark releases
-    // the cursor mid-frame), so the renderer doesn't re-hide it from a stale value.
+    // the cursor mid-frame), so the renderer doesn't re-hide it from a stale
+    // value.
     let hide_cursor = game.input_live() && !game.dead && core.input.is_cursor_captured();
     let shader_pack = core
         .menu
@@ -6248,7 +6255,8 @@ pub fn update_game(
     ) {
         tracing::error!("Render error: {e}");
     }
-    // Whole-frame wall time (incl. render), read next frame to align with `raw_dt`.
+    // Whole-frame wall time (incl. render), read next frame to align with
+    // `raw_dt`.
     game.last_update_phases.update_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
 
     // Vanilla `onClose`: `closeContainer`, then `onStopHovering`.
@@ -7412,7 +7420,8 @@ fn piglin_anims(
         }
         EntityKind::Piglin if melee => PiglinArmPose::AttackingWithMeleeWeapon,
         EntityKind::Piglin if e.is_charging_crossbow => PiglinArmPose::CrossbowCharge,
-        // `isHolding(Items.CROSSBOW) && CrossbowItem.isCharged(getWeaponItem())`.
+        // `isHolding(Items.CROSSBOW) &&
+        // CrossbowItem.isCharged(getWeaponItem())`.
         EntityKind::Piglin
             if e.is_holding(ItemKind::Crossbow)
                 && main
@@ -8245,8 +8254,8 @@ fn villager_like_extras(e: &crate::entity::LivingEntity, type_hat_table: &[u8; 7
 fn sheep_eat_scales(eat_tick: u8, prev_eat_tick: u8, alpha: f32) -> (f32, f32) {
     use std::f32::consts::PI;
 
-    // Mirrors vanilla Sheep.java:127-149. Linear-blend previous and current tick
-    // first so the head dip is smooth between server ticks.
+    // Mirrors vanilla Sheep.java:127-149. Linear-blend previous and current
+    // tick first so the head dip is smooth between server ticks.
     let interp = prev_eat_tick as f32 + (eat_tick as f32 - prev_eat_tick as f32) * alpha;
     let pos_scale = if interp <= 0.0 {
         0.0
@@ -8354,7 +8363,8 @@ mod tests {
 
     #[test]
     fn block_light_flicker_stays_within_its_steady_bound() {
-        // Each step adds under 0.1 before the 0.9 decay, so it never passes 0.9.
+        // Each step adds under 0.1 before the 0.9 decay, so it never passes
+        // 0.9.
         let mut flicker = 0.0;
         for _ in 0..100_000 {
             flicker = tick_block_light_flicker(flicker);

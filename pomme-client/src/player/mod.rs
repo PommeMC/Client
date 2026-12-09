@@ -392,7 +392,8 @@ impl LocalPlayer {
     /// update replaces the modifiers, so the two can disagree until the next
     /// call, as in vanilla.
     pub fn set_sprinting(&mut self, sprinting: bool) {
-        // `SPEED_MODIFIER_SPRINTING`: 0.3f, widened into the attribute's double.
+        // `SPEED_MODIFIER_SPRINTING`: 0.3f, widened into the attribute's
+        // double.
         const AMOUNT: f64 = 0.3_f32 as f64;
         self.sprinting = sprinting;
         self.attributes.set_modifier(

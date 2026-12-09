@@ -422,7 +422,8 @@ async fn login_sequence(
                     crate::ui::text::strip_formatting(&reason),
                 ));
             }
-            // TODO: vanilla answers from the cookies an earlier transfer stored.
+            // TODO: vanilla answers from the cookies an earlier transfer
+            // stored.
             LoginPacket::CookieRequest(key) => {
                 send_login(
                     conn,
@@ -624,7 +625,8 @@ async fn config_sequence(
                     super::lifecycle_wire::disconnect_reason(&reason),
                 ));
             }
-            // TODO: vanilla answers from the cookies an earlier transfer stored.
+            // TODO: vanilla answers from the cookies an earlier transfer
+            // stored.
             ConfigFrame::Config(ConfigPacket::CookieRequest(key)) => {
                 let response = ServerboundConfig::CookieResponse { key, payload: None };
                 write_config_frame(conn, response.encode()).await?;

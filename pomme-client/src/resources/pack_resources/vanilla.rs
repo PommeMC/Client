@@ -73,9 +73,10 @@ impl ResourcesSupplier for VanillaResourcesSupplier {
         location: &PackLocationInfo,
         _metadata: &PackMetadata,
     ) -> io::Result<Vec<Rc<dyn PackResources>>> {
-        // Like Java, fullResources is for metadata, not an extra resource layer.
-        // Each physical entry reads only its own root metadata, then the shared
-        // fallbacks. Filters can therefore act between these two built-in layers.
+        // Like Java, fullResources is for metadata, not an extra resource
+        // layer. Each physical entry reads only its own root metadata, then the
+        // shared fallbacks. Filters can therefore act between these two
+        // built-in layers.
         Ok(vec![
             Rc::new(ExtractedResources {
                 root: PathPackResources::new(
@@ -179,8 +180,9 @@ impl PreparedVanillaResources {
                 Some((namespace, path)) => match ResourceId::from_parts(namespace, path) {
                     Ok(id) => Some(id),
                     Err(error) => {
-                        // Preserve the literal root key, but do not advertise an
-                        // unrepresentable namespaced entry during enumeration.
+                        // Preserve the literal root key, but do not advertise
+                        // an unrepresentable namespaced entry during
+                        // enumeration.
                         tracing::warn!(%key, %error, "Invalid asset-index resource ID; retaining root key only");
                         None
                     }

@@ -112,8 +112,9 @@ impl MainMenu {
         });
 
         let mut pending_swap: Option<(usize, usize)> = None;
-        // Ping each entry the first frame its row is visible (absent = INITIAL),
-        // deferred past the loop to keep the `servers` borrow off `self.rt`.
+        // Ping each entry the first frame its row is visible (absent =
+        // INITIAL), deferred past the loop to keep the `servers` borrow off
+        // `self.rt`.
         let mut to_ping: Vec<ServerEntry> = Vec::new();
         for (i, server) in self.server_list.servers.iter().enumerate() {
             let ey = list_top + list_pad + i as f32 * entry_h - self.scroll_offset;
@@ -832,7 +833,8 @@ impl MainMenu {
             } else {
                 self.server_list.add(entry);
             }
-            // Absent from the results map, so it pings on draw back on the list.
+            // Absent from the results map, so it pings on draw back on the
+            // list.
             self.set_screen(Screen::ServerList, key_bindings);
         }
         if push_button(

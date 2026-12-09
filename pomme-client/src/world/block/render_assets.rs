@@ -442,9 +442,9 @@ impl BlockRenderAssets {
                             .resolve_model(block_state_data.id, &block_state_data.properties)
                             .cloned();
                         // TODO: the occlusion graph reads this for vanilla's
-                        // `isSolidRender` (`canOcclude` and a full occlusion shape),
-                        // but it still counts the model's quads and ignores
-                        // `canOcclude`, so glass counts as solid there.
+                        // `isSolidRender` (`canOcclude` and a full occlusion
+                        // shape), but it still counts the model's quads and
+                        // ignores `canOcclude`, so glass counts as solid there.
                         let first = model.as_deref().map(WeightedModels::first);
                         let opaque_full_cube =
                             !block_state_data.is_air && first.is_some_and(|m| m.is_full_cube);
@@ -472,9 +472,9 @@ impl BlockRenderAssets {
             return variants.values().next();
         }
 
-        // Vanilla variant keys only list the properties that affect the model, so
-        // match by subset rather than exact string equality (an empty key matches
-        // any state, serving as the default variant).
+        // Vanilla variant keys only list the properties that affect the model,
+        // so match by subset rather than exact string equality (an empty key
+        // matches any state, serving as the default variant).
         variants
             .iter()
             .find(|(key, _)| {

@@ -224,8 +224,8 @@ impl MainMenu {
                 incompatible_tooltip |= world.incompatible && on_icon;
             }
 
-            // TODO: clip the three lines to the row's text width with an ellipsis
-            // (vanilla `StringWidget::setMaxWidth`).
+            // TODO: clip the three lines to the row's text width with an
+            // ellipsis (vanilla `StringWidget::setMaxWidth`).
             elements.push(MenuElement::Text {
                 x: text_x,
                 y: icon_y + 1.0 * gs,
@@ -687,7 +687,8 @@ impl MainMenu {
 
         // Tab bar across the top.
         let tab_h = TAB_BAR_H * gs;
-        // Vanilla `MenuTabBar.arrangeElements`, rounding with `Mth.roundToward(.., 2)`.
+        // Vanilla `MenuTabBar.arrangeElements`, rounding with
+        // `Mth.roundToward(.., 2)`.
         let tabs = [
             (CreateTab::Game, "Game"),
             (CreateTab::World, "World"),
@@ -1264,7 +1265,8 @@ impl MainMenu {
         );
         if choice == Some(true) {
             // TODO: blocking. Fine while a world is one small file; the layer
-            // that fills them with terrain should move this off the frame thread.
+            // that fills them with terrain should move this off the frame
+            // thread.
             if let Err(e) = self.world_list.delete(&folder) {
                 tracing::error!("Failed to delete world: {e}");
             }

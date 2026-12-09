@@ -393,8 +393,8 @@ impl InteractionState {
         dirty_chunks: &mut Vec<BlockPos>,
     ) -> Option<DVec3> {
         let snap_allowed = self.last_teleport_seq < seq;
-        // Keep the lowest block pos among overlapping reverts so the chosen snap
-        // is deterministic (HashMap iteration order is not).
+        // Keep the lowest block pos among overlapping reverts so the chosen
+        // snap is deterministic (HashMap iteration order is not).
         let mut snap_to: Option<((i32, i32, i32), DVec3)> = None;
         self.pending_predictions.retain(|pos, verified| {
             if verified.seq > seq {
@@ -1131,9 +1131,9 @@ impl InteractionState {
                 );
                 return UseResult::Success { swing: true };
             }
-            // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
-            // client, which ends the click unswung, so no item use or off-hand
-            // packet follows the server's teleport into the bed.
+            // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on
+            // the client, which ends the click unswung, so no item use or
+            // off-hand packet follows the server's teleport into the bed.
             if main_hand && id.ends_with("_bed") {
                 return UseResult::Success { swing: false };
             }
@@ -1668,7 +1668,8 @@ impl InteractionState {
             state = placed;
         }
 
-        // Only predict into an empty cell; replacing grass/water isn't handled yet.
+        // Only predict into an empty cell; replacing grass/water isn't handled
+        // yet.
         if !block_state_table
             .block_state_data(chunks.get_block_state(pos.x, pos.y, pos.z))
             .is_air()
@@ -1676,7 +1677,8 @@ impl InteractionState {
             return;
         }
 
-        // Don't predict a solid block overlapping the player; the server denies it.
+        // Don't predict a solid block overlapping the player; the server denies
+        // it.
         if block_state_table.block_state_data(state).has_collision()
             && Aabb::block(pos.x, pos.y, pos.z).intersects(&player_aabb)
         {
@@ -3645,7 +3647,8 @@ mod tests {
     #[test]
     fn item_frames_are_picked() {
         let mut hanging = NonLivingStore::new();
-        // Facing south (3), on the block at z = 2: its box sits at z 2.0..2.0625.
+        // Facing south (3), on the block at z = 2: its box sits at z
+        // 2.0..2.0625.
         hanging.spawn(
             4,
             EntityKind::ItemFrame,
@@ -3979,7 +3982,8 @@ mod tests {
         set_attribute(&mut attributes, AttributeKind::BlockBreakSpeed, 2.0);
         let effects = effects(&[(HASTE, 1), (MINING_FATIGUE, 0)]);
 
-        // (6 + 3) * haste 1.4 * fatigue 0.3 * break 2 * submerged 0.2 / airborne 5
+        // (6 + 3) * haste 1.4 * fatigue 0.3 * break 2 * submerged 0.2 /
+        // airborne 5
         let speed = destroy_speed(
             6.0,
             false,

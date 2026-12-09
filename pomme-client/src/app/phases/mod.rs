@@ -28,12 +28,12 @@ pub mod saving;
 pub mod spawner;
 
 pub struct Gfx {
-    // Renderer must be dropped before window, as it holds Vulkan resources that require the window
-    // surface to still be alive during cleanup. We do that manually in the `Drop` impl of this
-    // struct.
+    // Renderer must be dropped before window, as it holds Vulkan resources that
+    // require the window surface to still be alive during cleanup. We do that
+    // manually in the `Drop` impl of this struct.
     pub renderer: ManuallyDrop<Renderer>,
-    // Window does not require `ManuallyDrop` because it is dropped normally after the renderer by
-    // the compiler.
+    // Window does not require `ManuallyDrop` because it is dropped normally
+    // after the renderer by the compiler.
     pub window: Arc<Window>,
     pub last_frame: Instant,
     pub fps_counter: FpsCounter,
@@ -41,7 +41,8 @@ pub struct Gfx {
 
 impl Drop for Gfx {
     fn drop(&mut self) {
-        // SAFETY: called inside `drop`, so no code can access `renderer` after this.
+        // SAFETY: called inside `drop`, so no code can access `renderer` after
+        // this.
         unsafe {
             ManuallyDrop::drop(&mut self.renderer);
         }

@@ -605,8 +605,9 @@ impl ChunkLoadBench {
                     self.first_load_at = Some(Instant::now());
                 }
 
-                // Done when nearly the whole radius has loaded, or the stream has
-                // genuinely stalled (a capped/slow server), or the safety timeout.
+                // Done when nearly the whole radius has loaded, or the stream
+                // has genuinely stalled (a capped/slow server), or the safety
+                // timeout.
                 let near_complete = loaded_count as f32
                     >= expected_columns(self.target_rd) as f32 * CHUNK_LOAD_COMPLETE_FRAC;
                 let stalled = loaded_count > 0
@@ -650,8 +651,9 @@ impl ChunkLoadBench {
                         return ChunkLoadStep::Done(Box::new(self.aggregate()));
                     }
 
-                    // Next cycle: drop back to the minimum RD and re-enter the reset
-                    // phase so the server unloads before the next timed load.
+                    // Next cycle: drop back to the minimum RD and re-enter the
+                    // reset phase so the server unloads before the next timed
+                    // load.
                     let now = Instant::now();
                     self.phase = ChunkPhase::Reset;
                     self.reset_start = now;

@@ -930,7 +930,8 @@ impl MainMenu {
             text_width_fn,
             time_secs: self.created.elapsed().as_secs_f64(),
         };
-        // Names sit level with the button labels; category names a pixel higher.
+        // Names sit level with the button labels; category names a pixel
+        // higher.
         let text_dy = (btn_h - fs) / 2.0 + 1.0;
 
         push_scrollbar(
@@ -1612,8 +1613,8 @@ impl MainMenu {
         }
 
         let content_pad = if options_list { 4.0 * gs } else { 0.0 };
-        // Vertical advance per row (vanilla OptionsList: 25px pitch; headers pad
-        // above).
+        // Vertical advance per row (vanilla OptionsList: 25px pitch; headers
+        // pad above).
         let header_pad_top = |i: usize| if i == 0 { 0.0 } else { 2.0 * lh };
         let row_advance = |i: usize, row: &OptRow| -> f32 {
             match row {
@@ -1803,7 +1804,8 @@ impl MainMenu {
                         }
                     }
                     if label.starts_with("GUI Scale:") {
-                        // Capped at what Auto resolves to, as vanilla's range is.
+                        // Capped at what Auto resolves to, as vanilla's range
+                        // is.
                         let max =
                             crate::ui::hud::gui_scale(sw, sh, 0, self.force_unicode_font) as u32;
                         self.gui_scale_setting = (self.gui_scale_setting + 1) % (max + 1);

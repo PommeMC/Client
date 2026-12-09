@@ -1083,7 +1083,8 @@ impl MainMenu {
     ) -> Self {
         let server_list = ServerList::load(game_dir);
         let saves_dir = crate::ui::world_list::saves_dir(game_dir);
-        // Servers ping lazily as their rows draw (build_server_list), not at boot.
+        // Servers ping lazily as their rows draw (build_server_list), not at
+        // boot.
         let ping_results: PingResults = Default::default();
         let settings = load_settings(game_dir);
         *key_bindings = settings.key_bindings;
@@ -1984,7 +1985,8 @@ impl MainMenu {
 
     fn refresh_servers(&self) {
         // Bump first so pings still in flight discard their stale results, then
-        // clear so visible rows re-ping on the next draw (matches vanilla refresh).
+        // clear so visible rows re-ping on the next draw (matches vanilla
+        // refresh).
         self.ping_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.ping_results.write().clear();

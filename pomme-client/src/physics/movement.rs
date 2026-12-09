@@ -180,8 +180,8 @@ pub fn tick(
     apply_living_immobility(player, &mut forward, &mut strafe, &mut jump_held);
 
     // Vanilla `LivingEntity.aiStep`: swim upward when submerged past the jump
-    // threshold, otherwise a full jump off the ground or the shallow-fluid floor.
-    // TODO: lava `jumpInLiquid`.
+    // threshold, otherwise a full jump off the ground or the shallow-fluid
+    // floor. TODO: lava `jumpInLiquid`.
     if jump_held && player.is_affected_by_fluids() {
         let in_water = player.in_water && player.fluid_height > 0.0;
         if in_water && (!player.on_ground || player.fluid_height > FLUID_JUMP_THRESHOLD) {
@@ -688,7 +688,8 @@ fn tick_land(
         cos_y_rot,
     );
 
-    // TODO: `wasInPowderSnow && canEntityWalkOnPowderSnow` also takes the impulse.
+    // TODO: `wasInPowderSnow && canEntityWalkOnPowderSnow` also takes the
+    // impulse.
     if (player.horizontal_collision || input.performing_action(input::Action::Jump))
         && on_climbable(player, world.chunks, world.block_state_table, tags)
     {

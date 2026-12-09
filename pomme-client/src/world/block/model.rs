@@ -1886,7 +1886,8 @@ fn read_model(
     match serde_json::from_str(&contents) {
         Ok(model) => Some(model),
         Err(error) => {
-            // Vanilla rejects the model too, but it says so rather than going quiet.
+            // Vanilla rejects the model too, but it says so rather than going
+            // quiet.
             tracing::warn!("{model_id}: model JSON is invalid ({error}); skipping");
             None
         }

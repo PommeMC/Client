@@ -697,8 +697,8 @@ fn humanoid_parts(
     leg_cube_right: ModelCube,
     right_leg_x: f32,
 ) -> Vec<EntityPart> {
-    // Pomme's `mirror` flag only flips UVs, so mirror the geometry origin across
-    // x=0 too (vanilla `.mirror()` does both, e.g. arm origin -3 -> -1).
+    // Pomme's `mirror` flag only flips UVs, so mirror the geometry origin
+    // across x=0 too (vanilla `.mirror()` does both, e.g. arm origin -3 -> -1).
     let mirror_x = |c: ModelCube| ModelCube {
         mirror: true,
         ..mirror_x_geom(c)
@@ -718,7 +718,8 @@ fn humanoid_parts(
                     deformation: 0.0,
                     mirror: false,
                 },
-                // Hat / headwear outer layer (vanilla `HumanoidModel` head child).
+                // Hat / headwear outer layer (vanilla `HumanoidModel` head
+                // child).
                 ModelCube {
                     origin: Vec3::new(-4.0, -8.0, -4.0),
                     size: Vec3::new(8.0, 8.0, 8.0),
@@ -4848,8 +4849,8 @@ pub fn compute_skeleton_anim(
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
-            // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point where the
-            // head looks, the off hand swung slightly inward.
+            // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point
+            // where the head looks, the off hand swung slightly inward.
             "right_arm" if aggressive && holding_bow => {
                 bobbed(Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0), 1.0)
             }

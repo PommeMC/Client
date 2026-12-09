@@ -1228,8 +1228,8 @@ impl Renderer {
         // paintings, XP orbs, a burning entity's flames, the block-break
         // overlay and entity shadows through their `gbuffers_*` programs; the
         // block outline and chunk borders over the pack's depth; name tags
-        // and sign text through `gbuffers_entities_translucent` (Iris's `TEXT` and
-        // `TEXT_BG`), which needs the glyph atlas as an RGBA 2D texture.
+        // and sign text through `gbuffers_entities_translucent` (Iris's `TEXT`
+        // and `TEXT_BG`), which needs the glyph atlas as an RGBA 2D texture.
         if let Some((_, slot)) = &mut self.shader_pack {
             *slot = Some(pack);
         }
@@ -1253,8 +1253,9 @@ impl Renderer {
         }
 
         // Adopt the swapchain's actual extent (may differ from the requested
-        // window size, e.g. macOS fullscreen) so the viewport, menu layout, blur,
-        // and camera aspect all agree — otherwise the image stretches/letterboxes.
+        // window size, e.g. macOS fullscreen) so the viewport, menu layout,
+        // blur, and camera aspect all agree — otherwise the image
+        // stretches/letterboxes.
         self.width = self.swapchain.extent.width;
         self.height = self.swapchain.extent.height;
         self.camera
@@ -1449,7 +1450,8 @@ impl Renderer {
         }
         // TODO: vanilla `Camera.getMaxZoom` clips 8 rays offset by 0.1 against
         // visual shapes with no minimum; this marches 0.2 steps against full
-        // cubes with a 0.4 pad and a 0.5 floor, so a distance of 0 sits 0.5 back.
+        // cubes with a 0.4 pad and a 0.5 floor, so a distance of 0 sits 0.5
+        // back.
         let max = max_distance as f64;
         let fwd = self.camera.render_look_dir().as_vec().as_dvec3();
         let dir = if self.camera.mode == camera::CameraMode::ThirdPersonFront {
@@ -2548,8 +2550,8 @@ impl Renderer {
             );
             false
         };
-        // Read back the real bounds; fall back to full-cube / flat defaults if the
-        // mesh baked empty (missing asset) — nothing renders for it anyway.
+        // Read back the real bounds; fall back to full-cube / flat defaults if
+        // the mesh baked empty (missing asset) — nothing renders for it anyway.
         self.item_entity_pipeline
             .mesh_info(name)
             .unwrap_or(pipelines::item_entity::ItemMeshInfo {
@@ -2593,8 +2595,9 @@ impl Renderer {
             .map(|timer| timer.read(&self.ctx.device, frame))
             .unwrap_or_default();
 
-        // Fence signalled: reclaim chunk slices the GPU is now provably done with,
-        // and read back any screenshot copy recorded for this frame index.
+        // Fence signalled: reclaim chunk slices the GPU is now provably done
+        // with, and read back any screenshot copy recorded for this frame
+        // index.
         self.chunk_buffers.begin_frame(&self.ctx.device);
         if let Some(distant) = &mut self.distant {
             distant.buffers.begin_frame(&self.ctx.device, frame);
@@ -2663,8 +2666,9 @@ impl Renderer {
 
         if matches!(&mode, RenderMode::World { .. }) {
             let frustum = self.camera.frustum_planes();
-            // The eye (including the third-person offset) is the origin the chunk
-            // vertex shader renders relative to, so the cull must use it too.
+            // The eye (including the third-person offset) is the origin the
+            // chunk vertex shader renders relative to, so the cull must use it
+            // too.
             self.chunk_buffers.dispatch_cull(
                 &encoder,
                 frame,
@@ -2992,9 +2996,10 @@ impl Renderer {
                     }
                     0.0
                 } else {
-                    // Vanilla water fog hides the sky dome and clouds; the framebuffer
-                    // is cleared to the water fog color, so skipping them tints the view
-                    // when looking up out of geometry.
+                    // Vanilla water fog hides the sky dome and clouds; the
+                    // framebuffer is cleared to the water fog color, so
+                    // skipping them tints the view when looking up out of
+                    // geometry.
                     let (fog_distance, _) = self.distant_fog(*render_distance, *distant_terrain);
                     if !*eyes_in_water {
                         self.sky_pipeline.update_and_draw(
@@ -3007,13 +3012,13 @@ impl Renderer {
                     }
                     self.gpu_stamp(&encoder, frame, "sky");
                     let t_cull = std::time::Instant::now();
-                    // A pack that failed to build leaves its vertex format until
-                    // the next frame remeshes; skip those.
+                    // A pack that failed to build leaves its vertex format
+                    // until the next frame remeshes; skip those.
                     let vanilla_terrain = self.chunk_buffers.format() == TerrainFormat::Vanilla;
                     if vanilla_terrain {
-                        // Solid (no discard) first so it lays down depth and early-Z
-                        // lets the front-to-back order reject occluded fragments;
-                        // cutout after.
+                        // Solid (no discard) first so it lays down depth and
+                        // early-Z lets the front-to-back order reject occluded
+                        // fragments; cutout after.
                         self.moving_block_buffers
                             .upload(&self.ctx.device, frame, moving_blocks);
                         self.chunk_pipeline.bind(&mut pass, frame, false);
@@ -3118,11 +3123,11 @@ impl Renderer {
 
                     self.custom_geometry_pipeline.draw(&mut pass, frame);
 
-                    // Break particles draw after entities but before translucent
-                    // water: they write depth, and pomme's water doesn't, so this
-                    // lets water blend over particles behind it (vanilla draws
-                    // particles after all translucents into a depth-sharing
-                    // target).
+                    // Break particles draw after entities but before
+                    // translucent water: they write depth, and pomme's water
+                    // doesn't, so this lets water blend over particles behind
+                    // it (vanilla draws particles after all translucents into a
+                    // depth-sharing target).
                     self.particle_pipeline.draw(&mut pass, frame);
 
                     // After entities, block entities and particles, as
@@ -3138,9 +3143,9 @@ impl Renderer {
 
                     self.entity_renderer.draw_water_masks(&mut pass, frame);
 
-                    // Translucent terrain draws after opaque terrain and entities
-                    // so it blends over them; depth-tested (occluded by geometry
-                    // in front) but doesn't write depth.
+                    // Translucent terrain draws after opaque terrain and
+                    // entities so it blends over them; depth-tested (occluded
+                    // by geometry in front) but doesn't write depth.
                     // TODO: vanilla writes depth here and sorts its translucent
                     // quads back to front.
                     if vanilla_terrain {
@@ -3156,8 +3161,9 @@ impl Renderer {
                     }
                     self.gpu_stamp(&encoder, frame, "translucent");
 
-                    // Clouds draw after opaque world geometry (so terrain occludes
-                    // them) and before weather, depth-tested against the scene.
+                    // Clouds draw after opaque world geometry (so terrain
+                    // occludes them) and before weather, depth-tested against
+                    // the scene.
                     if !*eyes_in_water {
                         self.cloud_pipeline.update_and_draw(
                             &mut pass,
@@ -3168,8 +3174,9 @@ impl Renderer {
                         );
                     }
 
-                    // Weather draws after opaque world geometry (depth-tested against
-                    // terrain) but before the depth clear for the hand pass.
+                    // Weather draws after opaque world geometry (depth-tested
+                    // against terrain) but before the depth clear for the hand
+                    // pass.
                     self.weather_pipeline.update_and_draw(
                         &mut pass,
                         frame,

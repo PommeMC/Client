@@ -5,6 +5,10 @@
 //! its own, then drives [`PendingWorld::poll`] each frame until the world is
 //! up.
 
+// Steel's server loop future nests deeper than the default limit, as its own
+// crates allow for.
+#![recursion_limit = "256"]
+
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -406,7 +410,8 @@ mod tests {
             game_mode: GameType::Creative,
             difficulty: Difficulty::Peaceful,
             allow_commands: true,
-            // Nothing joins, so the server reads end of file and writes nowhere.
+            // Nothing joins, so the server reads end of file and writes
+            // nowhere.
             transport: ServerTransport {
                 read: Box::new(tokio::io::empty()),
                 write: Box::new(tokio::io::sink()),

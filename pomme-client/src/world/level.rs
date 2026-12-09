@@ -113,7 +113,8 @@ mod tests {
             |pos| samples.push(pos),
         );
         assert_eq!(samples.len(), 667 * 2);
-        // Each sample draws x, y, then z, two draws apiece, at radius 16 then 32.
+        // Each sample draws x, y, then z, two draws apiece, at radius 16 then
+        // 32.
         assert_eq!(radii.len(), samples.len() * 6);
         for (i, sample) in radii.chunks(6).enumerate() {
             let radius = if i % 2 == 0 { 16 } else { 32 };
