@@ -23,6 +23,9 @@ just ingame-test --version 1.21.1         # against another version (repeatable)
 just ingame-test --versions all world     # every tested version, one folder
 ```
 
+`INGAME_TEST_NOBUILD=1` skips building the client and runs the `target/debug`
+one as it is, such as a binary built on another machine.
+
 `--versions all` is one version per joinable protocol, its newest patch
 (`pomme_protocol::version::tested_versions`, 26.3 down to 1.20.1). A full
 sweep takes a while: each version downloads its server jar once, and the client
@@ -44,7 +47,7 @@ The runner (`tools/ingame-test`):
    else `JAVA_HOME`, else `java` on `PATH`. A newer Java runs older servers.
 3. Runs a debug client per script, joining as that version, then resets the
    player for the next one, and the world to noon in clear weather with time
-   ticking.
+   frozen, random ticks off and no mob loot.
 
 With `--jobs N`, N workers per version each start their own server and world
 under `target/ingame/workers/<version>/<n>/` and take scripts from a shared
@@ -129,6 +132,11 @@ Scripts start under the `deterministic` step, so both clients' shots hold
 still and compare alike. A script about that noise itself (animated textures,
 particles) sets `deterministic = false` above its first step, and can turn it
 on later with the step.
+
+Each script starts with no chunk fade-in; a script about it sets one with
+`option`. Like `option`, that saves the client's options, so a script run by
+hand takes a scratch `--game-dir`. A script that needs time, random ticks or mob loot sets
+the game rule itself.
 
 Each step has exactly one action:
 

@@ -9,12 +9,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 200.5 -60 0.5 0 0"
 
 [[step]]
@@ -44,10 +38,6 @@ chat = "/setblock 198 -59 3 minecraft:oak_wall_sign[facing=north]{front_text:{me
 
 [[step]]
 expect = { block = "oak_wall_sign", at = [198, -59, 3], block_entity = "sign" }
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "signs"
@@ -106,9 +96,6 @@ expect = { block = "birch_sign", at = [202, -60, 2], block_entity = "sign" }
 look_at = [201.5, -59.5, 4.0]
 
 [[step]]
-wait_ms = 11000
-
-[[step]]
 screenshot = "edited"
 
 [[step]]
@@ -117,5 +104,3 @@ chat = "/fill 196 -60 2 204 -57 4 minecraft:air"
 [[step]]
 chat = "/item replace entity @s weapon.mainhand with minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"

@@ -8,12 +8,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set noon"
-
-[[step]]
 chat = "/tp @s 1551 -60 6.5 180 0"
 
 [[step]]

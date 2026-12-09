@@ -9,12 +9,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tick freeze"
 
 [[step]]
@@ -41,10 +35,6 @@ wait_ms = 1500
 
 [[step]]
 expect = { block = "end_gateway", at = [2, -59, 4], block_entity = "end_gateway" }
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 10000
 
 [[step]]
 screenshot = "portals"
@@ -79,5 +69,3 @@ chat = "/fill 2 -60 4 3 -59 5 minecraft:air"
 [[step]]
 chat = "/tick unfreeze"
 
-[[step]]
-chat = "/gamerule advance_time true"

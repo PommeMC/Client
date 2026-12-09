@@ -10,9 +10,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
 chat = "/time set 18000"
 
 [[step]]
@@ -39,9 +36,8 @@ expect = { entity = "phantom" }
 [[step]]
 look_at = [0.5, -54.0, 30.5]
 
-# Chat fades after 10 seconds.
 [[step]]
-wait_ms = 11000
+wait_ticks = 60
 
 [[step]]
 screenshot = "giant_and_phantoms"
@@ -116,9 +112,6 @@ expect = { entity = "elder_guardian" }
 look_at = [0.5, -58.0, 9.5]
 
 [[step]]
-wait_ms = 11000
-
-[[step]]
 screenshot = "guardians"
 
 [[step]]
@@ -130,5 +123,3 @@ chat = "/fill -6 -61 6 6 -55 12 minecraft:air"
 [[step]]
 chat = "/fill -6 -61 6 6 -61 12 minecraft:grass_block"
 
-[[step]]
-chat = "/gamerule advance_time true"

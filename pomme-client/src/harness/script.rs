@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::exec::{self, Outcome};
-use super::protocol::{self, Click, Command, CreativeSetSlot, Mouse};
+use super::protocol::{self, Click, Command, CreativeSetSlot, Mouse, OptionSet};
 use crate::app::core::AppCore;
 use crate::app::phases::AppPhase;
 
@@ -543,6 +543,19 @@ fn parse(source: &str) -> Result<Parsed, String> {
     })
 }
 
+/// What a script runs on its first frame in game: no chunk fade-in (a script
+/// about it sets one), then `deterministic` unless the script turns it off.
+fn start_commands(deterministic: bool) -> Vec<Command> {
+    let mut start = vec![Command::Option(OptionSet {
+        chunk_fade: Some(0.0),
+        ..OptionSet::default()
+    })];
+    if deterministic {
+        start.push(Command::Deterministic);
+    }
+    start
+}
+
 #[derive(Serialize)]
 struct StepReport {
     step: usize,
@@ -625,9 +638,8 @@ struct Report<'a> {
 pub struct Script {
     name: String,
     steps: Vec<Step>,
-    /// Holds the frame's noise still from the first frame in game, as the
-    /// `deterministic` step does, until applied.
-    deterministic: bool,
+    /// [`start_commands`], run on the first frame in game.
+    start: Vec<Command>,
     starts_connecting: bool,
     out_dir: PathBuf,
     started: Instant,
@@ -659,7 +671,7 @@ impl Script {
         Ok(Self {
             name,
             steps,
-            deterministic,
+            start: start_commands(deterministic),
             starts_connecting,
             out_dir,
             started: Instant::now(),
@@ -722,8 +734,10 @@ impl Script {
                 return None;
             }
         }
-        if matches!(phase, AppPhase::InGame { .. }) && std::mem::take(&mut self.deterministic) {
-            exec::run(&Command::Deterministic, core, phase);
+        if matches!(phase, AppPhase::InGame { .. }) {
+            for command in std::mem::take(&mut self.start) {
+                exec::run(&command, core, phase);
+            }
         }
         let Some(step) = self.steps.get(self.next) else {
             return Some(self.finish(true));
@@ -1395,6 +1409,21 @@ wait_ms = 1"
                 .unwrap()
                 .deterministic
         );
+    }
+
+    #[test]
+    fn scripts_start_without_chunk_fade() {
+        assert!(matches!(
+            start_commands(true).as_slice(),
+            [
+                Command::Option(OptionSet {
+                    chunk_fade: Some(0.0),
+                    ..
+                }),
+                Command::Deterministic
+            ]
+        ));
+        assert_eq!(start_commands(false).len(), 1);
     }
 
     #[test]
