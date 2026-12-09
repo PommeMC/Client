@@ -975,6 +975,19 @@ impl MenuGeometry {
                         9.0,
                     );
                 }
+                MenuElement::FireOverlay { frame, quads } => {
+                    if let Some(region) = self
+                        .sprite_atlas
+                        .regions
+                        .get(&SpriteId::FireOverlay(*frame))
+                    {
+                        let (u0, v0, u1, v1) = (region.u0, region.v0, region.u1, region.v1);
+                        let uvs = [[u1, v1], [u0, v1], [u0, v0], [u1, v0]];
+                        for corners in quads {
+                            push_corner_quad(&mut vertices, *corners, uvs, FIRE_OVERLAY_COLOR, 2.0);
+                        }
+                    }
+                }
                 MenuElement::SleepOverlay { w, h, amount } => {
                     // Vanilla fills 0x101020 at (int)(220 * amount) alpha.
                     let a = (220.0 * amount).floor() / 255.0;
@@ -2602,6 +2615,12 @@ pub enum MenuElement {
         v0: f32,
         brightness: f32,
     },
+    /// The first-person fire overlay: `quads` are the two flames' screen
+    /// corners in vanilla's vertex order, `frame` the `fire_1` frame.
+    FireOverlay {
+        frame: u8,
+        quads: [[[f32; 2]; 4]; 2],
+    },
     /// Full-screen sleep fade (vanilla Hud.extractSleepOverlay): 0x101020
     /// filled at alpha (int)(220 * amount) / 255.
     SleepOverlay {
@@ -2614,6 +2633,7 @@ pub enum MenuElement {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SpriteId {
     Hotbar,
+    FireOverlay(u8),
     HotbarSelection,
     HotbarOffhandLeft,
     HotbarOffhandRight,
@@ -2991,6 +3011,11 @@ struct SpriteRegion {
 struct SpriteAtlas {
     regions: HashMap<SpriteId, SpriteRegion>,
 }
+
+pub const FIRE_OVERLAY_FRAMES: u8 = 32;
+const FIRE_FRAME_SIZE: u32 = 16;
+/// `ScreenEffectRenderer.buildFireQuad`'s -436207617.
+const FIRE_OVERLAY_COLOR: [f32; 4] = [1.0, 1.0, 1.0, 229.0 / 255.0];
 
 const INV_TEX_W: u32 = 176;
 const INV_TEX_H: u32 = 166;
@@ -4581,6 +4606,15 @@ fn build_sprite_atlas(
 
     // Container backgrounds live in a 256x256 atlas; crop out the used region
     // from texel `src` (vanilla's blit `u`, `v`).
+    let fire_frames = (0..FIRE_OVERLAY_FRAMES).map(|frame| {
+        (
+            SpriteId::FireOverlay(frame),
+            resource_id!("minecraft:textures/block/fire_1.png"),
+            (0, u32::from(frame) * FIRE_FRAME_SIZE),
+            FIRE_FRAME_SIZE,
+            FIRE_FRAME_SIZE,
+        )
+    });
     for (id, path, src, max_w, max_h) in [
         (
             SpriteId::RecipeBookBackground,
@@ -4738,7 +4772,10 @@ fn build_sprite_atlas(
             16,
             16,
         ),
-    ] {
+    ]
+    .into_iter()
+    .chain(fire_frames)
+    {
         match load_resource_image(resources, &path) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
@@ -5299,6 +5336,25 @@ fn push_quad(
             mode,
             rect_size,
             corner_radius,
+        });
+    }
+}
+
+fn push_corner_quad(
+    verts: &mut Vec<Vertex>,
+    corners: [[f32; 2]; 4],
+    uvs: [[f32; 2]; 4],
+    color: [f32; 4],
+    mode: f32,
+) {
+    for i in [0, 1, 3, 1, 2, 3] {
+        verts.push(Vertex {
+            pos: corners[i],
+            uv: uvs[i],
+            color,
+            mode,
+            rect_size: [0.0, 0.0],
+            corner_radius: 0.0,
         });
     }
 }

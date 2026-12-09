@@ -22,7 +22,7 @@ use crate::benchmark::{
 };
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
-use crate::entity::light::entity_light;
+use crate::entity::light::{entity_light, is_on_fire};
 use crate::entity::minecart::is_minecart;
 use crate::entity::{
     EntityStore, ItemEntityStore, LivingEntity, is_container_entity, is_living_mob, lerp_angle,
@@ -3907,6 +3907,20 @@ pub fn update_game(
             eye_lightmap_brightness(game),
             game.player.look_dir.y_rot_deg(),
             game.player.look_dir.x_rot_deg(),
+        );
+    }
+    if !benchmark_running
+        && gfx.renderer.is_first_person()
+        && !crate::player::is_spectator(game.player.game_mode)
+        && !game.player.is_sleeping()
+        && is_on_fire(EntityKind::Player, game.player.on_fire)
+    {
+        hud::build_fire_overlay(
+            &mut elements,
+            sw,
+            sh,
+            gfx.renderer.hud_fov_radians(),
+            game.tick_count,
         );
     }
     if !benchmark_running && !game.hide_gui {
