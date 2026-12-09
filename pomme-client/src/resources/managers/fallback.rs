@@ -98,7 +98,8 @@ impl<'a> EntryStack<'a> {
         if entry.is_filtered(base_id) {
             self.files.clear();
         } else if entry.is_filtered(&self.metadata_id) {
-            // Deliberate Vanilla else-if: a file filter does not also erase metadata.
+            // Deliberate Vanilla else-if: a file filter does not also erase
+            // metadata.
             self.metadata.clear();
         }
     }
@@ -218,7 +219,8 @@ impl ResourceManager for FallbackResourceManager {
                     self.stack_metadata_finder(id, index),
                 )));
             }
-            // Own content wins before this pack's filter applies to lower packs.
+            // Own content wins before this pack's filter applies to lower
+            // packs.
             if entry.is_filtered(id) {
                 tracing::warn!(%id, pack = %entry.name, "Resource not found, but filtered by pack");
                 break;
@@ -354,7 +356,8 @@ impl ResourceManager for FallbackResourceManager {
 }
 
 fn constant_metadata(content: Option<ResourceContent>) -> MetadataFinder {
-    // Enumeration retains the exact supplier; metadata access must not relookup.
+    // Enumeration retains the exact supplier; metadata access must not
+    // relookup.
     Rc::new(move || content.clone())
 }
 

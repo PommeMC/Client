@@ -27,8 +27,8 @@ pub fn run(version: &str, dirs: &DataDirs, filter: Option<&str>) -> i32 {
         c = c.with_filter(filter);
     }
 
-    // The mesh and visgraph fixtures load block render assets and the atlas from
-    // disk; skip that when the filter leaves neither group to run.
+    // The mesh and visgraph fixtures load block render assets and the atlas
+    // from disk; skip that when the filter leaves neither group to run.
     let needs_assets = filter.is_none_or(|f| {
         ["mesh", "dispatch", "visgraph", "distant"]
             .iter()

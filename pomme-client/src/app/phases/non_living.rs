@@ -175,7 +175,8 @@ fn push_entity(
             .entities
             .push(arrow(e, position, partial, outline, light())),
         EntityKind::FireworkRocket => {
-            // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
+            // `FireworkRocketEntity.shouldRender`: never while boosting a
+            // flyer.
             if e.attached_to.is_some() {
                 return;
             }

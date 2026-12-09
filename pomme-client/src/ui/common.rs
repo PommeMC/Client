@@ -355,7 +355,8 @@ pub fn push_results_overlay(
         });
     }
 
-    // Debug builds produce unrepresentative timings, so don't let them be shared.
+    // Debug builds produce unrepresentative timings, so don't let them be
+    // shared.
     let debug_build = crate::benchmark::is_debug_build();
     let (label, enabled) = if debug_build {
         ("Upload disabled (debug build)", false)

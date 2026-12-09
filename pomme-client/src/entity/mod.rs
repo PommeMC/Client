@@ -1421,8 +1421,8 @@ impl LivingEntity {
             wool_color: None,
             is_sheared: false,
             // Non-default-only metadata means these may never be synced:
-            // vanilla salmon default is MEDIUM (id 1), and `Cat.DEFAULT_VARIANT`
-            // is BLACK.
+            // vanilla salmon default is MEDIUM (id 1), and
+            // `Cat.DEFAULT_VARIANT` is BLACK.
             variant: match entity_type {
                 EntityKind::Salmon => 1,
                 EntityKind::Cat => CAT_DEFAULT_VARIANT,
@@ -2893,8 +2893,8 @@ impl EntityStore {
             }
             // `Strider.DATA_BOOST_TIME` (18) only feeds a piloting player's
             // steering.
-            // TODO: piloting a strider as the local player (`Strider.tickRidden`,
-            // `ItemBasedSteering`).
+            // TODO: piloting a strider as the local player
+            // (`Strider.tickRidden`, `ItemBasedSteering`).
             (EntityKind::Strider, 19, Bool(b)) => entity.is_suffocating = b,
             // A pufferfish puff state outside 0/1 renders big (vanilla `switch`
             // default).
@@ -4616,7 +4616,8 @@ mod tests {
         assert_eq!(store.living[&6].velocity, DVec3::ZERO);
         assert_eq!(store.living[&7].velocity, DVec3::ZERO);
         // Dead LivingEntity::isPushable is false, so it does not receive the
-        // reciprocal impulse even though its tick still pushes the local player.
+        // reciprocal impulse even though its tick still pushes the local
+        // player.
         assert_eq!(store.living[&4].velocity, DVec3::ZERO);
         assert_eq!(store.living[&5].velocity, DVec3::ZERO);
     }

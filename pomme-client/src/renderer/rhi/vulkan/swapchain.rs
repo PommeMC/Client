@@ -90,9 +90,9 @@ impl Swapchain {
         };
 
         // Prefer the surface's reported drawable size: when `current_extent` is
-        // defined (not u32::MAX, as on macOS/MoltenVK), the Vulkan spec requires
-        // using it. Falling back to the window size here is what letterboxed the
-        // image in native fullscreen.
+        // defined (not u32::MAX, as on macOS/MoltenVK), the Vulkan spec
+        // requires using it. Falling back to the window size here is what
+        // letterboxed the image in native fullscreen.
         let extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
         } else {
@@ -262,7 +262,8 @@ impl Swapchain {
             .get_surface_capabilities(ctx.surface)
             .is_ok_and(|caps| {
                 let extent = caps.current_extent;
-                // Undefined (the window decides) or minimised: nothing to match.
+                // Undefined (the window decides) or minimised: nothing to
+                // match.
                 extent.width != u32::MAX
                     && extent.width > 0
                     && (extent.width, extent.height) != (self.extent.width, self.extent.height)

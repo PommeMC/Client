@@ -345,7 +345,8 @@ impl SkinPreviewPipeline {
                     if count == 0 {
                         continue;
                     }
-                    // Entity texture sets are layout-compatible with set 1 here.
+                    // Entity texture sets are layout-compatible with set 1
+                    // here.
                     pass.set_bind_groups(0, &[mvp_set, texture_set]);
                     pass.draw(count, 1, first, 0);
                 }

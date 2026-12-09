@@ -152,8 +152,9 @@ pub fn interact_on(target: Target, clicker: Clicker) -> Option<Taken> {
     }
     let taken = match kind {
         EntityKind::Player => None,
-        // `ArmorStand.interact`: a marker or a name tag goes to `Entity.interact`,
-        // which an armor stand passes; the rest is the server's.
+        // `ArmorStand.interact`: a marker or a name tag goes to
+        // `Entity.interact`, which an armor stand passes; the rest is the
+        // server's.
         EntityKind::ArmorStand => {
             if target.entity.armor_stand.is_marker() || clicker.holds(ItemKind::NameTag) {
                 None

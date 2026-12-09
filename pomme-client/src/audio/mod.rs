@@ -826,7 +826,8 @@ struct AudioWorker {
     volumes: [f32; SoundCategory::COUNT],
     commands: Receiver<AudioCommand>,
     events: Sender<AudioEvent>,
-    // Resource activation queues ReloadAssets before any play from the new view.
+    // Resource activation queues ReloadAssets before any play from the new
+    // view.
     static_buffers: HashMap<ResourceId, Rc<Buffer>>,
     active: HashMap<u64, ActiveSound>,
 }
@@ -1169,8 +1170,9 @@ impl AudioWorker {
                 }
                 Err(error) => {
                     if let Err(cleanup_error) = source.clear_queue(&mut queued) {
-                        // Releasing the source detaches any buffers OpenAL refused to unqueue.
-                        // Only then may the Rust Buffer owners drop and delete those native ids.
+                        // Releasing the source detaches any buffers OpenAL
+                        // refused to unqueue. Only then may the Rust Buffer
+                        // owners drop and delete those native ids.
                         drop(source);
                         drop(queued);
                         return Err(format!(
