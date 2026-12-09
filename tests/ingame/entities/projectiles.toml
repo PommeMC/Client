@@ -113,7 +113,10 @@ screenshot = "projectiles"
 
 # Along the wall: the arrows and trident sticking out of it.
 [[step]]
-chat = "/tp @s 608.5 -57 603.5 60 15"
+chat = "/tp @s 608.5 -57 603.5"
+
+[[step]]
+expect = { player = { position = [608.5, -57.0, 603.5] } }
 
 [[step]]
 look_at = [600.5, -57.5, 606.0]

@@ -63,19 +63,14 @@ screenshot = "boats"
 [[step]]
 chat = "/kill @e[type=!player,type=!oak_boat]"
 
+# Moved at the height it has settled to, so it isn't dropping when ridden.
 [[step]]
-chat = "/tp @e[type=oak_boat] 300.5 -60 5.5 0 0"
+chat = "/execute as @e[type=oak_boat] at @s run tp @s 300.5 ~ 5.5 0 0"
 
 # In place before riding: once ridden, the client moves the boat and the
 # server's position only rebases it.
 [[step]]
 expect = { entity = "oak_boat", at = [300.5, -60.48, 5.5], y_rot = 0.0 }
-
-# Settled on the water first: the check above also passes at the teleport's
-# -60, and a boat mounted while it still drops can be dragged under by the
-# position it was moving to, and sink.
-[[step]]
-wait_ms = 1000
 
 [[step]]
 chat = "/ride @s mount @e[type=oak_boat,limit=1]"
