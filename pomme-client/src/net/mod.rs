@@ -735,6 +735,7 @@ pub enum NetworkEvent {
     },
     EntityDamaged {
         id: i32,
+        player_hurt_sound: &'static str,
     },
     EntityDied {
         id: i32,

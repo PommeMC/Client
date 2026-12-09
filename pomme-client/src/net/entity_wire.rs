@@ -6,11 +6,14 @@ use crossbeam_channel::Sender;
 use pomme_protocol::codec::DecodeResult;
 use pomme_protocol::entity::{self, EntityPacket};
 use pomme_protocol::serverbound::InteractionHand;
-use pomme_registry::Registry;
 use pomme_registry::builtin::EntityKind;
+use pomme_registry::{Identifier, Registry};
 
 use super::NetworkEvent;
 use super::handler::send_ordered;
+use super::registry_holder::RegistryHolder;
+
+const DAMAGE_TYPE_REGISTRY: &str = "minecraft:damage_type";
 
 /// `ClientboundAnimatePacket.WAKE_UP`.
 const WAKE_UP: u8 = 0;
@@ -19,19 +22,34 @@ const WAKE_UP: u8 = 0;
 pub(super) fn handle_raw_entity_packet(
     packet_id: u32,
     payload: &[u8],
+    registry_holder: &RegistryHolder,
     event_tx: &Sender<NetworkEvent>,
 ) -> Option<DecodeResult<()>> {
     Some(
         super::read_raw_packet(packet_id, payload, entity::read)?.map(|packet| {
-            if let Some(event) = event(packet) {
+            if let Some(event) = event(packet, registry_holder) {
                 send_ordered(event_tx, event);
             }
         }),
     )
 }
 
+/// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`.
+fn player_hurt_sound(registry_holder: &RegistryHolder, damage_type: u32) -> &'static str {
+    let effects = registry_holder
+        .entry(&Identifier::new(DAMAGE_TYPE_REGISTRY), damage_type)
+        .and_then(|(_, nbt)| nbt.string("effects").map(|s| s.to_str()));
+    match effects.as_deref() {
+        Some("drowning") => "entity.player.hurt_drown",
+        Some("burning") => "entity.player.hurt_on_fire",
+        Some("poking") => "entity.player.hurt_sweet_berry_bush",
+        Some("freezing") => "entity.player.hurt_freeze",
+        _ => "entity.player.hurt",
+    }
+}
+
 /// The client event for a packet, if the client acts on it.
-fn event(packet: EntityPacket) -> Option<NetworkEvent> {
+fn event(packet: EntityPacket, registry_holder: &RegistryHolder) -> Option<NetworkEvent> {
     Some(match packet {
         EntityPacket::Add {
             id,
@@ -145,7 +163,12 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
         },
         EntityPacket::Event { id, event } => entity_event(id, event)?,
         EntityPacket::HurtAnimation { id, yaw } => NetworkEvent::HurtAnimation { id, yaw },
-        EntityPacket::Damage { id, .. } => NetworkEvent::EntityDamaged { id },
+        EntityPacket::Damage {
+            id, damage_type, ..
+        } => NetworkEvent::EntityDamaged {
+            id,
+            player_hurt_sound: player_hurt_sound(registry_holder, damage_type),
+        },
         EntityPacket::TakeItem {
             item,
             collector,
@@ -210,4 +233,55 @@ fn native_entity_type(id: u32) -> Option<EntityKind> {
         pomme_protocol::ClientRegistry::EntityType,
         id,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use simdnbt::owned::{NbtCompound, NbtTag};
+
+    use super::*;
+
+    fn damage_types(effects: &[Option<&str>]) -> RegistryHolder {
+        let entries = effects
+            .iter()
+            .enumerate()
+            .map(|(i, effects)| {
+                let mut nbt = NbtCompound::new();
+                if let Some(effects) = effects {
+                    nbt.insert("effects", NbtTag::String((*effects).into()));
+                }
+                (Identifier::new(format!("minecraft:type_{i}")), Some(nbt))
+            })
+            .collect();
+        let mut holder = RegistryHolder::default();
+        holder.append(Identifier::new(DAMAGE_TYPE_REGISTRY), entries);
+        holder
+    }
+
+    #[test]
+    fn the_player_hurt_sound_follows_the_damage_type_effects() {
+        let holder = damage_types(&[
+            None,
+            Some("hurt"),
+            Some("thorns"),
+            Some("drowning"),
+            Some("burning"),
+            Some("poking"),
+            Some("freezing"),
+        ]);
+        let sounds: Vec<_> = (0..8).map(|i| player_hurt_sound(&holder, i)).collect();
+        assert_eq!(
+            sounds,
+            [
+                "entity.player.hurt",
+                "entity.player.hurt",
+                "entity.player.hurt",
+                "entity.player.hurt_drown",
+                "entity.player.hurt_on_fire",
+                "entity.player.hurt_sweet_berry_bush",
+                "entity.player.hurt_freeze",
+                "entity.player.hurt",
+            ]
+        );
+    }
 }

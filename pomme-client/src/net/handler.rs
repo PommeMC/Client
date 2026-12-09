@@ -249,7 +249,12 @@ pub(crate) fn decode_raw_game_packet(
     .or_else(|| {
         claimed(
             "entity",
-            super::entity_wire::handle_raw_entity_packet(packet_id, payload, event_tx),
+            super::entity_wire::handle_raw_entity_packet(
+                packet_id,
+                payload,
+                registry_holder,
+                event_tx,
+            ),
         )
     })
     .or_else(|| {
