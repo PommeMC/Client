@@ -102,10 +102,10 @@ fn split_page(spans: &[TextSpan], width: &dyn Fn(&[TextSpan]) -> f32) -> Vec<Vec
             if i > 0 {
                 paragraphs.push(Vec::new());
             }
-            if !part.is_empty() {
-                if let Some(paragraph) = paragraphs.last_mut() {
-                    paragraph.push(span.with_text(part.to_owned()));
-                }
+            if !part.is_empty()
+                && let Some(paragraph) = paragraphs.last_mut()
+            {
+                paragraph.push(span.with_text(part.to_owned()));
             }
         }
     }

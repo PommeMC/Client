@@ -174,7 +174,7 @@ pub fn bake_book_model() -> BakedEntityModel {
             0.0,
             cube([0.0, -4.0, -0.01], [5.0, 8.0, 1.0], (12, 10)),
         ),
-        ("flip_page1", Vec3::ZERO, 0.0, page.clone()),
+        ("flip_page1", Vec3::ZERO, 0.0, page),
         ("flip_page2", Vec3::ZERO, 0.0, page),
     ];
     bake_literal(&parts, (64, 32), FACE_ALL)
