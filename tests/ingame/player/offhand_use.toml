@@ -32,6 +32,10 @@ expect = { slot = 36, item = "stick" }
 [[step]]
 chat = "/tp @s 0.5 -60 0.5 0 0"
 
+# Arrived before looking down, or the teleport's rotation undoes the look.
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
 [[step]]
 look_at = [0.5, -60.0, 2.5]
 

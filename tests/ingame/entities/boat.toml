@@ -71,6 +71,12 @@ chat = "/tp @e[type=oak_boat] 300.5 -60 5.5 0 0"
 [[step]]
 expect = { entity = "oak_boat", at = [300.5, -60.48, 5.5], y_rot = 0.0 }
 
+# Settled on the water first: the check above also passes at the teleport's
+# -60, and a boat mounted while it still drops can be dragged under by the
+# position it was moving to, and sink.
+[[step]]
+wait_ms = 1000
+
 [[step]]
 chat = "/ride @s mount @e[type=oak_boat,limit=1]"
 
