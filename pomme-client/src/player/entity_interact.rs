@@ -388,6 +388,11 @@ fn kind_interact(target: Target, clicker: Clicker) -> Option<Taken> {
         }
         E::Axolotl => bucket_pickup(c).or_else(|| animal("axolotl_food")),
         E::Cod | E::Salmon | E::TropicalFish | E::Pufferfish => bucket_pickup(c),
+        // `Tadpole.mobInteract`: food, a golden dandelion (a tadpole is always
+        // a baby), then `Bucketable.bucketMobPickup`.
+        E::Tadpole => swing_if(c.in_tag("frog_food") && !entity.age_locked)
+            .or_else(|| swing_if(c.holds(I::GoldenDandelion)))
+            .or_else(|| bucket_pickup(c)),
         E::Dolphin => swing_if(c.in_tag("fishes")).or_else(|| ageable_interact(t, c)),
         E::Panda => panda_interact(t, c),
         E::Parrot => swing_if(
@@ -823,6 +828,12 @@ mod tests {
         assert_eq!(click(&cow, Some(I::Wheat)), QUIET);
         assert_eq!(click(&entity(E::Sheep), Some(I::Shears)), QUIET);
         assert_eq!(click(&entity(E::Cod), Some(I::WaterBucket)), SWING);
+        let mut tadpole = entity(E::Tadpole);
+        assert_eq!(click(&tadpole, Some(I::WaterBucket)), SWING);
+        assert_eq!(click(&tadpole, Some(I::SlimeBall)), SWING);
+        assert_eq!(click(&tadpole, Some(I::GoldenDandelion)), SWING);
+        tadpole.age_locked = true;
+        assert_eq!(click(&tadpole, Some(I::SlimeBall)), None);
         assert_eq!(click(&entity(E::Creeper), Some(I::FlintAndSteel)), SWING);
         assert_eq!(click(&entity(E::Creeper), Some(I::Shield)), None);
         let mut golem = entity(E::IronGolem);
