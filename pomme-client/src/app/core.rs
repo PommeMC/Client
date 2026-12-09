@@ -549,7 +549,8 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
 }
 
 /// `LivingEntity.handleDamageEvent` and `handleEntityEvent(3)`: the server
-/// leaves the player out of its own hurt and death sound, so the client plays it.
+/// leaves the player out of its own hurt and death sound, so the client plays
+/// it.
 fn play_local_player_sound(audio: &crate::audio::AudioEngine, game: &GameState, sound: &str) {
     let pitch = (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
     audio.play_world_sound(
