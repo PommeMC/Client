@@ -77,6 +77,11 @@ A script that needs other server settings sets `server_properties`, a table of
 server of its own, like a resource pack's, and `just ingame-server <script>` starts
 the server with them for the vanilla comparison.
 
+A script that needs a singleplayer save names one of `fixtures/saves` in
+`save = "<name>"`. The runner copies it into the client's saves folder for that
+script alone and removes it afterwards, since any save turns the Singleplayer
+button from Create New World into the world list.
+
 A script that needs a server resource pack names one of `fixtures/resourcepacks`
 in `server_resource_pack = "<name>"`. The runner zips and serves that pack over
 HTTP and runs the script on a server of its own that requires it. The table

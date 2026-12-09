@@ -2872,6 +2872,8 @@ pub enum SpriteId {
     TabSelectedHighlighted,
     WorldJoin,
     WorldJoinHighlighted,
+    WorldError,
+    WorldErrorHighlighted,
     ServerMoveUp,
     ServerMoveUpHighlighted,
     ServerMoveDown,
@@ -4237,6 +4239,16 @@ fn build_sprite_atlas(
         (
             SpriteId::WorldJoinHighlighted,
             resource_id!("minecraft:textures/gui/sprites/world_list/join_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::WorldError,
+            resource_id!("minecraft:textures/gui/sprites/world_list/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::WorldErrorHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/world_list/error_highlighted.png"),
             0.0,
         ),
         (

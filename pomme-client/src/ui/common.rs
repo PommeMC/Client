@@ -8,6 +8,7 @@ use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::bundle::Frac;
+use crate::ui::text::TextSpan;
 use crate::ui::text_edit::TextFieldRenderInfo;
 use crate::world::block::item_model::ItemHolder;
 
@@ -198,6 +199,33 @@ pub fn push_stack_tooltip(
     if !lines.is_empty() {
         push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
     }
+}
+
+/// `text` in one colour as a tooltip at the cursor, split like vanilla
+/// `Font.split(text, max_width)`, `max_width` in gui units.
+#[allow(clippy::too_many_arguments)]
+pub fn push_wrapped_tooltip(
+    elements: &mut Vec<MenuElement>,
+    cursor: (f32, f32),
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+    text: String,
+    color: [f32; 4],
+    max_width: f32,
+    text_width_fn: &dyn Fn(&str, f32) -> f32,
+) {
+    let width0 = |spans: &[TextSpan]| {
+        spans
+            .iter()
+            .map(|span| text_width_fn(&span.text, FONT_SIZE))
+            .sum()
+    };
+    let lines = super::chat::wrap_spans(&[TextSpan::new(text, color)], max_width, &width0)
+        .into_iter()
+        .map(TooltipLine::from_spans)
+        .collect();
+    push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
 }
 
 pub fn push_tooltip_lines(

@@ -22,6 +22,12 @@ const FOOTER_COL_GAP: f32 = 8.0;
 const COL_GREY: [f32; 4] = [0.502, 0.502, 0.502, 1.0];
 /// Vanilla's `0xFF0000` for a hardcore world.
 const COL_HARDCORE: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+/// Vanilla `ChatFormatting.RED`, for a world that can't be opened.
+const COL_INCOMPATIBLE: [f32; 4] = [1.0, 0.333, 0.333, 1.0];
+/// Vanilla `WorldSelectionList.INCOMPATIBLE_VERSION_TOOLTIP`, split at 175.
+const INCOMPATIBLE_TOOLTIP: &str =
+    "This world cannot be opened because it was created by an incompatible version.";
+const INCOMPATIBLE_TOOLTIP_WIDTH: f32 = 175.0;
 
 impl MainMenu {
     pub(super) fn open_world_list(
@@ -80,6 +86,7 @@ impl MainMenu {
         let mut elements = vec![MenuElement::BlurBackground];
         let mut any_hovered = false;
         let mut action = MenuAction::None;
+        let mut incompatible_tooltip = false;
         let playable = crate::singleplayer::AVAILABLE;
 
         elements.push(MenuElement::Text {
@@ -207,15 +214,14 @@ impl MainMenu {
                     corner_radius: 0.0,
                     color: crate::ui::text::argb32(ICON_HOVER_FILL),
                 });
-                push_icon(
-                    &mut elements,
-                    icon,
-                    if on_icon {
-                        SpriteId::WorldJoinHighlighted
-                    } else {
-                        SpriteId::WorldJoin
-                    },
-                );
+                let sprite = match (world.incompatible, on_icon) {
+                    (true, true) => SpriteId::WorldErrorHighlighted,
+                    (true, false) => SpriteId::WorldError,
+                    (false, true) => SpriteId::WorldJoinHighlighted,
+                    (false, false) => SpriteId::WorldJoin,
+                };
+                push_icon(&mut elements, icon, sprite);
+                incompatible_tooltip |= world.incompatible && on_icon;
             }
 
             // TODO: clip the three lines to the row's text width with an ellipsis
@@ -253,7 +259,7 @@ impl MainMenu {
                 // so the second click may land on a different row.
                 let double = self.last_click_time.elapsed().as_millis() < DOUBLE_CLICK_MS;
 
-                if playable && (on_icon || double) {
+                if playable && !world.incompatible && (on_icon || double) {
                     action = MenuAction::PlayWorld { folder };
                 } else {
                     self.selected_world = Some(folder);
@@ -263,6 +269,19 @@ impl MainMenu {
         }
 
         elements.push(MenuElement::ScissorPop);
+        if incompatible_tooltip {
+            common::push_wrapped_tooltip(
+                &mut elements,
+                cursor,
+                screen_w,
+                screen_h,
+                gs,
+                INCOMPATIBLE_TOOLTIP.into(),
+                COL_INCOMPATIBLE,
+                INCOMPATIBLE_TOOLTIP_WIDTH,
+                text_width_fn,
+            );
+        }
         push_list_scrollbar(
             &mut elements,
             screen_w,
@@ -286,6 +305,12 @@ impl MainMenu {
         let mut ctx = self.make_focus_ctx(input);
 
         let has_sel = self.selected_world.is_some();
+        // Vanilla `LevelSummary::primaryActionActive` and `canEdit`.
+        let can_open = self
+            .selected_world
+            .as_deref()
+            .and_then(|folder| self.world_list.get(folder))
+            .is_some_and(|world| !world.incompatible);
         let tipped = |elements: &mut Vec<MenuElement>,
                       ctx: &mut FocusCtx,
                       hov: &mut bool,
@@ -309,7 +334,7 @@ impl MainMenu {
             &mut any_hovered,
             [grid_x, row1_y, wide_w, btn_h],
             "Play Selected World",
-            has_sel && playable,
+            can_open && playable,
             (!playable).then_some(crate::singleplayer::UNAVAILABLE_MESSAGE),
         ) && let Some(folder) = self.selected_world.clone()
         {
@@ -343,7 +368,7 @@ impl MainMenu {
             btn_h,
             gs,
             "Edit",
-            has_sel,
+            can_open,
         ) && let Some(folder) = self.selected_world.clone()
         {
             self.open_edit_world(folder, gs, &|t: &str| text_width_fn(t, fs), key_bindings);
@@ -428,9 +453,15 @@ fn push_icon(elements: &mut Vec<MenuElement>, rect: [f32; 4], sprite: SpriteId) 
     });
 }
 
-/// Vanilla `LevelSummary::createInfo`, minus the version-compatibility states
-/// pomme has no model for.
+/// Vanilla `LevelSummary::createInfo`, minus the lock, conversion and backup
+/// states pomme has no model for.
 fn info_line(world: &WorldSummary) -> Vec<TextSpan> {
+    if world.incompatible {
+        return vec![TextSpan::new(
+            format!("Incompatible version: {}", world.version),
+            COL_INCOMPATIBLE,
+        )];
+    }
     let grey = |text: String| TextSpan::new(text, COL_GREY);
 
     let mut spans = Vec::new();
@@ -995,6 +1026,7 @@ impl MainMenu {
             difficulty: self.create.difficulty(),
             seed: self.world_seed.value().trim().to_owned(),
             version: self.version.clone(),
+            incompatible: false,
             extra: Default::default(),
         };
         if let Err(e) = self.world_list.create(summary) {

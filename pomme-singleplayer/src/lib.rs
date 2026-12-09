@@ -6,12 +6,14 @@
 //! up.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, sync_channel};
 use std::thread::{self, JoinHandle};
 
+use steel_core::chunk_saver::{FORMAT_VERSION, REGION_MAGIC};
 use steel_core::command::CommandRegistry;
 use steel_core::config::{
     DomainConfig, RuntimeConfig, StorageSelection, WorldEntryConfig, WorldsConfig,
@@ -77,6 +79,31 @@ pub struct WorldHandle {
     cancel: CancellationToken,
     /// Taken by [`Drop`], which is the only thing that joins.
     thread: Option<JoinHandle<()>>,
+}
+
+/// Whether steel can open the save without losing any of it. It has no
+/// upgrade path: a region file from another format version is set aside and
+/// generated again, so one stale region is enough to refuse the save.
+#[must_use]
+pub fn can_open(save_path: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(save_path) else {
+        return true;
+    };
+    entries.filter_map(Result::ok).all(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            return can_open(&path);
+        }
+        if path.extension().is_none_or(|ext| ext != "srg") {
+            return true;
+        }
+        let mut header = [0; 6];
+        let read = std::fs::File::open(&path).and_then(|mut file| file.read_exact(&mut header));
+        // Anything else steel rejects on load with an error of its own.
+        read.is_err()
+            || header[..4] != REGION_MAGIC
+            || u16::from_le_bytes([header[4], header[5]]) == FORMAT_VERSION
+    })
 }
 
 /// Starts a world on its own thread and returns immediately.
@@ -301,7 +328,7 @@ fn runtime_config(options: &LaunchOptions, chunk_threads: usize) -> RuntimeConfi
         online_mode: false,
         encryption: false,
         compression: None,
-        // Pomme does not sign chat.
+        // Offline, so there are no profile keys to check signed chat against.
         enforce_secure_chat: false,
         use_favicon: false,
         chunk_generation_threads: Some(chunk_threads),
@@ -355,8 +382,8 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Difficulty, GameType, LaunchOptions, PathBuf, Progress, ServerTransport, launch,
-        permission_groups, thread, worlds_config,
+        Difficulty, FORMAT_VERSION, GameType, LaunchOptions, PathBuf, Progress, REGION_MAGIC,
+        ServerTransport, can_open, launch, permission_groups, thread, worlds_config,
     };
 
     /// Removes the world whether or not the assertions pass.
@@ -385,12 +412,17 @@ mod tests {
         }
     }
 
-    /// Opens a world, waits for it, then stops it and waits for the save.
-    fn open_and_close(label: &str) -> TempWorld {
+    fn temp_world(label: &str) -> TempWorld {
         let world = TempWorld(
             std::env::temp_dir().join(format!("pomme-singleplayer-{}-{label}", std::process::id())),
         );
         fs::create_dir_all(&world.0).expect("the save directory should be creatable");
+        world
+    }
+
+    /// Opens a world, waits for it, then stops it and waits for the save.
+    fn open_and_close(label: &str) -> TempWorld {
+        let world = temp_world(label);
 
         let mut pending = launch(options(world.0.clone()));
 
@@ -424,6 +456,26 @@ mod tests {
                 world.0.display()
             );
         }
+    }
+
+    #[test]
+    fn a_region_from_another_format_refuses_the_save() {
+        let world = temp_world("formats");
+        let region = world.0.join("minecraft/overworld/region");
+        fs::create_dir_all(&region).expect("the region directory should be creatable");
+        let write = |name: &str, version: u16| {
+            let mut header = REGION_MAGIC.to_vec();
+            header.extend(version.to_le_bytes());
+            fs::write(region.join(name), header).expect("the region should be writable");
+        };
+
+        assert!(can_open(&world.0), "a save with no regions yet opens");
+        write("r.0.0.srg", FORMAT_VERSION);
+        assert!(can_open(&world.0));
+        write("r.0.0.srg.v1.bak", 1);
+        assert!(can_open(&world.0), "a set-aside region is not loaded");
+        write("r.1.0.srg", FORMAT_VERSION - 1);
+        assert!(!can_open(&world.0));
     }
 
     /// The per-world settings have to reach the config steel actually reads,
