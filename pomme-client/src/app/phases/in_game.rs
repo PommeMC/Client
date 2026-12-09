@@ -3522,7 +3522,7 @@ pub fn update_game(
             &mut core.menu,
             connection,
         ) {
-            core.input.unclick(code);
+            core.input.consume_debug_key(code);
             core.apply_cursor_grab(&gfx.window, Some(game));
         }
         game.on_key_released(code, &core.input, connection);

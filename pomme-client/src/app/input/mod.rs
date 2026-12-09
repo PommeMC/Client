@@ -732,9 +732,15 @@ impl InputState {
         }
     }
 
-    /// Takes back the clicks `code` just queued: vanilla never clicks a key
-    /// a debug chord used.
-    pub fn unclick(&mut self, code: KeyCode) {
+    /// Vanilla `KeyboardHandler.keyPress` for a key a debug chord used: it is
+    /// never clicked and `KeyMapping.set(key, false)` leaves it up, except
+    /// the debug modifier and overlay keys, which stay down for the chord.
+    pub fn consume_debug_key(&mut self, code: KeyCode) {
+        if !self.key_bindings.matches_key(Action::DebugModifier, code)
+            && !self.key_bindings.matches_key(Action::ToggleOverlay, code)
+        {
+            self.pressed.remove(&code);
+        }
         for action in self.bound_actions(InputKey::Keyboard(code)) {
             if let Some(count) = self.click_counts.get_mut(&action) {
                 *count = count.saturating_sub(1);
@@ -1512,6 +1518,18 @@ mod binding_capture_tests {
         assert!(input.mouse_just_pressed() && input.mouse_just_released());
         input.end_frame();
         assert!(!input.mouse_just_pressed() && !input.mouse_just_released());
+    }
+
+    #[test]
+    fn debug_chord_key_is_not_held_but_the_modifier_is() {
+        let mut input = InputState::released();
+        for code in [KeyCode::F3, KeyCode::KeyD] {
+            input.on_key(code, ElementState::Pressed, false);
+            input.consume_debug_key(code);
+        }
+        assert!(!input.action_held(Action::StrafeRight));
+        assert_eq!(input.take_clicks(Action::StrafeRight), 0);
+        assert!(input.action_held(Action::DebugModifier));
     }
 
     #[test]
