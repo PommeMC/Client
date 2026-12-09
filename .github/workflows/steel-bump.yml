@@ -1,11 +1,11 @@
 name: Steel bump
 
-# Moves third_party/SteelMC to SteelMC's newest master and opens (or updates)
-# a pull request for it. Not Dependabot: it can't parse SteelMC's release tags
-# (`v0.17.2+mc26.3`).
+# Moves third_party/SteelMC to SteelMC's newest master, with SteelMC's
+# toolchain pin, and opens a pull request for it. Not Dependabot: it can't
+# parse SteelMC's release tags (`v0.17.2+mc26.3`).
 #
-# Monday, so a bad bump has the whole week to be caught or fixed upstream
-# before Sunday's release picks up master.
+# Monday, so a bump can be fixed and merged before Thursday's release
+# candidate.
 on:
   schedule:
     - cron: "17 5 * * 1"
@@ -32,8 +32,15 @@ jobs:
         with:
           ref: master
 
+      # An open bump may carry fixes pushed by hand, which a new one would
+      # overwrite.
+      - name: Check for an open bump
+        id: open
+        run: echo "number=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" >> "$GITHUB_OUTPUT"
+
       - name: Move the submodule to SteelMC's master
         id: bump
+        if: steps.open.outputs.number == ''
         run: |
           old=$(git rev-parse HEAD:third_party/SteelMC)
           git submodule update --init --remote --depth 1 third_party/SteelMC
@@ -41,36 +48,35 @@ jobs:
           echo "old=${old:0:7}" >> "$GITHUB_OUTPUT"
           echo "new=${new:0:7}" >> "$GITHUB_OUTPUT"
 
-      # SteelMC's crate versions are in Cargo.lock too.
-      - name: Update Cargo.lock
-        if: steps.bump.outputs.old != steps.bump.outputs.new
-        run: cargo metadata --format-version 1 > /dev/null
-
-      - name: Push and open the pull request
+      - name: Commit, push and open the pull request
         if: steps.bump.outputs.old != steps.bump.outputs.new
         env:
           OLD: ${{ steps.bump.outputs.old }}
           NEW: ${{ steps.bump.outputs.new }}
         run: |
+          # SteelMC's crates may need its newer nightly, and their versions are
+          # in Cargo.lock too.
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' third_party/SteelMC/rust-toolchain.toml)
+          sed -i "s/^channel = \".*\"/channel = \"$channel\"/" rust-toolchain.toml
+          cargo metadata --format-version 1 > /dev/null
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git switch -c "$BRANCH"
           git commit -am "bump steel from $OLD to $NEW"
           git push --force origin "$BRANCH:$BRANCH"
-          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
-            python3 - <<'PY'
-          import os, pathlib, re
+          python3 - <<'PY'
+          import pathlib, re
 
           body = pathlib.Path(".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
           body = body.replace("- [ ] Chore / tooling", "- [x] Chore / tooling")
           for section, text in [
-              ("Summary", "moves third_party/SteelMC to SteelMC's master, opened by the weekly steel-bump workflow."),
+              ("Summary", "moves third_party/SteelMC to SteelMC's master and its toolchain pin, opened by the weekly steel-bump workflow."),
               ("Reference", "n/a"),
               ("Testing", "ci runs on this branch."),
           ]:
               body = re.sub(rf"(## {section}\n\n)<!--.*?-->", lambda m: m.group(1) + text, body, flags=re.S)
           pathlib.Path("body.md").write_text(body, encoding="utf-8")
           PY
-            gh pr create --base master --head "$BRANCH" --title "bump steel" --body-file body.md
-          fi
+          gh pr create --base master --head "$BRANCH" --title "bump steel" --body-file body.md
           gh workflow run ci.yml --ref "$BRANCH"
