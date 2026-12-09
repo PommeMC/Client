@@ -1,0 +1,76 @@
+name: Steel bump
+
+# Moves third_party/SteelMC to SteelMC's newest master and opens (or updates)
+# a pull request for it. Not Dependabot: it can't parse SteelMC's release tags
+# (`v0.17.2+mc26.3`).
+#
+# Monday, so a bad bump has the whole week to be caught or fixed upstream
+# before Sunday's release picks up master.
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+
+jobs:
+  bump:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      # Starting CI: a pull request opened with GITHUB_TOKEN doesn't.
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      BRANCH: steel-bump
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: master
+
+      - name: Move the submodule to SteelMC's master
+        id: bump
+        run: |
+          old=$(git rev-parse HEAD:third_party/SteelMC)
+          git submodule update --init --remote --depth 1 third_party/SteelMC
+          new=$(git -C third_party/SteelMC rev-parse HEAD)
+          echo "old=${old:0:7}" >> "$GITHUB_OUTPUT"
+          echo "new=${new:0:7}" >> "$GITHUB_OUTPUT"
+
+      # SteelMC's crate versions are in Cargo.lock too.
+      - name: Update Cargo.lock
+        if: steps.bump.outputs.old != steps.bump.outputs.new
+        run: cargo metadata --format-version 1 > /dev/null
+
+      - name: Push and open the pull request
+        if: steps.bump.outputs.old != steps.bump.outputs.new
+        env:
+          OLD: ${{ steps.bump.outputs.old }}
+          NEW: ${{ steps.bump.outputs.new }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit -am "bump steel from $OLD to $NEW"
+          git push --force origin "$BRANCH:$BRANCH"
+          if [ -z "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
+            python3 - <<'PY'
+          import os, pathlib, re
+
+          body = pathlib.Path(".github/PULL_REQUEST_TEMPLATE.md").read_text(encoding="utf-8")
+          body = body.replace("- [ ] Chore / tooling", "- [x] Chore / tooling")
+          for section, text in [
+              ("Summary", "moves third_party/SteelMC to SteelMC's master, opened by the weekly steel-bump workflow."),
+              ("Reference", "n/a"),
+              ("Testing", "ci runs on this branch."),
+          ]:
+              body = re.sub(rf"(## {section}\n\n)<!--.*?-->", lambda m: m.group(1) + text, body, flags=re.S)
+          pathlib.Path("body.md").write_text(body, encoding="utf-8")
+          PY
+            gh pr create --base master --head "$BRANCH" --title "bump steel" --body-file body.md
+          fi
+          gh workflow run ci.yml --ref "$BRANCH"
