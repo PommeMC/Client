@@ -1,6 +1,7 @@
 mod decoder;
 pub mod elytra_wind;
 pub mod embedded_openal;
+pub mod minecart;
 mod openal;
 mod sounds;
 
@@ -191,6 +192,13 @@ enum AudioEvent {
     /// stopped, or was refused. The engine counts these rather than tracking
     /// an idle flag, which would race a sound dispatched in between.
     EntitySoundEnded(i32),
+}
+
+/// `SoundInstance.Attenuation`: whether a sound fades with distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attenuation {
+    Linear,
+    None,
 }
 
 /// A playing instance, with the resolved entry's volume and pitch that
@@ -436,11 +444,22 @@ impl AudioEngine {
         pitch: f32,
         seed: u64,
     ) {
-        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None, false);
+        self.play_positioned_sound(
+            sound_ref,
+            category,
+            pos,
+            volume,
+            pitch,
+            seed,
+            None,
+            false,
+            Attenuation::Linear,
+        );
     }
 
     /// Plays a looping sound for a vanilla `AbstractTickableSoundInstance`,
     /// which moves and changes it through [`Self::update_sound`] each tick.
+    #[allow(clippy::too_many_arguments)]
     pub fn play_looping_sound(
         &self,
         sound_ref: &SoundRef,
@@ -448,9 +467,20 @@ impl AudioEngine {
         pos: Position,
         volume: f32,
         pitch: f32,
+        attenuation: Attenuation,
     ) -> Option<PlayingSound> {
         let seed = fastrand::u64(..);
-        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None, true)
+        self.play_positioned_sound(
+            sound_ref,
+            category,
+            pos,
+            volume,
+            pitch,
+            seed,
+            None,
+            true,
+            attenuation,
+        )
     }
 
     /// `SoundEngine.tickInGameSound`'s count, before it ticks the sounds.
@@ -514,6 +544,7 @@ impl AudioEngine {
                 seed,
                 Some(target.id),
                 false,
+                Attenuation::Linear,
             )?
             .id;
         *self.entity_sound_targets.entry(target.id).or_default() += 1;
@@ -532,6 +563,7 @@ impl AudioEngine {
         seed: u64,
         entity_id: Option<i32>,
         looping: bool,
+        attenuation: Attenuation,
     ) -> Option<PlayingSound> {
         let sound = self.resolve_sound(sound_ref, Some(seed))?;
         let instance_volume = volume * sound.entry_volume;
@@ -558,10 +590,8 @@ impl AudioEngine {
             relative: false,
             looping,
             stream: sound.stream,
-            attenuation_distance: Some(attenuation_range(
-                instance_volume,
-                sound.attenuation_distance,
-            )),
+            attenuation_distance: (attenuation == Attenuation::Linear)
+                .then(|| attenuation_range(instance_volume, sound.attenuation_distance)),
             entity_id,
             report_completion: false,
         }));
@@ -796,7 +826,8 @@ struct AudioWorker {
     volumes: [f32; SoundCategory::COUNT],
     commands: Receiver<AudioCommand>,
     events: Sender<AudioEvent>,
-    // Resource activation queues ReloadAssets before any play from the new view.
+    // Resource activation queues ReloadAssets before any play from the new
+    // view.
     static_buffers: HashMap<ResourceId, Rc<Buffer>>,
     active: HashMap<u64, ActiveSound>,
 }
@@ -1139,8 +1170,9 @@ impl AudioWorker {
                 }
                 Err(error) => {
                     if let Err(cleanup_error) = source.clear_queue(&mut queued) {
-                        // Releasing the source detaches any buffers OpenAL refused to unqueue.
-                        // Only then may the Rust Buffer owners drop and delete those native ids.
+                        // Releasing the source detaches any buffers OpenAL
+                        // refused to unqueue. Only then may the Rust Buffer
+                        // owners drop and delete those native ids.
                         drop(source);
                         drop(queued);
                         return Err(format!(

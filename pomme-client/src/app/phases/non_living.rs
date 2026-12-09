@@ -11,6 +11,7 @@ use pomme_registry::builtin::EntityKind;
 use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
+use crate::entity::minecart::{is_minecart, rail_points};
 use crate::entity::non_living::{self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame};
 use crate::position::BlockPos;
 use crate::renderer::Renderer;
@@ -44,6 +45,17 @@ const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
 /// `TntRenderer`'s, `FallingBlockRenderer`'s and `EndCrystalRenderer`'s
 /// `shadowRadius`, and the default `shadowStrength`.
 const BLOCK_SHADOW: (f32, f32) = (0.5, 1.0);
+/// `AbstractMinecartRenderer`'s `shadowRadius`, at the default strength.
+const MINECART_SHADOW: (f32, f32) = (0.7, 1.0);
+/// `AbstractMinecartRenderer.submit`'s per-axis offset scale.
+const OFFSET_SCALE: f32 = 0.004;
+/// The scale and base offset of the block inside the cart.
+const DISPLAY_SCALE: f32 = 0.75;
+const DISPLAY_BASE: i32 = 8;
+/// `oldRender`'s lift onto the rails.
+const RAIL_LIFT: f32 = 0.375;
+/// `oldRender`'s slope scale: `atan(slope) * 73`.
+const SLOPE_DEGREES: f64 = 73.0;
 
 pub struct Frame<'a> {
     pub world_light: &'a WorldLight<'a>,
@@ -121,7 +133,14 @@ fn push_entity(
         let eye = lit_at + DVec3::Y * f64::from(EntityDimensions::eye_height(e.kind));
         entity_light(frame.world_light, e.kind, eye, e.is_on_fire(), 0)
     };
-    let relative = (*position - frame.anchor).as_vec3();
+    // `EntityRenderDispatcher.submit` draws the model and its flame at the
+    // renderer's `getRenderOffset`, which only a minecart moves here.
+    let render_position = if is_minecart(e.kind) {
+        minecart_render_position(e, position, partial)
+    } else {
+        position
+    };
+    let relative = (*render_position - frame.anchor).as_vec3();
     // `EntityRenderDispatcher.submit`'s `submitFlame` for an entity it drew,
     // which every fireball is: `AbstractHurtingProjectile` sets itself alight
     // each tick.
@@ -156,7 +175,8 @@ fn push_entity(
             .entities
             .push(arrow(e, position, partial, outline, light())),
         EntityKind::FireworkRocket => {
-            // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
+            // `FireworkRocketEntity.shouldRender`: never while boosting a
+            // flyer.
             if e.attached_to.is_some() {
                 return;
             }
@@ -175,6 +195,19 @@ fn push_entity(
         EntityKind::Tnt => {
             tnt(out, renderer, frame, e, relative, partial, light(), outline);
             push_shadow(out, e, position, BLOCK_SHADOW);
+        }
+        kind if is_minecart(kind) => {
+            minecart(
+                out,
+                renderer,
+                frame,
+                e,
+                render_position,
+                partial,
+                light(),
+                outline,
+            );
+            push_shadow(out, e, position, MINECART_SHADOW);
         }
         EntityKind::FallingBlock => {
             falling_block(out, frame, e, position);
@@ -268,9 +301,23 @@ pub(super) fn push_shadow(
 /// `shouldRenderAtSqrDistance` reach (at the default entity distance), and
 /// its box, grown half a block, in the frustum.
 fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> bool {
-    let aabb = e
+    let mut aabb = e
         .bounding_box()
         .unwrap_or_else(|| e.dimensions_box(position));
+    // `AbstractMinecartRenderer.getBoundingBoxForCulling`.
+    if is_minecart(e.kind)
+        && e.minecart
+            .display_state(e.kind, frame.block_render.block_state_table())
+            .is_some()
+    {
+        // `AABB.expandTowards`: a negative offset grows it down.
+        let rise = f64::from(e.minecart.display_offset as f32 * DISPLAY_SCALE / 16.0);
+        if rise < 0.0 {
+            aabb.min.y += rise;
+        } else {
+            aabb.max.y += rise;
+        }
+    }
     let size = (aabb.max - aabb.min).element_sum() / 3.0;
     let reach = render_reach(e.kind, size);
     if position.distance_squared(frame.camera) >= reach * reach {
@@ -371,6 +418,133 @@ fn push_ground_item(
     });
 }
 
+/// `AbstractMinecartRenderer.submit`'s jitter: three bits of the id's seed
+/// a step each, so carts sharing a rail don't z-fight.
+fn offset_jitter(id: i32) -> Vec3 {
+    let seed = i64::from(id).wrapping_mul(493_286_711);
+    let seed = seed
+        .wrapping_mul(seed)
+        .wrapping_mul(4_392_167_121)
+        .wrapping_add(seed.wrapping_mul(98_761));
+    let axis = |shift: u32| (((seed >> shift) & 7) as f32 + 0.5) / 8.0 - 0.5;
+    Vec3::new(axis(16), axis(20), axis(24)) * OFFSET_SCALE
+}
+
+/// `AbstractMinecartRenderer.oldRender`: the cart snapped onto the rail
+/// under it and turned along it.
+fn old_render_pose(
+    frame: &Frame<'_>,
+    e: &NonLivingEntity,
+    position: Position,
+    partial: f32,
+) -> Mat4 {
+    let table = frame.block_render.block_state_table();
+    let mut y_rot = e.lerped_y_rot(partial);
+    let mut x_rot = e.lerped_x_rot(partial);
+    let mut pose = Mat4::IDENTITY;
+    if let Some(rails) = rail_points(frame.world_light.chunks, table, *position) {
+        let lift = DVec3::new(
+            rails.on_rail.x - position.x,
+            (rails.front.y + rails.back.y) / 2.0 - position.y,
+            rails.on_rail.z - position.z,
+        );
+        pose *= Mat4::from_translation(lift.as_vec3());
+        let direction = rails.back - rails.front;
+        if direction.length() != 0.0 {
+            let direction = direction.normalize();
+            y_rot = direction.z.atan2(direction.x).to_degrees() as f32;
+            x_rot = (direction.y.atan() * SLOPE_DEGREES) as f32;
+        }
+    }
+    pose * Mat4::from_translation(Vec3::new(0.0, RAIL_LIFT, 0.0))
+        * Mat4::from_rotation_y((180.0 - y_rot).to_radians())
+        * Mat4::from_rotation_z((-x_rot).to_radians())
+}
+
+/// `AbstractMinecartRenderer.getRenderOffset`: a cart under the new
+/// behaviour is drawn where its steps lerp it to.
+fn minecart_render_position(e: &NonLivingEntity, position: Position, partial: f32) -> Position {
+    match e.minecart.lerp.as_ref().filter(|lerp| lerp.has_lerp()) {
+        Some(lerp) => Position::from(lerp.at(partial).position),
+        None => position,
+    }
+}
+
+/// `AbstractMinecartRenderer.submit`: the cart on its rails (or, under the
+/// new behaviour, where its steps put it), wobbling when hurt, with its block
+/// inside; a TNT cart's block swells and flashes (`TntMinecartRenderer`).
+#[allow(clippy::too_many_arguments)]
+fn minecart(
+    out: &mut NonLivingRenders,
+    renderer: &mut Renderer,
+    frame: &Frame<'_>,
+    e: &NonLivingEntity,
+    position: Position,
+    partial: f32,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
+    let table = frame.block_render.block_state_table();
+    let mut pose = Mat4::from_translation(offset_jitter(e.id));
+    if let Some(lerp) = &e.minecart.lerp {
+        // `newRender`.
+        let (y_rot, x_rot) = if lerp.has_lerp() {
+            let cart = lerp.at(partial);
+            (cart.y_rot, cart.x_rot)
+        } else {
+            (e.y_rot, e.x_rot)
+        };
+        pose *= Mat4::from_rotation_y(y_rot.to_radians())
+            * Mat4::from_rotation_z((-x_rot).to_radians())
+            * Mat4::from_translation(Vec3::new(0.0, RAIL_LIFT, 0.0));
+    } else {
+        pose *= old_render_pose(frame, e, position, partial);
+    }
+    pose *= Mat4::from_rotation_x(e.minecart.hurt.wobble_degrees(partial).to_radians());
+    let relative = (*position - frame.anchor).as_vec3();
+    out.entities.push(EntityRenderInfo {
+        position,
+        entity_kind: e.kind,
+        body_y_rot_deg: 180.0,
+        body_transform: Some(crate::renderer::entity_model::minecart_body_transform(pose)),
+        outline_color,
+        light,
+        ..Default::default()
+    });
+    let Some(state) = e.minecart.display_state(e.kind, table) else {
+        return;
+    };
+    let Some(block) = renderer.block_model(frame.block_render, state) else {
+        return;
+    };
+    let mut block_pose = Mat4::from_translation(relative)
+        * pose
+        * Mat4::from_scale(Vec3::splat(DISPLAY_SCALE))
+        * Mat4::from_translation(Vec3::new(
+            -0.5,
+            (e.minecart.display_offset - DISPLAY_BASE) as f32 / 16.0,
+            0.5,
+        ))
+        * Mat4::from_rotation_y(90.0f32.to_radians());
+    let mut overlay = NO_OVERLAY;
+    // `TntMinecartRenderer`.
+    if e.kind == EntityKind::TntMinecart {
+        let fuse = if e.fuse > -1 {
+            e.fuse as f32 - partial + 1.0
+        } else {
+            -1.0
+        };
+        if fuse > -1.0 && fuse < 10.0 {
+            let swell = tnt_swell_amount(fuse);
+            block_pose *= Mat4::from_translation(Vec3::new(-swell * 0.5, 0.0, -swell * 0.5))
+                * Mat4::from_scale(Vec3::splat(1.0 + swell));
+        }
+        overlay = tnt_overlay(fuse);
+    }
+    out.items
+        .push(block.submit(block_pose, light, overlay, outline_color));
+}
+
 /// `TntRenderer.submit`: the block, swelling over the fuse's last 10 ticks
 /// and flashing white for every other 5.
 #[allow(clippy::too_many_arguments)]
@@ -402,14 +576,8 @@ fn tnt(
     pose *= Mat4::from_rotation_y((-90.0f32).to_radians())
         * Mat4::from_translation(Vec3::new(-0.5, -0.5, 0.5))
         * Mat4::from_rotation_y(90.0f32.to_radians());
-    // `TntMinecartRenderer.submitWhiteSolidBlock`.
-    let overlay = if tnt_is_lit(fuse) {
-        white_overlay(1.0)
-    } else {
-        NO_OVERLAY
-    };
     out.items
-        .push(block.submit(pose, light, overlay, outline_color));
+        .push(block.submit(pose, light, tnt_overlay(fuse), outline_color));
 }
 
 /// The state a falling block shows, if valid.
@@ -463,6 +631,15 @@ pub fn tnt_swell_amount(fuse: f32) -> f32 {
 /// `TntRenderer.isLit`.
 fn tnt_is_lit(fuse: f32) -> bool {
     fuse >= 0.0 && (fuse / 5.0) as i32 % 2 == 0
+}
+
+/// `TntMinecartRenderer.submitWhiteSolidBlock`'s overlay: white while lit.
+fn tnt_overlay(fuse: f32) -> [f32; 4] {
+    if tnt_is_lit(fuse) {
+        white_overlay(1.0)
+    } else {
+        NO_OVERLAY
+    }
 }
 
 /// `ItemFrameRenderer.submit`: the frame model against the wall, then the

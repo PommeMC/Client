@@ -387,7 +387,8 @@ pub(crate) fn extract_face_8x8_with_hat(
     sh: u32,
     hat: bool,
 ) -> Option<Vec<u8>> {
-    // Skins are 64x64 (or 64x32 legacy); both have the face/hat in the top-left.
+    // Skins are 64x64 (or 64x32 legacy); both have the face/hat in the
+    // top-left.
     if sw < 48 || sh < 16 {
         return None;
     }
@@ -398,7 +399,8 @@ pub(crate) fn extract_face_8x8_with_hat(
             let dst = ((y * 8 + x) * 4) as usize;
             out[dst..dst + 4].copy_from_slice(&rgba[face_off..face_off + 4]);
             if hat {
-                // Composite hat over face (ignore fully transparent hat pixels).
+                // Composite hat over face (ignore fully transparent hat
+                // pixels).
                 let hat_off = (((8 + y) * sw + (40 + x)) * 4) as usize;
                 let ha = rgba[hat_off + 3];
                 if ha > 0 {
@@ -529,7 +531,8 @@ impl MenuGeometry {
                     cur_blend,
                 );
                 if let MenuElement::ScissorPush { x, y, w, h } = elem {
-                    // Nested regions clip to the intersection with the enclosing one.
+                    // Nested regions clip to the intersection with the
+                    // enclosing one.
                     let rect = match scissor_stack.last() {
                         Some(outer) => {
                             let x0 = x.max(outer[0]);
@@ -2622,6 +2625,11 @@ pub enum SpriteId {
     HeartHalf,
     HeartAbsorbingFull,
     HeartAbsorbingHalf,
+    HeartContainerHardcore,
+    HeartHardcoreFull,
+    HeartHardcoreHalf,
+    HeartAbsorbingHardcoreFull,
+    HeartAbsorbingHardcoreHalf,
     HeartVehicleContainer,
     HeartVehicleFull,
     HeartVehicleHalf,
@@ -2867,6 +2875,8 @@ pub enum SpriteId {
     TabSelectedHighlighted,
     WorldJoin,
     WorldJoinHighlighted,
+    WorldError,
+    WorldErrorHighlighted,
     ServerMoveUp,
     ServerMoveUpHighlighted,
     ServerMoveDown,
@@ -3264,6 +3274,31 @@ fn build_sprite_atlas(
         (
             SpriteId::HeartAbsorbingHalf,
             resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_half.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartContainerHardcore,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/container_hardcore.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartHardcoreFull,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/hardcore_full.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartHardcoreHalf,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/hardcore_half.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartAbsorbingHardcoreFull,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_hardcore_full.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartAbsorbingHardcoreHalf,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_hardcore_half.png"),
             0.0,
         ),
         (
@@ -4210,6 +4245,16 @@ fn build_sprite_atlas(
             0.0,
         ),
         (
+            SpriteId::WorldError,
+            resource_id!("minecraft:textures/gui/sprites/world_list/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::WorldErrorHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/world_list/error_highlighted.png"),
+            0.0,
+        ),
+        (
             SpriteId::ServerJoinHighlighted,
             resource_id!("minecraft:textures/gui/sprites/server_list/join_highlighted.png"),
             0.0,
@@ -4899,7 +4944,8 @@ fn build_sprite_atlas(
 
     // `upload_image` copies `atlas_size * atlas_size * 4` bytes regardless of
     // the staging buffer's length, so `pixels` has to stay sized off the packed
-    // `atlas_size` above; feeding the upload a size of its own would read past it.
+    // `atlas_size` above; feeding the upload a size of its own would read past
+    // it.
     (
         SpriteAtlas { regions },
         AtlasImage {

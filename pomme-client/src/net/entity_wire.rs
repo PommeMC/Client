@@ -5,6 +5,7 @@
 use crossbeam_channel::Sender;
 use pomme_protocol::codec::DecodeResult;
 use pomme_protocol::entity::{self, EntityPacket};
+use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::Registry;
 use pomme_registry::builtin::EntityKind;
 
@@ -108,7 +109,8 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             x_rot_deg: x_rot,
             on_ground,
         },
-        // TODO: apply `relative` (vanilla `PositionMoveRotation.calculateAbsolute`).
+        // TODO: apply `relative` (vanilla
+        // `PositionMoveRotation.calculateAbsolute`).
         EntityPacket::Teleport {
             id,
             change,
@@ -123,6 +125,7 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             on_ground,
         },
         EntityPacket::Motion { id, velocity } => NetworkEvent::EntityMotion { id, velocity },
+        EntityPacket::MoveMinecart { id, steps } => NetworkEvent::MinecartSteps { id, steps },
         EntityPacket::RotateHead { id, y_head_rot } => NetworkEvent::EntityHeadRotation {
             id,
             head_y_rot_deg: y_head_rot,
@@ -137,7 +140,10 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
         // uses the aggressive flag instead).
         // TODO: the animation's type and length are unused; 26.3 swings
         // through `SwingState.startIfAble` with them.
-        EntityPacket::Swing { id, .. } => NetworkEvent::EntitySwing { id },
+        EntityPacket::Swing { id, hand, .. } => NetworkEvent::EntitySwing {
+            id,
+            hand: InteractionHand::from_ordinal(hand),
+        },
         EntityPacket::Event { id, event } => entity_event(id, event)?,
         EntityPacket::HurtAnimation { id, yaw } => NetworkEvent::HurtAnimation { id, yaw },
         EntityPacket::Damage { id, .. } => NetworkEvent::EntityDamaged { id },
@@ -162,10 +168,9 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
 
 /// `Entity.handleEntityEvent`'s ids the client acts on.
 // TODO: event 60 (`makePoofParticles`) when a mob's death clock hits 20.
+// TODO: event 20 (`Mob.spawnAnim`), the poof around a mob a spawner made.
 // TODO: event 17, a firework's burst (`FireworkRocketEntity.handleEntityEvent`:
-// `createFireworks`' particles and blast sounds), and event 3 on a snowball
-// or egg (`ThrowableItemProjectile`'s item-break puff), which reads as a
-// death here.
+// `createFireworks`' particles and blast sounds).
 fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
     Some(match event {
         1 => NetworkEvent::RabbitJump { id },
@@ -194,7 +199,7 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
         },
         63 => NetworkEvent::SnifferDigging { id },
         64 => NetworkEvent::ArmadilloPeek { id },
-        61 | 62 | 66 => NetworkEvent::MobEvent { id, event },
+        61 | 62 | 66 | 70 => NetworkEvent::MobEvent { id, event },
         _ => return None,
     })
 }

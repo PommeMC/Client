@@ -75,6 +75,16 @@ A script about a Pomme extension, which vanilla has no screen or option for,
 sets `pomme_only = true` the same way. The vanilla harness prints `SKIP` for
 it instead of failing.
 
+A script that needs other server settings sets `server_properties`, a table of
+`server.properties` keys (`server_properties = { hardcore = true }`). It runs on a
+server of its own, like a resource pack's, and `just ingame-server <script>` starts
+the server with them for the vanilla comparison.
+
+A script that needs a singleplayer save names one of `fixtures/saves` in
+`save = "<name>"`. The runner copies it into the client's saves folder for that
+script alone and removes it afterwards, since any save turns the Singleplayer
+button from Create New World into the world list.
+
 A script that needs a server resource pack names one of `fixtures/resourcepacks`
 in `server_resource_pack = "<name>"`. The runner zips and serves that pack over
 HTTP and runs the script on a server of its own that requires it. The table
@@ -291,7 +301,7 @@ An `expect` is retried every frame until it holds or times out. It can check:
 | Settled terrain | `terrain = "settled"`: every loaded column meshed and uploaded (none waiting for pool space nearer than the eviction frontier, or while another arena fits), and no two of the chunk arenas' ranges overlapping; `terrain = "compacted"` also waits for no chunk arena left to drain or free, and `terrain = "evicted"` for far columns waiting for room with the eye's own column drawn |
 | The glyph atlas | `font_atlas = { at_least = N }`: the grayscale glyph atlas holds at least N pages (Pomme-only) |
 | Distant terrain | `distant_terrain = { at = [x, z] }`: the finest distant terrain section holding that block column is meshed and uploaded; `gone = true` for not (Pomme-only) |
-| The local player | `player = { ... }` with any of `health`, `food`, `air` (the air supply in ticks, 300 when full), `level`, `game_mode`, `effect`, `no_effect`, `max_health`, `raining`, `hand`, `dimension`, `day_time`, `position` (within 0.01), `y_rot` (within 0.01), `spectating` (the kind of entity the camera follows, empty for none), `post_effect` (the spectator view effect drawn: `creeper`, `spider`, `invert`, or empty) `using_item` (an item held in use, such as a raised shield) and `fall_flying` (gliding on an elytra) |
+| The local player | `player = { ... }` with any of `health`, `food`, `air` (the air supply in ticks, 300 when full), `level`, `game_mode`, `effect`, `no_effect`, `max_health`, `raining`, `hand`, `dimension`, `day_time`, `position` (within 0.01), `y_rot` (within 0.01), `spectating` (the kind of entity the camera follows, empty for none), `post_effect` (the spectator view effect drawn: `creeper`, `spider`, `invert`, or empty) `using_item` (an item held in use, such as a raised shield) `fall_flying` (gliding on an elytra) and `swinging` (the arm's swing is under way, which lasts six ticks, so check it right after the click) |
 | The screen outside a world | `screen` (`title`, `server_list`, `direct_connect`, `world_list`, `create_world`), optional `address` (the Direct Connection field) |
 | A drawn button | `button` (its label), in a world or not |
 | The open menu | `menu` (a container's menu type, e.g. `generic_9x3`, or `inventory`, `creative`, `pause`, `sign` (the sign editor), `win` (the credits after leaving the End), `none`), optional `title`; on the creative screen also `tab` (its vanilla id, e.g. `building_blocks`), `row` (the first catalog row shown) and `search` |

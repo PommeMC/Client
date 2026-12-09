@@ -30,6 +30,7 @@ mod hoglin;
 mod illager;
 mod llama;
 mod magma_cube;
+mod minecart;
 mod panda;
 mod parrot;
 mod phantom;
@@ -65,6 +66,7 @@ pub use hoglin::*;
 pub use illager::*;
 pub use llama::*;
 pub use magma_cube::*;
+pub use minecart::*;
 pub use panda::*;
 pub use parrot::*;
 pub use phantom::*;
@@ -695,8 +697,8 @@ fn humanoid_parts(
     leg_cube_right: ModelCube,
     right_leg_x: f32,
 ) -> Vec<EntityPart> {
-    // Pomme's `mirror` flag only flips UVs, so mirror the geometry origin across
-    // x=0 too (vanilla `.mirror()` does both, e.g. arm origin -3 -> -1).
+    // Pomme's `mirror` flag only flips UVs, so mirror the geometry origin
+    // across x=0 too (vanilla `.mirror()` does both, e.g. arm origin -3 -> -1).
     let mirror_x = |c: ModelCube| ModelCube {
         mirror: true,
         ..mirror_x_geom(c)
@@ -716,7 +718,8 @@ fn humanoid_parts(
                     deformation: 0.0,
                     mirror: false,
                 },
-                // Hat / headwear outer layer (vanilla `HumanoidModel` head child).
+                // Hat / headwear outer layer (vanilla `HumanoidModel` head
+                // child).
                 ModelCube {
                     origin: Vec3::new(-4.0, -8.0, -4.0),
                     size: Vec3::new(8.0, 8.0, 8.0),
@@ -2878,19 +2881,10 @@ pub(crate) fn quat_matrix(q: glam::Quat) -> Mat4 {
 /// 0.375, the hurt wobble and bubble tilt, then `scale(-1, -1, 1)`'s
 /// `rotY(90)`, written as `rotY(-90)` ahead of the convention's flip, which
 /// boats take without the living models' rebase.
-pub fn boat_body_transform(
-    hurt_time: f32,
-    hurt_dir: i32,
-    damage_time: f32,
-    bubble_angle: f32,
-    under_water: bool,
-) -> Mat4 {
+pub fn boat_body_transform(wobble_degrees: f32, bubble_angle: f32, under_water: bool) -> Mat4 {
     use std::f32::consts::FRAC_PI_2;
-    let mut m = Mat4::from_translation(Vec3::new(0.0, 0.375, 0.0));
-    if hurt_time > 0.0 {
-        let degrees = hurt_time.sin() * hurt_time * damage_time / 10.0 * hurt_dir as f32;
-        m *= Mat4::from_rotation_x(degrees.to_radians());
-    }
+    let mut m = Mat4::from_translation(Vec3::new(0.0, 0.375, 0.0))
+        * Mat4::from_rotation_x(wobble_degrees.to_radians());
     if !under_water && bubble_angle.abs() >= 1.0e-5 {
         // `Quaternionf.setAngleAxis(angle, 1, 0, 1)` leaves the axis
         // unnormalized, so the tilt scales a touch as vanilla's does.
@@ -4855,8 +4849,8 @@ pub fn compute_skeleton_anim(
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
-            // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point where the
-            // head looks, the off hand swung slightly inward.
+            // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point
+            // where the head looks, the off hand swung slightly inward.
             "right_arm" if aggressive && holding_bow => {
                 bobbed(Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0), 1.0)
             }

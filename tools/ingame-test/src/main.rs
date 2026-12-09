@@ -41,6 +41,8 @@ const SCRIPT_DIR: &str = "tests/ingame";
 const SHADER_PACKS: &str = "fixtures/shaderpacks";
 /// Resource packs the scripts select, copied the same way.
 const RESOURCE_PACKS: &str = "fixtures/resourcepacks";
+/// Singleplayer saves the scripts open, copied in for that script alone.
+const SAVES: &str = "fixtures/saves";
 const FIXTURE_DIR: &str = "pomme-client/src/net/wire-fixtures";
 /// Game packets kept per packet id in a fixture, so repeats (chunks above all)
 /// don't bloat it.
@@ -141,7 +143,17 @@ fn run(
         let version = versions[0];
         let server = server_jar(&version)?;
         let java = java(server.java_major)?;
-        let mut server = Server::start(&java, &server.jar, &server.dir, "")?;
+        // With no scripts named, `scripts` is all of them: none sets the
+        // properties then.
+        let extra = if names.is_empty() {
+            String::new()
+        } else {
+            scripts
+                .iter()
+                .map(|script| script_properties(script))
+                .collect::<Result<String, _>>()?
+        };
+        let mut server = Server::start(&java, &server.jar, &server.dir, &extra)?;
         println!(
             "Vanilla {} server ready on {HOST}:{}",
             version.name, server.port
@@ -205,11 +217,15 @@ fn run_version(
     let failed = Mutex::new(Vec::new());
     let run = |script: &Path, server: &mut Server, game_dir: &Path| -> Result<(), String> {
         let pack = ServerPack::start(script)?;
-        let mut own = pack
+        let extra = pack
             .as_ref()
-            .map(|pack| {
+            .map(ServerPack::properties)
+            .unwrap_or_default()
+            + &script_properties(script)?;
+        let mut own = (!extra.is_empty())
+            .then(|| {
                 let dir = server.dir.join("server-pack");
-                Server::start(&java, &jar.jar, &dir, &pack.properties())
+                Server::start(&java, &jar.jar, &dir, &extra)
             })
             .transpose()?;
         let server = own.as_mut().unwrap_or(server);
@@ -303,6 +319,44 @@ fn script_name(root: &Path, script: &Path) -> String {
         .with_extension("")
         .to_string_lossy()
         .replace('\\', "/")
+}
+
+/// A script's `server_properties`: a table of server.properties keys and
+/// their values, as lines.
+fn script_properties(script: &Path) -> Result<String, String> {
+    let invalid = || {
+        format!(
+            "{}: server_properties must be a table of strings, booleans or integers",
+            script.display()
+        )
+    };
+    let Some(value) = script_table(script)?.remove("server_properties") else {
+        return Ok(String::new());
+    };
+    let toml::Value::Table(table) = value else {
+        return Err(invalid());
+    };
+    table
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                toml::Value::String(value) => value,
+                toml::Value::Boolean(value) => value.to_string(),
+                toml::Value::Integer(value) => value.to_string(),
+                _ => return Err(invalid()),
+            };
+            Ok(format!("{key}={value}\n"))
+        })
+        .collect()
+}
+
+/// A script's `save`: the name of the `fixtures/saves` world it opens.
+fn script_save(script: &Path) -> Result<Option<String>, String> {
+    match script_table(script)?.remove("save") {
+        None => Ok(None),
+        Some(toml::Value::String(name)) => Ok(Some(name)),
+        Some(_) => Err(format!("{}: save must be a string", script.display())),
+    }
 }
 
 /// Whether `script` runs on `version`: its optional top-level `min_version`
@@ -542,6 +596,12 @@ fn run_script(
     let client =
         Path::new("target/debug").join(format!("pomme-client{}", std::env::consts::EXE_SUFFIX));
     let frames = out.join("frames.bin");
+    let save = script_save(script)?
+        .map(|name| {
+            let to = game_dir.join("saves").join(&name);
+            copy_dir(&Path::new(SCRIPT_DIR).join(SAVES).join(name), &to).map(|()| to)
+        })
+        .transpose()?;
     let started = Instant::now();
     let mut command = Command::new(&client);
     command
@@ -560,7 +620,11 @@ fn run_script(
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .status()
-        .map_err(|e| format!("starting {}: {e}", client.display()))?;
+        .map_err(|e| format!("starting {}: {e}", client.display()));
+    if let Some(save) = &save {
+        std::fs::remove_dir_all(save).map_err(|e| format!("{}: {e}", save.display()))?;
+    }
+    let status = status?;
     let secs = started.elapsed().as_secs_f32();
     let passed = status.success();
     let v = version.name;

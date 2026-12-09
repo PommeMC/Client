@@ -822,6 +822,10 @@ impl ApplicationHandler for App {
         });
     }
 
+    #[expect(
+        clippy::large_unopt_stack_frames,
+        reason = "every profile optimises, and the phase transition's frame is far smaller then"
+    )]
     fn window_event(
         &mut self,
         event_loop: &ActiveEventLoop,
@@ -1284,9 +1288,10 @@ impl ApplicationHandler for App {
                 ) || matches!(self.phase.get(), AppPhase::InGame { game, .. } if game.paused || game.gui_open())
                     || self.core.input.is_cursor_captured() =>
             {
-                // TODO: Investigate controller touchpad clicks arriving as mouse
-                // input (DualShock/DualSense), including whether a separate gamepad
-                // event is available and whether the pointer source can be identified.
+                // TODO: Investigate controller touchpad clicks arriving as
+                // mouse input (DualShock/DualSense), including whether a
+                // separate gamepad event is available and whether the pointer
+                // source can be identified.
                 self.core.input.on_mouse_button(button, state);
             }
 
@@ -1311,8 +1316,8 @@ impl ApplicationHandler for App {
                     return;
                 }
 
-                // `dt` is clamped for physics; `raw_dt` is the unclamped interval the
-                // benchmarks need.
+                // `dt` is clamped for physics; `raw_dt` is the unclamped
+                // interval the benchmarks need.
                 let (dt, raw_dt) = if let Some(app_rt) = self.phase.gfx_mut() {
                     let now = Instant::now();
                     let raw_dt = now.duration_since(app_rt.last_frame).as_secs_f32();
@@ -1419,8 +1424,9 @@ impl ApplicationHandler for App {
                                         p.playing_multiplayer(&core.version);
                                     }
                                 }
-                                // In-game screens use the plain arrow like vanilla, not
-                                // the pointer the branded menu may have left set.
+                                // In-game screens use the plain arrow like
+                                // vanilla, not the pointer the branded menu may
+                                // have left set.
                                 gfx.window.set_cursor(winit::window::CursorIcon::Default);
                                 core.apply_cursor_grab(&gfx.window, Some(&mut game));
 
@@ -1529,7 +1535,8 @@ impl ApplicationHandler for App {
                         gfx.window.set_visible(true);
                     }
                     gfx.window.request_redraw();
-                    // Paced here so input arriving during the wait is pumped before the next frame.
+                    // Paced here so input arriving during the wait is pumped
+                    // before the next frame.
                     gfx.renderer.pace_frame();
                 }
                 if let Some(fps) = limit {

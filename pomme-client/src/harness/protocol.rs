@@ -528,6 +528,8 @@ pub struct PlayerInfo {
     pub using_item: bool,
     /// Gliding on an elytra.
     pub fall_flying: bool,
+    /// The arm's swing is under way.
+    pub swinging: bool,
 }
 
 pub fn player(game: &GameState) -> PlayerInfo {
@@ -556,6 +558,7 @@ pub fn player(game: &GameState) -> PlayerInfo {
             .map_or("", |effect| effect.id()),
         using_item: game.interaction.is_using_item(),
         fall_flying: player.fall_flying,
+        swinging: game.interaction.arm_swinging(),
     }
 }
 

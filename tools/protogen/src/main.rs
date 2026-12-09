@@ -349,7 +349,8 @@ fn generate_registries(root: &Path, version: &str, out_path: &str) -> Result<(),
                     .get("protocol_id")
                     .and_then(|id| id.as_u64())
                     .ok_or_else(|| format!("{name}: {key} has no protocol_id"))?;
-                // As `Identifier.toShortString`: other namespaces (brigadier:) stay.
+                // As `Identifier.toShortString`: other namespaces (brigadier:)
+                // stay.
                 let key = key.strip_prefix("minecraft:").unwrap_or(key);
                 Ok((key, id))
             })

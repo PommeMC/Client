@@ -150,8 +150,8 @@ mod tests {
                 })
             );
         }
-        // The native 26.3 and 26.2.
-        assert_eq!(tables, 2);
+        // 26.4, the native 26.3 and 26.2.
+        assert_eq!(tables, 3);
     }
 
     /// 26.3 synchronizes three registries 26.2 didn't

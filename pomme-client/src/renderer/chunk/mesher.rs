@@ -792,7 +792,8 @@ impl BufferPool {
     }
 
     // A fresh buffer is pre-sized so filling it doesn't realloc-grow; recycled
-    // buffers keep their capacity, so the pool self-tunes to real section sizes.
+    // buffers keep their capacity, so the pool self-tunes to real section
+    // sizes.
     fn take<T>(rx: &crossbeam_channel::Receiver<Vec<T>>, hint: usize) -> Vec<T> {
         rx.try_recv().unwrap_or_else(|_| Vec::with_capacity(hint))
     }
@@ -827,7 +828,8 @@ impl BufferPool {
 pub struct MeshDispatcher {
     result_rx: crossbeam_channel::Receiver<ChunkMeshData>,
     result_tx: crossbeam_channel::Sender<ChunkMeshData>,
-    // Edits drain ahead of and uncapped by the bulk load lane (see drain_results).
+    // Edits drain ahead of and uncapped by the bulk load lane (see
+    // drain_results).
     priority_rx: crossbeam_channel::Receiver<ChunkMeshData>,
     priority_tx: crossbeam_channel::Sender<ChunkMeshData>,
     queue: Arc<MeshQueue>,
@@ -838,8 +840,8 @@ pub struct MeshDispatcher {
     /// when it asks for the same work.
     published: HashMap<ChunkPos, Arc<PendingJob>>,
     workers: Vec<std::thread::JoinHandle<()>>,
-    // Monotonic per-enqueue stamp; see `ChunkMeshData::upload_epoch`. Starts at 1
-    // so 0 means "never uploaded" on the buffer side.
+    // Monotonic per-enqueue stamp; see `ChunkMeshData::upload_epoch`. Starts at
+    // 1 so 0 means "never uploaded" on the buffer side.
     next_epoch: AtomicU64,
     render_view: OwnedBlockRenderView,
     uv_map: Arc<AtlasUVMap>,
@@ -918,7 +920,8 @@ impl MeshDispatcher {
         cardinal_lighting: CardinalLighting,
     ) -> Self {
         // Bulk results are bounded for back-pressure; edit results use the
-        // unbounded priority channel so they never queue behind the load backlog.
+        // unbounded priority channel so they never queue behind the load
+        // backlog.
         let (result_tx, result_rx) = crossbeam_channel::bounded(MAX_PENDING_RESULTS);
         let (priority_tx, priority_rx) = crossbeam_channel::unbounded();
 
@@ -1960,8 +1963,8 @@ fn mesh_chunk_snapshot(
                         .block_state_data(state)
                         .render()
                         .mesh_kind;
-                    // Checks for non air block in the cube region to represent the area if the
-                    // picked block is air
+                    // Checks for non air block in the cube region to represent
+                    // the area if the picked block is air
                     if lod > 0 && matches!(kind, MeshKind::Air) {
                         for try_y in (by + 1)..(by + step) {
                             let s = at(local_x, try_y - section_y, local_z);
@@ -1979,8 +1982,8 @@ fn mesh_chunk_snapshot(
                     }
 
                     let block_state_data = snapshot.block_state_table.block_state_data(state);
-                    // `SectionCompiler.compileSections`: a block's fluid, kelp's
-                    // and a waterlogged block's alike, then its model.
+                    // `SectionCompiler.compileSections`: a block's fluid,
+                    // kelp's and a waterlogged block's alike, then its model.
                     let fluid_mesh = if lod == 0 {
                         fluid_mesh_kind(block_state_data.fluid().kind)
                     } else {
@@ -1990,8 +1993,8 @@ fn mesh_chunk_snapshot(
                         by += step;
                         continue;
                     }
-                    // [`section_hidden`] for one block: all its quads are culled,
-                    // which is most of what lies underground.
+                    // [`section_hidden`] for one block: all its quads are
+                    // culled, which is most of what lies underground.
                     if lod == 0
                         && registry.hidden_when_enclosed(state)
                         && Direction::VALUES.iter().all(|direction| {
@@ -2007,8 +2010,9 @@ fn mesh_chunk_snapshot(
                         continue;
                     }
 
-                    // Section-local base (matching the origin buffer.rs derives), so
-                    // vertex positions never pass through absolute f32 world space.
+                    // Section-local base (matching the origin buffer.rs
+                    // derives), so vertex positions never pass through absolute
+                    // f32 world space.
                     let block_pos = [
                         (bx - world_x) as f32,
                         (by - section_y) as f32,
@@ -2018,7 +2022,8 @@ fn mesh_chunk_snapshot(
                     let model_pos =
                         (glam::Vec3::from(block_pos) + model_offset.as_vec3()).to_array();
 
-                    // The fluid's vertices, then the model's from `model_start`.
+                    // The fluid's vertices, then the model's from
+                    // `model_start`.
                     let first_vertex = sink.vertices.len();
                     let mut model_start = first_vertex;
                     if lod > 0 {
@@ -2827,7 +2832,8 @@ fn emit_lod_cube(
         block_state_data.render().mesh_kind,
         MeshKind::Water | MeshKind::Lava
     );
-    // We have to do this otherwise there becomes a visible seam at the LOD border
+    // We have to do this otherwise there becomes a visible seam at the LOD
+    // border
     let fluid_top = if is_fluid {
         let state_fluid = block_state_data.fluid();
         let above = snapshot.get_block_state(bx, by + 1, bz);
@@ -2943,7 +2949,8 @@ fn emit_missing_cube(
                 tint: MISSING_TINT,
             });
         }
-        // The missing tile is a solid checker, so the cube goes in the solid pass.
+        // The missing tile is a solid checker, so the cube goes in the solid
+        // pass.
         sink.solid
             .extend_from_slice(&[base, base + 1, base + 2, base + 2, base + 3, base]);
     }
