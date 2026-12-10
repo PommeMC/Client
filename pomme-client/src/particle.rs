@@ -1,27 +1,17 @@
-//! Particles: a port of vanilla `TerrainParticle`, `BreakingItemParticle`,
-//! `EndRodParticle`, `Particle`, `ClientLevel.addDestroyBlockEffect`, and the
-//! `ClientboundLevelParticles` spawn path.
-
-use std::collections::HashMap;
-use std::sync::Arc;
+//! Legacy item particles with their shared terrain-style initializer.
+//! The retained `ServerParticleKind` maps native network particle IDs.
 
 use glam::{DVec3, dvec3};
-use pomme_block::BlockState;
 
 use crate::physics::aabb::Aabb;
-use crate::physics::block_shape::{self, CollisionContext, LocalBox};
+use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::resolve_collision;
-use crate::position::{BlockPos, ChunkPos};
+use crate::position::ChunkPos;
 use crate::renderer::ParticleQuad;
 use crate::renderer::chunk::atlas::{AtlasRegion, AtlasUVMap};
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
-use crate::renderer::chunk::mesher::{
-    BiomeClimate, Colormap, blend_color, dry_foliage_color, foliage_color, grass_color,
-    tint_sample_y,
-};
 use crate::renderer::pipelines::particle::MAX_PARTICLE_QUADS as MAX_PARTICLES;
 use crate::world::block::BlockStateTable;
-use crate::world::block::render_assets::{BlockRenderView, Tint};
 use crate::world::chunk::ChunkStore;
 
 /// Vanilla `ParticleGroup.RESERVOIR_START` — above this, new particles are
@@ -234,6 +224,14 @@ impl Particle {
         self.age as usize * (count - 1) / self.lifetime as usize
     }
 
+    /// Vanilla `SingleQuadParticle.setSprite`.
+    fn set_sprite(&mut self, frame: &AtlasRegion) {
+        self.u0 = frame.u_min;
+        self.u1 = frame.u_max;
+        self.v0 = frame.v_min;
+        self.v1 = frame.v_max;
+    }
+
     /// Vanilla `getQuadSize(partialTick)`.
     fn quad_size(&self, partial_tick: f32) -> f32 {
         match self.kind {
@@ -285,14 +283,6 @@ impl Particle {
             }
             _ => levels.lane(),
         }
-    }
-
-    /// Vanilla `SingleQuadParticle.setSprite`.
-    fn set_sprite(&mut self, frame: &AtlasRegion) {
-        self.u0 = frame.u_min;
-        self.u1 = frame.u_max;
-        self.v0 = frame.v_min;
-        self.v1 = frame.v_max;
     }
 
     /// Vanilla `BreakingItemParticle`: the base-constructor velocity (zero
@@ -589,8 +579,6 @@ const LARGE_SMOKE_SCALE: f32 = 2.5;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ServerParticleKind {
     EndRod,
-    /// `ParticleTypes.POOF`.
-    Poof,
     /// `ParticleTypes.SMOKE`.
     Smoke,
     /// `ParticleTypes.LARGE_SMOKE`.
@@ -601,33 +589,122 @@ pub enum ServerParticleKind {
     Explosion,
     /// `ParticleTypes.EXPLOSION_EMITTER`.
     ExplosionEmitter,
+    Heart,
+    AngryVillager,
+    Note,
+    SweepAttack,
+    Crit,
+    EnchantedHit,
+    DamageIndicator,
+    TotemOfUndying,
+    SquidInk,
+    GlowSquidInk,
+    SonicBoom,
+    Snowflake,
+    Soul,
+    SculkSoul,
+    Gust,
+    SmallGust,
+    GustEmitterLarge,
+    GustEmitterSmall,
+    Poof,
+    Rain,
+    Ash,
+    WhiteAsh,
+    Spit,
+    BubblePop,
+    CrimsonSpore,
+    WarpedSpore,
+    Dolphin,
+    Glow,
+    Firefly,
+    Nautilus,
+    VaultConnection,
+    OminousSpawning,
+    DrippingDripstoneLava,
+    DrippingDripstoneWater,
+    FallingDripstoneLava,
+    FallingDripstoneWater,
+    FallingNectar,
+    PauseMobGrowth,
+    ResetMobGrowth,
+    DustPlume,
+    CherryLeaves,
+    PaleOakLeaves,
+    Firework,
+    SculkChargePop,
+    Fishing,
+    NoxiousGas,
+    TrialSpawnerDetection,
+    TrialSpawnerDetectionOminous,
 }
 
 impl ServerParticleKind {
-    /// Maps a particle registry id (`ParticleTypes` registration order in the
-    /// 26.3 reference; ids shift between versions).
+    /// Maps a native particle registry id (ordered `particle_type` array in
+    /// `pomme-protocol/src/data/registries-26.3.json`; ids shift between
+    /// versions).
     pub fn from_id(id: u32) -> Option<Self> {
         match id {
+            65 => Some(Self::LargeSmoke),
+            39 => Some(Self::Flame),
+            72 => Some(Self::Smoke),
             27 => Some(Self::EndRod),
             29 => Some(Self::ExplosionEmitter),
             30 => Some(Self::Explosion),
-            65 => Some(Self::LargeSmoke),
+            0 => Some(Self::AngryVillager),
+            55 => Some(Self::Heart),
+            68 => Some(Self::Note),
+            77 => Some(Self::SweepAttack),
+            13 => Some(Self::Crit),
+            25 => Some(Self::EnchantedHit),
+            14 => Some(Self::DamageIndicator),
+            78 => Some(Self::TotemOfUndying),
+            76 => Some(Self::SquidInk),
+            109 => Some(Self::GlowSquidInk),
+            35 => Some(Self::SonicBoom),
+            104 => Some(Self::Snowflake),
+            51 => Some(Self::Soul),
+            47 => Some(Self::SculkSoul),
+            31 => Some(Self::Gust),
+            32 => Some(Self::SmallGust),
+            33 => Some(Self::GustEmitterLarge),
+            34 => Some(Self::GustEmitterSmall),
             69 => Some(Self::Poof),
-            39 => Some(Self::Flame),
-            72 => Some(Self::Smoke),
+            71 => Some(Self::Rain),
+            94 => Some(Self::Ash),
+            102 => Some(Self::WhiteAsh),
+            75 => Some(Self::Spit),
+            82 => Some(Self::BubblePop),
+            95 => Some(Self::CrimsonSpore),
+            96 => Some(Self::WarpedSpore),
+            86 => Some(Self::Dolphin),
+            110 => Some(Self::Glow),
+            126 => Some(Self::Firefly),
+            85 => Some(Self::Nautilus),
+            120 => Some(Self::VaultConnection),
+            122 => Some(Self::OminousSpawning),
+            105 => Some(Self::DrippingDripstoneLava),
+            107 => Some(Self::DrippingDripstoneWater),
+            106 => Some(Self::FallingDripstoneLava),
+            108 => Some(Self::FallingDripstoneWater),
+            92 => Some(Self::FallingNectar),
+            60 => Some(Self::PauseMobGrowth),
+            61 => Some(Self::ResetMobGrowth),
+            117 => Some(Self::DustPlume),
+            5 => Some(Self::NoxiousGas),
+            41 => Some(Self::CherryLeaves),
+            42 => Some(Self::PaleOakLeaves),
+            37 => Some(Self::Firework),
+            49 => Some(Self::SculkChargePop),
+            38 => Some(Self::Fishing),
+            118 => Some(Self::TrialSpawnerDetection),
+            119 => Some(Self::TrialSpawnerDetectionOminous),
             _ => None,
         }
     }
-
-    /// Vanilla `ParticleType.getOverrideLimiter`.
-    fn override_limiter(self) -> bool {
-        match self {
-            Self::EndRod | Self::Smoke | Self::LargeSmoke | Self::Flame => false,
-            // `ParticleTypes.register("poof", true)`.
-            Self::Poof => true,
-            // `ParticleTypes.register("explosion", true)`.
-            Self::Explosion | Self::ExplosionEmitter => true,
-        }
+    /// Vanilla `ParticleType.getOverrideLimiter` for legacy store providers.
+    fn legacy_override_limiter(self) -> bool {
+        matches!(self, Self::Poof | Self::Explosion | Self::ExplosionEmitter)
     }
 }
 
@@ -666,18 +743,10 @@ pub struct ParticleStore {
     /// [`Self::pending`].
     pending_emitters: Vec<ExplosionEmitter>,
     explosions: Vec<TrackedExplosion>,
-    grass_colormap: Arc<Colormap>,
-    foliage_colormap: Arc<Colormap>,
-    dry_foliage_colormap: Arc<Colormap>,
 }
 
 impl ParticleStore {
-    pub fn new(
-        uv_map: AtlasUVMap,
-        grass_colormap: Arc<Colormap>,
-        foliage_colormap: Arc<Colormap>,
-        dry_foliage_colormap: Arc<Colormap>,
-    ) -> Self {
+    pub fn new(uv_map: AtlasUVMap) -> Self {
         let sprites = ParticleSprites {
             end_rod: END_ROD_SPRITES.map(|k| uv_map.get_region(k)),
             generic: GENERIC_SPRITES.map(|k| uv_map.get_region(k)),
@@ -692,147 +761,7 @@ impl ParticleStore {
             emitters: Vec::new(),
             pending_emitters: Vec::new(),
             explosions: Vec::new(),
-            grass_colormap,
-            foliage_colormap,
-            dry_foliage_colormap,
         }
-    }
-
-    /// Vanilla `ClientLevel.addDestroyBlockEffect`: a grid of terrain
-    /// particles across each box of the block's shape (4x4x4 for a full
-    /// cube).
-    pub fn add_destroy_block_effect(
-        &mut self,
-        pos: BlockPos,
-        state: BlockState,
-        registry: BlockRenderView<'_>,
-        chunks: &ChunkStore,
-        biome_climate: &HashMap<u32, BiomeClimate>,
-    ) {
-        let Some((region, color)) =
-            self.terrain_appearance(pos, state, registry, chunks, biome_climate)
-        else {
-            return;
-        };
-        let block_state_data = registry.block_state_table().block_state_data(state);
-        // Vanilla `ParticleEngine.destroy` scatters over the outline shape's
-        // boxes, so a block with an empty outline emits nothing.
-        let boxes: &[LocalBox] = block_shape::outline_shape(block_state_data);
-        let shape_origin = block_state_data.outline_shape_position(pos.x, pos.y, pos.z);
-
-        for b in boxes {
-            let width_x = (b[3] - b[0]).min(1.0);
-            let width_y = (b[4] - b[1]).min(1.0);
-            let width_z = (b[5] - b[2]).min(1.0);
-            let count_x = ((width_x / 0.25).ceil() as i32).max(2);
-            let count_y = ((width_y / 0.25).ceil() as i32).max(2);
-            let count_z = ((width_z / 0.25).ceil() as i32).max(2);
-            for xx in 0..count_x {
-                for yy in 0..count_y {
-                    for zz in 0..count_z {
-                        let rel_x = (xx as f64 + 0.5) / count_x as f64;
-                        let rel_y = (yy as f64 + 0.5) / count_y as f64;
-                        let rel_z = (zz as f64 + 0.5) / count_z as f64;
-                        let spawn = DVec3::new(
-                            shape_origin.x + rel_x * width_x + b[0],
-                            shape_origin.y + rel_y * width_y + b[1],
-                            shape_origin.z + rel_z * width_z + b[2],
-                        );
-                        self.push(Particle::terrain(
-                            spawn,
-                            DVec3::new(rel_x - 0.5, rel_y - 0.5, rel_z - 0.5),
-                            region,
-                            color,
-                        ));
-                    }
-                }
-            }
-        }
-    }
-
-    /// Vanilla `ClientLevel.addParticle` of a `minecraft:block` particle
-    /// (`TerrainParticle.Provider`) with zero speed, tinted at the block
-    /// containing `pos`.
-    pub fn add_block_particle(
-        &mut self,
-        pos: DVec3,
-        state: BlockState,
-        registry: BlockRenderView<'_>,
-        chunks: &ChunkStore,
-        biome_climate: &HashMap<u32, BiomeClimate>,
-        camera_pos: DVec3,
-    ) {
-        if beyond_particle_range(camera_pos, pos)
-            || registry.block_state_table().block_state_data(state).id() == "moving_piston"
-        {
-            return;
-        }
-        if let Some((region, color)) = self.terrain_appearance(
-            BlockPos::containing(pos),
-            state,
-            registry,
-            chunks,
-            biome_climate,
-        ) {
-            self.push(Particle::terrain(pos, DVec3::ZERO, region, color));
-        }
-    }
-
-    /// `TerrainParticle`'s sprite and color for `state` at `pos`; `None` for
-    /// blocks that spawn no terrain particles.
-    fn terrain_appearance(
-        &self,
-        pos: BlockPos,
-        state: BlockState,
-        registry: BlockRenderView<'_>,
-        chunks: &ChunkStore,
-        biome_climate: &HashMap<u32, BiomeClimate>,
-    ) -> Option<(AtlasRegion, [f32; 3])> {
-        let block_state_data = registry.block_state_table().block_state_data(state);
-        if block_state_data.is_air() {
-            return None;
-        }
-        let block_id = block_state_data.id();
-        // The only vanilla `noTerrainParticles` blocks.
-        if matches!(block_id, "barrier" | "structure_void") {
-            return None;
-        }
-
-        // TerrainParticle base grey, multiplied by the block's biome tint.
-        // grass_block is exempt (vanilla `colorAsTerrainParticle` returns
-        // white for it — its particle texture is dirt).
-        let mut color = [0.6f32; 3];
-        let faces = registry.get_textures(state);
-        if let Some(faces) = faces
-            && faces.tint != Tint::None
-            && block_id != "grass_block"
-        {
-            let tint = match faces.tint {
-                Tint::Redstone => block_state_data.redstone_wire_rgb(),
-                Tint::Stem => block_state_data.stem_rgb(),
-                Tint::Constant(color) => crate::renderer::chunk::mesher::int_to_rgb(color as i32),
-                _ => self.blend_tint(
-                    faces.tint,
-                    state,
-                    pos,
-                    chunks,
-                    biome_climate,
-                    registry.block_state_table(),
-                ),
-            };
-            for (c, t) in color.iter_mut().zip(tint) {
-                *c *= t;
-            }
-        }
-
-        let region = match faces {
-            Some(faces) => self
-                .uv_map
-                .get_region(faces.particle.as_deref().unwrap_or(&faces.top)),
-            // No face textures at all: the missing-texture region.
-            None => self.uv_map.get_region(""),
-        };
-        Some((region, color))
     }
 
     /// `texture`'s atlas region, if the atlas has it.
@@ -1012,7 +941,8 @@ impl ParticleStore {
         vel: DVec3,
         camera_pos: DVec3,
     ) {
-        if !(override_limiter || kind.override_limiter()) && beyond_particle_range(camera_pos, pos)
+        if !(override_limiter || kind.legacy_override_limiter())
+            && beyond_particle_range(camera_pos, pos)
         {
             return;
         }
@@ -1037,36 +967,9 @@ impl ParticleStore {
             ServerParticleKind::ExplosionEmitter => {
                 self.pending_emitters.push(ExplosionEmitter { pos, age: 0 })
             }
+            // The legacy store has no provider for canonical-only kinds.
+            _ => {}
         }
-    }
-
-    /// The block's biome tint using vanilla's default blend radius.
-    fn blend_tint(
-        &self,
-        tint: Tint,
-        state: BlockState,
-        pos: BlockPos,
-        chunks: &ChunkStore,
-        biome_climate: &HashMap<u32, BiomeClimate>,
-        block_state_table: BlockStateTable,
-    ) -> [f32; 3] {
-        let sample_y = tint_sample_y(tint, state, pos.y, block_state_table);
-        blend_color(pos.x, pos.z, |x, z| {
-            let climate = biome_climate
-                .get(&chunks.biome_id(x, sample_y, z))
-                .copied()
-                .unwrap_or_default();
-            match tint {
-                Tint::Grass | Tint::DoubleGrass => {
-                    grass_color(&climate, &self.grass_colormap, x, z)
-                }
-                Tint::Foliage => foliage_color(&climate, &self.foliage_colormap),
-                Tint::DryFoliage => dry_foliage_color(&climate, &self.dry_foliage_colormap),
-                Tint::Water => climate.water_color,
-                // State/fixed colors are resolved by the caller.
-                Tint::None | Tint::Constant(_) | Tint::Redstone | Tint::Stem => [1.0; 3],
-            }
-        })
     }
 
     /// Vanilla `ParticleGroup` caps: hard limit plus probabilistic rejection
@@ -1183,13 +1086,13 @@ impl ParticleStore {
     }
 }
 
-/// `java.util.Random.nextGaussian` (Marsaglia polar method), minus the
-/// second-sample cache.
 /// `LevelRenderer.addParticleInternal`'s 32-block camera cull.
 fn beyond_particle_range(camera_pos: DVec3, pos: DVec3) -> bool {
     camera_pos.distance_squared(pos) > 1024.0
 }
 
+/// `java.util.Random.nextGaussian` (Marsaglia polar method), minus the
+/// second-sample cache.
 pub(crate) fn next_gaussian() -> f64 {
     loop {
         let v1 = 2.0 * fastrand::f64() - 1.0;
@@ -1226,7 +1129,26 @@ fn rot_y(v: DVec3, angle: f64) -> DVec3 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
     use super::*;
+    use crate::particles::{
+        MappedParticleResources, ParticleAtlasSprites, ParticleDescription, ParticleEngine,
+        ParticleLight, ParticleResources, ParticleTypes, PreparedParticleDescriptions,
+        SimpleParticleType, register_builtin_providers,
+    };
+    use crate::renderer::chunk::atlas::{AtlasInputs, TextureAtlas};
+    use crate::renderer::chunk::mesher::Colormap;
+    use crate::resources::managers::ReloadableResourceManager;
+    use crate::resources::pack_resources::PackType;
+    use crate::resources::resource_id;
+    use crate::util::random_source::RandomSource;
+    use crate::world::block::block_colors::BlockColors;
+    use crate::world::block::block_registry::BlockRegistry;
+    use crate::world::block::particle_appearance::BlockParticleAppearance;
+    use crate::world::level::{LevelContext, ParticleStatus};
 
     #[test]
     fn particles_take_vanilla_light_coords() {
@@ -1239,14 +1161,64 @@ mod tests {
         let terrain = Particle::terrain(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, region, [1.0; 3]);
         // No chunk loaded: `Particle.getLightCoords`' sky-only fallback.
         assert_eq!(terrain.light(&world), LightLevels::new(15, 0));
-        let end_rod = Particle::end_rod(DVec3::ZERO, DVec3::ZERO, &[region; 8]);
-        assert_eq!(end_rod.light(&world), LightLevels::FULL_BRIGHT);
         let smoke = Particle::smoke(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8], 1.0);
         assert_eq!(smoke.light(&world), LightLevels::new(15, 0));
         let poof = Particle::poof(DVec3::new(0.5, 64.0, 0.5), DVec3::ZERO, &[region; 8]);
         assert_eq!(poof.light(&world), LightLevels::new(15, 0));
         let explosion = Particle::explosion(DVec3::ZERO, 1.0, &[region; 16]);
         assert_eq!(explosion.light(&world), LightLevels::FULL_BRIGHT);
+        let types = ParticleTypes::new().unwrap();
+        let mut resources = MappedParticleResources::new();
+        register_builtin_providers(&types, &mut resources);
+        let resources = Rc::new(resources);
+        let mut engine = ParticleEngine::new(Rc::clone(&resources));
+        let sprite = resource_id!("minecraft:glitter_7");
+        resources.apply(
+            PreparedParticleDescriptions {
+                descriptions: BTreeMap::from([(
+                    types.end_rod.info().name().clone(),
+                    ParticleDescription {
+                        textures: vec![sprite.clone()],
+                    },
+                )]),
+            },
+            &ParticleAtlasSprites::new(BTreeMap::from([(sprite, region)]), region),
+            &mut || engine.clear_particles(),
+        );
+        let random = RandomSource::new();
+        let engine_access = engine.engine_access();
+        let registry = BlockRegistry::native();
+        let colors = BlockColors::new(
+            Arc::new(Colormap::fallback()),
+            Arc::new(Colormap::fallback()),
+            Arc::new(Colormap::fallback()),
+        );
+        let biome_climate = HashMap::new();
+        let manager = ReloadableResourceManager::new(PackType::ClientResources);
+        let inputs = AtlasInputs::prepare(&manager).unwrap();
+        let atlas = TextureAtlas::build_cpu(&inputs, &HashSet::new(), &HashSet::new(), None).uv_map;
+        let appearance =
+            BlockParticleAppearance::new(registry.render_view(), &atlas, &colors, &biome_climate);
+        let mut level = LevelContext::new(
+            &chunks,
+            &appearance,
+            registry.tags(),
+            DVec3::ZERO,
+            ParticleStatus::All,
+            &random,
+            engine_access.as_ref(),
+        );
+        let options = SimpleParticleType::new(Rc::clone(&types.end_rod));
+        let end_rod = engine
+            .create_particle(&mut level, &options, DVec3::ZERO, DVec3::ZERO)
+            .unwrap();
+        assert_eq!(
+            end_rod.borrow().get_light_coords(&level, 0.0),
+            ParticleLight {
+                block: 240,
+                sky: 240
+            }
+        );
     }
 
     /// `ParticleTypes.ITEM` scales the base velocity by 0.1 before adding the

@@ -1,5 +1,5 @@
 use glam::camera::rh::{proj, view};
-use glam::{DVec3, FloatExt, Mat4, Vec2, Vec3};
+use glam::{DVec3, FloatExt, Mat3, Mat4, Quat, Vec2, Vec3};
 
 use crate::app::input::InputState;
 use crate::entity::HURT_DURATION;
@@ -112,6 +112,32 @@ impl CloudMode {
             1 => Self::Fast,
             _ => Self::Fancy,
         }
+    }
+}
+
+/// Coefficients [a, b, c, d] for the six planes bounding the camera frustum.
+pub type FrustumPlanes = [[f32; 4]; 6];
+
+/// World-space render origin and origin-relative culling planes.
+pub(crate) struct CameraFrustum {
+    origin: DVec3,
+    planes: FrustumPlanes,
+}
+
+impl CameraFrustum {
+    pub(crate) fn origin(&self) -> DVec3 {
+        self.origin
+    }
+
+    pub(super) fn planes(&self) -> &FrustumPlanes {
+        &self.planes
+    }
+
+    pub fn contains(&self, position: DVec3) -> bool {
+        let relative = (position - self.origin).as_vec3();
+        self.planes
+            .iter()
+            .all(|[a, b, c, d]| a * relative.x + b * relative.y + c * relative.z + d >= 0.0)
     }
 }
 
@@ -389,14 +415,21 @@ impl Camera {
         (fov * self.fluid_fov_factor).to_radians()
     }
 
-    pub fn frustum_planes(&self) -> [[f32; 4]; 6] {
+    pub(super) fn frustum(&self, origin: DVec3) -> CameraFrustum {
+        CameraFrustum {
+            origin,
+            planes: self.frustum_planes(),
+        }
+    }
+
+    pub fn frustum_planes(&self) -> FrustumPlanes {
         Self::planes_from_view_projection(self.culling_view_projection(self.culling_fov()))
     }
 
     /// Frustum planes for a FOV widened by `extra_radians` (clamped below
     /// 180°), giving an "about to be seen" margin for occlusion-gated mesh
     /// scheduling.
-    pub fn frustum_planes_dilated(&self, extra_radians: f32) -> [[f32; 4]; 6] {
+    pub fn frustum_planes_dilated(&self, extra_radians: f32) -> FrustumPlanes {
         let fov = (self.culling_fov() + extra_radians).min(2.96);
         Self::planes_from_view_projection(self.culling_view_projection(fov))
     }
@@ -418,7 +451,7 @@ impl Camera {
         proj * view
     }
 
-    pub fn planes_from_view_projection(m: Mat4) -> [[f32; 4]; 6] {
+    pub fn planes_from_view_projection(m: Mat4) -> FrustumPlanes {
         let mt = m.transpose();
         let r0 = mt.x_axis;
         let r1 = mt.y_axis;
@@ -427,7 +460,7 @@ impl Camera {
 
         let raw = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r3 + r2, r3 - r2];
 
-        let mut planes = [[0.0f32; 4]; 6];
+        let mut planes = FrustumPlanes::default();
         for (i, v) in raw.iter().enumerate() {
             let len = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt();
             if len > 0.0 {
@@ -473,9 +506,13 @@ impl Camera {
 
     /// Vanilla `Camera.rotation`, which billboards face the camera with:
     /// local +X to the camera's right, +Y up and +Z back toward it.
-    pub fn orientation(&self) -> glam::Mat3 {
+    pub fn orientation(&self) -> Mat3 {
         let (right, up) = self.billboard_axes();
-        glam::Mat3::from_cols(right, up, right.cross(up))
+        Mat3::from_cols(right, up, right.cross(up))
+    }
+
+    pub fn billboard_rotation(&self) -> Quat {
+        Quat::from_mat3(&self.orientation()).normalize()
     }
 
     /// Vanilla `Camera.yRot` and `xRot` in degrees: in front of the player
