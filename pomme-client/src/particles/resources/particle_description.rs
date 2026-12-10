@@ -18,7 +18,8 @@ pub struct ParticleDescription {
 impl ParticleDescription {
     pub(super) fn read(reader: impl io::Read) -> io::Result<Self> {
         // GsonHelper reads one value, without a trailing-input end check.
-        // RawValue preserves primitive number spelling, including exponent case.
+        // RawValue preserves primitive number spelling, including exponent
+        // case.
         let mut deserializer = serde_json::Deserializer::from_reader(reader);
         let mut object = BTreeMap::<String, Box<RawValue>>::deserialize(&mut deserializer)
             .map_err(invalid_json)?;

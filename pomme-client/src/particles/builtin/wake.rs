@@ -62,8 +62,8 @@ impl WakeParticle {
             sprite,
             sprites: Rc::clone(&sprites),
         };
-        // Source performs these overwritten parent-motion operations and both final
-        // draws.
+        // Source performs these overwritten parent-motion operations and both
+        // final draws.
         particle.velocity.x *= f64::from(0.3_f32);
         particle.velocity.y = f64::from(random.f32() * 0.2_f32 + 0.1_f32);
         particle.velocity.z *= f64::from(0.3_f32);
@@ -92,7 +92,8 @@ impl Particle for WakeParticle {
             self.velocity.y -= f64::from(0.0_f32);
             self.move_by(context, self.velocity);
             self.velocity *= f64::from(0.98_f32);
-            // setSize animates bounds only; SingleQuad's random quad size is unchanged.
+            // setSize animates bounds only; SingleQuad's random quad size is
+            // unchanged.
             let size = life as f32 * 0.001_f32;
             self.set_size(size, size);
             self.sprite = self.sprites.get((life % 4) as u32, 4);
@@ -135,8 +136,8 @@ impl Particle for WakeParticle {
     fn get_age(&self) -> u32 {
         0
     }
-    // Preserve signed constructor-reachable countdowns; arbitrary u32 sprite inputs
-    // are not Source parity.
+    // Preserve signed constructor-reachable countdowns; arbitrary u32 sprite
+    // inputs are not Source parity.
     fn get_lifetime(&self) -> u32 {
         self.remaining.max(0) as u32
     }

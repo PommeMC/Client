@@ -31,7 +31,8 @@ impl DustPlumeParticle {
     fn new(position: DVec3, auxiliary: DVec3, sprites: Rc<dyn SpriteSet>) -> Self {
         let auxiliary = DVec3::new(auxiliary.x, auxiliary.y + f64::from(0.15_f32), auxiliary.z);
         let sprite = sprites.first();
-        // OWN10: full-motion parent7, gray, parent lifetime, shared color shift.
+        // OWN10: full-motion parent7, gray, parent lifetime, shared color
+        // shift.
         let mut random = fastrand::Rng::new();
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9 + 0.1)) as u32;
         let mut velocity = randomized_motion(&mut random, DVec3::ZERO);

@@ -49,7 +49,8 @@ impl Block for DriedGhastBlock {
             f64::from(pos.y) + 0.5_f64,
             f64::from(pos.z) + 0.5_f64,
         );
-        // Preserve Vanilla's audio gate draw without playing sound or querying its tag.
+        // Preserve Vanilla's audio gate draw without playing sound or querying
+        // its tag.
         let _ = random.usize(..40);
         if random.usize(..6) != 0 {
             return;

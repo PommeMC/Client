@@ -39,7 +39,8 @@ impl SuspendedParticle {
     fn with_auxiliary(position: DVec3, sprite: AtlasRegion, auxiliary: Option<DVec3>) -> Self {
         let position = position - DVec3::new(0.0, 0.125, 0.0);
         let mut random = fastrand::Rng::new();
-        // Preserve base lifetime before optional motion and the three quad/life draws.
+        // Preserve base lifetime before optional motion and the three quad/life
+        // draws.
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9_f32 + 0.1_f32)) as u32;
         let (velocity, quad_offset) = match auxiliary {
             Some(auxiliary) => (randomized_motion(&mut random, auxiliary), 0.6_f32),

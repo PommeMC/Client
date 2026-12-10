@@ -311,7 +311,8 @@ impl<R: ParticleResources> ParticleEngine<R> {
         view: &ParticleView<'_>,
     ) -> ParticlesRenderState {
         // Future render order: SingleQuads, ItemPickup, ElderGuardians. The
-        // latter two require real model states; NoRender is deliberately absent.
+        // latter two require real model states; NoRender is deliberately
+        // absent.
         ParticlesRenderState {
             quads: self
                 .groups

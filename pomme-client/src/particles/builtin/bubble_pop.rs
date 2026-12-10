@@ -28,9 +28,11 @@ pub struct BubblePopParticle {
 impl BubblePopParticle {
     fn new(position: DVec3, auxiliary: DVec3, sprites: Rc<dyn SpriteSet>) -> Self {
         let sprite = sprites.first();
-        // Own stream: preserve Java draw purposes/order, not seeded bit sequences.
+        // Own stream: preserve Java draw purposes/order, not seeded bit
+        // sequences.
         let mut random = fastrand::Rng::new();
-        // Position-only ancestry consumes base life even though Pop replaces it.
+        // Position-only ancestry consumes base life even though Pop replaces
+        // it.
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9 + 0.1)) as u32;
         let quad_size = 0.1_f32 * (random.f32() * 0.5 + 0.5) * 2.0;
         let mut particle = Self {

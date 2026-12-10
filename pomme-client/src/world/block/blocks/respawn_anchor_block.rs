@@ -43,7 +43,8 @@ impl Block for RespawnAnchorBlock {
             return;
         }
 
-        // COMPAT: Preserve the ambient sound gate; its volume and pitch are constant.
+        // COMPAT: Preserve the ambient sound gate; its volume and pitch are
+        // constant.
         let _ = random.u32(0..100);
         let x = f64::from(pos.x) + 0.5 + (0.5 - random.f64());
         let y = f64::from(pos.y) + 1.0;

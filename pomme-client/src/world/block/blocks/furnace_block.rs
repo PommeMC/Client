@@ -46,8 +46,8 @@ impl Block for FurnaceBlock {
             return;
         }
 
-        // COMPAT: Ambient audio is not implemented; retain Vanilla's sound-chance RNG
-        // draw.
+        // COMPAT: Ambient audio is not implemented; retain Vanilla's
+        // sound-chance RNG draw.
         let _ = random.f64();
         let (step_x, step_z) = match properties.get("facing") {
             Some("north") => (0.0, -1.0),
@@ -95,8 +95,8 @@ impl Block for BlastFurnaceBlock {
             return;
         }
 
-        // COMPAT: Ambient audio is not implemented; retain Vanilla's sound-chance RNG
-        // draw.
+        // COMPAT: Ambient audio is not implemented; retain Vanilla's
+        // sound-chance RNG draw.
         let _ = random.f64();
         let (step_x, step_z) = match properties.get("facing") {
             Some("north") => (0.0, -1.0),
@@ -167,8 +167,8 @@ impl Block for SmokerBlock {
             return;
         }
 
-        // COMPAT: Ambient audio is not implemented; retain Vanilla's sound-chance RNG
-        // draw.
+        // COMPAT: Ambient audio is not implemented; retain Vanilla's
+        // sound-chance RNG draw.
         let _ = random.f64();
         let position = DVec3::new(pos.x as f64 + 0.5, pos.y as f64 + 1.1, pos.z as f64 + 0.5);
         level.add_particle(&self.smoke, position, DVec3::ZERO);

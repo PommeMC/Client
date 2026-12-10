@@ -36,16 +36,19 @@ pub struct EmissiveRisingParticle {
 impl EmissiveRisingParticle {
     fn new(position: DVec3, auxiliary: DVec3, sprites: Rc<dyn SpriteSet>) -> Self {
         let sprite = sprites.first();
-        // Own stream: preserve Java draw purposes/order, not seeded bit sequences.
+        // Own stream: preserve Java draw purposes/order, not seeded bit
+        // sequences.
         let mut random = fastrand::Rng::new();
         let bounds = bounds_at(position, 0.2, 0.2);
         let previous_position = position;
-        // The overwritten base lifetime still precedes the five full-motion draws.
+        // The overwritten base lifetime still precedes the five full-motion
+        // draws.
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9 + 0.1)) as u32;
         let mut velocity = randomized_motion(&mut random, auxiliary);
         let quad_size = randomized_quad_size(&mut random);
         velocity = velocity * f64::from(0.01_f32) + auxiliary;
-        // Rising jitters only current coordinates; history and bounds stay at spawn.
+        // Rising jitters only current coordinates; history and bounds stay at
+        // spawn.
         let position = position
             + DVec3::new(
                 f64::from((random.f32() - random.f32()) * 0.05),

@@ -34,7 +34,8 @@ pub struct AshParticle {
 impl AshParticle {
     fn new(position: DVec3, auxiliary: DVec3, scale: f32, sprites: Rc<dyn SpriteSet>) -> Self {
         let sprite = sprites.first();
-        // Preserve Source's nine owned float draw roles, not Java seed sequences.
+        // Preserve Source's nine owned float draw roles, not Java seed
+        // sequences.
         let mut random = fastrand::Rng::new();
         // The base lifetime is overwritten, but its draw still precedes motion.
         let _base_lifetime = (4.0 / (random.f32() * 0.9 + 0.1)) as u32;

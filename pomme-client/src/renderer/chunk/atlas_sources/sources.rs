@@ -452,8 +452,9 @@ impl Supplier {
                     .get()
                     .and_then(|image| crop(image, &region, divisor_x, divisor_y));
                 let Some(cropped) = cropped else {
-                    // Failed crops have missingno contents, never a realized alias.
-                    // The unconditional missing tile already supplies those contents.
+                    // Failed crops have missingno contents, never a realized
+                    // alias. The unconditional missing tile already supplies
+                    // those contents.
                     tracing::warn!(%id, "Failed to unstitch atlas region; using missingno");
                     return None;
                 };

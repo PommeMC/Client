@@ -1149,7 +1149,8 @@ impl InteractionState {
         if self.item_cooldowns.is_on_cooldown(stack) {
             return UseResult::Pass;
         }
-        if let Some(result) = predict_igniter_use_on(block_registry, chunks, hit, stack, may_build) {
+        if let Some(result) = predict_igniter_use_on(block_registry, chunks, hit, stack, may_build)
+        {
             return result;
         }
         // Unsupported item-specific uses still pass through to `useItem`.

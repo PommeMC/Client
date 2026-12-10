@@ -3389,7 +3389,8 @@ fn run_ticks(
                 &appearance,
                 game.block_registry.tags(),
                 camera_pos,
-                // The client currently advertises ParticleStatus::All; no quality setting exists.
+                // The client currently advertises ParticleStatus::All; no
+                // quality setting exists.
                 ParticleStatus::All,
                 &level_random,
                 engine_access.as_ref(),

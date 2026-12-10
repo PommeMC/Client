@@ -58,7 +58,8 @@ impl Block for PotentSulfurBlock {
             );
             level.add_always_visible_particle(&self.sulfur_bubbles, position, DVec3::ZERO);
         }
-        // COMPAT: Preserve the callback's sound gate draw; ambient audio is omitted.
+        // COMPAT: Preserve the callback's sound gate draw; ambient audio is
+        // omitted.
         let _sound_gate = random.i32(0..10);
     }
 }

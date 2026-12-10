@@ -70,7 +70,8 @@ impl Block for BubbleColumnBlock {
             }
             _ => return,
         }
-        // COMPAT: Retain callback sound draws without implementing ambient audio.
+        // COMPAT: Retain callback sound draws without implementing ambient
+        // audio.
         if random.usize(..200) == 0 {
             let _volume = 0.2_f32 + random.f32() * 0.2_f32;
             let _pitch = 0.9_f32 + random.f32() * 0.15_f32;

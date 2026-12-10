@@ -18,8 +18,8 @@ pub(super) fn animate_tick(
     underwater: &SimpleParticleType,
 ) {
     // COMPAT: Vanilla FluidState delegates animateTick to its registered Fluid.
-    // This particle-only change uses FluidKind; an equivalent fluid registry is out
-    // of scope.
+    // This particle-only change uses FluidKind; an equivalent fluid registry is
+    // out of scope.
     match fluid.kind {
         FluidKind::Lava => LavaFluid::animate_tick(pos, level, random, lava),
         FluidKind::Water => WaterFluid::animate_tick(pos, fluid, level, random, underwater),

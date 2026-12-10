@@ -185,8 +185,8 @@ impl Particle for FallingLeavesParticle {
     fn get_age(&self) -> u32 {
         0
     }
-    // The trait is unsigned; keep Source's signed countdown (including terminal -1)
-    // locally.
+    // The trait is unsigned; keep Source's signed countdown (including terminal
+    // -1) locally.
     fn get_lifetime(&self) -> u32 {
         self.remaining.max(0) as u32
     }

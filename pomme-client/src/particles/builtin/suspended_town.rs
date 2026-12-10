@@ -35,7 +35,8 @@ impl SuspendedTownParticle {
     fn new(position: DVec3, auxiliary: DVec3, sprite: AtlasRegion) -> Self {
         let mut random = fastrand::Rng::new();
         let bounds = bounds_at(position, 0.2, 0.2);
-        // Preserve the overwritten base lifetime in the constructor's own RNG stream.
+        // Preserve the overwritten base lifetime in the constructor's own RNG
+        // stream.
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9_f32 + 0.1_f32)) as u32;
         let mut velocity = randomized_motion(&mut random, auxiliary);
         let mut quad_size = randomized_quad_size(&mut random);
@@ -74,7 +75,8 @@ impl Particle for SuspendedTownParticle {
 
     fn tick(&mut self, context: &mut LevelContext<'_>) {
         self.previous_position = self.position;
-        // The unsigned remaining counter preserves post-decrement expiry at zero.
+        // The unsigned remaining counter preserves post-decrement expiry at
+        // zero.
         if self.lifetime == 0 {
             self.remove();
         } else {

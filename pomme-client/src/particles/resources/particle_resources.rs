@@ -293,7 +293,8 @@ impl ParticleResources for MappedParticleResources {
         provider: Rc<dyn ParticleProvider<O>>,
     ) {
         let location = Location::caller();
-        // Vanilla direct registration leaves any pre-existing sprite set intact.
+        // Vanilla direct registration leaves any pre-existing sprite set
+        // intact.
         self.bind_provider(particle_type, provider, location);
     }
 
@@ -337,7 +338,8 @@ impl ParticleResources for MappedParticleResources {
     }
 
     fn get_sprite_set(&self, particle_type: &ParticleTypeInfo) -> Option<Rc<dyn SpriteSet>> {
-        // Sprite-set membership is name-only, not canonical type/schema ownership.
+        // Sprite-set membership is name-only, not canonical type/schema
+        // ownership.
         let set = Rc::clone(self.sprite_sets.get(particle_type.name())?);
         Some(set)
     }

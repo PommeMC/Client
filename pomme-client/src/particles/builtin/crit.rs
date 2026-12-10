@@ -35,7 +35,8 @@ impl CritParticle {
     ) -> Self {
         let mut random = fastrand::Rng::new();
         let bounds = bounds_at(position, 0.2, 0.2);
-        // Retain the full-motion superclass draws, including the overwritten lifetime.
+        // Retain the full-motion superclass draws, including the overwritten
+        // lifetime.
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9_f32 + 0.1_f32)) as u32;
         let mut velocity = randomized_motion(&mut random, DVec3::ZERO);
         let mut quad_size = randomized_quad_size(&mut random);
@@ -67,7 +68,8 @@ impl CritParticle {
             previous_roll: 0.0,
             sprite,
         };
-        // Source returns an already moved, damped and color-faded age-one particle.
+        // Source returns an already moved, damped and color-faded age-one
+        // particle.
         particle.tick(world);
         particle
     }

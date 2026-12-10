@@ -58,7 +58,8 @@ impl Block for FallingBlock {
                     == "air"
             {
                 // COMPAT: Preserve the trailing callback draw, not unavailable
-                // WORLD_SURFACE/audio gates or their conditional LEVEL nextLong.
+                // WORLD_SURFACE/audio gates or their conditional LEVEL
+                // nextLong.
                 let _sound_chance = random.usize(0..2100);
             }
         }

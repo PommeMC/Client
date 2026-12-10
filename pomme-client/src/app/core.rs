@@ -4171,9 +4171,10 @@ impl AppCore {
                         }
                     }
                 }
-                // COMPAT: Vanilla expands particle packets in ClientPacketListener and
-                // delegates spawning to ClientLevel. Moving network packet handling out of AppCore
-                // is outside the particle port's scope.
+                // COMPAT: Vanilla expands particle packets in
+                // ClientPacketListener and delegates spawning to ClientLevel.
+                // Moving network packet handling out of AppCore is outside the
+                // particle port's scope.
                 NetworkEvent::LevelParticles {
                     kind,
                     override_limiter,

@@ -66,7 +66,8 @@ pub fn contract_exemplar<R: ParticleResources>(
             let mut instance = retained.borrow_mut();
             instance.set_lifetime(40);
         } // Drop the guard before any engine re-entry.
-        // Creation already called add; retaining identity must NOT enqueue it again.
+        // Creation already called add; retaining identity must NOT enqueue it
+        // again.
         Ok(Some(retained))
     } else {
         Ok(None)
@@ -296,7 +297,8 @@ pub fn contract_exemplar_firework<Spark: FireworkSpark>(
             spark.set_fade_color(color);
         }
     } // Release child guard before any subsequent context/engine operation.
-    // Explicitly hold the parent borrow THROUGH synchronous child configuration.
+    // Explicitly hold the parent borrow THROUGH synchronous child
+    // configuration.
     drop(parent_guard);
     // create_particle already added it; return the same retained allocation.
     Ok(created)

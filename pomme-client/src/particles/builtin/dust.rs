@@ -38,7 +38,8 @@ impl DustParticle {
     ) -> Self {
         let sprite = sprites.first();
         let mut random = fastrand::Rng::new();
-        // The overwritten base lifetime still consumes the first constructor draw.
+        // The overwritten base lifetime still consumes the first constructor
+        // draw.
         let _base_lifetime = (4.0 / (random.f32() * 0.9 + 0.1)) as u32;
         let mut velocity = randomized_motion(&mut random, auxiliary);
         let mut quad_size = randomized_quad_size(&mut random);

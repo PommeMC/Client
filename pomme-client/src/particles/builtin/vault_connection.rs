@@ -162,7 +162,8 @@ impl SingleQuadParticle for FlyTowardsPositionParticle {
         let index = output.len();
         extract_camera_quad(self, self.previous_roll, world, view, output);
         if let Some(quad) = output.get_mut(index) {
-            // Source ARGB floors channels; the existing backend rounds submitted floats.
+            // Source ARGB floors channels; the existing backend rounds
+            // submitted floats.
             quad.color = quad
                 .color
                 .map(|channel| (channel * 255.0_f32).floor() / 255.0_f32);

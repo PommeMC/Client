@@ -32,7 +32,8 @@ pub struct BubbleColumnUpParticle {}
 
 impl BubbleColumnUpParticle {
     fn new(position: DVec3, auxiliary: DVec3, sprite: AtlasRegion) -> Self {
-        // COMPAT: Own constructor stream and source draw order, not Java seed parity.
+        // COMPAT: Own constructor stream and source draw order, not Java seed
+        // parity.
         let mut random = fastrand::Rng::new();
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9_f32 + 0.1_f32)) as u32;
         let mut quad_size = randomized_quad_size(&mut random);
@@ -327,8 +328,9 @@ fn is_water(world: &LevelContext<'_>, position: DVec3) -> bool {
 }
 
 fn mth_sample(scaled_index: f64) -> f32 {
-    // COMPAT: 26.3 double/long index and divided table samples, without a cache.
-    // Java Math.sin versus Rust platform sine has no bit-parity guarantee.
+    // COMPAT: 26.3 double/long index and divided table samples, without a
+    // cache. Java Math.sin versus Rust platform sine has no bit-parity
+    // guarantee.
     let index = (scaled_index as i64) & 65535;
     (index as f64 / 10430.378350470453_f64).sin() as f32
 }

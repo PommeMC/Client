@@ -755,7 +755,8 @@ impl AtlasCpu {
         );
         // Last realized duplicate wins in Pomme's shelf traversal: descending
         // padded height/width, built-in first on ties; shelves never backfill.
-        // COMPAT: Vanilla's region-tree gather can resolve collisions differently.
+        // COMPAT: Vanilla's region-tree gather can resolve collisions
+        // differently.
         let missing = self
             .sources
             .iter()

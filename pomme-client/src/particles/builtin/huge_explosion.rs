@@ -227,9 +227,9 @@ impl ParticleProvider<SimpleParticleType> for SonicBoomProvider {
         auxiliary: DVec3,
         _random: &RandomSource,
     ) -> Option<ParticleRef> {
-        // COMPAT: Source's constructor-only SonicBoom subclass reuses Huge's simulation
-        // through its canonical provider, like the WhiteSmoke/Town constructor
-        // variants.
+        // COMPAT: Source's constructor-only SonicBoom subclass reuses Huge's
+        // simulation through its canonical provider, like the WhiteSmoke/Town
+        // constructor variants.
         let mut particle =
             HugeExplosionParticle::new(position, auxiliary.x, Rc::clone(&self.sprites));
         particle.lifetime = 16;

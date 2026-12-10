@@ -196,9 +196,10 @@ impl ParticleProvider<BlockParticleOption> for FallingDustProvider {
         if !state.is_air() && state.is_invisible() {
             return None;
         }
-        // The source color boundary uses BlockPos::containing(position), flooring
-        // even negative coordinates. This temporary palette is position-independent;
-        // a real getDustColor/tint/map lookup must receive that floored position.
+        // The source color boundary uses BlockPos::containing(position),
+        // flooring even negative coordinates. This temporary palette is
+        // position-independent; a real getDustColor/tint/map lookup must
+        // receive that floored position.
         let color = falling_dust_color(state.id());
         Some(Rc::new(RefCell::new(FallingDustParticle::new(
             position,

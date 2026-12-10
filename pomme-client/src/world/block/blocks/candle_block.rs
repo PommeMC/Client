@@ -139,7 +139,8 @@ fn emit_wick(
     if chance < 0.3_f32 {
         level.add_particle(smoke, position, DVec3::ZERO);
         if chance < 0.17_f32 {
-            // COMPAT: Audio is excluded; preserve the volume then pitch RNG draws.
+            // COMPAT: Audio is excluded; preserve the volume then pitch RNG
+            // draws.
             let _ = 1.0_f32 + random.f32();
             let _ = random.f32() * 0.7_f32 + 0.3_f32;
         }

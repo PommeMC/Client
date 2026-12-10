@@ -32,7 +32,8 @@ pub struct ReversePortalParticle {}
 
 impl ReversePortalParticle {
     fn new(position: DVec3, auxiliary: DVec3, sprite: AtlasRegion) -> Self {
-        // Separate from sprite selection: preserve draw purposes, not Java seeds.
+        // Separate from sprite selection: preserve draw purposes, not Java
+        // seeds.
         let mut random = fastrand::Rng::new();
         let _base_lifetime = (4.0_f32 / (random.f32() * 0.9_f32 + 0.1_f32)) as u32;
         let _base_quad_size = randomized_quad_size(&mut random);

@@ -27,7 +27,8 @@ pub(crate) fn shoot_particles(
 
     for _ in 0..10 {
         let pow = random.next_double() * 0.2 + 0.01;
-        // Preserve Vanilla's vertical Y scatter and horizontal cross-axis scatter.
+        // Preserve Vanilla's vertical Y scatter and horizontal cross-axis
+        // scatter.
         let x =
             f64::from(pos.x) + nx * 0.6 + 0.5 + nx * 0.01 + (random.next_double() - 0.5) * nz * 0.5;
         let y =
@@ -110,8 +111,9 @@ pub(crate) fn composter_fill_particles(
 ) {
     let state = level.get_block_state(pos);
     let random = level.get_random().clone();
-    // COMPAT: sound playback is deferred, but its LEVEL seed draw is unconditional,
-    // even when muted or distant. Success data only selects the omitted sound.
+    // COMPAT: sound playback is deferred, but its LEVEL seed draw is
+    // unconditional, even when muted or distant. Success data only selects the
+    // omitted sound.
     let _ = random.next_long();
     let data = level.block_state_table().block_state_data(state);
     let origin = DVec3::new(f64::from(pos.x), 0.0, f64::from(pos.z));

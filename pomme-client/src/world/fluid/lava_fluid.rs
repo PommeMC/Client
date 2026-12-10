@@ -23,7 +23,8 @@ impl LavaFluid {
         lava: &SimpleParticleType,
     ) {
         let above = BlockPos::new(pos.x, pos.y + 1, pos.z);
-        // All three supported air blocks are non-solid-render, so is_air suffices.
+        // All three supported air blocks are non-solid-render, so is_air
+        // suffices.
         if !level
             .block_state_table()
             .block_state_data(level.get_block_state(above))
@@ -39,7 +40,8 @@ impl LavaFluid {
                 f64::from(pos.z) + random.f64(),
             );
             level.add_particle(lava, position, DVec3::ZERO);
-            // POP audio is excluded; retain volume then pitch draws after admission.
+            // POP audio is excluded; retain volume then pitch draws after
+            // admission.
             let _ = 0.2_f32 + random.f32() * 0.2_f32;
             let _ = 0.9_f32 + random.f32() * 0.15_f32;
         }

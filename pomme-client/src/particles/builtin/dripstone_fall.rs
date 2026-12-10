@@ -88,8 +88,9 @@ impl Particle for DripstoneFallAndLandParticle {
         if self.on_ground {
             self.remove();
             context.add_particle(&self.land_particle, self.position, DVec3::ZERO);
-            // COMPAT: playback is deferred, but Source's post-child OWN volume and
-            // LEVEL sound seed draws remain. BLOCKS, pitch=1f, distanceDelay=false.
+            // COMPAT: playback is deferred, but Source's post-child OWN volume
+            // and LEVEL sound seed draws remain. BLOCKS, pitch=1f,
+            // distanceDelay=false.
             let _sound = if self.fluid_kind == FluidKind::Lava {
                 "minecraft:block.pointed_dripstone.drip_lava"
             } else {

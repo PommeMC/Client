@@ -28,8 +28,9 @@ pub struct GlowParticle {
 impl GlowParticle {
     fn new(position: DVec3, auxiliary: DVec3, sprites: Rc<dyn SpriteSet>) -> Self {
         let sprite = sprites.first();
-        // Retain all seven superclass draws, even motion/lifetime overwritten by
-        // providers. This independent stream preserves purposes, not Java seeds.
+        // Retain all seven superclass draws, even motion/lifetime overwritten
+        // by providers. This independent stream preserves purposes, not Java
+        // seeds.
         let mut random = fastrand::Rng::new();
         let lifetime = (4.0_f32 / (random.f32() * 0.9_f32 + 0.1_f32)) as u32;
         let velocity = randomized_motion(&mut random, auxiliary);
