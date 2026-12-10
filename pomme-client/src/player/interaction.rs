@@ -1430,7 +1430,7 @@ impl InteractionState {
         player_pos: DVec3,
         eye_pos: DVec3,
         look: LookDirection,
-        effects: &mut BreakEffects,
+        particles: &mut ParticleStore,
     ) {
         self.update_using_item(
             hand_stacks,
@@ -1439,7 +1439,7 @@ impl InteractionState {
             player_pos,
             eye_pos,
             look,
-            effects,
+            particles,
         );
     }
 
@@ -1473,7 +1473,7 @@ impl InteractionState {
         player_pos: DVec3,
         eye_pos: DVec3,
         look: LookDirection,
-        effects: &mut BreakEffects,
+        particles: &mut ParticleStore,
     ) {
         let Some(active) = &self.using_item else {
             return;
@@ -1517,15 +1517,7 @@ impl InteractionState {
             && elapsed > wait
             && active.remaining % CONSUME_EFFECTS_INTERVAL == 0
         {
-            emit_consume_effects(
-                consume,
-                5,
-                audio,
-                effects.particles,
-                player_pos,
-                eye_pos,
-                look,
-            );
+            emit_consume_effects(consume, 5, audio, particles, player_pos, eye_pos, look);
         }
         if let Some(active) = &mut self.using_item {
             active.remaining -= 1;

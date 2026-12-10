@@ -224,6 +224,14 @@ impl Particle {
         self.age as usize * (count - 1) / self.lifetime as usize
     }
 
+    /// Vanilla `SingleQuadParticle.setSprite`.
+    fn set_sprite(&mut self, frame: &AtlasRegion) {
+        self.u0 = frame.u_min;
+        self.u1 = frame.u_max;
+        self.v0 = frame.v_min;
+        self.v1 = frame.v_max;
+    }
+
     /// Vanilla `getQuadSize(partialTick)`.
     fn quad_size(&self, partial_tick: f32) -> f32 {
         match self.kind {
@@ -694,15 +702,9 @@ impl ServerParticleKind {
             _ => None,
         }
     }
-    /// Vanilla `ParticleType.getOverrideLimiter`.
-    fn override_limiter(self) -> bool {
-        match self {
-            Self::EndRod | Self::Smoke | Self::LargeSmoke | Self::Flame => false,
-            // `ParticleTypes.register("poof", true)`.
-            Self::Poof => true,
-            // `ParticleTypes.register("explosion", true)`.
-            Self::Explosion | Self::ExplosionEmitter => true,
-        }
+    /// Vanilla `ParticleType.getOverrideLimiter` for legacy store providers.
+    fn legacy_override_limiter(self) -> bool {
+        matches!(self, Self::Poof | Self::Explosion | Self::ExplosionEmitter)
     }
 }
 
@@ -939,7 +941,8 @@ impl ParticleStore {
         vel: DVec3,
         camera_pos: DVec3,
     ) {
-        if !(override_limiter || kind.override_limiter()) && beyond_particle_range(camera_pos, pos)
+        if !(override_limiter || kind.legacy_override_limiter())
+            && beyond_particle_range(camera_pos, pos)
         {
             return;
         }

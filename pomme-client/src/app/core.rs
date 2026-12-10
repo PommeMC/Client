@@ -5217,25 +5217,6 @@ impl AppCore {
                 .inventory
                 .hand_stacks(self.input.selected_slot())
                 .map(Option::<&_>::cloned);
-            let level_random = game.level_runtime.get_random().clone();
-            let engine_access = self.particle_engine.engine_access();
-            let (grass, foliage, dry) = game.mesh_dispatcher.colormaps();
-            let colors = BlockColors::new(grass, foliage, dry);
-            let appearance = BlockParticleAppearance::new(
-                game.block_registry.render_view(),
-                renderer.uv_map(),
-                &colors,
-                &game.biome_climate,
-            );
-            let level = LevelContext::new(
-                &game.chunk_store,
-                &appearance,
-                game.block_registry.tags(),
-                renderer.camera_render_position(),
-                ParticleStatus::All,
-                &level_random,
-                engine_access.as_ref(),
-            );
             game.interaction.tick_using_item(
                 hand_stacks.each_ref().map(Option::as_ref),
                 &connection.packet_tx,
@@ -5243,10 +5224,7 @@ impl AppCore {
                 game.player.position.into(),
                 game.player.eye_pos().into(),
                 game.player.look_dir,
-                &mut crate::player::interaction::BreakEffects {
-                    particles: &mut game.particle_store,
-                    level,
-                },
+                &mut game.particle_store,
             );
 
             // LocalPlayer.tickDeath marks the player removed at exactly tick
@@ -5555,7 +5533,7 @@ impl AppCore {
             game.player.position.into(),
             game.player.eye_pos().into(),
             game.player.look_dir,
-            &mut effects,
+            &mut game.particle_store,
         );
 
         if game.chunk_load_bench.is_some() {
