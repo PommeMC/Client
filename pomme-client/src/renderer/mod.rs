@@ -1598,7 +1598,7 @@ impl Renderer {
     }
 
     pub(crate) fn camera_frustum(&self) -> camera::CameraFrustum {
-        self.camera.frustum()
+        self.camera.frustum(self.camera_render_position())
     }
 
     /// Six normalized frustum planes (camera-relative, same convention as the

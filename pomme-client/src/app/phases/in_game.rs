@@ -6232,7 +6232,7 @@ pub fn update_game(
         let engine_particles = if no_ambience {
             ParticlesRenderState::default()
         } else {
-            let eye = gfx.renderer.camera_render_position();
+            let eye = frustum.origin();
             let view = ParticleView {
                 position: eye,
                 rotation: gfx.renderer.camera_billboard_rotation(),

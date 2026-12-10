@@ -118,19 +118,23 @@ impl CloudMode {
 /// Coefficients [a, b, c, d] for the six planes bounding the camera frustum.
 pub type FrustumPlanes = [[f32; 4]; 6];
 
-/// Culling snapshot with a world-space pivot and pivot-relative planes.
+/// World-space render origin and origin-relative culling planes.
 pub(crate) struct CameraFrustum {
-    pivot: DVec3,
+    origin: DVec3,
     planes: FrustumPlanes,
 }
 
 impl CameraFrustum {
+    pub(crate) fn origin(&self) -> DVec3 {
+        self.origin
+    }
+
     pub(super) fn planes(&self) -> &FrustumPlanes {
         &self.planes
     }
 
     pub fn contains(&self, position: DVec3) -> bool {
-        let relative = (position - self.pivot).as_vec3();
+        let relative = (position - self.origin).as_vec3();
         self.planes
             .iter()
             .all(|[a, b, c, d]| a * relative.x + b * relative.y + c * relative.z + d >= 0.0)
@@ -411,9 +415,9 @@ impl Camera {
         (fov * self.fluid_fov_factor).to_radians()
     }
 
-    pub(crate) fn frustum(&self) -> CameraFrustum {
+    pub(super) fn frustum(&self, origin: DVec3) -> CameraFrustum {
         CameraFrustum {
-            pivot: *self.position,
+            origin,
             planes: self.frustum_planes(),
         }
     }
