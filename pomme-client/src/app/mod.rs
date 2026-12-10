@@ -36,6 +36,7 @@ use crate::app::phases::{
 use crate::app::state_slot::StateSlot;
 use crate::dirs::DataDirs;
 use crate::net::connection::{ConnectArgs, ConnectionHandle, Transport, spawn_connection};
+use crate::renderer::boot::BootScreen;
 use crate::renderer::{self, Renderer};
 use crate::singleplayer::World;
 use crate::ui::menu::Disconnection;
@@ -792,6 +793,26 @@ impl ApplicationHandler for App {
                     }
                 };
 
+                // Boot publishes the GPU texture limit before either atlas is
+                // prepared. Show the splash before the resource scans.
+                let mut screen = match BootScreen::new(
+                    &window,
+                    self.core.resources(),
+                    self.core.font_sources(),
+                    self.core.menu.vsync,
+                ) {
+                    Ok(screen) => screen,
+                    Err(e) => {
+                        report_renderer_failure(&e);
+                        event_loop.exit();
+                        return AppPhase::Setup {
+                            quick_play,
+                            loading: None,
+                        };
+                    }
+                };
+                let _ = screen.draw(0.0, "Loading block models...");
+
                 let prepared_particles = match self.core.prepare_initial_particle_assets() {
                     Ok(prepared) => prepared,
                     Err(error) => {
@@ -804,13 +825,11 @@ impl ApplicationHandler for App {
                     }
                 };
                 let loading = match Renderer::begin(
-                    &window,
+                    screen,
                     self.core.resources(),
-                    self.core.font_sources(),
                     prepared_particles.cpu,
                     self.core.use_vanilla_block_cache(),
                     &self.core.data_dirs.cache_dir,
-                    self.core.menu.vsync,
                 ) {
                     Ok(boot) => {
                         self.core.apply_particle_assets(

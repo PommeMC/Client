@@ -510,20 +510,15 @@ fn third_person_context(right_arm: bool) -> ItemContext {
 const CHEST_MESH: &str = "chest";
 
 impl Renderer {
-    /// Brings up the GPU and the splash, and starts loading the block models
-    /// and atlas images on another thread; [`Self::finish`] builds the rest.
+    /// Uses the boot screen while block models and atlas images load on
+    /// another thread. [`Self::finish`] builds the rest.
     pub fn begin(
-        window: &Window,
+        screen: boot::BootScreen,
         resources: &dyn ResourceManager,
-        font_sources: FontSources<'_>,
         particle_cpu: AtlasCpu,
         use_vanilla_cache: bool,
         cache_dir: &Path,
-        vsync: bool,
     ) -> Result<RendererBoot, RendererError> {
-        // The first frame goes up before the resource scans below.
-        let mut screen = boot::BootScreen::new(window, resources, font_sources, vsync)?;
-        let _ = screen.draw(0.0, "Loading block models...");
         let model_inputs = Arc::new(
             crate::world::block::model::ModelInputs::prepare(resources).map_err(|error| {
                 RendererError::Atlas(format!("prepare model resources: {error}"))
