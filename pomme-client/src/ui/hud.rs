@@ -24,9 +24,9 @@ pub enum ContextualBarKind<'a> {
         arrow_frame_1: bool,
     },
     /// Ride-jump charge meter (vanilla `JumpableVehicleBar`).
-    // TODO: cooldown overlay when camel/nautilus dash mounts land.
     JumpableVehicle {
         charge: f32,
+        cooldown: bool,
     },
 }
 
@@ -543,6 +543,7 @@ fn offhand_slot(cx: f32, gs: f32, main_hand_right: bool) -> (SpriteId, f32, f32)
 const ICON_SIZE: f32 = 9.0;
 const ICON_STRIDE: f32 = 8.0;
 const XP_BAR_W: f32 = 182.0;
+const JUMP_BAR_W: i32 = 182;
 const XP_BAR_H: f32 = 5.0;
 
 /// The hotbar sprite's top-left corner.
@@ -987,7 +988,10 @@ pub fn build_hud(
             SpriteId::ExperienceBarProgress,
         )),
         // Vanilla JumpableVehicleBar: Mth.lerpDiscrete(scale, 0, 182).
-        ContextualBarKind::JumpableVehicle { charge } => Some((
+        ContextualBarKind::JumpableVehicle { cooldown: true, .. } => {
+            Some((JUMP_BAR_W, SpriteId::JumpBarCooldown))
+        }
+        ContextualBarKind::JumpableVehicle { charge, .. } => Some((
             (charge.clamp(0.0, 1.0) * 181.0).floor() as i32 + i32::from(charge > 0.0),
             SpriteId::JumpBarProgress,
         )),

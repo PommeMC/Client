@@ -4754,10 +4754,8 @@ impl AppCore {
         // Vanilla LocalPlayer.aiStep ride-jump charge. `was_jump_pressed`
         // still holds last tick's key here (movement::tick overwrites it
         // below), matching vanilla's wasJumping sampled before input.tick().
-        // Equine jump cooldown is always 0, so the cooldown gate collapses
-        // into the vehicle check.
         let jump_held = input.performing_action(Action::Jump);
-        if game.riding_jumpable_vehicle() {
+        if game.riding_jumpable_vehicle() && game.riding_jump_cooldown() == 0 {
             let p = &mut game.player;
             if p.jump_riding_ticks < 0 {
                 p.jump_riding_ticks += 1;

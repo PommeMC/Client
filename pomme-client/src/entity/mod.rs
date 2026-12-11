@@ -390,6 +390,8 @@ impl ArmadilloState {
 
 /// `ArmadilloState.SCARED.animationDuration()`.
 const ARMADILLO_SCARED_ANIMATION_TICKS: i64 = 50;
+const NAUTILUS_DASH_COOLDOWN_TICKS: u32 = 40;
+const NAUTILUS_DASH_MINIMUM_DURATION_TICKS: u32 = 5;
 
 /// Vanilla `Fox` client state: the synced flags byte and the crouch spring
 /// (`Fox.tick`). The interested head tilt reuses the wolf's spring.
@@ -720,6 +722,7 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
             | EntityKind::Strider
             | EntityKind::Hoglin
             | EntityKind::Nautilus
+            | EntityKind::ZombieNautilus
     ) || is_equine(&kind)
         || is_llama(kind)
 }
@@ -860,6 +863,10 @@ pub struct LivingEntity {
     pub is_baby: bool,
     /// `AgeableMob.AGE_LOCKED`: a baby held at its age by a golden dandelion.
     pub age_locked: bool,
+    /// `AbstractNautilus.DASH`.
+    pub dashing: bool,
+    /// `AbstractNautilus.dashCooldown`, vanilla's `getJumpCooldown`.
+    pub dash_cooldown: u32,
     pub is_crouching: bool,
     /// Vanilla LivingEntity SLEEPING_POS metadata.
     pub sleeping_pos: Option<BlockPos>,
@@ -1418,6 +1425,8 @@ impl LivingEntity {
             prev_walk_anim_speed: 0.0,
             is_baby: false,
             age_locked: false,
+            dashing: false,
+            dash_cooldown: 0,
             is_crouching: false,
             sleeping_pos: None,
             // Spawn grounded: on_ground is packet-driven and a stationary
@@ -1888,6 +1897,29 @@ impl LivingEntity {
         }
         self.flapping *= 0.9;
         self.flap += self.flapping * 2.0;
+    }
+
+    /// `AbstractNautilus.onSyncedDataUpdated`: a received DASH value starts the
+    /// cooldown unless it is already running or the mob has not ticked yet.
+    fn set_dashing(&mut self, dashing: bool) {
+        self.dashing = dashing;
+        if self.age_in_ticks > 0 && self.dash_cooldown == 0 {
+            self.dash_cooldown = NAUTILUS_DASH_COOLDOWN_TICKS;
+        }
+    }
+
+    // TODO: `AbstractNautilus.tick` also plays the dash-ready sound and spawns
+    // the `BUBBLE` trail; the sound is silent on a client (`makeSound` plays
+    // for no player) and there is no bubble particle yet.
+    /// The dash part of `AbstractNautilus.tick`.
+    fn tick_dash(&mut self) {
+        if self.dashing
+            && self.dash_cooldown
+                < NAUTILUS_DASH_COOLDOWN_TICKS - NAUTILUS_DASH_MINIMUM_DURATION_TICKS
+        {
+            self.dashing = false;
+        }
+        self.dash_cooldown = self.dash_cooldown.saturating_sub(1);
     }
 
     /// Client-side springs for the wolf beg tilt / shake ramp, cat lie-down
@@ -2759,6 +2791,7 @@ impl EntityStore {
             }
             (k, 16, Bool(b)) if is_baby_kind(k) => entity.is_baby = b,
             (k, 17, Bool(b)) if is_ageable_mob(k) => entity.age_locked = b,
+            (k, 20, Bool(b)) if is_nautilus(k) => entity.set_dashing(b),
             // Skeleton: powder-snow stray conversion; drives the vanilla
             // `isShaking` body jitter.
             (EntityKind::Skeleton, 16, Bool(b)) => entity.is_converting = b,
@@ -3308,6 +3341,9 @@ impl EntityStore {
                 entity.tick_party(chunks, block_state_table);
             }
             entity.tick_kind_anims();
+            if is_nautilus(entity.entity_type) {
+                entity.tick_dash();
+            }
             if entity.entity_type == EntityKind::Creaking {
                 entity.creaking.tick(entity.age_in_ticks, entity.death_time);
             }
@@ -3496,6 +3532,11 @@ pub fn is_animal(kind: EntityKind) -> bool {
                 | EntityKind::Wolf
                 | EntityKind::ZombieNautilus
         )
+}
+
+/// Vanilla `AbstractNautilus`.
+pub fn is_nautilus(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Nautilus | EntityKind::ZombieNautilus)
 }
 
 /// Vanilla `Llama` and its `TraderLlama` subclass: `AbstractHorse`s that
@@ -4740,6 +4781,41 @@ mod tests {
             entity.age_in_ticks, 1,
             "remote living entities must keep receiving client ticks"
         );
+    }
+
+    #[test]
+    fn nautilus_dash_runs_a_cooldown_and_ends_after_the_minimum_duration() {
+        let mut store = EntityStore::new();
+        spawn(
+            &mut store,
+            1,
+            EntityKind::Nautilus,
+            Position::new(0.0, 64.0, 0.0),
+        );
+        if let Some(nautilus) = store.living.get_mut(&1) {
+            nautilus.set_dashing(true);
+        }
+        assert_eq!(
+            store.living[&1].dash_cooldown, 0,
+            "data applied before the first tick starts no cooldown"
+        );
+
+        tick(&mut store);
+        if let Some(nautilus) = store.living.get_mut(&1) {
+            nautilus.set_dashing(true);
+        }
+        assert_eq!(store.living[&1].dash_cooldown, NAUTILUS_DASH_COOLDOWN_TICKS);
+
+        for _ in 0..NAUTILUS_DASH_MINIMUM_DURATION_TICKS + 1 {
+            tick(&mut store);
+        }
+        assert!(store.living[&1].dashing);
+        tick(&mut store);
+        assert!(!store.living[&1].dashing);
+        for _ in 0..NAUTILUS_DASH_COOLDOWN_TICKS {
+            tick(&mut store);
+        }
+        assert_eq!(store.living[&1].dash_cooldown, 0);
     }
 
     #[test]
