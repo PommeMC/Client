@@ -1,0 +1,55 @@
+# Frogs in each variant, and one idling in a pool, from above.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/fill 4 -60 2 8 -60 6 minecraft:stone"
+
+[[step]]
+chat = "/fill 5 -60 3 7 -60 5 minecraft:water"
+
+[[step]]
+chat = "/tp @s 2.5 -56 4 0 90"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = '/summon minecraft:frog -1.5 -60 3.5 {NoAI:1b,variant:"minecraft:temperate",Rotation:[150f,0f]}'
+
+[[step]]
+expect = { entity = "frog", variant = "temperate" }
+
+[[step]]
+chat = '/summon minecraft:frog 0.5 -60 3.5 {NoAI:1b,variant:"minecraft:warm",Rotation:[180f,0f]}'
+
+[[step]]
+expect = { entity = "frog", variant = "warm" }
+
+[[step]]
+chat = '/summon minecraft:frog 2.5 -60 3.5 {NoAI:1b,variant:"minecraft:cold",Rotation:[210f,0f]}'
+
+[[step]]
+expect = { entity = "frog", variant = "cold" }
+
+[[step]]
+chat = "/summon minecraft:frog 6 -60 4 {NoAI:1b,Rotation:[180f,0f]}"
+
+[[step]]
+look_at = [2.5, -60, 4]
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "frogs"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/fill 4 -60 2 8 -60 6 minecraft:air"

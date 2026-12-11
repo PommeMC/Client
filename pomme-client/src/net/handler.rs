@@ -12,7 +12,8 @@ use crate::net::chunk_batch::ChunkBatchSizeCalculator;
 use crate::net::registry_holder::RegistryHolder;
 use crate::particle::{ExplosionBlockParticle, ServerParticleKind, TrackedExplosion};
 use crate::renderer::pipelines::entity_renderer::{
-    CAT_VARIANT_ORDER, CHICKEN_VARIANT_ORDER, COW_VARIANT_ORDER, WOLF_VARIANT_ORDER,
+    CAT_VARIANT_ORDER, CHICKEN_VARIANT_ORDER, COW_VARIANT_ORDER, FROG_VARIANT_ORDER,
+    WOLF_VARIANT_ORDER,
 };
 use crate::world::block::BlockStateTable;
 
@@ -73,6 +74,12 @@ fn variant_pool(
             WOLF_VARIANT_ORDER,
             "entity/wolf/wolf_",
             "pale",
+        ),
+        EntityKind::Frog => (
+            "minecraft:frog_variant",
+            FROG_VARIANT_ORDER,
+            "entity/frog/frog_",
+            "temperate",
         ),
         _ => return None,
     })

@@ -6,6 +6,7 @@ pub mod dimensions;
 pub mod display;
 pub mod elytra;
 pub mod ender_dragon;
+pub mod frog;
 pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
@@ -709,6 +710,7 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
             | EntityKind::Armadillo
             | EntityKind::Goat
             | EntityKind::Fox
+            | EntityKind::Frog
             | EntityKind::Panda
             | EntityKind::Bee
             | EntityKind::Parrot
@@ -1027,6 +1029,7 @@ pub struct LivingEntity {
     pub guardian: guardian::GuardianSim,
     pub creaking: creaking::CreakingSim,
     pub warden: warden::WardenSim,
+    pub frog: frog::FrogSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
@@ -1217,7 +1220,11 @@ fn named_slot(data: &NbtCompound, key: &str, names: &[&str]) -> Option<u32> {
 fn saved_variant(kind: EntityKind, data: &NbtCompound, registries: &RegistryHolder) -> Option<u32> {
     let int = |key: &str| saved_int(data, key);
     Some(match kind {
-        EntityKind::Cow | EntityKind::Chicken | EntityKind::Cat | EntityKind::Wolf => {
+        EntityKind::Cow
+        | EntityKind::Chicken
+        | EntityKind::Cat
+        | EntityKind::Wolf
+        | EntityKind::Frog => {
             let name = data
                 .string("variant")
                 .map(|name| Identifier::new(&*name.to_str()));
@@ -1262,8 +1269,8 @@ impl LivingEntity {
     // TODO: the rest of each type's `readAdditionalSaveData` that pomme draws
     // from: the wolf's and cat's collar colour, the villager's and zombie
     // villager's `VillagerData`, the panda's genes, and the sitting, sleeping
-    // and crouching flags of the fox, wolf, cat and parrot. The pig's, the
-    // frog's and the zombie nautilus' variants wait on pomme drawing them.
+    // and crouching flags of the fox, wolf, cat and parrot. The pig's and the
+    // zombie nautilus' variants wait on pomme drawing them.
     pub(crate) fn apply_spawn_data(&mut self, data: &NbtCompound, registries: &RegistryHolder) {
         if let Some(variant) = saved_variant(self.entity_type, data, registries) {
             self.variant = variant;
@@ -1526,6 +1533,7 @@ impl LivingEntity {
             guardian: guardian::GuardianSim::default(),
             creaking: creaking::CreakingSim::default(),
             warden: warden::WardenSim::default(),
+            frog: frog::FrogSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
@@ -2137,6 +2145,12 @@ impl LivingEntity {
                 }
             }
             EntityKind::Goat => self.goat.tick(),
+            // `Frog.tick` runs `animateWhen` ahead of `super.tick`.
+            EntityKind::Frog => self.frog.tick(
+                self.is_in_water,
+                self.prev_walk_anim_speed > 1.0e-5,
+                self.age_in_ticks,
+            ),
             EntityKind::Fox => self.fox.tick(),
             // `Axolotl.baseTick` runs before the interpolation step, where a
             // remote entity's rotation still equals the `setOldPosAndRot`
@@ -2923,6 +2937,9 @@ impl EntityStore {
             if entity.entity_type == EntityKind::Warden {
                 entity.warden.set_pose(pose as i32, entity.age_in_ticks);
             }
+            if entity.entity_type == EntityKind::Frog {
+                entity.frog.set_pose(pose, entity.age_in_ticks);
+            }
         }
     }
 
@@ -3267,6 +3284,9 @@ impl EntityStore {
                 }
                 continue;
             }
+            if probes_water(&entity.entity_type) {
+                entity.is_in_water = entity.probe_water(chunks, block_state_table);
+            }
             entity.tick_interpolation();
             let dx = entity.position.x - entity.prev_position.x;
             let dz = entity.position.z - entity.prev_position.z;
@@ -3283,6 +3303,13 @@ impl EntityStore {
                     &mut entity.prev_walk_anim_speed,
                 );
             } else {
+                // `Frog.updateWalkAnimation` holds the target at 0 while the
+                // jump animation plays.
+                let (dx, dy, dz) = if entity.frog.is_jumping() {
+                    (0.0, 0.0, 0.0)
+                } else {
+                    (dx, dy, dz)
+                };
                 update_walk_animation(
                     entity.entity_type,
                     dx,
@@ -3292,12 +3319,6 @@ impl EntityStore {
                     &mut entity.walk_anim_speed,
                     &mut entity.prev_walk_anim_speed,
                 );
-            }
-            // TODO: vanilla's `baseTick` reads the water state before the
-            // interpolation step; this probes after it, so in-water mobs
-            // (axolotl, fish) can lag a tick at a water edge.
-            if probes_water(&entity.entity_type) {
-                entity.is_in_water = entity.probe_water(chunks, block_state_table);
             }
             if entity.entity_type == EntityKind::Parrot {
                 entity.tick_party(chunks, block_state_table);
@@ -3373,7 +3394,8 @@ pub fn stop_walk_animation(walk_pos: &mut f32, walk_speed: &mut f32, prev_walk_s
 
 /// Vanilla `calculateEntityAnimation`: `dy` counts only for an
 /// `omnidirectionalAirMover`. `updateWalkAnimation`'s target speed is
-/// `Creaking`'s own for it: a far quicker stride, up to 3.
+/// `Creaking`'s own for it: a far quicker stride, up to 3. A frog's is
+/// up to 1.
 pub fn update_walk_animation(
     kind: EntityKind,
     dx: f64,
@@ -3386,6 +3408,8 @@ pub fn update_walk_animation(
     let distance = ((dx * dx + dy * dy + dz * dz) as f32).sqrt();
     let target_speed = if kind == EntityKind::Creaking {
         (distance * 25.0).min(3.0)
+    } else if kind == EntityKind::Frog {
+        (distance * 25.0).min(1.0)
     } else {
         (distance * 4.0).min(1.0)
     };
@@ -3556,6 +3580,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::WanderingTrader
                 | EntityKind::SulfurCube
                 | EntityKind::Fox
+                | EntityKind::Frog
                 | EntityKind::Panda
                 | EntityKind::Mooshroom
                 | EntityKind::Armadillo
@@ -3601,6 +3626,7 @@ fn probes_water(kind: &EntityKind) -> bool {
             | EntityKind::Panda
             | EntityKind::Turtle
             | EntityKind::Axolotl
+            | EntityKind::Frog
     ) || is_guardian(*kind)
 }
 

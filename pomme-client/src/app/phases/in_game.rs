@@ -5522,6 +5522,7 @@ pub fn update_game(
                     axolotl: extras.axolotl,
                     panda: extras.panda,
                     armadillo: extras.armadillo,
+                    frog: extras.frog,
                     goat: extras.goat,
                     ender_dragon: extras.ender_dragon,
                     wither: extras.wither,
@@ -6959,6 +6960,7 @@ struct EntityExtras {
     axolotl: crate::renderer::entity_model::AxolotlAnims,
     panda: crate::renderer::entity_model::PandaAnims,
     armadillo: crate::renderer::entity_model::ArmadilloAnims,
+    frog: crate::renderer::entity_model::FrogAnims,
     goat: crate::renderer::entity_model::GoatAnims,
     ender_dragon: crate::renderer::entity_model::EnderDragonAnims,
     /// A renderer's own yaw, in place of the interpolated body yaw.
@@ -7245,6 +7247,18 @@ fn entity_extras(
         EntityKind::IronGolem => golem_extras(e, alpha),
         EntityKind::Armadillo => EntityExtras {
             armadillo: armadillo_anims(e, alpha),
+            ..Default::default()
+        },
+        // `FrogRenderer.extractRenderState`.
+        EntityKind::Frog => EntityExtras {
+            variant_index: e.variant,
+            frog: crate::renderer::entity_model::FrogAnims {
+                swimming: e.is_in_water,
+                jump: e.frog.jump_start.map(|s| anim_clock_secs(e, s, alpha)),
+                croak: e.frog.croak_start.map(|s| anim_clock_secs(e, s, alpha)),
+                tongue: e.frog.tongue_start.map(|s| anim_clock_secs(e, s, alpha)),
+                swim_idle: e.frog.swim_idle_start.map(|s| anim_clock_secs(e, s, alpha)),
+            },
             ..Default::default()
         },
         // `GoatRenderer.extractRenderState`.
