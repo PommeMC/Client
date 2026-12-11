@@ -1,3 +1,6 @@
+# The nautilus arrived in 1.21.11.
+min_version = "1.21.11"
+
 # Zombie nautilus in both variants (the warm one wears coral), from the side and from above.
 
 [[step]]
@@ -5,6 +8,9 @@ wait_ms = 2000
 
 [[step]]
 chat = "/gamemode creative"
+
+[[step]]
+chat = "/time set midnight"
 
 [[step]]
 chat = "/tp @s 0.5 -60 0.5 0 30"
@@ -34,7 +40,7 @@ wait_ms = 500
 screenshot = "side"
 
 [[step]]
-chat = "/tp @s 0.5 -57.5 5 0 90"
+chat = "/tp @s 2.5 -57.5 5 0 90"
 
 [[step]]
 wait_ms = 800
@@ -68,6 +74,9 @@ screenshot = "armored"
 
 [[step]]
 chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/time set 6000"
 
 [[step]]
 wait_ms = 1500

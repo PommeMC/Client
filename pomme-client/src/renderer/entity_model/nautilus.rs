@@ -233,6 +233,9 @@ pub fn bake_zombie_nautilus_coral_model() -> BakedEntityModel {
 
 /// Vanilla `NautilusModel.setupAnim` and, on the coral mesh, the corals'
 /// `visible`.
+// TODO: `AbstractNautilus.tick` (the `BUBBLE` trail in water, the dash cooldown
+// and its ready sound), `getRiddenInput`, `travelInWater` and the dash jump
+// need a bubble particle and client-steered riding.
 pub fn compute_nautilus_anim(
     model: &BakedEntityModel,
     head_x_rot_deg: f32,
