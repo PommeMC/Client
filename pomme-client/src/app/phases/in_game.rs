@@ -768,15 +768,24 @@ impl GameState {
     }
 
     /// Vanilla `LocalPlayer.jumpableVehicle() != null`: controlling a saddled
-    /// equine. Equine `getJumpCooldown()` is always 0; camels/nautilus (dash
-    /// cooldown) aren't tracked by the entity store yet.
+    /// equine or nautilus.
+    // TODO: camels (`Camel.canJump`) once their dash cooldown is tracked.
     pub fn riding_jumpable_vehicle(&self) -> bool {
         self.controlled_vehicle_id
             .and_then(|id| self.entity_store.living.get(&id))
             .is_some_and(|e| {
-                crate::entity::is_equine(&e.entity_type)
+                (crate::entity::is_equine(&e.entity_type)
+                    || crate::entity::is_nautilus(e.entity_type))
                     && e.equipment(EquipmentSlot::Saddle).is_some()
             })
+    }
+
+    /// `PlayerRideableJumping.getJumpCooldown` of the jumpable vehicle. An
+    /// equine's is always 0.
+    pub fn riding_jump_cooldown(&self) -> u32 {
+        self.controlled_vehicle_id
+            .and_then(|id| self.entity_store.living.get(&id))
+            .map_or(0, |e| e.dash_cooldown)
     }
 
     /// The ridden vehicle when it is living; the living-store lookup is
@@ -3970,10 +3979,11 @@ pub fn update_game(
         }
         let can_jump_bar = game.riding_jumpable_vehicle();
         let jump_charge = game.player.jump_riding_scale;
+        let jump_cooldown = game.riding_jump_cooldown() > 0;
         let xp_prioritized =
             is_survival && game.xp_display_start_tick + 100 > game.tick_count as i64;
         let bar_choice = if game.waypoints.has_waypoints() {
-            if can_jump_bar && jump_charge > 0.0 {
+            if can_jump_bar && (jump_charge > 0.0 || jump_cooldown) {
                 BarChoice::Jump
             } else if xp_prioritized {
                 BarChoice::Xp
@@ -4020,6 +4030,7 @@ pub fn update_game(
         let bar = match bar_choice {
             BarChoice::Jump => hud::ContextualBarKind::JumpableVehicle {
                 charge: jump_charge,
+                cooldown: jump_cooldown,
             },
             BarChoice::Xp => hud::ContextualBarKind::Experience,
             BarChoice::Locator => hud::ContextualBarKind::Locator {
@@ -5516,6 +5527,8 @@ pub fn update_game(
                     happy_ghast_harness: extras.happy_ghast_harness,
                     happy_ghast: extras.happy_ghast,
                     saddle: extras.saddle,
+                    nautilus_body: extras.nautilus_body,
+                    nautilus: extras.nautilus,
                     is_ridden: e.is_vehicle,
                     bee: extras.bee,
                     fox: extras.fox,
@@ -6953,6 +6966,8 @@ struct EntityExtras {
     llama_decor: Option<crate::renderer::pipelines::entity_renderer::LlamaDecor>,
     happy_ghast_harness: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
     saddle: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
+    nautilus_body: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
+    nautilus: crate::renderer::entity_model::NautilusAnims,
     happy_ghast: crate::renderer::entity_model::HappyGhastAnims,
     bee: crate::renderer::entity_model::BeeAnims,
     fox: crate::renderer::entity_model::FoxAnims,
@@ -7342,6 +7357,22 @@ fn entity_extras(
                 .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
             ..Default::default()
         },
+        // `NautilusRenderer` and `ZombieNautilusRenderer.extractRenderState`.
+        EntityKind::Nautilus | EntityKind::ZombieNautilus => {
+            let body = e.equipment(EquipmentSlot::Body);
+            EntityExtras {
+                variant_index: e.variant,
+                saddle: e
+                    .equipment(EquipmentSlot::Saddle)
+                    .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
+                nautilus_body: body
+                    .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
+                nautilus: crate::renderer::entity_model::NautilusAnims {
+                    has_body_item: body.is_some(),
+                },
+                ..Default::default()
+            }
+        }
         EntityKind::Parrot => parrot_extras(e, alpha),
         EntityKind::Sniffer => EntityExtras {
             sniffer: sniffer_anims(e, alpha),

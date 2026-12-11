@@ -1215,6 +1215,7 @@
     "chicken_variant": 3,
     "cow_variant": 3,
     "wolf_variant": 9,
+    "zombie_nautilus_variant": 2,
     "painting_variant": 51
   },
   "cases": {
