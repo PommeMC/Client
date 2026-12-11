@@ -1217,7 +1217,11 @@ fn named_slot(data: &NbtCompound, key: &str, names: &[&str]) -> Option<u32> {
 fn saved_variant(kind: EntityKind, data: &NbtCompound, registries: &RegistryHolder) -> Option<u32> {
     let int = |key: &str| saved_int(data, key);
     Some(match kind {
-        EntityKind::Cow | EntityKind::Chicken | EntityKind::Cat | EntityKind::Wolf => {
+        EntityKind::Cow
+        | EntityKind::Chicken
+        | EntityKind::Cat
+        | EntityKind::Wolf
+        | EntityKind::ZombieNautilus => {
             let name = data
                 .string("variant")
                 .map(|name| Identifier::new(&*name.to_str()));
@@ -1263,7 +1267,7 @@ impl LivingEntity {
     // from: the wolf's and cat's collar colour, the villager's and zombie
     // villager's `VillagerData`, the panda's genes, and the sitting, sleeping
     // and crouching flags of the fox, wolf, cat and parrot. The pig's, the
-    // frog's and the zombie nautilus' variants wait on pomme drawing them.
+    // frog's variant waits on pomme drawing it.
     pub(crate) fn apply_spawn_data(&mut self, data: &NbtCompound, registries: &RegistryHolder) {
         if let Some(variant) = saved_variant(self.entity_type, data, registries) {
             self.variant = variant;
@@ -3575,6 +3579,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::ZombifiedPiglin
                 | EntityKind::Hoglin
                 | EntityKind::Zoglin
+                | EntityKind::ZombieNautilus
         )
 }
 
@@ -3795,6 +3800,30 @@ mod tests {
         assert_eq!(cow(vec![("variant", text("cold"))]), 1);
         assert_eq!(cow(vec![("variant", text("minecraft:gone"))]), 0);
         assert_eq!(cow(vec![]), 0);
+    }
+
+    #[test]
+    fn spawn_data_names_a_zombie_nautilus_variant_by_its_model() {
+        let entry = |name: &str, model: Option<&str>| {
+            let mut fields = vec![(
+                "asset_id",
+                text("minecraft:entity/nautilus/zombie_nautilus"),
+            )];
+            fields.extend(model.map(|model| ("model", text(model))));
+            (
+                Identifier::new(format!("minecraft:{name}")),
+                Some(compound(fields)),
+            )
+        };
+        let mut registries = RegistryHolder::default();
+        registries.append(
+            Identifier::new("minecraft:zombie_nautilus_variant"),
+            vec![entry("temperate", None), entry("warm", Some("warm"))],
+        );
+        let nautilus = |fields| mob_in(EntityKind::ZombieNautilus, fields, &registries).variant;
+        assert_eq!(nautilus(vec![("variant", text("minecraft:warm"))]), 1);
+        assert_eq!(nautilus(vec![("variant", text("temperate"))]), 0);
+        assert_eq!(nautilus(vec![("variant", text("minecraft:gone"))]), 0);
     }
 
     #[test]

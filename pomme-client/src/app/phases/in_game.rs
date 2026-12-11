@@ -5516,6 +5516,8 @@ pub fn update_game(
                     happy_ghast_harness: extras.happy_ghast_harness,
                     happy_ghast: extras.happy_ghast,
                     saddle: extras.saddle,
+                    nautilus_body: extras.nautilus_body,
+                    nautilus: extras.nautilus,
                     is_ridden: e.is_vehicle,
                     bee: extras.bee,
                     fox: extras.fox,
@@ -6953,6 +6955,8 @@ struct EntityExtras {
     llama_decor: Option<crate::renderer::pipelines::entity_renderer::LlamaDecor>,
     happy_ghast_harness: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
     saddle: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
+    nautilus_body: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
+    nautilus: crate::renderer::entity_model::NautilusAnims,
     happy_ghast: crate::renderer::entity_model::HappyGhastAnims,
     bee: crate::renderer::entity_model::BeeAnims,
     fox: crate::renderer::entity_model::FoxAnims,
@@ -7342,6 +7346,22 @@ fn entity_extras(
                 .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
             ..Default::default()
         },
+        // `ZombieNautilusRenderer.extractRenderState`.
+        EntityKind::ZombieNautilus => {
+            let body = e.equipment(EquipmentSlot::Body);
+            EntityExtras {
+                variant_index: e.variant,
+                saddle: e
+                    .equipment(EquipmentSlot::Saddle)
+                    .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
+                nautilus_body: body
+                    .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
+                nautilus: crate::renderer::entity_model::NautilusAnims {
+                    has_body_item: body.is_some(),
+                },
+                ..Default::default()
+            }
+        }
         EntityKind::Parrot => parrot_extras(e, alpha),
         EntityKind::Sniffer => EntityExtras {
             sniffer: sniffer_anims(e, alpha),
