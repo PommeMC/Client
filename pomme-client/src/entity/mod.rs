@@ -719,6 +719,7 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
             | EntityKind::HappyGhast
             | EntityKind::Strider
             | EntityKind::Hoglin
+            | EntityKind::Nautilus
     ) || is_equine(&kind)
         || is_llama(kind)
 }
@@ -3579,6 +3580,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::ZombifiedPiglin
                 | EntityKind::Hoglin
                 | EntityKind::Zoglin
+                | EntityKind::Nautilus
                 | EntityKind::ZombieNautilus
         )
 }

@@ -7346,8 +7346,8 @@ fn entity_extras(
                 .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
             ..Default::default()
         },
-        // `ZombieNautilusRenderer.extractRenderState`.
-        EntityKind::ZombieNautilus => {
+        // `NautilusRenderer` and `ZombieNautilusRenderer.extractRenderState`.
+        EntityKind::Nautilus | EntityKind::ZombieNautilus => {
             let body = e.equipment(EquipmentSlot::Body);
             EntityExtras {
                 variant_index: e.variant,

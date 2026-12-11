@@ -2762,6 +2762,8 @@ fn mob_definitions() -> Vec<MobDef> {
     const WARDEN_SPOTS_2_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden_pulsating_spots_2");
     const WARDEN_HEART_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden_heart");
     const CREAKING_EYES_TEX: &[&[ResourceId]] = tex_table!("creaking" => "creaking_eyes");
+    const NAUTILUS_TEX: &[&[ResourceId]] = tex_table!("nautilus" => "nautilus");
+    const NAUTILUS_BABY_TEX: &[&[ResourceId]] = tex_table!("nautilus" => "nautilus_baby");
     const ZOMBIE_NAUTILUS_TEX: &[&[ResourceId]] = tex_table!("nautilus" => "zombie_nautilus");
     const ZOMBIE_NAUTILUS_CORAL_TEX: &[&[ResourceId]] =
         tex_table!("nautilus" => "zombie_nautilus_coral");
@@ -2881,6 +2883,19 @@ fn mob_definitions() -> Vec<MobDef> {
                 EntityKind::Creaking,
                 AnimationType::Creaking,
                 opaque(entity_model::bake_creaking_model(), CREAKING_TEX, 64),
+            )
+        },
+        // `NautilusRenderer`.
+        MobDef {
+            baby: Some(opaque(
+                entity_model::bake_baby_nautilus_model(),
+                NAUTILUS_BABY_TEX,
+                64,
+            )),
+            ..single(
+                EntityKind::Nautilus,
+                AnimationType::Nautilus,
+                opaque(entity_model::bake_nautilus_model(), NAUTILUS_TEX, 128),
             )
         },
         // `ZombieNautilusRenderer`: the warm variant swaps in the coral mesh.
@@ -3360,17 +3375,18 @@ impl EntityRenderer {
                 let layers = self.equipment_layers(harness, |asset| &asset.happy_ghast_body);
                 self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
             }
-            if let Some(armor) = &v.info.nautilus_body {
+            if let Some(armor) = v.info.nautilus_body.as_ref().filter(|_| !v.info.is_baby) {
                 let mesh = &self.armor_meshes.nautilus_armor;
                 let layers = self.equipment_layers(armor, |asset| &asset.nautilus_body);
                 self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
             }
-            if let Some(saddle) = v
-                .info
-                .saddle
-                .as_ref()
-                .filter(|_| v.info.entity_kind == EntityKind::ZombieNautilus)
-            {
+            if let Some(saddle) = v.info.saddle.as_ref().filter(|_| {
+                !v.info.is_baby
+                    && matches!(
+                        v.info.entity_kind,
+                        EntityKind::Nautilus | EntityKind::ZombieNautilus
+                    )
+            }) {
                 let mesh = &self.armor_meshes.nautilus_saddle;
                 let layers = self.equipment_layers(saddle, |asset| &asset.nautilus_saddle);
                 self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);

@@ -1,5 +1,5 @@
-//! Zombie nautilus: `NautilusModel` and `ZombieNautilusCoralModel` meshes and
-//! `NautilusModel.setupAnim`.
+//! Nautilus and zombie nautilus: `NautilusModel` and `ZombieNautilusCoralModel`
+//! meshes and `NautilusModel.setupAnim`.
 
 // Vanilla's literals are kept verbatim, not swapped for `consts`.
 #![allow(clippy::approx_constant)]
@@ -13,6 +13,7 @@ use super::{
 };
 
 const TEXTURE_SIZE: u32 = 128;
+const BABY_TEXTURE_SIZE: u32 = 64;
 const BODY_ROTATION_LIMIT_DEG: f32 = 10.0;
 const SWIM_SPEED_MAX: f32 = 2.0;
 const SWIM_SCALE_FACTOR: f32 = 3.0;
@@ -67,6 +68,56 @@ fn nautilus_parts() -> Vec<EntityPart> {
             Vec3::new(0.0, 1.49, 7.0),
             vec![deformed(
                 vbox((54, 62), (-5.0, -1.98, 0.0), (10.0, 4.0, 4.0)),
+                MOUTH_DEFORMATION,
+            )],
+        ),
+    ]
+}
+
+/// Vanilla `NautilusModel.createBabyBodyLayer`.
+fn baby_nautilus_parts() -> Vec<EntityPart> {
+    vec![
+        vpart("root", None, Vec3::new(-0.5, 28.0, -0.5), vec![]),
+        vpart(
+            "shell",
+            Some(0),
+            Vec3::new(3.0, -8.0, -2.0),
+            vec![
+                vbox((0, 0), (-6.0, -4.0, -1.0), (7.0, 4.0, 7.0)),
+                vbox((0, 11), (-6.0, 0.0, -1.0), (7.0, 4.0, 9.0)),
+                vbox((23, 11), (-6.0, 0.0, 5.0), (7.0, 4.0, 0.0)),
+            ],
+        ),
+        vpart(
+            "body",
+            Some(0),
+            Vec3::new(0.5, -5.0, 3.0),
+            vec![
+                vbox((0, 24), (-2.5, -3.01, -1.0), (5.0, 4.0, 7.0)),
+                vbox((0, 35), (-2.5, -3.01, 4.1), (5.0, 4.0, 0.0)),
+            ],
+        ),
+        vpart(
+            "upper_mouth",
+            Some(2),
+            Vec3::new(0.0, -2.01, 3.9),
+            vec![deformed(
+                vbox((24, 24), (-2.5, -1.0, 0.0), (5.0, 2.0, 2.0)),
+                MOUTH_DEFORMATION,
+            )],
+        ),
+        vpart(
+            "inner_mouth",
+            Some(2),
+            Vec3::new(0.0, -1.01, 4.9),
+            vec![vbox((24, 32), (-1.5, -1.0, -1.0), (3.0, 2.0, 2.0))],
+        ),
+        vpart(
+            "lower_mouth",
+            Some(2),
+            Vec3::new(0.0, -0.01, 3.9),
+            vec![deformed(
+                vbox((24, 28), (-2.5, -1.0, 0.0), (5.0, 2.0, 2.0)),
                 MOUTH_DEFORMATION,
             )],
         ),
@@ -226,6 +277,11 @@ pub fn bake_nautilus_model() -> BakedEntityModel {
     bake_model(nautilus_parts(), TEXTURE_SIZE, TEXTURE_SIZE)
 }
 
+/// Vanilla `NautilusModel.createBabyBodyLayer`.
+pub fn bake_baby_nautilus_model() -> BakedEntityModel {
+    bake_model(baby_nautilus_parts(), BABY_TEXTURE_SIZE, BABY_TEXTURE_SIZE)
+}
+
 /// Vanilla `ZombieNautilusCoralModel.createBodyLayer`.
 pub fn bake_zombie_nautilus_coral_model() -> BakedEntityModel {
     bake_model(coral_parts(), TEXTURE_SIZE, TEXTURE_SIZE)
@@ -295,6 +351,18 @@ mod tests {
                 .take(6)
                 .map(|p| &p.name)
                 .eq(body.parts.iter().map(|p| &p.name))
+        );
+    }
+
+    #[test]
+    fn baby_mesh_has_the_adult_parts() {
+        let adult = bake_nautilus_model();
+        let baby = bake_baby_nautilus_model();
+        assert!(
+            baby.parts
+                .iter()
+                .map(|p| &p.name)
+                .eq(adult.parts.iter().map(|p| &p.name))
         );
     }
 
