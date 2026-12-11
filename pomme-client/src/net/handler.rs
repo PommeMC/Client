@@ -13,6 +13,7 @@ use crate::net::registry_holder::RegistryHolder;
 use crate::particle::{ExplosionBlockParticle, ServerParticleKind, TrackedExplosion};
 use crate::renderer::pipelines::entity_renderer::{
     CAT_VARIANT_ORDER, CHICKEN_VARIANT_ORDER, COW_VARIANT_ORDER, WOLF_VARIANT_ORDER,
+    ZOMBIE_NAUTILUS_VARIANT_ORDER,
 };
 use crate::world::block::BlockStateTable;
 
@@ -73,6 +74,12 @@ fn variant_pool(
             WOLF_VARIANT_ORDER,
             "entity/wolf/wolf_",
             "pale",
+        ),
+        EntityKind::ZombieNautilus => (
+            "minecraft:zombie_nautilus_variant",
+            ZOMBIE_NAUTILUS_VARIANT_ORDER,
+            "entity/nautilus/zombie_nautilus_",
+            "temperate",
         ),
         _ => return None,
     })
