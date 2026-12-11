@@ -15,6 +15,7 @@ pub enum Variant {
     Cow,
     Wolf,
     Chicken,
+    Frog,
 }
 
 /// How a serializer's value is read: decoded for the ones the client uses,
@@ -213,8 +214,7 @@ macro_rules! serializers_26_2 {
     S::Variant(Variant::Wolf),
     // WOLF_SOUND_VARIANT
     S::Skip(REGISTRY_ID),
-    // FROG_VARIANT
-    S::Skip(REGISTRY_ID),
+    S::Variant(Variant::Frog),
     // PIG_VARIANT
     S::Skip(REGISTRY_ID),
     // PIG_SOUND_VARIANT
@@ -425,6 +425,7 @@ mod tests {
             (21, Value::Variant(Variant::Cat, last("cat_variant"))),
             (23, Value::Variant(Variant::Cow, last("cow_variant"))),
             (25, Value::Variant(Variant::Wolf, last("wolf_variant"))),
+            (27, Value::Variant(Variant::Frog, last("frog_variant"))),
             (
                 30,
                 Value::Variant(Variant::Chicken, last("chicken_variant")),

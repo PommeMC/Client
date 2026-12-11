@@ -344,6 +344,7 @@ fn kind_interact(target: Target, clicker: Clicker) -> Option<Taken> {
     match t.kind() {
         E::Chicken => animal("chicken_food"),
         E::Rabbit => animal("rabbit_food"),
+        E::Frog => animal("frog_food"),
         E::Fox => animal("fox_food"),
         E::Turtle => animal("turtle_food"),
         E::Sniffer => animal("sniffer_food"),

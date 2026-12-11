@@ -164,6 +164,9 @@ fn send_data_value(
         },
         (18, Value::Variant(Variant::Cow, v)) => variant(EntityKind::Cow, *v),
         (18, Value::Variant(Variant::Chicken, v)) => variant(EntityKind::Chicken, *v),
+        // Frog variant: 18 on 26.x, 17 on 1.21.11 and older (no age-locked
+        // slot).
+        (17 | 18, Value::Variant(Variant::Frog, v)) => variant(EntityKind::Frog, *v),
         // Cat / wolf variants: 20 / 23 on 26.x, one lower on 1.21.9-1.21.11
         // (no AgeableMob age-locked slot).
         (19 | 20, Value::Variant(Variant::Cat, v)) => variant(EntityKind::Cat, *v),
