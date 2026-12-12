@@ -1,0 +1,63 @@
+# An eye of ender flying east leaves a portal trail, then bubbles in a pool.
+
+deterministic = false
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 0.5 -59 3.3 180 10"
+
+[[step]]
+expect = { player = { position = [0.5, -59.0, 3.3] } }
+
+[[step]]
+chat = "/summon eye_of_ender 0.5 -59 1.5 {Motion:[0.04d,0.0d,0.0d]}"
+
+[[step]]
+expect = { entity = "eye_of_ender" }
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+screenshot = "portal"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/fill -1 -60 0 3 -58 2 water"
+
+[[step]]
+chat = "/tp @s 0.5 -59 4.3 180 10"
+
+[[step]]
+expect = { player = { position = [0.5, -59.0, 4.3] } }
+
+[[step]]
+chat = "/summon eye_of_ender 0.5 -59 1.5 {Motion:[0.04d,0.0d,0.0d]}"
+
+[[step]]
+expect = { entity = "eye_of_ender" }
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+screenshot = "bubbles"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/fill -1 -60 0 3 -58 2 air"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
