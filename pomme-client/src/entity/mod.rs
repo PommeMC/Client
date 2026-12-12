@@ -1,5 +1,6 @@
 pub mod boat;
 pub mod body_rotation;
+pub mod camel;
 pub mod components;
 pub mod creaking;
 pub mod dimensions;
@@ -725,6 +726,13 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
 
 /// `Pose.CROUCHING`'s id.
 pub const POSE_CROUCHING: u32 = 5;
+/// `Pose.SITTING`'s id.
+pub const POSE_SITTING: u32 = 10;
+
+/// `Camel` and its `CamelHusk` subclass.
+pub fn is_camel(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Camel | EntityKind::CamelHusk)
+}
 
 /// `LivingEntity.getVoicePitch`: a baby's voice an octave-ish higher.
 pub fn voice_pitch(is_baby: bool) -> f32 {
@@ -1026,6 +1034,7 @@ pub struct LivingEntity {
     pub illusioner: illusioner::IllusionerSim,
     pub guardian: guardian::GuardianSim,
     pub creaking: creaking::CreakingSim,
+    pub camel: camel::CamelSim,
     pub warden: warden::WardenSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
@@ -1310,6 +1319,9 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
     if let Some(size) = entity.size_scale() {
         return EntityDimensions::scalable(dims.width * size, dims.height * size);
     }
+    if is_camel(entity.entity_type) {
+        return camel::dimensions(&entity.camel, entity.is_baby, dims);
+    }
     if entity.is_baby {
         dims = dims.baby(entity.entity_type);
     }
@@ -1525,6 +1537,7 @@ impl LivingEntity {
             illusioner: illusioner::IllusionerSim::default(),
             guardian: guardian::GuardianSim::default(),
             creaking: creaking::CreakingSim::default(),
+            camel: camel::CamelSim::default(),
             warden: warden::WardenSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
@@ -1800,7 +1813,10 @@ impl LivingEntity {
             height
         } else if self.entity_type == EntityKind::Sniffer {
             2.05 * bounds(self.is_baby) / bounds(false)
-        } else if self.entity_type == EntityKind::ArmorStand || self.size_scale().is_some() {
+        } else if self.entity_type == EntityKind::ArmorStand
+            || self.size_scale().is_some()
+            || is_camel(self.entity_type)
+        {
             // A marker's `MARKER_DIMENSIONS` are 0 by 0, a small stand's half,
             // and a cube mob's or phantom's scale with its size.
             living_entity_dimensions(self).height
@@ -2133,7 +2149,16 @@ impl LivingEntity {
             EntityKind::Armadillo => {
                 self.armadillo.tick(i64::from(self.age_in_ticks) + 1);
                 if self.armadillo.is_scared() {
-                    self.head_y_rot_deg += wrap_degrees(self.body_y_rot_deg - self.head_y_rot_deg);
+                    self.clamp_head_rotation_to_body(0.0);
+                }
+            }
+            // `Camel.tick`: `clampHeadRotationToBody` while it refuses to move.
+            kind if is_camel(kind) => {
+                let grounded = self.on_ground || self.is_in_water;
+                self.camel
+                    .tick(i64::from(self.age_in_ticks) + 1, grounded, self.is_in_water);
+                if self.camel.refuse_to_move() {
+                    self.clamp_head_rotation_to_body(body_rotation::max_head_y_rot(kind));
                 }
             }
             EntityKind::Goat => self.goat.tick(),
@@ -2200,6 +2225,12 @@ impl LivingEntity {
         }
     }
 
+    /// Vanilla `Mob.clampHeadRotationToBody`.
+    fn clamp_head_rotation_to_body(&mut self, limit: f32) {
+        let delta = wrap_degrees(self.body_y_rot_deg - self.head_y_rot_deg);
+        self.head_y_rot_deg += delta - delta.clamp(-limit, limit);
+    }
+
     /// Vanilla `tickHeadTurn` for this tick's move of (`dx`, `dz`):
     /// [`turn_body`] for a player, the body control for a `Mob`.
     pub fn tick_body_rotation(&mut self, dx: f64, dz: f64) {
@@ -2216,6 +2247,11 @@ impl LivingEntity {
         }
         // A scared armadillo's control skips its client tick.
         if self.entity_type == EntityKind::Armadillo && self.armadillo.is_scared() {
+            return;
+        }
+        // `CamelBodyRotationControl.clientTick` skips it while it sits or
+        // changes pose.
+        if is_camel(self.entity_type) && self.camel.refuse_to_move() {
             return;
         }
         // `Endermite.tick`: the body is set to the yaw before the control
@@ -2639,6 +2675,8 @@ pub struct EntityStore {
     pub living: HashMap<i32, LivingEntity>,
     /// Vanilla `Level.isThundering`, set by the caller before each tick.
     pub thundering: bool,
+    /// Vanilla `Level.getGameTime`, set by the caller before each tick.
+    pub game_time: i64,
 }
 
 impl EntityStore {
@@ -2646,6 +2684,7 @@ impl EntityStore {
         Self {
             living: HashMap::new(),
             thundering: false,
+            game_time: 0,
         }
     }
 
@@ -2876,6 +2915,12 @@ impl EntityStore {
             (kind, 17, Int(id)) if is_guardian(kind) => {
                 entity.guardian.set_attack_target(id);
             }
+            (kind, 18, Bool(b)) if is_camel(kind) => {
+                entity.camel.set_dashing(b, entity.age_in_ticks == 0);
+            }
+            (kind, 19, Long(tick)) if is_camel(kind) => {
+                entity.camel.set_last_pose_change_tick(tick);
+            }
             (EntityKind::Creaking, 16, Bool(b)) => entity.creaking.set_can_move(b),
             (EntityKind::Creaking, 17, Bool(b)) => entity.creaking.set_active(b),
             (EntityKind::Creaking, 18, Bool(b)) => entity.creaking.set_tearing_down(b),
@@ -2920,6 +2965,7 @@ impl EntityStore {
     pub fn set_pose(&mut self, id: i32, pose: u32) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.is_crouching = pose == POSE_CROUCHING;
+            entity.camel.set_pose(pose);
             if entity.entity_type == EntityKind::Warden {
                 entity.warden.set_pose(pose as i32, entity.age_in_ticks);
             }
@@ -3245,6 +3291,7 @@ impl EntityStore {
     ) -> DVec3 {
         let mut local_push = DVec3::ZERO;
         let thundering = self.thundering;
+        let game_time = self.game_time;
         for (&id, entity) in &mut self.living {
             if is_boat(entity.entity_type) {
                 // The boat the player steers ticks before its rider.
@@ -3268,6 +3315,7 @@ impl EntityStore {
                 continue;
             }
             entity.tick_interpolation();
+            entity.camel.game_time = game_time;
             let dx = entity.position.x - entity.prev_position.x;
             let dz = entity.position.z - entity.prev_position.z;
             entity.tick_body_rotation(dx, dz);
@@ -3278,6 +3326,15 @@ impl EntityStore {
             };
             if entity.health <= 0.0 {
                 stop_walk_animation(
+                    &mut entity.walk_anim_pos,
+                    &mut entity.walk_anim_speed,
+                    &mut entity.prev_walk_anim_speed,
+                );
+            } else if is_camel(entity.entity_type) {
+                update_camel_walk_animation(
+                    &entity.camel,
+                    dx,
+                    dz,
                     &mut entity.walk_anim_pos,
                     &mut entity.walk_anim_speed,
                     &mut entity.prev_walk_anim_speed,
@@ -3389,9 +3446,40 @@ pub fn update_walk_animation(
     } else {
         (distance * 4.0).min(1.0)
     };
+    step_walk_animation(target_speed, 0.4, walk_pos, walk_speed, prev_walk_speed);
+}
+
+/// Vanilla `WalkAnimationState.update`.
+fn step_walk_animation(
+    target_speed: f32,
+    factor: f32,
+    walk_pos: &mut f32,
+    walk_speed: &mut f32,
+    prev_walk_speed: &mut f32,
+) {
     *prev_walk_speed = *walk_speed;
-    *walk_speed += (target_speed - *walk_speed) * 0.4;
+    *walk_speed += (target_speed - *walk_speed) * factor;
     *walk_pos += *walk_speed;
+}
+
+/// `Camel.updateWalkAnimation`: `update_walk_animation` with its own
+/// target speed and a slower blend.
+pub fn update_camel_walk_animation(
+    camel: &camel::CamelSim,
+    dx: f64,
+    dz: f64,
+    walk_pos: &mut f32,
+    walk_speed: &mut f32,
+    prev_walk_speed: &mut f32,
+) {
+    let distance = ((dx * dx + dz * dz) as f32).sqrt();
+    step_walk_animation(
+        camel.walk_target_speed(distance),
+        0.2,
+        walk_pos,
+        walk_speed,
+        prev_walk_speed,
+    );
 }
 
 pub fn wrap_degrees(deg: f32) -> f32 {
@@ -3602,6 +3690,7 @@ fn probes_water(kind: &EntityKind) -> bool {
             | EntityKind::Turtle
             | EntityKind::Axolotl
     ) || is_guardian(*kind)
+        || is_camel(*kind)
 }
 
 #[cfg(test)]

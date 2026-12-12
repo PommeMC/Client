@@ -4521,6 +4521,7 @@ impl AppCore {
         // Vanilla `Level.isThundering`.
         game.entity_store.thundering =
             game.environment.has_weather && f64::from(game.sky_state.thunder()) > 0.9;
+        game.entity_store.game_time = game.sky_state.game_time as i64;
         *game.player.velocity += game.entity_store.tick_living(
             &game.chunk_store,
             game.block_registry.block_state_table(),

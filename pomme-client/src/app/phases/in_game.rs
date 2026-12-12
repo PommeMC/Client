@@ -5522,6 +5522,7 @@ pub fn update_game(
                     axolotl: extras.axolotl,
                     panda: extras.panda,
                     armadillo: extras.armadillo,
+                    camel: extras.camel,
                     goat: extras.goat,
                     ender_dragon: extras.ender_dragon,
                     wither: extras.wither,
@@ -6959,6 +6960,7 @@ struct EntityExtras {
     axolotl: crate::renderer::entity_model::AxolotlAnims,
     panda: crate::renderer::entity_model::PandaAnims,
     armadillo: crate::renderer::entity_model::ArmadilloAnims,
+    camel: crate::renderer::entity_model::CamelAnims,
     goat: crate::renderer::entity_model::GoatAnims,
     ender_dragon: crate::renderer::entity_model::EnderDragonAnims,
     /// A renderer's own yaw, in place of the interpolated body yaw.
@@ -7245,6 +7247,13 @@ fn entity_extras(
         EntityKind::IronGolem => golem_extras(e, alpha),
         EntityKind::Armadillo => EntityExtras {
             armadillo: armadillo_anims(e, alpha),
+            ..Default::default()
+        },
+        EntityKind::Camel | EntityKind::CamelHusk => EntityExtras {
+            camel: camel_anims(e, alpha),
+            saddle: e
+                .equipment(EquipmentSlot::Saddle)
+                .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
             ..Default::default()
         },
         // `GoatRenderer.extractRenderState`.
@@ -7800,17 +7809,40 @@ fn armadillo_anims(
     alpha: f32,
 ) -> crate::renderer::entity_model::ArmadilloAnims {
     let a = &e.armadillo;
-    // `AnimationState.getTimeInMillis`, whose start may sit before tick 0
-    // after a `fastForward`.
-    let clock = |start: Option<i64>| {
-        start.map(|s| ((e.age_in_ticks as f32 + alpha - s as f32) * 50.0) as i64 as f32 / 1000.0)
-    };
+    let clock = |start| animation_state_secs(e, start, alpha);
     crate::renderer::entity_model::ArmadilloAnims {
         hiding_in_shell: a.hiding_in_shell(),
         roll_out: clock(a.roll_out_start),
         roll_up: clock(a.roll_up_start),
         peek: clock(a.peek_start),
     }
+}
+
+/// Vanilla `CamelRenderer.extractAdditionalState`.
+fn camel_anims(
+    e: &crate::entity::LivingEntity,
+    alpha: f32,
+) -> crate::renderer::entity_model::CamelAnims {
+    let c = &e.camel;
+    let clock = |start| animation_state_secs(e, start, alpha);
+    crate::renderer::entity_model::CamelAnims {
+        jump_cooldown: (c.jump_cooldown() as f32 - alpha).max(0.0),
+        sit: clock(c.sit_start),
+        sit_pose: clock(c.sit_pose_start),
+        stand_up: clock(c.stand_up_start),
+        idle: clock(c.idle_start),
+        dash: clock(c.dash_start),
+    }
+}
+
+/// `AnimationState.getTimeInMillis` in seconds, whose start may sit before
+/// tick 0 after a `fastForward`; `None` while the state is stopped.
+fn animation_state_secs(
+    e: &crate::entity::LivingEntity,
+    start: Option<i64>,
+    alpha: f32,
+) -> Option<f32> {
+    start.map(|s| ((e.age_in_ticks as f32 + alpha - s as f32) * 50.0) as i64 as f32 / 1000.0)
 }
 
 /// Vanilla `SnifferRenderer.extractRenderState`.
