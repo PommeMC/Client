@@ -32,6 +32,8 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
+    /// A campfire's cooking items.
+    pub campfire: Option<CampfireItems>,
 }
 
 impl StoredBlockEntity {
@@ -50,6 +52,8 @@ impl StoredBlockEntity {
         let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
+        let campfire = matches!(kind, BlockEntityKind::Campfire)
+            .then(|| CampfireItems::from_nbt(&nbt, registries));
         Self {
             kind,
             nbt,
@@ -58,6 +62,7 @@ impl StoredBlockEntity {
             spawner,
             pot_wobble: None,
             vault,
+            campfire,
         }
     }
 
@@ -115,6 +120,36 @@ impl PotWobble {
             let turn = mth_sin(-progress * 3.0 * std::f32::consts::PI) * 0.125;
             turn * (1.0 - progress)
         })
+    }
+}
+
+/// `CampfireBlockEntity`'s four cooking slots.
+#[derive(Clone, Debug, Default)]
+pub struct CampfireItems(pub [Option<ItemStackData>; CampfireItems::SLOTS]);
+
+impl CampfireItems {
+    pub const SLOTS: usize = 4;
+
+    /// `ContainerHelper.loadAllItems`: each `Items` entry goes in its
+    /// `Slot`, one outside the container is dropped.
+    fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
+        let mut slots = Self::default();
+        for entry in nbt
+            .list("Items")
+            .and_then(|items| items.compounds())
+            .unwrap_or_default()
+        {
+            let Some(slot) = entry
+                .byte("Slot")
+                .and_then(|slot| usize::try_from(slot).ok())
+                .filter(|slot| *slot < Self::SLOTS)
+            else {
+                continue;
+            };
+            slots.0[slot] = ItemStack::from_nbt(entry, &SessionNames(registries))
+                .and_then(|stack| stack.as_present().cloned());
+        }
+        slots
     }
 }
 
@@ -341,6 +376,14 @@ impl BlockEntities {
                 vault.tick();
             }
         }
+    }
+
+    /// The campfires holding items, with those.
+    pub fn campfires(&self) -> impl Iterator<Item = (&BlockPos, &CampfireItems)> {
+        self.columns
+            .values()
+            .flat_map(HashMap::iter)
+            .filter_map(|(pos, entity)| Some((pos, entity.campfire.as_ref()?)))
     }
 
     /// `Level.tickBlockEntities` for the mob spawners: each one's
@@ -1277,6 +1320,37 @@ mod tests {
         assert!(display.item.is_some());
         assert_eq!(display.spin(0.0), 10.0);
         assert_eq!(display.spin(1.0), 20.0);
+    }
+
+    /// A campfire holds each item in its `Slot` and drops one outside its four.
+    #[test]
+    fn campfire_loads_each_item_in_its_slot() {
+        use simdnbt::owned::NbtList;
+
+        let entry = |slot: i8, id: &str| {
+            let mut item = NbtCompound::default();
+            item.insert("Slot", NbtTag::Byte(slot));
+            item.insert("id", NbtTag::String(id.into()));
+            item.insert("count", NbtTag::Int(1));
+            item
+        };
+        let mut nbt = NbtCompound::default();
+        nbt.insert(
+            "Items",
+            NbtTag::List(NbtList::Compound(vec![
+                entry(0, "minecraft:beef"),
+                entry(2, "minecraft:potato"),
+                entry(4, "minecraft:cod"),
+            ])),
+        );
+        let campfire = StoredBlockEntity::new(BlockEntityKind::Campfire, nbt)
+            .campfire
+            .unwrap();
+        let kinds = campfire.0.map(|slot| slot.map(|stack| stack.kind));
+        assert_eq!(
+            kinds,
+            [Some(ItemKind::Beef), None, Some(ItemKind::Potato), None]
+        );
     }
 
     /// `Mth.rotLerp` takes the short way round the wrap at 180 degrees.
