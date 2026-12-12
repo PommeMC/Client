@@ -20,6 +20,7 @@ use super::components::Position;
 use super::dimensions::EntityDimensions;
 use super::minecart::{MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart, is_on_rails};
 use super::minecart_lerp::MinecartLerp;
+use crate::particle::ServerParticleKind;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
@@ -715,6 +716,16 @@ pub struct NonLivingStore {
     /// Where a shulker bullet asked for an `END_ROD` particle this tick,
     /// until [`Self::take_end_rod`] drains them.
     end_rod: Vec<DVec3>,
+    /// What an eye of ender asked for this tick, until
+    /// [`Self::take_eye_trail`] drains it.
+    eye_trail: Vec<EyeTrailParticle>,
+}
+
+/// One particle of an eye of ender's trail.
+pub struct EyeTrailParticle {
+    pub kind: ServerParticleKind,
+    pub pos: DVec3,
+    pub velocity: DVec3,
 }
 
 impl NonLivingStore {
@@ -794,6 +805,12 @@ impl NonLivingStore {
     /// The `END_ROD` particles shulker bullets asked for since the last call.
     pub fn take_end_rod(&mut self) -> Vec<DVec3> {
         std::mem::take(&mut self.end_rod)
+    }
+
+    /// The `PORTAL` and `BUBBLE` particles eyes of ender asked for since the
+    /// last call.
+    pub fn take_eye_trail(&mut self) -> Vec<EyeTrailParticle> {
+        std::mem::take(&mut self.eye_trail)
     }
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
@@ -1098,6 +1115,7 @@ impl NonLivingStore {
         let mut discarded = Vec::new();
         let (smoke, large_smoke) = (&mut self.smoke, &mut self.large_smoke);
         let end_rod = &mut self.end_rod;
+        let eye_trail = &mut self.eye_trail;
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -1128,7 +1146,7 @@ impl NonLivingStore {
                 }
                 EntityKind::FallingBlock => tick_falling_block(e, world),
                 kind if thrown_item_style(kind).is_some() => {
-                    tick_thrown(e, id, world);
+                    tick_thrown(e, id, world, eye_trail);
                     true
                 }
                 EntityKind::FireworkRocket => {
@@ -1543,9 +1561,14 @@ fn update_in_water(e: &mut NonLivingEntity, world: &TickWorld<'_>, pushed: bool)
 
 /// `ThrowableProjectile.tick`, `AbstractHurtingProjectile.tick` and
 /// `EyeOfEnder.tick` movement; hits are server-side.
-// TODO: the particles they spawn: underwater bubbles, a fireball's
-// `createParticleTrail` smoke and an eye of ender's PORTAL trail.
-fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
+// TODO: the particles the others spawn: underwater bubbles and a fireball's
+// `createParticleTrail` smoke.
+fn tick_thrown(
+    e: &mut NonLivingEntity,
+    id: i32,
+    world: &TickWorld<'_>,
+    eye_trail: &mut Vec<EyeTrailParticle>,
+) {
     let in_water = e.in_water;
     match e.kind {
         // `EyeOfEnder.tick` runs `baseTick` before it moves.
@@ -1568,7 +1591,9 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
         }
     }
     if e.kind == EntityKind::EyeOfEnder {
-        e.position += e.velocity;
+        let movement = e.velocity;
+        e.position += movement;
+        spawn_eye_particles(e.in_water, *e.position, movement, eye_trail);
         return;
     }
     // `ProjectileUtil.getHitResultOnMoveVector`: the block on the way, then
@@ -1580,6 +1605,31 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
     // `super.tick()`: `Projectile.checkLeftOwner`, then `baseTick`.
     check_left_owner(e, id, world);
     update_in_water(e, world, true);
+}
+
+/// `EyeOfEnder.spawnParticles`: bubbles under water, else a portal particle
+/// scattered under it, a quarter of a step behind `position`.
+fn spawn_eye_particles(
+    in_water: bool,
+    position: DVec3,
+    movement: DVec3,
+    trail: &mut Vec<EyeTrailParticle>,
+) {
+    let origin = position - movement * 0.25;
+    if in_water {
+        trail.extend((0..4).map(|_| EyeTrailParticle {
+            kind: ServerParticleKind::Bubble,
+            pos: origin,
+            velocity: movement,
+        }));
+    } else {
+        let scatter = || fastrand::f64() * 0.6 - 0.3;
+        trail.push(EyeTrailParticle {
+            kind: ServerParticleKind::Portal,
+            pos: DVec3::new(origin.x + scatter(), origin.y - 0.5, origin.z + scatter()),
+            velocity: movement,
+        });
+    }
 }
 
 /// `ShulkerBullet.tick` on the client: it drifts along its velocity, turns
@@ -2044,6 +2094,40 @@ mod tests {
         assert_eq!(e.y_rot, 270.0);
         assert!(e.x_rot.abs() < 1e-4);
         assert_eq!(store.take_end_rod(), [start + DVec3::Y * 0.15]);
+    }
+
+    /// `EyeOfEnder.tick`: it moves by its velocity and asks for a portal
+    /// particle scattered below where it was a quarter step ago.
+    #[test]
+    fn an_eye_of_ender_leaves_a_portal_trail() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::EyeOfEnder, DVec3::new(0.5, 64.0, 0.5), 0);
+        let movement = DVec3::new(0.2, 0.0, 0.0);
+        store.set_motion(1, movement);
+        store.tick(&world);
+        let trail = store.take_eye_trail();
+        assert_eq!(trail.len(), 1);
+        let particle = &trail[0];
+        assert_eq!(particle.kind, ServerParticleKind::Portal);
+        assert_eq!(particle.velocity, movement);
+        assert!((0.7 - 0.3..0.7 + 0.3).contains(&particle.pos.x));
+        assert_eq!(particle.pos.y, 63.5);
+        assert!((0.5 - 0.3..0.5 + 0.3).contains(&particle.pos.z));
+    }
+
+    /// `EyeOfEnder.spawnParticles`: four bubbles at the same spot in water.
+    #[test]
+    fn an_eye_of_ender_under_water_leaves_bubbles() {
+        let mut trail = Vec::new();
+        let movement = DVec3::new(0.2, 0.0, 0.0);
+        spawn_eye_particles(true, DVec3::new(1.0, 64.0, 1.0), movement, &mut trail);
+        assert_eq!(trail.len(), 4);
+        for particle in &trail {
+            assert_eq!(particle.kind, ServerParticleKind::Bubble);
+            assert_eq!(particle.pos, DVec3::new(0.95, 64.0, 1.0));
+            assert_eq!(particle.velocity, movement);
+        }
     }
 
     /// `ShulkerBullet.hurtClient`: an arrow that hits a bullet is spent.
