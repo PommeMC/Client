@@ -136,7 +136,7 @@ fn execute_riders_jump(
 /// movement.
 pub fn tick_ridden(camel: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) {
     camel.save_previous_state();
-    ridden::update_water(camel, world, tags);
+    ridden::update_fluids(camel, world, tags);
     ridden::zero_tiny_velocity(camel);
     let rider = camel.ridden.rider;
     let input = ridden_input(camel, rider);
@@ -714,6 +714,52 @@ mod tests {
         ride(&mut camel, &(store, table), 80);
         assert!(camel.is_in_water);
         assert!(camel.position.y > 60.0, "y={}", camel.position.y);
+    }
+
+    fn lava_floor() -> (ChunkStore, BlockStateTable) {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 58, z, table.find_state("stone", &[]), table);
+                for y in 59..64 {
+                    store.set_block_state(x, y, z, table.find_state("lava", &[]), table);
+                }
+            }
+        }
+        (store, table)
+    }
+
+    /// `travelInLava` drags a mount far harder than air and sinks it with a
+    /// quarter of its gravity: it settles slower than the same fall in air.
+    #[test]
+    fn lava_sinks_a_camel_gently() {
+        let air = stone_floor();
+        let mut falling = saddled_camel();
+        falling.position = Position::new(0.5, 70.0, 0.5);
+        ride(&mut falling, &air, 10);
+        let air_sink = 70.0 - falling.position.y;
+
+        let lava = lava_floor();
+        let mut sunk = saddled_camel();
+        sunk.position = Position::new(0.5, 62.0, 0.5);
+        ride(&mut sunk, &lava, 10);
+        assert!(sunk.ridden.is_in_lava());
+        // Lava's own gravity is a quarter and the drag is 0.5-0.8: much
+        // less distance than falling through air.
+        assert!(62.0 - sunk.position.y < air_sink, "sank {}", 62.0 - sunk.position.y);
+    }
+
+    #[test]
+    fn a_camel_swims_through_lava_when_the_rider_pushes() {
+        let lava = lava_floor();
+        let mut camel = saddled_camel();
+        camel.position = Position::new(0.5, 60.0, 0.5);
+        camel.ridden.rider = pressing_forward();
+        ride(&mut camel, &lava, 20);
+        assert!(camel.ridden.is_in_lava());
+        assert!(camel.position.z > 0.5, "z={}", camel.position.z);
+        assert_eq!(camel.position.x, 0.5);
     }
 
     fn sat_camel(game_time: i64, pose_tick: i64) -> CamelSim {

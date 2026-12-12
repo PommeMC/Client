@@ -92,14 +92,14 @@ pub(crate) fn eye_in_water(
     let height = if source && above.is_full_face_sturdy(Direction::Down) == Some(true) {
         1.0
     } else {
-        water_height(chunks, block_state_table, block.x, block.y, block.z, fluid)
+        fluid_height(chunks, block_state_table, block.x, block.y, block.z, fluid)
     };
     eye.y <= f64::from(block.y) + height
 }
 
-/// Vanilla `FluidState.getHeight` for water: `amount / 9` of a block (in
-/// float math), or the whole block under more water.
-fn water_height(
+/// Vanilla `FluidState.getHeight`: `amount / 9` of a block (in float math), or
+/// the whole block under more fluid of the same kind.
+fn fluid_height(
     chunks: &crate::world::chunk::ChunkStore,
     block_state_table: BlockStateTable,
     x: i32,
@@ -107,21 +107,41 @@ fn water_height(
     z: i32,
     fluid: Fluid,
 ) -> f64 {
-    if is_water_block(chunks.get_block_state(x, y + 1, z), block_state_table) {
+    let above = block_state_table
+        .block_state_data(chunks.get_block_state(x, y + 1, z))
+        .fluid();
+    if above.kind == fluid.kind {
         1.0
     } else {
         f64::from(fluid.height())
     }
 }
 
-/// Vanilla `EntityFluidInteraction.update` for water over `bounds`, a
-/// bounding box (scanned deflated by 0.001): how high the water reaches above
-/// its bottom, and the current it gathered.
+/// Vanilla `EntityFluidInteraction.update` for water over `bounds`.
 pub(crate) fn water_contact(
     chunks: &crate::world::chunk::ChunkStore,
     block_state_table: BlockStateTable,
     tags: &BlockTags,
     bounds: &crate::physics::aabb::Aabb,
+) -> WaterContact {
+    fluid_contact(
+        chunks,
+        block_state_table,
+        tags,
+        bounds,
+        FluidKind::Water,
+    )
+}
+
+/// Vanilla `EntityFluidInteraction.update` for `kind` over `bounds`, a
+/// bounding box (scanned deflated by 0.001): how high the fluid reaches above
+/// its bottom, and the current it gathered.
+pub(crate) fn fluid_contact(
+    chunks: &crate::world::chunk::ChunkStore,
+    block_state_table: BlockStateTable,
+    tags: &BlockTags,
+    bounds: &crate::physics::aabb::Aabb,
+    kind: FluidKind,
 ) -> WaterContact {
     const MARGIN: f64 = 0.001;
     let feet_y = bounds.min.y;
@@ -139,11 +159,11 @@ pub(crate) fn water_contact(
                 let f = block_state_table
                     .block_state_data(chunks.get_block_state(bx, by, bz))
                     .fluid();
-                if f.kind != FluidKind::Water {
+                if f.kind != kind {
                     continue;
                 }
                 let fluid_top =
-                    f64::from(by) + water_height(chunks, block_state_table, bx, by, bz, f);
+                    f64::from(by) + fluid_height(chunks, block_state_table, bx, by, bz, f);
                 if fluid_top < feet_y + MARGIN {
                     continue;
                 }
@@ -176,10 +196,26 @@ pub(crate) struct WaterContact {
     count: u32,
 }
 
+/// `Entity.updateFluidInteraction`'s water current scale.
+pub(crate) const WATER_CURRENT_SCALE: f64 = 0.014;
+/// The same for lava where `EnvironmentAttributes.FAST_LAVA` is off (the
+/// default).
+pub(crate) const LAVA_CURRENT_SCALE: f64 = 0.002_333_333_333_333_333_5;
+
 impl WaterContact {
     /// `CurrentAccumulator.applyTo` at water's 0.014: players average the
     /// currents (`average`), other entities normalize them.
     pub(crate) fn current_impulse(&self, velocity: glam::DVec3, average: bool) -> glam::DVec3 {
+        self.fluid_current_impulse(velocity, average, WATER_CURRENT_SCALE)
+    }
+
+    /// `CurrentAccumulator.applyTo` at `scale`, for lava's smaller push.
+    pub(crate) fn fluid_current_impulse(
+        &self,
+        velocity: glam::DVec3,
+        average: bool,
+        scale: f64,
+    ) -> glam::DVec3 {
         if self.count == 0 || self.current.length_squared() < f64::from(1.0e-5_f32) {
             return glam::DVec3::ZERO;
         }
@@ -188,7 +224,7 @@ impl WaterContact {
         } else {
             crate::util::java_normalize(self.current)
         };
-        impulse *= 0.014;
+        impulse *= scale;
         if velocity.x.abs() < 0.003
             && velocity.z.abs() < 0.003
             && impulse.length() < 0.004_500_000_000_000_000_5

@@ -15,9 +15,9 @@ use crate::physics::movement::{
     modified_friction, movement_delta, on_pos_of, restitute_after_collisions, vanilla_yaw_sin_cos,
     water_falling_adjusted_y,
 };
-use crate::player::{WaterContact, water_contact};
+use crate::player::{LAVA_CURRENT_SCALE, WaterContact, fluid_contact, water_contact};
 use crate::position::BlockPos;
-use crate::world::block::BlockTags;
+use crate::world::block::{BlockTags, FluidKind};
 
 /// `LivingEntity.getFlyingSpeed` for a mount a player controls.
 const RIDDEN_FLYING_SPEED_FACTOR: f32 = 0.1;
@@ -29,6 +29,11 @@ const SPRINTING_WATER_SLOW_DOWN: f32 = 0.9;
 const WATER_WALKER_SLOW_DOWN: f32 = 0.546_000_06;
 const WATER_SPEED: f32 = 0.02;
 const WATER_VERTICAL_DRAG: f32 = 0.8;
+/// `travelInLava`'s `moveRelative` speed and drags.
+const LAVA_SPEED: f32 = 0.02;
+const LAVA_SHALLOW_HORIZONTAL_DRAG: f32 = 0.5;
+const LAVA_SHALLOW_VERTICAL_DRAG: f32 = 0.8;
+const LAVA_DEEP_DRAG: f32 = 0.5;
 /// `LivingEntity.floatInLiquidWhileRidden`.
 const FLOAT_ACCELERATION: f64 = 0.04;
 /// `LivingEntity.jumpOutOfFluid`.
@@ -57,8 +62,16 @@ pub struct RiddenState {
     on_ground_no_blocks: bool,
     horizontal_collision: bool,
     water_height: f64,
+    lava_height: f64,
     /// `Entity.isNoGravity`.
     pub no_gravity: bool,
+}
+
+impl RiddenState {
+    /// `Entity.isInLava`, from the contact `update_fluids` recorded.
+    pub fn is_in_lava(&self) -> bool {
+        self.lava_height > 0.0
+    }
 }
 
 /// An attribute's value, the server's or the type's own base before it
@@ -102,17 +115,23 @@ impl LivingEntity {
     }
 }
 
-/// `Entity.updateFluidInteraction`'s water contact, which also pushes.
-pub fn update_water(mob: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) {
-    let contact: WaterContact = water_contact(
+/// `Entity.updateFluidInteraction`'s water and lava contact, which also push.
+pub fn update_fluids(mob: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) {
+    let bounds = living_entity_aabb(mob);
+    let water: WaterContact = water_contact(world.chunks, world.block_state_table, tags, &bounds);
+    mob.ridden.water_height = water.height;
+    mob.is_in_water = water.height > 0.0;
+    mob.velocity += water.current_impulse(mob.velocity, false);
+
+    let lava: WaterContact = fluid_contact(
         world.chunks,
         world.block_state_table,
         tags,
-        &living_entity_aabb(mob),
+        &bounds,
+        FluidKind::Lava,
     );
-    mob.ridden.water_height = contact.height;
-    mob.is_in_water = contact.height > 0.0;
-    mob.velocity += contact.current_impulse(mob.velocity, false);
+    mob.ridden.lava_height = lava.height;
+    mob.velocity += lava.fluid_current_impulse(mob.velocity, false, LAVA_CURRENT_SCALE);
 }
 
 /// `LivingEntity.aiStep` zeroing a tiny velocity.
@@ -127,10 +146,12 @@ pub fn zero_tiny_velocity(mob: &mut LivingEntity) {
 
 /// `LivingEntity.travel` for a mount a player controls, with `input` the
 /// (strafe, up, forward) it was given.
-// TODO: `travelInLava` and the lava jump, powder snow and climbing.
+// TODO: powder snow and climbing.
 pub fn travel(mob: &mut LivingEntity, input: DVec3, world: CollisionWorld<'_>, tags: &BlockTags) {
     if mob.is_in_water {
         travel_in_water(mob, input, world, tags);
+    } else if mob.ridden.lava_height > 0.0 {
+        travel_in_lava(mob, input, world, tags);
     } else {
         travel_in_air(mob, input, world, tags);
     }
@@ -236,10 +257,47 @@ fn travel_in_water(
         movement.z,
     );
     jump_out_of_fluid(mob, old_y, world);
-    // `floatInLiquidWhileRidden` for the `can_float_while_ridden` mounts.
+    // `floatInLiquidWhileRidden` reads `FluidTags.ENTITY_FLOATABLE`, water
+    // only, so lava never floats a mount.
     if mob.ridden.water_height > FLUID_JUMP_THRESHOLD {
         mob.velocity.y += FLOAT_ACCELERATION;
     }
+}
+
+/// `LivingEntity.travelInLava`: slower movement, a shallow drag with the
+/// falling adjustment, and lava's quarter gravity.
+fn travel_in_lava(
+    mob: &mut LivingEntity,
+    input: DVec3,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+) {
+    let falling = mob.velocity.y <= 0.0;
+    let old_y = mob.position.y;
+    let base_gravity = gravity(mob);
+    move_relative(mob, input, LAVA_SPEED);
+    move_mob(mob, world, tags);
+    if mob.ridden.lava_height <= FLUID_JUMP_THRESHOLD {
+        let dragged = dvec3(
+            mob.velocity.x * f64::from(LAVA_SHALLOW_HORIZONTAL_DRAG),
+            mob.velocity.y * f64::from(LAVA_SHALLOW_VERTICAL_DRAG),
+            mob.velocity.z * f64::from(LAVA_SHALLOW_HORIZONTAL_DRAG),
+        );
+        mob.velocity.y =
+            water_falling_adjusted_y(dragged.y, base_gravity, falling, mob.is_sprinting);
+        mob.velocity.x = dragged.x;
+        mob.velocity.z = dragged.z;
+    } else {
+        mob.velocity = dvec3(
+            mob.velocity.x * f64::from(LAVA_DEEP_DRAG),
+            mob.velocity.y * f64::from(LAVA_DEEP_DRAG),
+            mob.velocity.z * f64::from(LAVA_DEEP_DRAG),
+        );
+    }
+    if base_gravity != 0.0 {
+        mob.velocity.y -= base_gravity / 4.0;
+    }
+    jump_out_of_fluid(mob, old_y, world);
 }
 
 fn jump_out_of_fluid(mob: &mut LivingEntity, old_y: f64, world: CollisionWorld<'_>) {
