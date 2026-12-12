@@ -68,7 +68,7 @@ use crate::ui::{common, hud};
 use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
 use crate::world::block::item_model::{DisplayContext, ItemContext};
-use crate::world::block::model::CardinalLightType;
+use crate::world::block::model::{CardinalLightType, Direction};
 use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
@@ -3404,6 +3404,7 @@ fn run_ticks(
         game.block_entity_anim.tick();
         game.chunk_store.block_entities.tick_client();
         tick_spawners(game, gfx.renderer.camera_render_position());
+        tick_campfires(game, gfx.renderer.camera_render_position());
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
         core.audio.tick_in_game();
@@ -5742,6 +5743,13 @@ pub fn update_game(
             anchor,
             partial_tick,
         ));
+        item_renders.extend(campfire_item_render_infos(
+            game,
+            &world_light,
+            &mut gfx.renderer,
+            eye,
+            anchor,
+        ));
     }
 
     let mut moving_block_renders =
@@ -7100,6 +7108,106 @@ fn main_hand_kind(entity: &LivingEntity) -> Option<ItemKind> {
 /// `ArmedEntityRenderState`'s right then left hand items.
 fn held_items(entity: &LivingEntity) -> [Option<ItemStackData>; 2] {
     [true, false].map(|right| entity.item_held_by_arm(right).and_then(held_stack))
+}
+
+/// `CampfireBlockEntity.particleTick`'s smoke over each cooking item of a
+/// lit campfire.
+// TODO: the `CampfireBlock.makeParticles` cosy smoke, 11% a tick, waits on
+// `CampfireCosySmokeParticle`.
+fn tick_campfires(game: &mut GameState, camera_pos: DVec3) {
+    const DISTANCE_FROM_CENTER: f64 = 0.3125;
+    let mut smoke = Vec::new();
+    for (pos, items) in game.chunk_store.block_entities.campfires() {
+        let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+        let data = game.block_registry.block_state_data(state);
+        let props = data.properties();
+        if !is_campfire(data.id()) || props.get("lit") != Some("true") {
+            continue;
+        }
+        let Some(facing) = props.get("facing").and_then(Direction::from_str) else {
+            continue;
+        };
+        for (slot, item) in items.0.iter().enumerate() {
+            if item.is_none() || fastrand::f32() >= 0.2 {
+                continue;
+            }
+            let direction = Direction::from_2d(slot as i32 + facing.data_2d());
+            let (step, side) = (direction.step(), direction.clockwise().step());
+            smoke.push(pos.corner() + dvec3(0.5, 0.5, 0.5) + (side - step) * DISTANCE_FROM_CENTER);
+        }
+    }
+    for at in smoke {
+        for _ in 0..4 {
+            game.particle_store.add_server_particle(
+                ServerParticleKind::Smoke,
+                false,
+                at,
+                dvec3(0.0, 5.0E-4, 0.0),
+                camera_pos,
+            );
+        }
+    }
+}
+
+fn is_campfire(id: &str) -> bool {
+    matches!(id, "campfire" | "soul_campfire")
+}
+
+/// Vanilla `CampfireRenderer`: each cooking item flat on the grate, a
+/// quarter turn on from the one before.
+fn campfire_item_render_infos(
+    game: &GameState,
+    world_light: &WorldLight,
+    renderer: &mut Renderer,
+    eye: glam::DVec3,
+    anchor: glam::DVec3,
+) -> Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo> {
+    /// `BlockEntityRenderer.getViewDistance`.
+    const VIEW_DISTANCE: f64 = 64.0;
+    let mut infos = Vec::new();
+    for (pos, items) in game.chunk_store.block_entities.campfires() {
+        if pos.center().distance_squared(eye) >= VIEW_DISTANCE * VIEW_DISTANCE {
+            continue;
+        }
+        let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+        let data = game.block_registry.block_state_data(state);
+        if !is_campfire(data.id()) {
+            continue;
+        }
+        let Some(facing) = data
+            .properties()
+            .get("facing")
+            .and_then(Direction::from_str)
+        else {
+            continue;
+        };
+        let light = block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]);
+        let origin = (pos.corner() - anchor).as_vec3();
+        for (slot, stack) in items.0.iter().enumerate() {
+            let Some(stack) = stack else { continue };
+            let Some((model, tints, fixed)) =
+                renderer.item_context_draw(stack, DisplayContext::Fixed)
+            else {
+                continue;
+            };
+            let direction = Direction::from_2d(slot as i32 + facing.data_2d());
+            infos.push(crate::renderer::pipelines::item_entity::ItemRenderInfo {
+                item_name: model,
+                outline_color: None,
+                tints,
+                model_matrix: glam::Mat4::from_translation(
+                    origin + glam::Vec3::new(0.5, 0.449_218_75, 0.5),
+                ) * glam::Mat4::from_rotation_y((-direction.to_y_rot()).to_radians())
+                    * glam::Mat4::from_rotation_x(90.0_f32.to_radians())
+                    * glam::Mat4::from_translation(glam::Vec3::new(-0.3125, -0.3125, 0.0))
+                    * glam::Mat4::from_scale(glam::Vec3::splat(0.375))
+                    * fixed,
+                light,
+                overlay: NO_OVERLAY,
+            });
+        }
+    }
+    infos
 }
 
 fn tick_spawners(game: &mut GameState, camera_pos: DVec3) {

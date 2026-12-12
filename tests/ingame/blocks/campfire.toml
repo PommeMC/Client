@@ -1,0 +1,29 @@
+# Campfires seen from above: items on the grate turn with the facing, on a
+# soul campfire and on an unlit one.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = '/setblock 1 -60 3 minecraft:campfire[facing=north,lit=true]{Items:[{Slot:0b,id:"minecraft:beef",count:1},{Slot:1b,id:"minecraft:potato",count:1},{Slot:2b,id:"minecraft:cod",count:1},{Slot:3b,id:"minecraft:kelp",count:1}],CookingTotalTimes:[I;6000,6000,6000,6000]}'
+
+[[step]]
+chat = '/setblock 3 -60 3 minecraft:soul_campfire[facing=east,lit=true]{Items:[{Slot:0b,id:"minecraft:beef",count:1},{Slot:1b,id:"minecraft:potato",count:1},{Slot:2b,id:"minecraft:cod",count:1},{Slot:3b,id:"minecraft:kelp",count:1}],CookingTotalTimes:[I;6000,6000,6000,6000]}'
+
+[[step]]
+chat = '/setblock 5 -60 3 minecraft:campfire[facing=south,lit=false]{Items:[{Slot:0b,id:"minecraft:beef",count:1},{Slot:2b,id:"minecraft:cod",count:1}],CookingTotalTimes:[I;6000,6000,6000,6000]}'
+
+[[step]]
+chat = "/tp @s 3.5 -57 3.5 0 90"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "campfires"
+
+[[step]]
+chat = "/fill 1 -60 3 5 -60 3 minecraft:air"
