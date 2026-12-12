@@ -2,8 +2,17 @@
 //! the dash cooldown, and the five `AnimationState` clocks
 //! `setupAnimationStates` drives.
 
-use super::POSE_SITTING;
+use glam::{DVec3, dvec3};
+
+use super::components::LookDirection;
 use super::dimensions::EntityDimensions;
+use super::ridden::{self, Rider, attribute};
+use super::{EquipmentSlot, LivingEntity, POSE_SITTING};
+use crate::attribute::AttributeKind;
+use crate::physics::collision::CollisionWorld;
+use crate::physics::movement::{entity_block_jump_factor, mth_cos, mth_sin, view_vector};
+use crate::util::java_normalize;
+use crate::world::block::BlockTags;
 
 /// `Camel.DASH_COOLDOWN_TICKS`.
 const DASH_COOLDOWN_TICKS: i32 = 55;
@@ -16,6 +25,35 @@ const DASH_LANDING_COOLDOWN_TICKS: i32 = 50;
 /// `Camel.setupAnimationStates`' idle timeout: `nextInt(40) + 80`.
 const IDLE_MINIMAL_DURATION_TICKS: u32 = 80;
 const IDLE_RANDOM_DURATION_TICKS: u32 = 40;
+/// `Camel.DASH_VERTICAL_MOMENTUM`.
+const DASH_VERTICAL_MOMENTUM: f32 = 1.4285;
+/// `Camel.DASH_HORIZONTAL_MOMENTUM`.
+const DASH_HORIZONTAL_MOMENTUM: f32 = 22.2222;
+/// `Camel.RUNNING_SPEED_BONUS`.
+const RUNNING_SPEED_BONUS: f32 = 0.1;
+/// The rider's pitch a mount looks up by (`AbstractHorse.getRiddenRotation`).
+const RIDDEN_PITCH_FACTOR: f32 = 0.5;
+/// `AbstractHorse.getRiddenInput`: strafing is halved, backing up quartered.
+const RIDDEN_STRAFE_FACTOR: f32 = 0.5;
+const RIDDEN_BACKWARD_FACTOR: f32 = 0.25;
+/// `PlayerRideableJumping.getPlayerJumpPendingScale`.
+const FULL_JUMP_AMOUNT: i32 = 90;
+const MIN_JUMP_PENDING_SCALE: f32 = 0.4;
+/// `Camel.getPassengerAttachmentPoint`'s offsets along the camel.
+const DRIVER_OFFSET: f32 = 0.5;
+const SECOND_RIDER_OFFSET: f32 = -0.7;
+const ANIMAL_RIDER_OFFSET: f32 = 0.2;
+/// `Camel.getBodyAnchorAnimationYOffset`.
+const ADULT_SIT_Y_OFFSET: f64 = 0.375;
+const BABY_SIT_Y_OFFSET: f64 = 0.09375;
+const SITTING_HEIGHT_DROP: f32 = 0.2;
+const SITTING_DOWN_HALF_POINT: f32 = 28.0;
+const SITTING_DOWN_FLEX_FRONT: f32 = 0.5;
+const SITTING_DOWN_FLEX_BACK: f32 = 0.1;
+const STANDING_UP_HALF_POINT_FRONT: f32 = 24.0;
+const STANDING_UP_HALF_POINT_BACK: f32 = 32.0;
+const STANDING_UP_FLEX_FRONT: f32 = 0.6;
+const STANDING_UP_FLEX_BACK: f32 = 0.35;
 /// `Camel.SITTING_HEIGHT_DIFFERENCE`.
 const SITTING_HEIGHT_DIFFERENCE: f32 = 1.43;
 /// `Camel.BABY_STANDING_DIMENSIONS`.
@@ -33,6 +71,105 @@ pub fn dimensions(camel: &CamelSim, is_baby: bool, adult: EntityDimensions) -> E
         (false, false) => (adult.width, adult.height),
     };
     EntityDimensions::scalable(width, height)
+}
+
+/// `PlayerRideableJumping.getPlayerJumpPendingScale`.
+fn player_jump_pending_scale(amount: i32) -> f32 {
+    if amount >= FULL_JUMP_AMOUNT {
+        1.0
+    } else {
+        MIN_JUMP_PENDING_SCALE + 0.4 * amount as f32 / FULL_JUMP_AMOUNT as f32
+    }
+}
+
+/// `Camel.onPlayerJump`: a saddled camel standing on the ground whose dash
+/// is ready takes the charge as its next dash.
+pub fn on_player_jump(camel: &mut LivingEntity, amount: i32) {
+    let saddled = camel.equipment(EquipmentSlot::Saddle).is_some();
+    if saddled && camel.camel.jump_cooldown() <= 0 && camel.on_ground {
+        camel.ridden.jump_pending_scale = player_jump_pending_scale(amount.max(0));
+    }
+}
+
+/// `AbstractHorse.getRiddenInput` under `Camel.getRiddenInput`.
+fn ridden_input(camel: &LivingEntity, rider: Rider) -> DVec3 {
+    if camel.camel.refuse_to_move() {
+        return DVec3::ZERO;
+    }
+    let forward = if rider.forward <= 0.0 {
+        rider.forward * RIDDEN_BACKWARD_FACTOR
+    } else {
+        rider.forward
+    };
+    dvec3(
+        f64::from(rider.strafe * RIDDEN_STRAFE_FACTOR),
+        0.0,
+        f64::from(forward),
+    )
+}
+
+/// `Camel.executeRidersJump`: the dash.
+fn execute_riders_jump(
+    camel: &mut LivingEntity,
+    amount: f32,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+) {
+    let jump_power = attribute(camel, AttributeKind::JumpStrength) as f32
+        * entity_block_jump_factor(*camel.position, camel.ridden.supporting_block, world, tags);
+    let look = view_vector(camel.look_dir.x_rot_deg(), camel.look_dir.y_rot_deg());
+    let horizontal = java_normalize(dvec3(look.x, 0.0, look.z));
+    let speed = attribute(camel, AttributeKind::MovementSpeed);
+    let factor = camel.block_speed_factor(world, tags);
+    camel.velocity += horizontal
+        * (f64::from(DASH_HORIZONTAL_MOMENTUM * amount) * speed * f64::from(factor))
+        + dvec3(
+            0.0,
+            f64::from(DASH_VERTICAL_MOMENTUM * amount) * f64::from(jump_power),
+            0.0,
+        );
+    camel.camel.start_dash();
+}
+
+/// `Camel.tick` through `LivingEntity.travelRidden` for the camel the local
+/// player steers: its rotation, dash and stand-up from the rider, then its
+/// movement.
+pub fn tick_ridden(camel: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) {
+    camel.save_previous_state();
+    ridden::update_water(camel, world, tags);
+    ridden::zero_tiny_velocity(camel);
+    let rider = camel.ridden.rider;
+    let input = ridden_input(camel, rider);
+    let look = if camel.camel.refuse_to_move() {
+        camel.look_dir
+    } else {
+        LookDirection::new(
+            rider.look.y_rot_deg(),
+            rider.look.x_rot_deg() * RIDDEN_PITCH_FACTOR,
+        )
+    };
+    camel.face_as_ridden(look);
+    if camel.on_ground {
+        let pending = camel.ridden.jump_pending_scale;
+        if pending > 0.0 {
+            execute_riders_jump(camel, pending, world, tags);
+        }
+        camel.ridden.jump_pending_scale = 0.0;
+    }
+    if rider.forward > 0.0 && camel.camel.is_sitting() && !camel.camel.is_in_pose_transition() {
+        camel.camel.stand_up();
+    }
+    let sprint_bonus = if rider.sprinting && camel.camel.jump_cooldown() == 0 {
+        RUNNING_SPEED_BONUS
+    } else {
+        0.0
+    };
+    camel.ridden.speed = attribute(camel, AttributeKind::MovementSpeed) as f32 + sprint_bonus;
+    if camel.camel.refuse_to_move() && camel.on_ground {
+        camel.velocity.x = 0.0;
+        camel.velocity.z = 0.0;
+    }
+    ridden::travel(camel, input, world, tags);
 }
 
 /// `Camel`'s client state; an `AnimationState` is its start tick, `None`
@@ -102,7 +239,7 @@ impl CamelSim {
     }
 
     /// `isInPoseTransition`.
-    fn is_in_pose_transition(&self) -> bool {
+    pub fn is_in_pose_transition(&self) -> bool {
         let duration = if self.is_sitting() {
             SITDOWN_DURATION_TICKS
         } else {
@@ -125,6 +262,119 @@ impl CamelSim {
     /// `getJumpCooldown`.
     pub fn jump_cooldown(&self) -> i32 {
         self.dash_cooldown
+    }
+
+    /// `canJump`.
+    pub fn can_jump(&self, saddled: bool) -> bool {
+        !self.refuse_to_move() && saddled
+    }
+
+    /// `executeRidersJump`'s dash: the cooldown and the flag.
+    fn start_dash(&mut self) {
+        self.dash_cooldown = DASH_COOLDOWN_TICKS;
+        self.dashing = true;
+    }
+
+    /// `standUp`.
+    fn stand_up(&mut self) {
+        if self.is_sitting() {
+            self.pose = 0;
+            self.last_pose_change_tick = self.game_time;
+        }
+    }
+
+    /// `getBodyAnchorAnimationYOffset` at tick `partial`, for a camel of
+    /// `height` and `scale`: where the front or back of its body is while it
+    /// sits or gets up.
+    fn body_anchor_y_offset(
+        &self,
+        front: bool,
+        partial: f32,
+        height: f32,
+        scale: f32,
+        is_baby: bool,
+    ) -> f64 {
+        let age_offset = if is_baby {
+            BABY_SIT_Y_OFFSET
+        } else {
+            ADULT_SIT_Y_OFFSET
+        };
+        let mut offset = f64::from(height) - age_offset;
+        let sitting_difference = scale * SITTING_HEIGHT_DIFFERENCE;
+        let vertical_drop = sitting_difference - scale * SITTING_HEIGHT_DROP;
+        let bottom = sitting_difference - vertical_drop;
+        let in_transition = self.is_in_pose_transition();
+        let sitting = self.is_sitting();
+        if in_transition {
+            let duration = if sitting {
+                SITDOWN_DURATION_TICKS
+            } else {
+                STANDUP_DURATION_TICKS
+            } as f32;
+            let (half, flex) = match (sitting, front) {
+                (true, true) => (SITTING_DOWN_HALF_POINT, SITTING_DOWN_FLEX_FRONT),
+                (true, false) => (SITTING_DOWN_HALF_POINT, SITTING_DOWN_FLEX_BACK),
+                (false, true) => (STANDING_UP_HALF_POINT_FRONT, STANDING_UP_FLEX_FRONT),
+                (false, false) => (STANDING_UP_HALF_POINT_BACK, STANDING_UP_FLEX_BACK),
+            };
+            let pose_time = (self.pose_time() as f32 + partial).clamp(0.0, duration);
+            let first_part = pose_time < half;
+            let part = if first_part {
+                pose_time / half
+            } else {
+                (pose_time - half) / (duration - half)
+            };
+            let flex_point = sitting_difference - flex * vertical_drop;
+            let lerp = |from: f32, to: f32| from + part * (to - from);
+            offset += f64::from(if sitting {
+                if first_part {
+                    lerp(sitting_difference, flex_point)
+                } else {
+                    lerp(flex_point, bottom)
+                }
+            } else if first_part {
+                lerp(bottom - sitting_difference, bottom - flex_point)
+            } else {
+                lerp(bottom - flex_point, 0.0)
+            });
+        }
+        if sitting && !in_transition {
+            offset += f64::from(bottom);
+        }
+        offset
+    }
+
+    /// `getPassengerAttachmentPoint` for passenger `index` of `passengers`,
+    /// relative to the camel's feet.
+    #[allow(clippy::too_many_arguments)]
+    pub fn passenger_attachment(
+        &self,
+        index: usize,
+        passengers: usize,
+        passenger_is_animal: bool,
+        height: f32,
+        scale: f32,
+        is_baby: bool,
+        y_rot: f32,
+    ) -> DVec3 {
+        let driver = index == 0;
+        let mut offset = DRIVER_OFFSET;
+        let y = self.body_anchor_y_offset(driver, 0.0, height, scale, is_baby);
+        if passengers > 1 {
+            if !driver {
+                offset = SECOND_RIDER_OFFSET;
+            }
+            if passenger_is_animal {
+                offset += ANIMAL_RIDER_OFFSET;
+            }
+        }
+        let angle = -y_rot * crate::physics::movement::DEG_TO_RAD;
+        let z = f64::from(offset * scale);
+        dvec3(
+            z * f64::from(mth_sin(angle)),
+            y,
+            z * f64::from(mth_cos(angle)),
+        )
     }
 
     /// `updateWalkAnimation`'s target speed is zero outside the standing
@@ -187,7 +437,13 @@ impl CamelSim {
 
 #[cfg(test)]
 mod tests {
+    use pomme_item::ItemStack;
+    use pomme_registry::builtin::{EntityKind, ItemKind};
+
     use super::*;
+    use crate::entity::components::Position;
+    use crate::world::block::BlockStateTable;
+    use crate::world::chunk::ChunkStore;
 
     fn camel_at(last_pose_change_tick: i64, game_time: i64) -> CamelSim {
         CamelSim {
@@ -282,6 +538,218 @@ mod tests {
         assert_eq!(
             dimensions(&camel, true, adult),
             EntityDimensions::scalable(0.95, 0.425)
+        );
+    }
+
+    const STANDING_GAME_TIME: i64 = 200;
+
+    fn stone_floor() -> (ChunkStore, BlockStateTable) {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
+            }
+        }
+        (store, table)
+    }
+
+    fn saddled_camel() -> LivingEntity {
+        let mut camel = LivingEntity::new(
+            EntityKind::Camel,
+            Position::new(0.5, 60.0, 0.5),
+            LookDirection::new(0.0, 0.0),
+            uuid::Uuid::from_u128(1),
+        );
+        camel.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
+        camel.camel.game_time = STANDING_GAME_TIME;
+        camel
+    }
+
+    fn ride(
+        camel: &mut LivingEntity,
+        (store, table): &(ChunkStore, BlockStateTable),
+        ticks: usize,
+    ) {
+        let tags = BlockTags::default();
+        for _ in 0..ticks {
+            tick_ridden(camel, CollisionWorld::new(store, *table), &tags);
+        }
+    }
+
+    fn pressing_forward() -> Rider {
+        Rider {
+            forward: 1.0,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_camel_walks_the_way_its_rider_faces() {
+        let floor = stone_floor();
+        let mut camel = saddled_camel();
+        camel.ridden.rider = pressing_forward();
+        ride(&mut camel, &floor, 20);
+        assert!(camel.position.z > 1.5, "z={}", camel.position.z);
+        assert_eq!(camel.position.x, 0.5);
+        assert!(camel.on_ground);
+        assert_eq!(camel.position.y, 60.0);
+    }
+
+    #[test]
+    fn its_head_follows_the_rider_and_its_pitch_is_halved() {
+        let floor = stone_floor();
+        let mut camel = saddled_camel();
+        camel.ridden.rider = Rider {
+            look: LookDirection::new(90.0, 40.0),
+            ..Default::default()
+        };
+        ride(&mut camel, &floor, 1);
+        assert_eq!(camel.look_dir, LookDirection::new(90.0, 20.0));
+        assert_eq!(camel.body_y_rot_deg, 90.0);
+        assert_eq!(camel.prev_look_dir.y_rot_deg(), 90.0);
+    }
+
+    #[test]
+    fn a_sprinting_rider_speeds_it_up_unless_it_dashed() {
+        let floor = stone_floor();
+        let distance = |sprinting: bool, cooldown: bool| {
+            let mut camel = saddled_camel();
+            if cooldown {
+                camel.camel.start_dash();
+            }
+            camel.ridden.rider = Rider {
+                sprinting,
+                ..pressing_forward()
+            };
+            ride(&mut camel, &floor, 15);
+            camel.position.z
+        };
+        assert!(distance(true, false) > distance(false, false) * 1.5);
+        assert_eq!(distance(true, true), distance(false, true));
+    }
+
+    #[test]
+    fn a_charged_jump_dashes_forward_and_up_then_waits_out_the_cooldown() {
+        let floor = stone_floor();
+        let mut camel = saddled_camel();
+        ride(&mut camel, &floor, 2);
+        on_player_jump(&mut camel, 100);
+        assert_eq!(camel.ridden.jump_pending_scale, 1.0);
+        ride(&mut camel, &floor, 1);
+        assert_eq!(camel.camel.jump_cooldown(), DASH_COOLDOWN_TICKS);
+        assert!(camel.camel.dashing);
+        assert!(camel.velocity.y > 0.4 && camel.position.y > 60.52);
+        assert!(camel.position.z > 0.5 + 0.5);
+        on_player_jump(&mut camel, 100);
+        assert_eq!(camel.ridden.jump_pending_scale, 0.0);
+    }
+
+    #[test]
+    fn an_unsaddled_or_airborne_camel_ignores_the_charge() {
+        let floor = stone_floor();
+        let mut camel = saddled_camel();
+        camel.set_equipment(EquipmentSlot::Saddle, ItemStack::Empty);
+        ride(&mut camel, &floor, 1);
+        on_player_jump(&mut camel, 100);
+        assert_eq!(camel.ridden.jump_pending_scale, 0.0);
+        camel.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
+        camel.on_ground = false;
+        on_player_jump(&mut camel, 100);
+        assert_eq!(camel.ridden.jump_pending_scale, 0.0);
+    }
+
+    #[test]
+    fn a_sitting_camel_stays_put_until_the_rider_pushes_forward() {
+        let floor = stone_floor();
+        let mut camel = saddled_camel();
+        camel.camel.set_last_pose_change_tick(-100);
+        camel.ridden.rider = Rider {
+            strafe: 1.0,
+            ..Default::default()
+        };
+        ride(&mut camel, &floor, 10);
+        assert_eq!(camel.position.x, 0.5);
+        assert!(camel.camel.is_sitting());
+        camel.ridden.rider = pressing_forward();
+        ride(&mut camel, &floor, 1);
+        assert!(!camel.camel.is_sitting());
+        assert!(camel.camel.is_in_pose_transition());
+        ride(&mut camel, &floor, 10);
+        assert_eq!(camel.position.z, 0.5);
+    }
+
+    #[test]
+    fn it_steps_up_a_block_and_off_the_far_side() {
+        let floor = stone_floor();
+        let (store, table) = &floor;
+        for x in -8..24 {
+            store.set_block_state(x, 60, 3, table.find_state("stone", &[]), *table);
+        }
+        let mut camel = saddled_camel();
+        camel.ridden.rider = pressing_forward();
+        let mut highest = camel.position.y;
+        for _ in 0..40 {
+            ride(&mut camel, &floor, 1);
+            highest = highest.max(camel.position.y);
+        }
+        assert_eq!(highest, 61.0);
+        assert!(camel.position.z > 5.0 && camel.position.y == 60.0);
+    }
+
+    #[test]
+    fn the_camel_floats_in_deep_water() {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 58, z, table.find_state("stone", &[]), table);
+                for y in 59..63 {
+                    store.set_block_state(x, y, z, table.find_state("water", &[]), table);
+                }
+            }
+        }
+        let mut camel = saddled_camel();
+        camel.position = Position::new(0.5, 59.0, 0.5);
+        ride(&mut camel, &(store, table), 80);
+        assert!(camel.is_in_water);
+        assert!(camel.position.y > 60.0, "y={}", camel.position.y);
+    }
+
+    fn sat_camel(game_time: i64, pose_tick: i64) -> CamelSim {
+        camel_at(pose_tick, game_time)
+    }
+
+    #[test]
+    fn riders_sit_on_the_hump_and_lower_with_a_sitting_camel() {
+        let standing = camel_at(0, STANDING_GAME_TIME);
+        let front = standing.passenger_attachment(0, 1, false, 2.375, 1.0, false, 0.0);
+        assert!((front.y - 2.0).abs() < 1.0e-6 && (front.z - 0.5).abs() < 1.0e-6);
+        let sitting = camel_at(-100, STANDING_GAME_TIME);
+        let lowered = sitting.passenger_attachment(0, 1, false, 2.375 - 1.43, 1.0, false, 0.0);
+        assert!((lowered.y - (2.375 - 1.43 - 0.375 + 0.2)).abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn a_second_rider_sits_behind_and_an_animal_a_little_forward() {
+        let camel = camel_at(0, STANDING_GAME_TIME);
+        let back = camel.passenger_attachment(1, 2, false, 2.375, 1.0, false, 0.0);
+        assert!((back.z + 0.7).abs() < 1.0e-6);
+        let animal = camel.passenger_attachment(1, 2, true, 2.375, 1.0, false, 0.0);
+        assert!((animal.z + 0.5).abs() < 1.0e-6);
+        let turned = camel.passenger_attachment(0, 1, false, 2.375, 1.0, false, 90.0);
+        assert!((turned.x + 0.5).abs() < 1.0e-5 && turned.z.abs() < 1.0e-5);
+    }
+
+    #[test]
+    fn the_seat_moves_with_the_pose_transition() {
+        let camel = sat_camel(120, 100);
+        let early = camel.body_anchor_y_offset(true, 0.0, 2.375, 1.0, false);
+        let late = sat_camel(150, 100).body_anchor_y_offset(true, 0.0, 2.375, 1.0, false);
+        assert!(early < 2.0 && late > early);
+        assert!(
+            (sat_camel(152, 100).body_anchor_y_offset(true, 0.0, 2.375, 1.0, false) - 2.0).abs()
+                < 1.0e-5
         );
     }
 }

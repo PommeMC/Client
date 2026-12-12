@@ -14,6 +14,7 @@ pub mod light;
 pub mod minecart;
 pub mod minecart_lerp;
 pub mod non_living;
+pub mod ridden;
 pub mod shadow;
 pub mod vehicle;
 pub mod villager;
@@ -722,6 +723,7 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
             | EntityKind::Hoglin
     ) || is_equine(&kind)
         || is_llama(kind)
+        || is_camel(kind)
 }
 
 /// `Pose.CROUCHING`'s id.
@@ -1035,6 +1037,7 @@ pub struct LivingEntity {
     pub guardian: guardian::GuardianSim,
     pub creaking: creaking::CreakingSim,
     pub camel: camel::CamelSim,
+    pub ridden: ridden::RiddenState,
     pub warden: warden::WardenSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
@@ -1538,6 +1541,7 @@ impl LivingEntity {
             guardian: guardian::GuardianSim::default(),
             creaking: creaking::CreakingSim::default(),
             camel: camel::CamelSim::default(),
+            ridden: ridden::RiddenState::default(),
             warden: warden::WardenSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
@@ -1677,13 +1681,24 @@ impl LivingEntity {
         true
     }
 
-    pub fn tick_interpolation(&mut self) {
+    /// What `tick` keeps of the last tick before it changes anything.
+    pub fn save_previous_state(&mut self) {
         self.prev_position = self.position;
         self.prev_look_dir = self.look_dir;
         self.prev_head_y_rot_deg = self.head_y_rot_deg;
         self.prev_body_y_rot_deg = self.body_y_rot_deg;
         self.prev_velocity = self.velocity;
         self.fall_fly_ticks = next_fall_fly_ticks(self.fall_fly_ticks, self.is_fall_flying);
+    }
+
+    /// Whether its rider's client moves it (`getControllingPassenger` of a
+    /// saddled camel), which makes the rider the one that simulates it.
+    pub fn is_steerable(&self) -> bool {
+        is_camel(self.entity_type) && self.equipment(EquipmentSlot::Saddle).is_some()
+    }
+
+    pub fn tick_interpolation(&mut self) {
+        self.save_previous_state();
 
         let interpolated = self.interpolate();
         // `EnderDragon.aiStep` replaces `LivingEntity.aiStep`.
@@ -2769,6 +2784,7 @@ impl EntityStore {
             }
             (_, 3, Bool(b)) => entity.custom_name_visible = b,
             (k, 5, Bool(b)) if is_boat(k) => entity.boat_sim.no_gravity = b,
+            (k, 5, Bool(b)) if is_camel(k) => entity.ridden.no_gravity = b,
             // Boats aren't living: `VehicleEntity` 8-10, `AbstractBoat` 11-13.
             (k, 8..=10, value) if is_boat(k) => {
                 entity.boat_sim.hurt.apply_data(index, &value);
@@ -3314,11 +3330,17 @@ impl EntityStore {
                 }
                 continue;
             }
-            entity.tick_interpolation();
+            // The camel its rider steers ticked before the rider.
+            let steered = Some(id) == controlled_vehicle_id && entity.is_steerable();
+            if !steered {
+                entity.tick_interpolation();
+            }
             entity.camel.game_time = game_time;
             let dx = entity.position.x - entity.prev_position.x;
             let dz = entity.position.z - entity.prev_position.z;
-            entity.tick_body_rotation(dx, dz);
+            if !steered {
+                entity.tick_body_rotation(dx, dz);
+            }
             let dy = if omnidirectional_air_mover(entity.entity_type) {
                 entity.position.y - entity.prev_position.y
             } else {
@@ -3591,6 +3613,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
     is_boat(*kind)
         || is_equine(kind)
         || is_llama(*kind)
+        || is_camel(*kind)
         || is_illager(*kind)
         || is_guardian(*kind)
         || matches!(

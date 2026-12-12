@@ -25,9 +25,9 @@ use crate::world::piston::{self, MovingPiston};
 // Vanilla mixes float and double physics values. Keep float values as f32 until
 // the exact point where vanilla widens them into Vec3/AABB doubles; an
 // attribute is a double that its reader casts.
-const VERTICAL_DRAG: f32 = 0.98;
-const HORIZONTAL_DRAG: f32 = 0.91;
-const GROUND_ACCEL_FACTOR: f32 = 0.216_000_02;
+pub(crate) const VERTICAL_DRAG: f32 = 0.98;
+pub(crate) const HORIZONTAL_DRAG: f32 = 0.91;
+pub(crate) const GROUND_ACCEL_FACTOR: f32 = 0.216_000_02;
 const INPUT_DAMPING: f32 = 0.98;
 const AIR_ACCELERATION: f32 = 0.02;
 const WATER_ACCELERATION: f32 = 0.02;
@@ -43,7 +43,7 @@ const SPRINT_AIR_ACCELERATION: f32 = 0.025_999_999;
 const SPRINT_HUNGER_THRESHOLD: u32 = 6;
 const JUMP_DELAY_TICKS: u32 = 10;
 // Vanilla `Entity.getFluidJumpThreshold`; always 0.4 for the player.
-const FLUID_JUMP_THRESHOLD: f64 = 0.4;
+pub(crate) const FLUID_JUMP_THRESHOLD: f64 = 0.4;
 // Vanilla `LivingEntity.jumpInLiquid` / `goDownInWater` add/subtract 0.04f.
 const LIQUID_JUMP_ACCELERATION: f32 = 0.04;
 const FLY_TOGGLE_WINDOW: u32 = 7;
@@ -712,7 +712,7 @@ fn tick_land(
     overwrite_flying_vy(player, saved_vy);
 }
 
-fn water_falling_adjusted_y(
+pub(crate) fn water_falling_adjusted_y(
     movement_y: f64,
     base_gravity: f64,
     is_falling: bool,
@@ -1417,7 +1417,7 @@ fn movement_speed(player: &LocalPlayer) -> f32 {
 
 /// `LivingEntity.computeModifiedFriction`: a friction or drag scaled by its
 /// attribute, which leaves it alone at 1.
-fn modified_friction(friction: f32, modifier: f32) -> f32 {
+pub(crate) fn modified_friction(friction: f32, modifier: f32) -> f32 {
     (1.0 - (1.0 - friction) * modifier).clamp(0.0, 1.0)
 }
 
@@ -1460,7 +1460,7 @@ fn move_relative(
     player.velocity.z += z;
 }
 
-fn movement_delta(
+pub(crate) fn movement_delta(
     forward: f32,
     strafe: f32,
     speed: f32,
@@ -1659,6 +1659,24 @@ fn block_speed_factor(player: &LocalPlayer, world: CollisionWorld<'_>, tags: &Bl
     factor + efficiency * (1.0 - factor)
 }
 
+/// `Entity.getBlockJumpFactor`.
+pub(crate) fn entity_block_jump_factor(
+    position: DVec3,
+    support: Option<BlockPos>,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+) -> f32 {
+    let here_factor = world
+        .block_data(BlockPos::containing(position))
+        .movement_jump_factor();
+    if f64::from(here_factor) == 1.0 {
+        let below = on_pos_of(position, support, world, tags, 0.500_001);
+        world.block_data(below).movement_jump_factor()
+    } else {
+        here_factor
+    }
+}
+
 /// `Entity.getBlockSpeedFactor`.
 pub(crate) fn entity_block_speed_factor(
     position: DVec3,
@@ -1834,7 +1852,7 @@ pub(crate) fn mth_cos(angle: f32) -> f32 {
     SIN[index]
 }
 
-fn vanilla_yaw_sin_cos(yaw_degrees: f32) -> (f32, f32) {
+pub(crate) fn vanilla_yaw_sin_cos(yaw_degrees: f32) -> (f32, f32) {
     let angle = yaw_degrees * DEG_TO_RAD;
     (mth_sin(angle), mth_cos(angle))
 }

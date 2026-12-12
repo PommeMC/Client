@@ -25,8 +25,11 @@ use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
 use crate::entity::minecart::is_minecart;
+use crate::entity::ridden::Rider;
+use crate::entity::{camel, is_camel};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
+use crate::physics::collision::CollisionWorld;
 use crate::physics::movement;
 use crate::player::LocalPlayer;
 use crate::player::skin::{self, SkinData};
@@ -1012,9 +1015,14 @@ struct ResolvedPlayerCorrection {
 
 /// `ServerboundMoveVehiclePacket.fromEntity`.
 fn move_vehicle_packet(vehicle: &crate::entity::LivingEntity) -> Vec<u8> {
+    let y_rot = if is_camel(vehicle.entity_type) {
+        vehicle.look_dir.y_rot_deg()
+    } else {
+        vehicle.body_y_rot_deg
+    };
     pomme_protocol::wire::encode_move_vehicle(
         *vehicle.position,
-        vehicle.body_y_rot_deg,
+        y_rot,
         vehicle.look_dir.x_rot_deg(),
         vehicle.on_ground,
     )
@@ -2761,6 +2769,18 @@ impl AppCore {
                                 game.player.prev_look_dir = look;
                                 renderer.set_camera_look_dir(look);
                             }
+                            // `AbstractHorse.addPassenger`.
+                            if let Some(camel) = game
+                                .entity_store
+                                .living
+                                .get(&vehicle)
+                                .filter(|v| is_camel(v.entity_type))
+                            {
+                                let look = camel.look_dir;
+                                game.player.look_dir = look;
+                                game.player.prev_look_dir = look;
+                                renderer.set_camera_look_dir(look);
+                            }
                             if game
                                 .non_living_store
                                 .get(vehicle)
@@ -4463,6 +4483,8 @@ impl AppCore {
         // A passenger ticks after its vehicle, so the player waits for the
         // remote entities when riding one it doesn't move itself.
         game.rider_yaw_turn = 0.0;
+        game.entity_store.game_time = game.sky_state.game_time as i64;
+        Self::tick_steered_camel(renderer, game);
         if game.riding_vehicle_id.is_some() && game.steered_boat().is_none() {
             self.tick_remote_entities(game);
             self.tick_local_player(renderer, connection, game);
@@ -4521,7 +4543,6 @@ impl AppCore {
         // Vanilla `Level.isThundering`.
         game.entity_store.thundering =
             game.environment.has_weather && f64::from(game.sky_state.thunder()) > 0.9;
-        game.entity_store.game_time = game.sky_state.game_time as i64;
         *game.player.velocity += game.entity_store.tick_living(
             &game.chunk_store,
             game.block_registry.block_state_table(),
@@ -4758,7 +4779,7 @@ impl AppCore {
         // Equine jump cooldown is always 0, so the cooldown gate collapses
         // into the vehicle check.
         let jump_held = input.performing_action(Action::Jump);
-        if game.riding_jumpable_vehicle() {
+        if game.jumpable_vehicle_cooldown() == Some(0) {
             let p = &mut game.player;
             if p.jump_riding_ticks < 0 {
                 p.jump_riding_ticks += 1;
@@ -4768,13 +4789,20 @@ impl AppCore {
             }
             if p.was_jump_pressed && !jump_held {
                 p.jump_riding_ticks = -10;
-                // Vanilla also calls vehicle.onPlayerJump() for client horse
-                // physics; pomme has no vehicle physics, the server moves us.
+                let amount = (p.jump_riding_scale * 100.0).floor() as i32;
                 connection.packet_tx.send(GamePacket::PlayerCommand {
                     entity: p.entity_id,
                     action: PlayerCommand::StartRidingJump,
-                    data: (p.jump_riding_scale * 100.0).floor() as i32,
+                    data: amount,
                 });
+                // TODO: `onPlayerJump` of a ridden horse, which pomme leaves
+                // to the server.
+                if let Some(camel) = game
+                    .steered_camel()
+                    .and_then(|id| game.entity_store.living.get_mut(&id))
+                {
+                    camel::on_player_jump(camel, amount);
+                }
             } else if !p.was_jump_pressed && jump_held {
                 p.jump_riding_ticks = 0;
                 p.jump_riding_scale = 0.0;
@@ -5106,6 +5134,29 @@ impl AppCore {
             .send_raw(pomme_protocol::wire::encode_paddle_boat(left, right));
     }
 
+    /// `Camel.tick` for the camel the player steers, from the keys it held
+    /// last tick; it ticks before its rider.
+    fn tick_steered_camel(renderer: &Renderer, game: &mut GameState) {
+        let Some(id) = game.steered_camel() else {
+            return;
+        };
+        let rider = Rider {
+            forward: game.player.move_forward,
+            strafe: game.player.move_strafe,
+            sprinting: game.player.sprinting,
+            look: renderer.camera_look_dir(),
+        };
+        let colliders = game.collidable_entity_boxes();
+        let Some(camel) = game.entity_store.living.get_mut(&id) else {
+            return;
+        };
+        camel.camel.game_time = game.entity_store.game_time;
+        camel.ridden.rider = rider;
+        let world = CollisionWorld::new(&game.chunk_store, game.block_registry.block_state_table())
+            .with_extra_boxes(&colliders);
+        camel::tick_ridden(camel, world, game.block_registry.tags());
+    }
+
     /// `LocalPlayer.sendChanges` for a passenger: its look, then the vehicle
     /// it moves and its sprint.
     fn send_passenger_packets(&self, connection: &ConnectionHandle, game: &mut GameState) {
@@ -5117,11 +5168,11 @@ impl AppCore {
                 horizontal_collision: game.player.horizontal_collision,
             },
         });
-        if let Some(boat) = game
-            .steered_boat()
+        if let Some(vehicle) = game
+            .steered_vehicle()
             .and_then(|id| game.entity_store.living.get(&id))
         {
-            connection.packet_tx.send_raw(move_vehicle_packet(boat));
+            connection.packet_tx.send_raw(move_vehicle_packet(vehicle));
             self.send_sprint_command(connection, game);
         }
     }

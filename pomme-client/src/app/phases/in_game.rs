@@ -15,6 +15,7 @@ use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
 use crate::app::phases::{Gfx, spawner};
 use crate::app::{TICK_RATE, input};
+use crate::attribute::AttributeKind;
 use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
@@ -24,9 +25,10 @@ use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
 use crate::entity::minecart::is_minecart;
+use crate::entity::ridden::attribute;
 use crate::entity::{
-    EntityStore, ItemEntityStore, LivingEntity, is_container_entity, is_living_mob, lerp_angle,
-    living_entity_dimensions,
+    EntityStore, ItemEntityStore, LivingEntity, is_camel, is_container_entity, is_living_mob,
+    lerp_angle, living_entity_dimensions,
 };
 use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
@@ -767,16 +769,45 @@ impl GameState {
         }
     }
 
-    /// Vanilla `LocalPlayer.jumpableVehicle() != null`: controlling a saddled
-    /// equine. Equine `getJumpCooldown()` is always 0; camels/nautilus (dash
-    /// cooldown) aren't tracked by the entity store yet.
+    /// Vanilla `LocalPlayer.jumpableVehicle()`'s `getJumpCooldown()`:
+    /// controlling a saddled equine, whose cooldown is always 0, or a camel
+    /// that `canJump`.
+    // TODO: nautilus, whose dash has a cooldown too.
+    pub fn jumpable_vehicle_cooldown(&self) -> Option<i32> {
+        let vehicle = self
+            .controlled_vehicle_id
+            .and_then(|id| self.entity_store.living.get(&id))?;
+        let saddled = vehicle.equipment(EquipmentSlot::Saddle).is_some();
+        if crate::entity::is_equine(&vehicle.entity_type) {
+            saddled.then_some(0)
+        } else if is_camel(vehicle.entity_type) {
+            vehicle
+                .camel
+                .can_jump(saddled)
+                .then(|| vehicle.camel.jump_cooldown())
+        } else {
+            None
+        }
+    }
+
+    /// Vanilla `LocalPlayer.jumpableVehicle() != null`.
     pub fn riding_jumpable_vehicle(&self) -> bool {
-        self.controlled_vehicle_id
-            .and_then(|id| self.entity_store.living.get(&id))
-            .is_some_and(|e| {
-                crate::entity::is_equine(&e.entity_type)
-                    && e.equipment(EquipmentSlot::Saddle).is_some()
-            })
+        self.jumpable_vehicle_cooldown().is_some()
+    }
+
+    /// The saddled camel this client moves (`isLocalInstanceAuthoritative`).
+    pub fn steered_camel(&self) -> Option<i32> {
+        self.controlled_vehicle_id.filter(|id| {
+            self.entity_store
+                .living
+                .get(id)
+                .is_some_and(crate::entity::LivingEntity::is_steerable)
+        })
+    }
+
+    /// The vehicle this client moves and reports with `MoveVehicle`.
+    pub fn steered_vehicle(&self) -> Option<i32> {
+        self.steered_boat().or_else(|| self.steered_camel())
     }
 
     /// The ridden vehicle when it is living; the living-store lookup is
@@ -811,7 +842,7 @@ impl GameState {
     /// Where passenger `id` (a `kind`) of `vehicle_id` rides: its feet, for
     /// a rider facing `rider_yaw`, and how a boat turns it.
     // TODO: the vehicles whose `positionRider` adds more (horses rearing,
-    // camels, striders, `Minecart.positionRider`'s `rotateWithMinecart` turn).
+    // striders, `Minecart.positionRider`'s `rotateWithMinecart` turn).
     fn seat(&self, vehicle_id: i32, id: i32, kind: EntityKind, rider_yaw: f32) -> Option<Seat> {
         let passengers = self.vehicle_passengers.get(&vehicle_id)?;
         let index = passengers.iter().position(|&p| p == id)?;
@@ -849,18 +880,33 @@ impl GameState {
         };
         let animal = crate::entity::is_animal(kind);
         let boat = vehicle.filter(|v| crate::entity::is_boat(v.entity_type));
-        let point = match (boat, non_living) {
-            (Some(v), _) => {
+        let camel = vehicle.filter(|v| is_camel(v.entity_type));
+        let point = match (boat, camel, non_living) {
+            (Some(v), _, _) => {
                 crate::entity::boat::passenger_attachment(v, index, passengers.len(), animal)
             }
-            (None, Some(v)) => v.passenger_attachment(index, kind),
-            (None, None) => {
+            (None, Some(v), _) => {
+                let scale = attribute(v, AttributeKind::Scale) as f32;
+                v.camel.passenger_attachment(
+                    index,
+                    passengers.len(),
+                    animal,
+                    living_entity_dimensions(v).height * scale,
+                    scale,
+                    v.is_baby,
+                    yaw,
+                )
+            }
+            (None, None, Some(v)) => v.passenger_attachment(index, kind),
+            (None, None, None) => {
                 EntityDimensions::passenger_attachment(vehicle_kind, height, index, yaw)
             }
         };
         let full = passengers.len() == crate::entity::boat::max_passengers(vehicle_kind);
         Some(Seat {
             feet: position + point - EntityDimensions::vehicle_attachment(kind, rider_yaw),
+            // `AbstractHorse.positionRider`.
+            mount_body: camel.map(|v| v.body_y_rot_deg),
             // `EntityTypeTags.CAN_TURN_IN_BOATS` holds only the breeze.
             boat: boat
                 .filter(|_| kind != EntityKind::Breeze)
@@ -889,6 +935,9 @@ impl GameState {
             return;
         };
         self.player.position = seat.feet.into();
+        if let Some(body) = seat.mount_body {
+            self.player.body_y_rot = body;
+        }
         if let Some(boat) = seat.boat {
             let turned = clamp_rider_yaw(yaw + boat.delta_rotation, boat.body);
             self.rider_yaw_turn = turned - yaw;
@@ -984,6 +1033,9 @@ impl GameState {
             return;
         };
         e.position = seat.feet.into();
+        if let Some(body) = seat.mount_body {
+            e.body_y_rot_deg = body;
+        }
         let Some(boat) = seat.boat else {
             return;
         };
@@ -3119,6 +3171,8 @@ fn block_outline(
 /// A rider's place, from [`GameState::seat`].
 struct Seat {
     feet: glam::DVec3,
+    /// The body yaw a mount gives its rider.
+    mount_body: Option<f32>,
     boat: Option<BoatSeat>,
 }
 
@@ -3968,12 +4022,13 @@ pub fn update_game(
             Locator,
             Empty,
         }
-        let can_jump_bar = game.riding_jumpable_vehicle();
+        let jump_cooldown = game.jumpable_vehicle_cooldown();
+        let can_jump_bar = jump_cooldown.is_some();
         let jump_charge = game.player.jump_riding_scale;
         let xp_prioritized =
             is_survival && game.xp_display_start_tick + 100 > game.tick_count as i64;
         let bar_choice = if game.waypoints.has_waypoints() {
-            if can_jump_bar && jump_charge > 0.0 {
+            if can_jump_bar && (jump_charge > 0.0 || jump_cooldown > Some(0)) {
                 BarChoice::Jump
             } else if xp_prioritized {
                 BarChoice::Xp
@@ -4020,6 +4075,7 @@ pub fn update_game(
         let bar = match bar_choice {
             BarChoice::Jump => hud::ContextualBarKind::JumpableVehicle {
                 charge: jump_charge,
+                cooldown: jump_cooldown > Some(0),
             },
             BarChoice::Xp => hud::ContextualBarKind::Experience,
             BarChoice::Locator => hud::ContextualBarKind::Locator {
