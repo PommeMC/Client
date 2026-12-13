@@ -8462,6 +8462,7 @@ mod tests {
 
         let mut camel = vehicle(EntityKind::Camel, true);
         camel.camel.set_last_pose_change_tick(1);
+        camel.camel.game_time = 54;
         camel.camel.set_dashing(true, false);
         assert_eq!(
             jumpable_vehicle_cooldown(&camel),
