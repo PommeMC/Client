@@ -195,13 +195,11 @@ mod tests {
     fn a_standing_horse_holds_still_until_it_may_slide() {
         let floor = stone_floor();
         let mut horse = saddled_mount(EntityKind::Horse);
-        // A rearing horse has landed: `move_mob` only reports `on_ground` from
-        // a downward move that reaches the floor, so settle it over two ticks
-        // before the rider's keys are read.
+        // Start in the state the server syncs for a horse standing on the floor.
         horse.is_standing = true;
-        ride(&mut horse, &floor, 2);
+        horse.on_ground = true;
         horse.ridden.rider = pressing_forward();
-        horse.velocity = glam::dvec3(0.3, 0.0, 0.4);
+        horse.velocity = glam::dvec3(0.3, -0.0784, 0.4);
         ride(&mut horse, &floor, 10);
         assert_eq!(horse.position.z, 0.5);
         assert_eq!(horse.position.x, 0.5);
