@@ -197,8 +197,8 @@ mod tests {
         let mut horse = saddled_mount(EntityKind::Horse);
         // A rearing horse has landed: `move_mob` only reports `on_ground` from
         // a downward move, so settle it before the rider's keys are read.
-        ride(&mut horse, &floor, 1);
         horse.is_standing = true;
+        ride(&mut horse, &floor, 1);
         horse.ridden.rider = pressing_forward();
         horse.velocity = glam::dvec3(0.3, 0.0, 0.4);
         ride(&mut horse, &floor, 10);
