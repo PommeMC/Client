@@ -70,8 +70,9 @@ pub struct RiddenState {
     pub speed: f32,
     /// `AbstractHorse.playerJumpPendingScale`.
     pub jump_pending_scale: f32,
-    /// The vehicle's `Entity.jumping` (`LivingEntity.jumping`), which
-    /// `AbstractHorse.tickRidden` checks so a charge doesn't re-jump mid-air.
+    /// The vehicle's `Entity.jumping` (`LivingEntity.jumping`), reset every
+    /// tick by `isImmobile`, so it only keeps one tick from executing its
+    /// charge twice.
     pub jumping: bool,
     pub supporting_block: Option<BlockPos>,
     on_ground_no_blocks: bool,

@@ -73,11 +73,12 @@ pub fn tick_ridden(horse: &mut LivingEntity, world: CollisionWorld<'_>, tags: &B
     ridden::begin_tick(horse);
     ridden::update_fluids(horse, world, tags);
     ridden::zero_tiny_velocity(horse);
-    // `LivingEntity.aiStep`'s on-ground reset of `jumping` (the previous
-    // jump's flag), before this tick's charge may execute.
-    if horse.on_ground {
-        horse.ridden.jumping = false;
-    }
+    // `LivingEntity.aiStep` clears the previous tick's `jumping` under
+    // `isImmobile`, which is always true for a saddled horse its player rides
+    // (`AbstractHorse.isImmobile`). `tickRidden`'s `!isJumping()` guard below
+    // therefore never sees a stale flag; it only stops a second execute in the
+    // same tick.
+    horse.ridden.jumping = false;
     // `AbstractHorse.aiStep`: `allowStandSliding` is cleared once the rear
     // ends (the equine flag byte's 0x20).
     if !horse.is_standing {
@@ -174,22 +175,29 @@ mod tests {
         ride(&mut horse, &floor, 2);
         on_player_jump(&mut horse, 100);
         ride(&mut horse, &floor, 1);
-        assert!(horse.ridden.jumping);
         assert!(!horse.on_ground);
+        // Midair, a charge only waits: `tickRidden` executes it on the ground.
         on_player_jump(&mut horse, 100);
         ride(&mut horse, &floor, 1);
         assert_eq!(horse.ridden.jump_pending_scale, 1.0);
         while !horse.on_ground {
             ride(&mut horse, &floor, 1);
         }
-        assert!(!horse.ridden.jumping);
         assert!(horse.velocity.y < 0.7);
+        // The landing tick keeps the charge; the next grounded tick uses it.
+        assert_eq!(horse.ridden.jump_pending_scale, 1.0);
+        ride(&mut horse, &floor, 1);
+        assert_eq!(horse.ridden.jump_pending_scale, 0.0);
+        assert!(horse.velocity.y > 0.6, "vy={}", horse.velocity.y);
     }
 
     #[test]
     fn a_standing_horse_holds_still_until_it_may_slide() {
         let floor = stone_floor();
         let mut horse = saddled_mount(EntityKind::Horse);
+        // A rearing horse has landed: `move_mob` only reports `on_ground` from
+        // a downward move, so settle it before the rider's keys are read.
+        ride(&mut horse, &floor, 1);
         horse.is_standing = true;
         horse.ridden.rider = pressing_forward();
         horse.velocity = glam::dvec3(0.3, 0.0, 0.4);
