@@ -95,58 +95,15 @@ pub fn tick_ridden(horse: &mut LivingEntity, world: CollisionWorld<'_>, tags: &B
 
 #[cfg(test)]
 mod tests {
-    use pomme_item::ItemStack;
-    use pomme_registry::builtin::{EntityKind, ItemKind};
+    use pomme_registry::builtin::EntityKind;
 
+    use crate::entity::ridden::test_support::{pressing_forward, ride, saddled_mount, stone_floor};
     use super::*;
-    use crate::entity::components::Position;
-    use crate::world::block::BlockStateTable;
-    use crate::world::chunk::ChunkStore;
-
-    fn stone_floor() -> (ChunkStore, BlockStateTable) {
-        let table = BlockStateTable::native();
-        let store = ChunkStore::with_origin_chunk();
-        for x in -8..24 {
-            for z in -8..24 {
-                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
-            }
-        }
-        (store, table)
-    }
-
-    fn saddled(kind: EntityKind) -> LivingEntity {
-        let mut horse = LivingEntity::new(
-            kind,
-            Position::new(0.5, 60.0, 0.5),
-            LookDirection::new(0.0, 0.0),
-            uuid::Uuid::from_u128(1),
-        );
-        horse.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
-        horse
-    }
-
-    fn ride(
-        horse: &mut LivingEntity,
-        (store, table): &(ChunkStore, BlockStateTable),
-        ticks: usize,
-    ) {
-        let tags = BlockTags::default();
-        for _ in 0..ticks {
-            tick_ridden(horse, CollisionWorld::new(store, *table), &tags);
-        }
-    }
-
-    fn pressing_forward() -> Rider {
-        Rider {
-            forward: 1.0,
-            ..Default::default()
-        }
-    }
 
     #[test]
     fn base_attributes_follow_the_horse_family() {
-        let speed = |kind| attribute(&saddled(kind), AttributeKind::MovementSpeed);
-        let jump = |kind| attribute(&saddled(kind), AttributeKind::JumpStrength);
+        let speed = |kind| attribute(&saddled_mount(kind), AttributeKind::MovementSpeed);
+        let jump = |kind| attribute(&saddled_mount(kind), AttributeKind::JumpStrength);
         assert_eq!(speed(EntityKind::Horse), f64::from(0.225_f32));
         assert_eq!(jump(EntityKind::Horse), f64::from(0.7_f32));
         assert_eq!(speed(EntityKind::SkeletonHorse), f64::from(0.2_f32));
@@ -160,7 +117,7 @@ mod tests {
     #[test]
     fn a_horse_walks_the_way_its_rider_faces() {
         let floor = stone_floor();
-        let mut horse = saddled(EntityKind::Horse);
+        let mut horse = saddled_mount(EntityKind::Horse);
         horse.ridden.rider = pressing_forward();
         ride(&mut horse, &floor, 20);
         assert!(horse.position.z > 1.5, "z={}", horse.position.z);
@@ -172,7 +129,7 @@ mod tests {
     #[test]
     fn a_charged_jump_lifts_and_leans_forward() {
         let floor = stone_floor();
-        let mut horse = saddled(EntityKind::Horse);
+        let mut horse = saddled_mount(EntityKind::Horse);
         horse.ridden.rider = pressing_forward();
         ride(&mut horse, &floor, 2);
         on_player_jump(&mut horse, 100);
@@ -187,7 +144,7 @@ mod tests {
     #[test]
     fn a_standing_horse_holds_still_until_it_may_slide() {
         let floor = stone_floor();
-        let mut horse = saddled(EntityKind::Horse);
+        let mut horse = saddled_mount(EntityKind::Horse);
         horse.is_standing = true;
         horse.ridden.rider = pressing_forward();
         ride(&mut horse, &floor, 10);

@@ -517,45 +517,12 @@ mod tests {
 
     const STANDING_GAME_TIME: i64 = 200;
 
-    fn stone_floor() -> (ChunkStore, BlockStateTable) {
-        let table = BlockStateTable::native();
-        let store = ChunkStore::with_origin_chunk();
-        for x in -8..24 {
-            for z in -8..24 {
-                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
-            }
-        }
-        (store, table)
-    }
+    use crate::entity::ridden::test_support::{pressing_forward, ride, saddled_mount, stone_floor};
 
     fn saddled_camel() -> LivingEntity {
-        let mut camel = LivingEntity::new(
-            EntityKind::Camel,
-            Position::new(0.5, 60.0, 0.5),
-            LookDirection::new(0.0, 0.0),
-            uuid::Uuid::from_u128(1),
-        );
-        camel.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
+        let mut camel = saddled_mount(EntityKind::Camel);
         camel.camel.game_time = STANDING_GAME_TIME;
         camel
-    }
-
-    fn ride(
-        camel: &mut LivingEntity,
-        (store, table): &(ChunkStore, BlockStateTable),
-        ticks: usize,
-    ) {
-        let tags = BlockTags::default();
-        for _ in 0..ticks {
-            tick_ridden(camel, CollisionWorld::new(store, *table), &tags);
-        }
-    }
-
-    fn pressing_forward() -> Rider {
-        Rider {
-            forward: 1.0,
-            ..Default::default()
-        }
     }
 
     #[test]

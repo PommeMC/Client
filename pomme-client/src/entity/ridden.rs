@@ -5,7 +5,7 @@
 use glam::{DVec3, dvec3};
 use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
-use pomme_registry::builtin::ItemKind;
+use pomme_registry::builtin::{EntityKind, ItemKind};
 
 use crate::attribute::AttributeKind;
 use crate::entity::components::LookDirection;
@@ -110,11 +110,10 @@ fn base_attribute(mob: &LivingEntity, attribute: AttributeKind) -> f64 {
             _ => {}
         }
     }
-    if crate::entity::is_horse_family(mob.entity_type) {
+    if crate::entity::is_equine(&mob.entity_type) {
         // `AbstractHorse.createBaseHorseAttributes`, overridden per kind. These
         // are the pre-spawn defaults; the server's `UpdateAttributes` replaces
         // them with each horse's randomized values once it arrives.
-        use pomme_registry::builtin::EntityKind;
         let speed = match mob.entity_type {
             // `AbstractChestedHorse.createBaseChestedHorseAttributes`.
             EntityKind::Donkey | EntityKind::Mule => 0.175_f32,
@@ -531,6 +530,62 @@ pub fn move_mob(mob: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockT
     let speed_factor = f64::from(mob.block_speed_factor(world, tags));
     mob.velocity.x *= speed_factor;
     mob.velocity.z *= speed_factor;
+}
+
+#[cfg(test)]
+pub(crate) mod test_support {
+    use pomme_item::ItemStack;
+    use pomme_registry::builtin::{EntityKind, ItemKind};
+
+    use super::*;
+    use crate::entity::components::Position;
+    use crate::world::block::BlockStateTable;
+    use crate::world::chunk::ChunkStore;
+
+    pub(crate) fn stone_floor() -> (ChunkStore, BlockStateTable) {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
+            }
+        }
+        (store, table)
+    }
+
+    pub(crate) fn saddled_mount(kind: EntityKind) -> LivingEntity {
+        let mut mount = LivingEntity::new(
+            kind,
+            Position::new(0.5, 60.0, 0.5),
+            LookDirection::new(0.0, 0.0),
+            uuid::Uuid::from_u128(1),
+        );
+        mount.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
+        mount
+    }
+
+    pub(crate) fn ride(
+        mount: &mut LivingEntity,
+        (store, table): &(ChunkStore, BlockStateTable),
+        ticks: usize,
+    ) {
+        let tags = BlockTags::default();
+        for _ in 0..ticks {
+            let world = CollisionWorld::new(store, *table);
+            if crate::entity::is_camel(mount.entity_type) {
+                crate::entity::camel::tick_ridden(mount, world, &tags);
+            } else {
+                crate::entity::horse::tick_ridden(mount, world, &tags);
+            }
+        }
+    }
+
+    pub(crate) fn pressing_forward() -> Rider {
+        Rider {
+            forward: 1.0,
+            ..Default::default()
+        }
+    }
 }
 
 #[cfg(test)]

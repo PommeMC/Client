@@ -3537,13 +3537,6 @@ pub fn is_equine(kind: &EntityKind) -> bool {
     )
 }
 
-/// The `AbstractHorse` kinds this client simulates ridden: the saddle-ridable
-/// horses and the chested donkey/mule (movement is shared; only their chest
-/// inventories differ). Excludes llama/trader llama, pigs and striders.
-pub fn is_horse_family(kind: EntityKind) -> bool {
-    is_equine(&kind)
-}
-
 /// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor
 /// stands and bats never are.
 // TODO: nor while on a ladder, and a ridden horse isn't either.
