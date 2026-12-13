@@ -3583,9 +3583,10 @@ pub fn is_equine(kind: &EntityKind) -> bool {
 
 /// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor
 /// stands and bats never are.
-// TODO: nor while on a ladder, and a ridden horse isn't either.
+// TODO: nor while on a ladder.
 pub fn is_pushable(entity: &LivingEntity, spectator: bool) -> bool {
-    entity.health > 0.0
+    !entity.is_vehicle
+        && entity.health > 0.0
         && !matches!(entity.entity_type, EntityKind::ArmorStand | EntityKind::Bat)
         && !spectator
 }

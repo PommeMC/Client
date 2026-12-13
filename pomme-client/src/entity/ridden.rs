@@ -20,7 +20,7 @@ use crate::physics::movement::{
     restitute_after_collisions, vanilla_yaw_sin_cos, water_falling_adjusted_y,
 };
 use crate::player::{LAVA_CURRENT_SCALE, FluidContact, fluid_contact, water_contact};
-use crate::position::BlockPos;
+use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::{BlockTags, FluidKind};
 
 /// `LivingEntity.getFlyingSpeed` for a mount a player controls.
@@ -367,8 +367,17 @@ fn travel_in_air(
     {
         mob.velocity.y = CLIMB_UP_VELOCITY;
     }
-    // TODO: over an unloaded chunk vanilla sets the vertical speed to -0.1.
-    let y = mob.velocity.y - gravity(mob);
+    let loaded_below = world.chunks.get_chunk(&ChunkPos::new(
+        mob.position.x.floor() as i32 >> 4,
+        mob.position.z.floor() as i32 >> 4,
+    ));
+    let y = if loaded_below.is_some() {
+        mob.velocity.y - gravity(mob)
+    } else if mob.position.y > f64::from(world.chunks.min_y()) {
+        -0.1
+    } else {
+        0.0
+    };
     let modifier = attribute(mob, AttributeKind::AirDragModifier) as f32;
     let horizontal = block_friction * modified_friction(HORIZONTAL_DRAG, modifier);
     let vertical = modified_friction(VERTICAL_DRAG, modifier);
@@ -608,6 +617,33 @@ mod tests {
             LookDirection::new(0.0, 0.0),
             uuid::Uuid::from_u128(1),
         )
+    }
+
+    #[test]
+    fn unloaded_chunks_cap_falling_instead_of_applying_gravity() {
+        let store = ChunkStore::with_origin_chunk();
+        let table = BlockStateTable::native();
+        let tags = BlockTags::default();
+        let mut camel = camel_at(60.0);
+        camel.position = Position::new(17.0, 60.0, 0.5);
+        camel.velocity.y = -1.0;
+        travel_in_air(
+            &mut camel,
+            DVec3::ZERO,
+            CollisionWorld::new(&store, table),
+            &tags,
+        );
+        assert_eq!(camel.velocity.y, -0.098);
+
+        camel.position.y = f64::from(store.min_y());
+        camel.velocity.y = -1.0;
+        travel_in_air(
+            &mut camel,
+            DVec3::ZERO,
+            CollisionWorld::new(&store, table),
+            &tags,
+        );
+        assert_eq!(camel.velocity.y, 0.0);
     }
 
     /// `Entity.isFree` rejects a destination holding any liquid, so a
