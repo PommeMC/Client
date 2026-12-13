@@ -5,7 +5,7 @@
 use glam::{DVec3, dvec3};
 use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
-use pomme_registry::builtin::{EntityKind, ItemKind};
+use pomme_registry::builtin::ItemKind;
 
 use crate::attribute::AttributeKind;
 use crate::entity::components::LookDirection;
@@ -123,23 +123,14 @@ impl LivingEntity {
     }
 
     /// `EntityTypeTags.CAN_FLOAT_WHILE_RIDDEN`: which mounts the fluid travel
-    /// floats at the surface (camels and the horse family in 26.3).
+    /// floats at the surface.
     pub fn can_float_while_ridden(&self) -> bool {
-        matches!(
-            self.entity_type,
-            EntityKind::Horse
-                | EntityKind::ZombieHorse
-                | EntityKind::Mule
-                | EntityKind::Donkey
-                | EntityKind::Camel
-                | EntityKind::CamelHusk
-        )
+        pomme_registry::tags::entities::CAN_FLOAT_WHILE_RIDDEN.contains(&self.entity_type)
     }
 
     /// `PowderSnowBlock.canEntityWalkOnPowderSnow`: the
     /// `POWDER_SNOW_WALKABLE_MOBS` tag, or leather boots on a living entity.
-    /// A camel is in neither, so it never walks on powder snow.
-    pub fn can_walk_on_powder_snow(&self) -> bool {
+    pub(crate) fn can_walk_on_powder_snow(&self) -> bool {
         pomme_registry::tags::entities::POWDER_SNOW_WALKABLE_MOBS.contains(&self.entity_type)
             || matches!(
                 self.equipment(EquipmentSlot::Feet),

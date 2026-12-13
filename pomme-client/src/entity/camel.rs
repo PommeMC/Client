@@ -731,13 +731,6 @@ mod tests {
         (store, table)
     }
 
-    /// `travel`, run against a bare world with no fluid, wall or climbable.
-    fn open_air() -> (ChunkStore, BlockStateTable) {
-        (ChunkStore::with_origin_chunk(), BlockStateTable::native())
-    }
-
-    /// A stone wall at z = 3 the camel pushes into, with `fill` cells in its
-    /// own lane (0, y, 0..3) for `y` in `60..72`.
     fn wall_and_column(fill: &str, props: &[(&str, &str)]) -> (ChunkStore, BlockStateTable) {
         let table = BlockStateTable::native();
         let store = ChunkStore::with_origin_chunk();
@@ -773,7 +766,7 @@ mod tests {
         on_ladder.position = Position::new(0.5, 68.0, 0.5);
         ride(&mut on_ladder, &ladder, 6);
 
-        let air = open_air();
+        let air = (ChunkStore::with_origin_chunk(), BlockStateTable::native());
         let mut free = saddled_camel();
         free.position = Position::new(0.5, 68.0, 0.5);
         ride(&mut free, &air, 6);
@@ -806,9 +799,6 @@ mod tests {
         assert!(camel.position.y > 62.0, "y={}", camel.position.y);
     }
 
-    /// A camel is not in `POWDER_SNOW_WALKABLE_MOBS` and wears no leather
-    /// boots, so powder snow never lifts it: it isn't lifted into the .2
-    /// climb even when it pushes into it.
     #[test]
     fn powder_snow_never_lifts_a_camel() {
         let table = BlockStateTable::native();
