@@ -5521,7 +5521,7 @@ mod tests {
         sync_living_attribute_mirrors, sync_player_attribute_mirrors, sync_respawn_attributes,
     };
     use crate::app::input::{InputState, KeyBindings, gamepad_movement_axes};
-    use crate::chat_component::{Argument, Component, Content, Resolver};
+    use crate::chat_component::{Argument, Component, ComponentText, Content, Resolver};
     use crate::attribute::{
         AttributeKind, AttributeMap, AttributeModifier, AttributeModifierOperation,
         AttributeSnapshot,
