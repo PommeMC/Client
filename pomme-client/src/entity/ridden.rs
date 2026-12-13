@@ -89,13 +89,6 @@ pub struct RiddenState {
     pub no_gravity: bool,
 }
 
-impl RiddenState {
-    /// `Entity.isInLava`, from the contact `update_fluids` recorded.
-    pub fn is_in_lava(&self) -> bool {
-        self.lava_height > 0.0
-    }
-}
-
 /// An attribute's value, the server's or the type's own base before it
 /// has sent one.
 pub fn attribute(mob: &LivingEntity, attribute: AttributeKind) -> f64 {

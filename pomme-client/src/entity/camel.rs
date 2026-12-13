@@ -794,7 +794,7 @@ mod tests {
         let mut sunk = saddled_camel();
         sunk.position = Position::new(0.5, 62.0, 0.5);
         ride(&mut sunk, &lava, 10);
-        assert!(sunk.ridden.is_in_lava());
+        assert!(sunk.ridden.lava_height > 0.0);
         assert!(
             62.0 - sunk.position.y < air_sink,
             "sank {}",
@@ -809,7 +809,7 @@ mod tests {
         camel.position = Position::new(0.5, 60.0, 0.5);
         camel.ridden.rider = pressing_forward();
         ride(&mut camel, &lava, 20);
-        assert!(camel.ridden.is_in_lava());
+        assert!(camel.ridden.lava_height > 0.0);
         assert!(camel.position.z > 0.5, "z={}", camel.position.z);
         assert_eq!(camel.position.x, 0.5);
     }

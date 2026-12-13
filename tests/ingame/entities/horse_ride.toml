@@ -59,6 +59,12 @@ screenshot = "riding_horse"
 chat = "/fill 1490 -60 12 1510 -58 12 minecraft:air"
 
 [[step]]
+look_at = [1495.5, -59.0, 11.3]
+
+[[step]]
+expect = { entity = "horse", y_rot = 90.0 }
+
+[[step]]
 key_down = { action = "key.jump" }
 
 [[step]]

@@ -8649,7 +8649,7 @@ pub(crate) fn pickup_target(
 fn jumpable_vehicle_cooldown(vehicle: &LivingEntity) -> Option<i32> {
     let saddled = vehicle.equipment(EquipmentSlot::Saddle).is_some();
     if is_equine(&vehicle.entity_type) {
-        saddled.then_some(0)
+        crate::entity::horse::can_jump(saddled).then_some(0)
     } else if is_camel(vehicle.entity_type) {
         vehicle
             .camel
