@@ -795,8 +795,8 @@ impl GameState {
         self.jumpable_vehicle_cooldown().is_some()
     }
 
-    /// The saddled camel this client moves (`isLocalInstanceAuthoritative`).
-    pub fn steered_camel(&self) -> Option<i32> {
+    /// The saddled mount this client moves (`isLocalInstanceAuthoritative`).
+    pub fn steered_mount(&self) -> Option<i32> {
         self.controlled_vehicle_id.filter(|id| {
             self.entity_store
                 .living
@@ -807,7 +807,7 @@ impl GameState {
 
     /// The vehicle this client moves and reports with `MoveVehicle`.
     pub fn steered_vehicle(&self) -> Option<i32> {
-        self.steered_boat().or_else(|| self.steered_camel())
+        self.steered_boat().or_else(|| self.steered_mount())
     }
 
     /// The ridden vehicle when it is living; the living-store lookup is

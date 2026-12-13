@@ -26,7 +26,7 @@ use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
 use crate::entity::minecart::is_minecart;
 use crate::entity::ridden::Rider;
-use crate::entity::{camel, is_camel};
+use crate::entity::{camel, horse, is_camel, is_equine};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
 use crate::physics::collision::CollisionWorld;
@@ -1015,7 +1015,7 @@ struct ResolvedPlayerCorrection {
 
 /// `ServerboundMoveVehiclePacket.fromEntity`.
 fn move_vehicle_packet(vehicle: &crate::entity::LivingEntity) -> Vec<u8> {
-    let y_rot = if is_camel(vehicle.entity_type) {
+    let y_rot = if is_camel(vehicle.entity_type) || is_equine(&vehicle.entity_type) {
         vehicle.look_dir.y_rot_deg()
     } else {
         vehicle.body_y_rot_deg
@@ -2770,13 +2770,13 @@ impl AppCore {
                                 renderer.set_camera_look_dir(look);
                             }
                             // `AbstractHorse.addPassenger`.
-                            if let Some(camel) = game
+                            if let Some(mount) = game
                                 .entity_store
                                 .living
                                 .get(&vehicle)
-                                .filter(|v| is_camel(v.entity_type))
+                                .filter(|v| is_camel(v.entity_type) || is_equine(&v.entity_type))
                             {
-                                let look = camel.look_dir;
+                                let look = mount.look_dir;
                                 game.player.look_dir = look;
                                 game.player.prev_look_dir = look;
                                 renderer.set_camera_look_dir(look);
@@ -4484,7 +4484,7 @@ impl AppCore {
         // remote entities when riding one it doesn't move itself.
         game.rider_yaw_turn = 0.0;
         game.entity_store.game_time = game.sky_state.game_time as i64;
-        Self::tick_steered_camel(renderer, game);
+        Self::tick_steered_mount(renderer, game);
         if game.riding_vehicle_id.is_some() && game.steered_boat().is_none() {
             self.tick_remote_entities(game);
             self.tick_local_player(renderer, connection, game);
@@ -4795,13 +4795,17 @@ impl AppCore {
                     action: PlayerCommand::StartRidingJump,
                     data: amount,
                 });
-                // TODO: `onPlayerJump` of a ridden horse, which pomme leaves
+                // TODO: `handleStartJump`'s sound and rear, which pomme leaves
                 // to the server.
-                if let Some(camel) = game
-                    .steered_camel()
+                if let Some(mount) = game
+                    .steered_mount()
                     .and_then(|id| game.entity_store.living.get_mut(&id))
                 {
-                    camel::on_player_jump(camel, amount);
+                    if is_camel(mount.entity_type) {
+                        camel::on_player_jump(mount, amount);
+                    } else {
+                        horse::on_player_jump(mount, amount);
+                    }
                 }
             } else if !p.was_jump_pressed && jump_held {
                 p.jump_riding_ticks = 0;
@@ -5134,10 +5138,10 @@ impl AppCore {
             .send_raw(pomme_protocol::wire::encode_paddle_boat(left, right));
     }
 
-    /// `Camel.tick` for the camel the player steers, from the keys it held
-    /// last tick; it ticks before its rider.
-    fn tick_steered_camel(renderer: &Renderer, game: &mut GameState) {
-        let Some(id) = game.steered_camel() else {
+    /// `Camel.tick`/`AbstractHorse.tickRidden` for the mount the player
+    /// steers, from the keys it held last tick; it ticks before its rider.
+    fn tick_steered_mount(renderer: &Renderer, game: &mut GameState) {
+        let Some(id) = game.steered_mount() else {
             return;
         };
         let rider = Rider {
@@ -5147,14 +5151,19 @@ impl AppCore {
             look: renderer.camera_look_dir(),
         };
         let colliders = game.collidable_entity_boxes();
-        let Some(camel) = game.entity_store.living.get_mut(&id) else {
+        let game_time = game.entity_store.game_time;
+        let Some(mount) = game.entity_store.living.get_mut(&id) else {
             return;
         };
-        camel.camel.game_time = game.entity_store.game_time;
-        camel.ridden.rider = rider;
         let world = CollisionWorld::new(&game.chunk_store, game.block_registry.block_state_table())
             .with_extra_boxes(&colliders);
-        camel::tick_ridden(camel, world, game.block_registry.tags());
+        mount.ridden.rider = rider;
+        if is_camel(mount.entity_type) {
+            mount.camel.game_time = game_time;
+            camel::tick_ridden(mount, world, game.block_registry.tags());
+        } else {
+            horse::tick_ridden(mount, world, game.block_registry.tags());
+        }
     }
 
     /// `LocalPlayer.sendChanges` for a passenger: its look, then the vehicle

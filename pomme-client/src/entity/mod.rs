@@ -1693,9 +1693,10 @@ impl LivingEntity {
     }
 
     /// Whether its rider's client moves it (`getControllingPassenger` of a
-    /// saddled camel), which makes the rider the one that simulates it.
+    /// saddled mount), which makes the rider the one that simulates it.
     pub fn is_steerable(&self) -> bool {
-        is_camel(self.entity_type) && self.equipment(EquipmentSlot::Saddle).is_some()
+        (is_camel(self.entity_type) || is_equine(&self.entity_type))
+            && self.equipment(EquipmentSlot::Saddle).is_some()
     }
 
     pub fn tick_interpolation(&mut self) {
@@ -4660,6 +4661,46 @@ mod tests {
         entity.set_equipment(EquipmentSlot::Saddle, ItemStack::Empty);
         assert_eq!(entity.equipment(EquipmentSlot::Head), None);
         assert_eq!(entity.equipment(EquipmentSlot::Saddle), None);
+    }
+
+    #[test]
+    fn only_saddled_camels_and_horses_are_steerable() {
+        let saddled = |kind| {
+            let mut entity = LivingEntity::new(
+                kind,
+                Position::default(),
+                LookDirection::default(),
+                uuid::Uuid::nil(),
+            );
+            entity.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
+            entity.is_steerable()
+        };
+        for kind in [
+            EntityKind::Camel,
+            EntityKind::CamelHusk,
+            EntityKind::Horse,
+            EntityKind::SkeletonHorse,
+            EntityKind::ZombieHorse,
+            EntityKind::Donkey,
+            EntityKind::Mule,
+        ] {
+            assert!(saddled(kind), "{kind:?} should be steerable");
+        }
+        for kind in [
+            EntityKind::Llama,
+            EntityKind::TraderLlama,
+            EntityKind::Pig,
+            EntityKind::Strider,
+        ] {
+            assert!(!saddled(kind), "{kind:?} should not be steerable");
+        }
+        let unsaddled = LivingEntity::new(
+            EntityKind::Horse,
+            Position::default(),
+            LookDirection::default(),
+            uuid::Uuid::nil(),
+        );
+        assert!(!unsaddled.is_steerable());
     }
 
     #[test]

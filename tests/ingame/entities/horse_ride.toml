@@ -1,0 +1,82 @@
+# A saddled horse ridden by the player: it rides the way the rider faces into a
+# wall, then a charged jump lifts it and the jump bar shows.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1500.5 -60 0.5 0 20"
+
+[[step]]
+timeout_ms = 30000
+expect = { player = { position = [1500.5, -60.0, 0.5] } }
+
+[[step]]
+option = { gui_scale = 3 }
+
+[[step]]
+chat = "/fill 1490 -60 12 1510 -58 12 minecraft:stone"
+
+[[step]]
+chat = "/summon minecraft:horse 1500.5 -60 5.5 {NoAI:1b,Rotation:[0f,0f],Tame:1b,equipment:{saddle:{id:\"minecraft:saddle\",count:1}}}"
+
+[[step]]
+expect = { entity = "horse", at = [1500.5, -60.0, 5.5] }
+
+[[step]]
+chat = "/ride @s mount @e[type=horse,limit=1]"
+
+[[step]]
+expect = { riding = true }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+key_down = { action = "key.forward" }
+
+[[step]]
+wait_ms = 4000
+
+[[step]]
+key_up = { action = "key.forward" }
+
+[[step]]
+expect = { entity = "horse", at = [1500.5, -60.0, 11.3] }
+timeout_ms = 5000
+
+[[step]]
+screenshot = "riding_horse"
+
+[[step]]
+chat = "/fill 1490 -60 12 1510 -58 12 minecraft:air"
+
+[[step]]
+key_down = { action = "key.jump" }
+
+[[step]]
+wait_ms = 700
+
+[[step]]
+key_up = { action = "key.jump" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "horse_jump"
+
+[[step]]
+key_down = { action = "key.sneak" }
+
+[[step]]
+expect = { riding = false }
+
+[[step]]
+key_up = { action = "key.sneak" }
+
+[[step]]
+chat = "/kill @e[type=!player]"
