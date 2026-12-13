@@ -20,7 +20,7 @@ use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
 use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
-use crate::chat_component::ComponentText;
+use crate::chat_component::{Argument, Component, ComponentText, Content};
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
@@ -2800,10 +2800,7 @@ impl AppCore {
                                     }),
                                 );
                             }
-                            let key = self.input.key_bindings.key_name(Action::Sneak);
-                            let hint = crate::lang::translate("mount.onboard")
-                                .unwrap_or("Press %s to Dismount")
-                                .replace("%s", &key);
+                            let hint = dismount_hint(&self.input.key_bindings);
                             game.action_bar = Some((
                                 vec![crate::ui::text::TextSpan::new(hint, [1.0; 4])],
                                 game.tick_count,
@@ -5429,6 +5426,16 @@ fn worn_for<'a>(
     }
 }
 
+fn dismount_hint(bindings: &crate::app::input::KeyBindings) -> String {
+    Component::translate(
+        "mount.onboard",
+        vec![Argument::Component(Box::new(Component::new(
+            Content::Keybind("key.sneak".into()),
+        )))],
+    )
+    .plain_text_with_bindings(bindings)
+}
+
 /// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`, narrowed over the
 /// first second of `bow_draw_ticks`. `effect_scale` is the `fovEffectScale`
 /// accessibility value (1.0 = full effect).
@@ -5509,11 +5516,12 @@ mod tests {
     use super::{
         CHUNK_PACKET_BUDGET, CursorOp, DeathRoute, HeadProfile, MENU_REPEAT_DELAY,
         MENU_REPEAT_INTERVAL, RepeatStepper, accepted_player_chat_tag, cursor_step, death_route,
-        player_input_state, resolve_corrected_look, resolve_head_profile,
+        dismount_hint, player_input_state, resolve_corrected_look, resolve_head_profile,
         resolve_player_position_correction, serverbound_player_input,
         sync_living_attribute_mirrors, sync_player_attribute_mirrors, sync_respawn_attributes,
     };
-    use crate::app::input::{InputState, gamepad_movement_axes};
+    use crate::app::input::{InputState, KeyBindings, gamepad_movement_axes};
+    use crate::chat_component::{Argument, Component, Content, Resolver};
     use crate::attribute::{
         AttributeKind, AttributeMap, AttributeModifier, AttributeModifierOperation,
         AttributeSnapshot,
@@ -5523,6 +5531,31 @@ mod tests {
     use crate::player::tab_list::{PlayerInfoEntry, TabList};
     use crate::player::{LocalPlayer, valid_player_name};
     use crate::ui::chat::ChatMessageTag;
+
+    #[test]
+    fn dismount_hint_formats_the_indexed_keybind_placeholder() {
+        struct Text;
+        impl Resolver for Text {
+            fn translate(&self, _: &str) -> Option<&str> {
+                Some("Press %1$s to dismount")
+            }
+            fn keybind<'a>(&self, _: &'a str) -> std::borrow::Cow<'a, str> {
+                "key.sneak".into()
+            }
+        }
+        let hint = Component::new(Content::Translate {
+            key: "mount.onboard".into(),
+            fallback: None,
+            args: vec![Argument::Component(Box::new(Component::new(
+                Content::Keybind("key.sneak".into()),
+            )))],
+        });
+        assert_eq!(
+            hint.plain_text_with(&Text),
+            "Press Left Shift to dismount"
+        );
+        assert_eq!(dismount_hint(&KeyBindings::default()), hint.plain_text());
+    }
 
     fn tab_list_with(uuid: uuid::Uuid, name: &str, textures: Option<&str>) -> TabList {
         let mut tab_list = TabList::new();

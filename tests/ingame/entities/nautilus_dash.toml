@@ -19,6 +19,9 @@ timeout_ms = 30000
 option = { gui_scale = 3 }
 
 [[step]]
+chat = "/fill 1493 -61 1 1507 -56 11 minecraft:glass"
+
+[[step]]
 chat = "/fill 1494 -60 2 1506 -57 10 minecraft:water"
 
 [[step]]
@@ -61,4 +64,4 @@ key_up = { action = "key.sneak" }
 chat = "/kill @e[type=!player]"
 
 [[step]]
-chat = "/fill 1494 -60 2 1506 -57 10 minecraft:air"
+chat = "/fill 1493 -61 1 1507 -56 11 minecraft:air"
