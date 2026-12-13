@@ -1,5 +1,6 @@
 pub mod boat;
 pub mod body_rotation;
+pub mod camel;
 pub mod components;
 pub mod creaking;
 pub mod dimensions;
@@ -8,11 +9,14 @@ pub mod elytra;
 pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
+pub mod horse;
 pub mod illusioner;
+pub mod leash;
 pub mod light;
 pub mod minecart;
 pub mod minecart_lerp;
 pub mod non_living;
+pub mod ridden;
 pub mod shadow;
 pub mod vehicle;
 pub mod villager;
@@ -390,6 +394,10 @@ impl ArmadilloState {
 
 /// `ArmadilloState.SCARED.animationDuration()`.
 const ARMADILLO_SCARED_ANIMATION_TICKS: i64 = 50;
+/// `AbstractNautilus.DASH_COOLDOWN_TICKS`.
+const NAUTILUS_DASH_COOLDOWN_TICKS: u32 = 40;
+/// `AbstractNautilus.DASH_MINIMUM_DURATION_TICKS`, below which a dash ends.
+const NAUTILUS_DASH_MINIMUM_DURATION_TICKS: u32 = 5;
 
 /// Vanilla `Fox` client state: the synced flags byte and the crouch spring
 /// (`Fox.tick`). The interested head tilt reuses the wolf's spring.
@@ -719,12 +727,27 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
             | EntityKind::HappyGhast
             | EntityKind::Strider
             | EntityKind::Hoglin
+            | EntityKind::Nautilus
+            | EntityKind::ZombieNautilus
     ) || is_equine(&kind)
         || is_llama(kind)
+        || is_camel(kind)
 }
 
 /// `Pose.CROUCHING`'s id.
 pub const POSE_CROUCHING: u32 = 5;
+/// `Pose.SITTING`'s id.
+pub const POSE_SITTING: u32 = 10;
+
+/// `Camel` and its `CamelHusk` subclass.
+pub fn is_camel(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Camel | EntityKind::CamelHusk)
+}
+
+/// Vanilla `AbstractNautilus`.
+pub fn is_nautilus(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Nautilus | EntityKind::ZombieNautilus)
+}
 
 /// `LivingEntity.getVoicePitch`: a baby's voice an octave-ish higher.
 pub fn voice_pitch(is_baby: bool) -> f32 {
@@ -859,6 +882,10 @@ pub struct LivingEntity {
     pub is_baby: bool,
     /// `AgeableMob.AGE_LOCKED`: a baby held at its age by a golden dandelion.
     pub age_locked: bool,
+    /// `AbstractNautilus.DASH`.
+    pub dashing: bool,
+    /// `AbstractNautilus.dashCooldown`, vanilla's `getJumpCooldown`.
+    pub dash_cooldown: u32,
     pub is_crouching: bool,
     /// Vanilla LivingEntity SLEEPING_POS metadata.
     pub sleeping_pos: Option<BlockPos>,
@@ -1026,6 +1053,8 @@ pub struct LivingEntity {
     pub illusioner: illusioner::IllusionerSim,
     pub guardian: guardian::GuardianSim,
     pub creaking: creaking::CreakingSim,
+    pub camel: camel::CamelSim,
+    pub ridden: ridden::RiddenState,
     pub warden: warden::WardenSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
@@ -1310,6 +1339,9 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
     if let Some(size) = entity.size_scale() {
         return EntityDimensions::scalable(dims.width * size, dims.height * size);
     }
+    if is_camel(entity.entity_type) {
+        return camel::dimensions(&entity.camel, entity.is_baby, dims);
+    }
     if entity.is_baby {
         dims = dims.baby(entity.entity_type);
     }
@@ -1342,10 +1374,10 @@ fn pushes_local_player(entity: &LivingEntity) -> bool {
 }
 
 /// The pusher's `isPushable`, which gates only the reciprocal impulse.
-// TODO: AbstractHorse.isPushable is `!isVehicle()`; ridden equines aren't
-// tracked.
+// TODO: climbing mobs and Warden / Creaking are not pushable either.
 fn accepts_reciprocal_push(entity: &LivingEntity) -> bool {
-    is_equine(&entity.entity_type) || is_llama(entity.entity_type) || entity.health > 0.0
+    !entity.is_vehicle
+        && (is_equine(&entity.entity_type) || is_llama(entity.entity_type) || entity.health > 0.0)
 }
 
 /// `Entity.push(Entity)` impulses as (local player, remote entity).
@@ -1413,6 +1445,8 @@ impl LivingEntity {
             prev_walk_anim_speed: 0.0,
             is_baby: false,
             age_locked: false,
+            dashing: false,
+            dash_cooldown: 0,
             is_crouching: false,
             sleeping_pos: None,
             // Spawn grounded: on_ground is packet-driven and a stationary
@@ -1525,6 +1559,8 @@ impl LivingEntity {
             illusioner: illusioner::IllusionerSim::default(),
             guardian: guardian::GuardianSim::default(),
             creaking: creaking::CreakingSim::default(),
+            camel: camel::CamelSim::default(),
+            ridden: ridden::RiddenState::default(),
             warden: warden::WardenSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
@@ -1664,13 +1700,25 @@ impl LivingEntity {
         true
     }
 
-    pub fn tick_interpolation(&mut self) {
+    /// What `tick` keeps of the last tick before it changes anything.
+    pub fn save_previous_state(&mut self) {
         self.prev_position = self.position;
         self.prev_look_dir = self.look_dir;
         self.prev_head_y_rot_deg = self.head_y_rot_deg;
         self.prev_body_y_rot_deg = self.body_y_rot_deg;
         self.prev_velocity = self.velocity;
         self.fall_fly_ticks = next_fall_fly_ticks(self.fall_fly_ticks, self.is_fall_flying);
+    }
+
+    /// Whether its rider's client moves it (`getControllingPassenger` of a
+    /// saddled mount), which makes the rider the one that simulates it.
+    pub fn is_steerable(&self) -> bool {
+        (is_camel(self.entity_type) || is_equine(&self.entity_type))
+            && self.equipment(EquipmentSlot::Saddle).is_some()
+    }
+
+    pub fn tick_interpolation(&mut self) {
+        self.save_previous_state();
 
         let interpolated = self.interpolate();
         // `EnderDragon.aiStep` replaces `LivingEntity.aiStep`.
@@ -1800,7 +1848,10 @@ impl LivingEntity {
             height
         } else if self.entity_type == EntityKind::Sniffer {
             2.05 * bounds(self.is_baby) / bounds(false)
-        } else if self.entity_type == EntityKind::ArmorStand || self.size_scale().is_some() {
+        } else if self.entity_type == EntityKind::ArmorStand
+            || self.size_scale().is_some()
+            || is_camel(self.entity_type)
+        {
             // A marker's `MARKER_DIMENSIONS` are 0 by 0, a small stand's half,
             // and a cube mob's or phantom's scale with its size.
             living_entity_dimensions(self).height
@@ -1883,6 +1934,28 @@ impl LivingEntity {
         }
         self.flapping *= 0.9;
         self.flap += self.flapping * 2.0;
+    }
+
+    /// `AbstractNautilus.onSyncedDataUpdated`: any received DASH value starts
+    /// the cooldown unless it is already running or the mob has not ticked.
+    fn set_dashing(&mut self, dashing: bool) {
+        self.dashing = dashing;
+        if self.age_in_ticks > 0 && self.dash_cooldown == 0 {
+            self.dash_cooldown = NAUTILUS_DASH_COOLDOWN_TICKS;
+        }
+    }
+
+    /// `AbstractNautilus.tick`'s dash: the flag ends below the minimum and
+    /// the cooldown counts down. TODO: its dash-ready sound and the `BUBBLE`
+    /// trail it spawns in water, which pomme has no particle for.
+    fn tick_dash(&mut self) {
+        if self.dashing
+            && self.dash_cooldown
+                < NAUTILUS_DASH_COOLDOWN_TICKS - NAUTILUS_DASH_MINIMUM_DURATION_TICKS
+        {
+            self.dashing = false;
+        }
+        self.dash_cooldown = self.dash_cooldown.saturating_sub(1);
     }
 
     /// Client-side springs for the wolf beg tilt / shake ramp, cat lie-down
@@ -2133,7 +2206,16 @@ impl LivingEntity {
             EntityKind::Armadillo => {
                 self.armadillo.tick(i64::from(self.age_in_ticks) + 1);
                 if self.armadillo.is_scared() {
-                    self.head_y_rot_deg += wrap_degrees(self.body_y_rot_deg - self.head_y_rot_deg);
+                    self.clamp_head_rotation_to_body(0.0);
+                }
+            }
+            // `Camel.tick`: `clampHeadRotationToBody` while it refuses to move.
+            kind if is_camel(kind) => {
+                let grounded = self.on_ground || self.is_in_water;
+                self.camel
+                    .tick(i64::from(self.age_in_ticks) + 1, grounded, self.is_in_water);
+                if self.camel.refuse_to_move() {
+                    self.clamp_head_rotation_to_body(body_rotation::max_head_y_rot(kind));
                 }
             }
             EntityKind::Goat => self.goat.tick(),
@@ -2185,6 +2267,7 @@ impl LivingEntity {
                 self.bat_anim_start = Some(self.age_in_ticks + 1);
             }
             k if is_equine(&k) => self.tick_equine_anims(),
+            k if is_nautilus(k) => self.tick_dash(),
             EntityKind::IronGolem => {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
                 self.golem_offer_flower_ticks = self.golem_offer_flower_ticks.saturating_sub(1);
@@ -2198,6 +2281,12 @@ impl LivingEntity {
             }
             _ => {}
         }
+    }
+
+    /// Vanilla `Mob.clampHeadRotationToBody`.
+    fn clamp_head_rotation_to_body(&mut self, limit: f32) {
+        let delta = wrap_degrees(self.body_y_rot_deg - self.head_y_rot_deg);
+        self.head_y_rot_deg += delta - delta.clamp(-limit, limit);
     }
 
     /// Vanilla `tickHeadTurn` for this tick's move of (`dx`, `dz`):
@@ -2216,6 +2305,11 @@ impl LivingEntity {
         }
         // A scared armadillo's control skips its client tick.
         if self.entity_type == EntityKind::Armadillo && self.armadillo.is_scared() {
+            return;
+        }
+        // `CamelBodyRotationControl.clientTick` skips it while it sits or
+        // changes pose.
+        if is_camel(self.entity_type) && self.camel.refuse_to_move() {
             return;
         }
         // `Endermite.tick`: the body is set to the yaw before the control
@@ -2639,6 +2733,8 @@ pub struct EntityStore {
     pub living: HashMap<i32, LivingEntity>,
     /// Vanilla `Level.isThundering`, set by the caller before each tick.
     pub thundering: bool,
+    /// Vanilla `Level.getGameTime`, set by the caller before each tick.
+    pub game_time: i64,
 }
 
 impl EntityStore {
@@ -2646,6 +2742,7 @@ impl EntityStore {
         Self {
             living: HashMap::new(),
             thundering: false,
+            game_time: 0,
         }
     }
 
@@ -2730,6 +2827,7 @@ impl EntityStore {
             }
             (_, 3, Bool(b)) => entity.custom_name_visible = b,
             (k, 5, Bool(b)) if is_boat(k) => entity.boat_sim.no_gravity = b,
+            (k, 5, Bool(b)) if is_camel(k) => entity.ridden.no_gravity = b,
             // Boats aren't living: `VehicleEntity` 8-10, `AbstractBoat` 11-13.
             (k, 8..=10, value) if is_boat(k) => {
                 entity.boat_sim.hurt.apply_data(index, &value);
@@ -2876,6 +2974,14 @@ impl EntityStore {
             (kind, 17, Int(id)) if is_guardian(kind) => {
                 entity.guardian.set_attack_target(id);
             }
+            // `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
+            (kind, 19, Bool(b)) if is_camel(kind) => {
+                entity.camel.set_dashing(b, entity.age_in_ticks == 0);
+            }
+            (kind, 20, Long(tick)) if is_camel(kind) => {
+                entity.camel.set_last_pose_change_tick(tick);
+            }
+            (k, 20, Bool(b)) if is_nautilus(k) => entity.set_dashing(b),
             (EntityKind::Creaking, 16, Bool(b)) => entity.creaking.set_can_move(b),
             (EntityKind::Creaking, 17, Bool(b)) => entity.creaking.set_active(b),
             (EntityKind::Creaking, 18, Bool(b)) => entity.creaking.set_tearing_down(b),
@@ -2920,6 +3026,7 @@ impl EntityStore {
     pub fn set_pose(&mut self, id: i32, pose: u32) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.is_crouching = pose == POSE_CROUCHING;
+            entity.camel.set_pose(pose);
             if entity.entity_type == EntityKind::Warden {
                 entity.warden.set_pose(pose as i32, entity.age_in_ticks);
             }
@@ -3245,6 +3352,7 @@ impl EntityStore {
     ) -> DVec3 {
         let mut local_push = DVec3::ZERO;
         let thundering = self.thundering;
+        let game_time = self.game_time;
         for (&id, entity) in &mut self.living {
             if is_boat(entity.entity_type) {
                 // The boat the player steers ticks before its rider.
@@ -3267,10 +3375,17 @@ impl EntityStore {
                 }
                 continue;
             }
-            entity.tick_interpolation();
+            // The camel its rider steers ticked before the rider.
+            let steered = Some(id) == controlled_vehicle_id && entity.is_steerable();
+            if !steered {
+                entity.tick_interpolation();
+            }
+            entity.camel.game_time = game_time;
             let dx = entity.position.x - entity.prev_position.x;
             let dz = entity.position.z - entity.prev_position.z;
-            entity.tick_body_rotation(dx, dz);
+            if !steered {
+                entity.tick_body_rotation(dx, dz);
+            }
             let dy = if omnidirectional_air_mover(entity.entity_type) {
                 entity.position.y - entity.prev_position.y
             } else {
@@ -3278,6 +3393,15 @@ impl EntityStore {
             };
             if entity.health <= 0.0 {
                 stop_walk_animation(
+                    &mut entity.walk_anim_pos,
+                    &mut entity.walk_anim_speed,
+                    &mut entity.prev_walk_anim_speed,
+                );
+            } else if is_camel(entity.entity_type) {
+                update_camel_walk_animation(
+                    &entity.camel,
+                    dx,
+                    dz,
                     &mut entity.walk_anim_pos,
                     &mut entity.walk_anim_speed,
                     &mut entity.prev_walk_anim_speed,
@@ -3389,9 +3513,40 @@ pub fn update_walk_animation(
     } else {
         (distance * 4.0).min(1.0)
     };
+    step_walk_animation(target_speed, 0.4, walk_pos, walk_speed, prev_walk_speed);
+}
+
+/// Vanilla `WalkAnimationState.update`.
+fn step_walk_animation(
+    target_speed: f32,
+    factor: f32,
+    walk_pos: &mut f32,
+    walk_speed: &mut f32,
+    prev_walk_speed: &mut f32,
+) {
     *prev_walk_speed = *walk_speed;
-    *walk_speed += (target_speed - *walk_speed) * 0.4;
+    *walk_speed += (target_speed - *walk_speed) * factor;
     *walk_pos += *walk_speed;
+}
+
+/// `Camel.updateWalkAnimation`: `update_walk_animation` with its own
+/// target speed and a slower blend.
+pub fn update_camel_walk_animation(
+    camel: &camel::CamelSim,
+    dx: f64,
+    dz: f64,
+    walk_pos: &mut f32,
+    walk_speed: &mut f32,
+    prev_walk_speed: &mut f32,
+) {
+    let distance = ((dx * dx + dz * dz) as f32).sqrt();
+    step_walk_animation(
+        camel.walk_target_speed(distance),
+        0.2,
+        walk_pos,
+        walk_speed,
+        prev_walk_speed,
+    );
 }
 
 pub fn wrap_degrees(deg: f32) -> f32 {
@@ -3428,9 +3583,10 @@ pub fn is_equine(kind: &EntityKind) -> bool {
 
 /// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor
 /// stands and bats never are.
-// TODO: nor while on a ladder, and a ridden horse isn't either.
+// TODO: nor while on a ladder.
 pub fn is_pushable(entity: &LivingEntity, spectator: bool) -> bool {
-    entity.health > 0.0
+    !entity.is_vehicle
+        && entity.health > 0.0
         && !matches!(entity.entity_type, EntityKind::ArmorStand | EntityKind::Bat)
         && !spectator
 }
@@ -3503,6 +3659,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
     is_boat(*kind)
         || is_equine(kind)
         || is_llama(*kind)
+        || is_camel(*kind)
         || is_illager(*kind)
         || is_guardian(*kind)
         || matches!(
@@ -3575,6 +3732,8 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::ZombifiedPiglin
                 | EntityKind::Hoglin
                 | EntityKind::Zoglin
+                | EntityKind::Nautilus
+                | EntityKind::ZombieNautilus
         )
 }
 
@@ -3602,6 +3761,7 @@ fn probes_water(kind: &EntityKind) -> bool {
             | EntityKind::Turtle
             | EntityKind::Axolotl
     ) || is_guardian(*kind)
+        || is_camel(*kind)
 }
 
 #[cfg(test)]
@@ -4031,6 +4191,29 @@ mod tests {
         // No jukebox block in an empty world: the next tick ends it.
         tick(&mut store);
         assert!(!store.living[&1].party_parrot);
+    }
+
+    #[test]
+    fn camel_dash_and_pose_land_past_the_horse_flags() {
+        let camel = EntityKind::Camel;
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, camel, Position::default());
+        store.apply_entity_data(1, 18, MetaValue::Bool(true));
+        assert_eq!(store.living[&1].camel.jump_cooldown(), 0);
+        assert!(!store.living[&1].camel.is_sitting());
+        store.living.get_mut(&1).unwrap().age_in_ticks = 1;
+        store.apply_entity_data(1, 19, MetaValue::Bool(true));
+        assert!(store.living[&1].camel.jump_cooldown() > 0);
+        store.apply_entity_data(1, 20, MetaValue::Long(-1));
+        assert!(store.living[&1].camel.is_sitting());
+
+        for protocol in [774, 767, 763] {
+            let as_native = |index| normalize_ageable_index_at(camel, index, protocol);
+            assert_eq!(as_native(18), 19, "{protocol}");
+            assert_eq!(as_native(19), 20, "{protocol}");
+        }
+        assert_eq!(normalize_ageable_index_at(camel, 18, 775), 18);
+        assert_eq!(normalize_ageable_index_at(camel, 19, 776), 19);
     }
 
     /// `Turtle.HAS_EGG`/`LAYING_EGG` land at 18/19 on every wire: 26.1 added
@@ -4550,6 +4733,46 @@ mod tests {
     }
 
     #[test]
+    fn only_saddled_camels_and_horses_are_steerable() {
+        let saddled = |kind| {
+            let mut entity = LivingEntity::new(
+                kind,
+                Position::default(),
+                LookDirection::default(),
+                uuid::Uuid::nil(),
+            );
+            entity.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
+            entity.is_steerable()
+        };
+        for kind in [
+            EntityKind::Camel,
+            EntityKind::CamelHusk,
+            EntityKind::Horse,
+            EntityKind::SkeletonHorse,
+            EntityKind::ZombieHorse,
+            EntityKind::Donkey,
+            EntityKind::Mule,
+        ] {
+            assert!(saddled(kind), "{kind:?} should be steerable");
+        }
+        for kind in [
+            EntityKind::Llama,
+            EntityKind::TraderLlama,
+            EntityKind::Pig,
+            EntityKind::Strider,
+        ] {
+            assert!(!saddled(kind), "{kind:?} should not be steerable");
+        }
+        let unsaddled = LivingEntity::new(
+            EntityKind::Horse,
+            Position::default(),
+            LookDirection::default(),
+            uuid::Uuid::nil(),
+        );
+        assert!(!unsaddled.is_steerable());
+    }
+
+    #[test]
     fn sleeping_metadata_moves_remote_living_entity_to_bed_center() {
         let mut store = EntityStore::new();
         spawn(
@@ -4587,10 +4810,14 @@ mod tests {
             (5, EntityKind::Zombie),
             (6, EntityKind::Parrot),
             (7, EntityKind::EnderDragon),
+            (8, EntityKind::Camel),
+            (9, EntityKind::Horse),
         ] {
             spawn(&mut store, id, kind, Position::new(0.25, 64.0, 0.0));
         }
         store.living.get_mut(&4).unwrap().health = 0.0;
+        store.living.get_mut(&8).unwrap().is_vehicle = true;
+        store.living.get_mut(&9).unwrap().is_vehicle = true;
 
         let local = Position::new(0.0, 64.0, 0.0);
         let local_box = Aabb::from_center(local.into(), 0.3, 0.9);
@@ -4606,10 +4833,10 @@ mod tests {
         );
         let expected = f64::from(0.05_f32) * 0.5;
 
-        // A normal mob, a remote player, and a dying mob all push the local
-        // player. Bat and Parrot override the vanilla push path and don't, and
-        // the dragon has `noPhysics`.
-        assert_eq!(impulse, DVec3::new(-expected * 3.0, 0.0, 0.0));
+        // A normal mob, a remote player, a dying mob, and vehicles all push
+        // the local player. Bat and Parrot override the vanilla push path and
+        // don't, and the dragon has `noPhysics`.
+        assert_eq!(impulse, DVec3::new(-expected * 5.0, 0.0, 0.0));
         assert_eq!(store.living[&1].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&2].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&3].velocity, DVec3::ZERO);
@@ -4620,6 +4847,30 @@ mod tests {
         // player.
         assert_eq!(store.living[&4].velocity, DVec3::ZERO);
         assert_eq!(store.living[&5].velocity, DVec3::ZERO);
+        // A vehicle never receives the reciprocal impulse. Its passengers
+        // remain pushable by mobs outside their vehicle stack.
+        assert_eq!(store.living[&8].velocity, DVec3::ZERO);
+        assert_eq!(store.living[&9].velocity, DVec3::ZERO);
+    }
+
+    #[test]
+    fn controlled_vehicle_position_sync_only_updates_its_base() {
+        let mut store = EntityStore::new();
+        spawn(
+            &mut store,
+            1,
+            EntityKind::Horse,
+            Position::new(0.5, 64.0, 0.5),
+        );
+        let horse = store.living.get_mut(&1).unwrap();
+        horse.velocity.y = 0.5413334;
+        horse.look_dir = LookDirection::new(90.0, 10.0);
+        let before = store.living[&1].position;
+        store.set_living_base(1, Position::new(0.5, 60.0, 0.5));
+        assert_eq!(store.living[&1].position, before);
+        assert_eq!(store.living[&1].velocity.y, 0.5413334);
+        assert_eq!(store.living[&1].look_dir.y_rot_deg(), 90.0);
+        assert_eq!(store.living[&1].position_base.y, 60.0);
     }
 
     #[test]
@@ -4709,6 +4960,56 @@ mod tests {
             entity.age_in_ticks, 1,
             "remote living entities must keep receiving client ticks"
         );
+    }
+
+    /// `AbstractNautilus.DASH` (index 20, past `TamableAnimal`'s flags and
+    /// owner) arms the 40-tick dash cooldown that `tick` counts down and
+    /// that ends a dash below its 5-tick minimum.
+    #[test]
+    fn nautilus_dash_arms_a_cooldown_and_ends_after_the_minimum_duration() {
+        let nautilus = EntityKind::Nautilus;
+        assert!(is_living_mob(&nautilus) && is_living_mob(&EntityKind::ZombieNautilus));
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, nautilus, Position::default());
+        store.apply_entity_data(1, 20, MetaValue::Bool(true));
+        assert!(store.living[&1].dashing, "the flag lands at 20");
+        assert_eq!(
+            store.living[&1].dash_cooldown, 0,
+            "data applied before the first tick starts no cooldown"
+        );
+
+        tick(&mut store);
+        store.apply_entity_data(1, 20, MetaValue::Bool(true));
+        assert_eq!(store.living[&1].dash_cooldown, NAUTILUS_DASH_COOLDOWN_TICKS);
+
+        for _ in 0..NAUTILUS_DASH_MINIMUM_DURATION_TICKS + 1 {
+            tick(&mut store);
+        }
+        assert!(store.living[&1].dashing);
+        tick(&mut store);
+        assert!(!store.living[&1].dashing);
+        for _ in 0..NAUTILUS_DASH_COOLDOWN_TICKS {
+            tick(&mut store);
+        }
+        assert_eq!(store.living[&1].dash_cooldown, 0);
+
+        // The nautilus arrives with 26.1 (protocol 775), where the
+        // age-locked flag already sits ahead of it: 20 on every wire version.
+        assert_eq!(normalize_ageable_index_at(nautilus, 20, 775), 20);
+        assert_eq!(normalize_ageable_index_at(nautilus, 20, 776), 20);
+    }
+
+    /// The dash cooldown belongs to `AbstractNautilus` only: a camel's own
+    /// dash keeps its flag at 19 and cooldown at 20 of its own class.
+    #[test]
+    fn a_camel_does_not_take_the_nautilus_dash() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Camel, Position::default());
+        store.living.get_mut(&1).unwrap().age_in_ticks = 1;
+        store.apply_entity_data(1, 20, MetaValue::Bool(true));
+        assert!(!store.living[&1].dashing);
+        assert_eq!(store.living[&1].dash_cooldown, 0);
+        assert_eq!(store.living[&1].camel.jump_cooldown(), 0);
     }
 
     #[test]

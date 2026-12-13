@@ -171,7 +171,8 @@ pub fn interact_on(target: Target, clicker: Clicker) -> Option<Taken> {
 /// item on it: `ItemFrame.interact` takes the click when the frame or the
 /// hand holds something (`fixed` isn't synced, so it's never set on the
 /// client), `Interaction.interact` always takes it, swinging only when it
-/// responds, and a painting's `Entity.interact` passes.
+/// responds, `LeashFenceKnotEntity.interact` always does on the client, and
+/// a painting's `Entity.interact` passes.
 pub fn non_living_interact(
     entity: &NonLivingEntity,
     passengers: usize,
@@ -186,6 +187,9 @@ pub fn non_living_interact(
         } else {
             Taken::Quiet
         });
+    }
+    if entity.is_leash_knot() {
+        return SWING;
     }
     swing_if(is_item_frame(entity.kind) && (entity.item.is_some() || clicker.held.is_some()))
 }

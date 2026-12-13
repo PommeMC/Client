@@ -1,0 +1,77 @@
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 1495.5 -57.5 10.5 145 30"
+
+[[step]]
+timeout_ms = 30000
+expect = { player = { position = [1495.5, -57.5, 10.5] } }
+
+[[step]]
+expect = { block = "grass_block", at = [1500, -61, 2] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 1500 -60 2 oak_fence"
+
+[[step]]
+expect = { block = "oak_fence", at = [1500, -60, 2] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/summon leash_knot 1500 -60 2"
+
+[[step]]
+expect = { entity = "leash_knot" }
+
+[[step]]
+chat = "/summon camel 1500.5 -60 5.5 {NoAI:1b,Rotation:[180f,0f],leash:[I;1500,-60,2]}"
+
+[[step]]
+expect = { entity = "camel" }
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+look_at = [1500.0, -59.0, 4.0]
+
+[[step]]
+screenshot = "standing"
+
+[[step]]
+chat = "/data merge entity @e[type=camel,limit=1] {LastPoseTick:-1L}"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+screenshot = "sitting"
+
+[[step]]
+chat = "/tp @e[type=camel,limit=1] 1500.5 -60 8.5"
+
+[[step]]
+wait_ms = 600
+
+[[step]]
+screenshot = "standing_up"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/setblock 1500 -60 2 air"
+
+[[step]]
+chat = "/gamerule advance_time true"

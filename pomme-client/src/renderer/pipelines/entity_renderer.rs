@@ -7,8 +7,8 @@ use pomme_registry::builtin::{EntityKind, ItemKind};
 use serde::Deserialize;
 
 use crate::entity::components::Position;
-use crate::entity::dimensions;
 use crate::entity::minecart::MINECART_KINDS;
+use crate::entity::{dimensions, is_camel};
 use crate::player::default_skin;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::block_lighter::{LightLevels, UNLIT_LANE};
@@ -297,6 +297,7 @@ pub struct EntityRenderInfo {
     pub axolotl: entity_model::AxolotlAnims,
     pub panda: entity_model::PandaAnims,
     pub armadillo: entity_model::ArmadilloAnims,
+    pub camel: entity_model::CamelAnims,
     pub goat: entity_model::GoatAnims,
     pub ender_dragon: entity_model::EnderDragonAnims,
     pub wither: entity_model::WitherAnims,
@@ -438,6 +439,7 @@ impl Default for EntityRenderInfo {
             axolotl: entity_model::AxolotlAnims::default(),
             panda: entity_model::PandaAnims::default(),
             armadillo: entity_model::ArmadilloAnims::default(),
+            camel: entity_model::CamelAnims::default(),
             goat: entity_model::GoatAnims::default(),
             ender_dragon: entity_model::EnderDragonAnims::default(),
             wither: entity_model::WitherAnims::default(),
@@ -603,6 +605,8 @@ struct ArmorAssetDef {
     llama_body: Vec<ArmorLayerDef>,
     happy_ghast_body: Vec<ArmorLayerDef>,
     strider_saddle: Vec<ArmorLayerDef>,
+    camel_saddle: Vec<ArmorLayerDef>,
+    camel_husk_saddle: Vec<ArmorLayerDef>,
 }
 
 struct ArmorTextureLayer {
@@ -648,6 +652,8 @@ struct ArmorAsset {
     llama_body: Vec<ArmorTextureLayer>,
     happy_ghast_body: Vec<ArmorTextureLayer>,
     strider_saddle: Vec<ArmorTextureLayer>,
+    camel_saddle: Vec<ArmorTextureLayer>,
+    camel_husk_saddle: Vec<ArmorTextureLayer>,
 }
 
 struct ArmorMesh {
@@ -670,6 +676,8 @@ struct ArmorMeshes {
     happy_ghast_harness: [ArmorMesh; 2],
     /// `STRIDER_SADDLE`.
     strider_saddle: ArmorMesh,
+    /// `CAMEL_SADDLE` and `CAMEL_HUSK_SADDLE`, one layer definition.
+    camel_saddle: ArmorMesh,
     /// `ELYTRA` and `ELYTRA_BABY`.
     elytra: [ArmorMesh; 2],
 }
@@ -896,12 +904,16 @@ fn load_armor_asset_defs(resources: &dyn ResourceManager) -> HashMap<String, Arm
             let llama_body = layers("llama_body");
             let happy_ghast_body = layers("happy_ghast_body");
             let strider_saddle = layers("strider_saddle");
+            let camel_saddle = layers("camel_saddle");
+            let camel_husk_saddle = layers("camel_husk_saddle");
             (!humanoid.is_empty()
                 || !leggings.is_empty()
                 || !wings.is_empty()
                 || !llama_body.is_empty()
                 || !happy_ghast_body.is_empty()
-                || !strider_saddle.is_empty())
+                || !strider_saddle.is_empty()
+                || !camel_saddle.is_empty()
+                || !camel_husk_saddle.is_empty())
             .then_some((
                 id,
                 ArmorAssetDef {
@@ -911,6 +923,8 @@ fn load_armor_asset_defs(resources: &dyn ResourceManager) -> HashMap<String, Arm
                     llama_body,
                     happy_ghast_body,
                     strider_saddle,
+                    camel_saddle,
+                    camel_husk_saddle,
                 },
             ))
         })
@@ -969,6 +983,8 @@ fn load_armor_assets(
                     llama_body: def.llama_body.into_iter().map(build).collect(),
                     happy_ghast_body: def.happy_ghast_body.into_iter().map(build).collect(),
                     strider_saddle: def.strider_saddle.into_iter().map(build).collect(),
+                    camel_saddle: def.camel_saddle.into_iter().map(build).collect(),
+                    camel_husk_saddle: def.camel_husk_saddle.into_iter().map(build).collect(),
                 },
             )
         })
@@ -1007,6 +1023,7 @@ fn build_armor_meshes(device: &rhi::backend::Device) -> ArmorMeshes {
             build_armor_mesh(device, entity_model::bake_happy_ghast_harness_model(baby))
         }),
         strider_saddle: build_armor_mesh(device, entity_model::bake_strider_model()),
+        camel_saddle: build_armor_mesh(device, entity_model::bake_camel_saddle_model()),
         elytra: [false, true]
             .map(|baby| build_armor_mesh(device, entity_model::bake_elytra_model(baby))),
     }
@@ -1022,6 +1039,8 @@ fn destroy_armor_assets(device: &rhi::backend::Device, assets: &mut HashMap<Stri
             .chain(asset.llama_body)
             .chain(asset.happy_ghast_body)
             .chain(asset.strider_saddle)
+            .chain(asset.camel_saddle)
+            .chain(asset.camel_husk_saddle)
     }) {
         layer.texture.destroy(device);
         layer.set.destroy(device);
@@ -1168,6 +1187,7 @@ enum AnimationType {
     Fox,
     Panda,
     Armadillo,
+    Camel,
     Goat,
     /// Hoglin and zoglin.
     Hoglin,
@@ -1478,6 +1498,9 @@ fn mob_definitions() -> Vec<MobDef> {
     const TURTLE_BABY_TEX: &[&[ResourceId]] = tex_table!("turtle" => "turtle_baby");
     const ARMADILLO_TEX: &[&[ResourceId]] = tex_table!("armadillo" => "armadillo");
     const ARMADILLO_BABY_TEX: &[&[ResourceId]] = tex_table!("armadillo" => "armadillo_baby");
+    const CAMEL_TEX: &[&[ResourceId]] = tex_table!("camel" => "camel");
+    const CAMEL_BABY_TEX: &[&[ResourceId]] = tex_table!("camel" => "camel_baby");
+    const CAMEL_HUSK_TEX: &[&[ResourceId]] = tex_table!("camel" => "camel_husk");
     const GOAT_TEX: &[&[ResourceId]] = tex_table!("goat" => "goat");
     const GOAT_BABY_TEX: &[&[ResourceId]] = tex_table!("goat" => "goat_baby");
     const HOGLIN_TEX: &[&[ResourceId]] = tex_table!("hoglin" => "hoglin");
@@ -1728,6 +1751,32 @@ fn mob_definitions() -> Vec<MobDef> {
                 ARMADILLO_BABY_TEX,
                 64,
             )),
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        MobDef {
+            kind: EntityKind::Camel,
+            anim: AnimationType::Camel,
+            adult: vec![opaque(entity_model::bake_camel_model(), CAMEL_TEX, 128)],
+            baby: Some(opaque(
+                entity_model::bake_baby_camel_model(),
+                CAMEL_BABY_TEX,
+                64,
+            )),
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        // Vanilla `CamelHuskRenderer`: a `MobRenderer`, so a baby husk keeps
+        // the adult model.
+        MobDef {
+            kind: EntityKind::CamelHusk,
+            anim: AnimationType::Camel,
+            adult: vec![opaque(
+                entity_model::bake_camel_model(),
+                CAMEL_HUSK_TEX,
+                128,
+            )],
+            baby: None,
             adult_overlays: vec![],
             baby_overlays: vec![],
         },
@@ -2720,6 +2769,10 @@ fn mob_definitions() -> Vec<MobDef> {
         "lime_cushion", "pink_cushion", "gray_cushion", "light_gray_cushion", "cyan_cushion",
         "purple_cushion", "blue_cushion", "brown_cushion", "green_cushion", "red_cushion",
         "black_cushion");
+    const LEASH_KNOT_TEX: &[&[ResourceId]] = &[&[
+        resource_id!("minecraft:textures/entity/lead_knot/lead_knot.png"),
+        resource_id!("minecraft:textures/entity/lead_knot.png"),
+    ]];
     const PILLAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "pillager");
     const VINDICATOR_TEX: &[&[ResourceId]] = tex_table!("illager" => "vindicator");
     const EVOKER_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker");
@@ -2891,6 +2944,12 @@ fn mob_definitions() -> Vec<MobDef> {
             )],
             baby_overlays: vec![],
         },
+        // `LeashKnotRenderer`.
+        single(
+            EntityKind::LeashKnot,
+            AnimationType::Static,
+            opaque(entity_model::bake_leash_knot_model(), LEASH_KNOT_TEX, 32),
+        ),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
@@ -3310,7 +3369,20 @@ impl EntityRenderer {
                 let layers = self.equipment_layers(harness, |asset| &asset.happy_ghast_body);
                 self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
             }
-            if let Some(saddle) = v.info.saddle.as_ref().filter(|_| !v.info.is_baby) {
+            if let Some(saddle) = &v.info.saddle
+                && is_camel(v.info.entity_kind)
+            {
+                let mesh = &self.armor_meshes.camel_saddle;
+                let husk = v.info.entity_kind == EntityKind::CamelHusk;
+                let layers = self.equipment_layers(saddle, |asset| {
+                    if husk {
+                        &asset.camel_husk_saddle
+                    } else {
+                        &asset.camel_saddle
+                    }
+                });
+                self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
+            } else if let Some(saddle) = v.info.saddle.as_ref().filter(|_| !v.info.is_baby) {
                 let mesh = &self.armor_meshes.strider_saddle;
                 let layers = self.equipment_layers(saddle, |asset| &asset.strider_saddle);
                 self.push_equipment_draws(vi, v, mesh, layers, worn, instances, &mut records);
@@ -3594,6 +3666,16 @@ impl EntityRenderer {
                 info.walk_anim_speed,
                 info.is_baby,
                 &info.armadillo,
+            ),
+            AnimationType::Camel => entity_model::compute_camel_anim(
+                model,
+                info.head_x_rot_deg,
+                local_head_y,
+                info.walk_anim_pos,
+                info.walk_anim_speed,
+                info.is_baby && info.entity_kind == EntityKind::Camel,
+                info.is_ridden,
+                &info.camel,
             ),
             AnimationType::Hoglin => entity_model::compute_hoglin_anim(
                 model,

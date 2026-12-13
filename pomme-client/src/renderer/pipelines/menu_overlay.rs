@@ -2674,6 +2674,7 @@ pub enum SpriteId {
     ToastSocialInteractions,
     ToastRightClick,
     JumpBarBackground,
+    JumpBarCooldown,
     JumpBarProgress,
     LocatorBarBackground,
     LocatorDotDefault0,
@@ -3410,6 +3411,11 @@ fn build_sprite_atlas(
         (
             SpriteId::JumpBarBackground,
             resource_id!("minecraft:textures/gui/sprites/hud/jump_bar_background.png"),
+            0.0,
+        ),
+        (
+            SpriteId::JumpBarCooldown,
+            resource_id!("minecraft:textures/gui/sprites/hud/jump_bar_cooldown.png"),
             0.0,
         ),
         (

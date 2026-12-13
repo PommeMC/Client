@@ -106,11 +106,15 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::Interaction
                 | EntityKind::Cushion
                 | EntityKind::ShulkerBullet
+                | EntityKind::LeashKnot
         )
         || is_minecart(kind)
         || super::display::is_display(kind)
 }
 
+/// `LeashFenceKnotEntity.OFFSET_Y`: how far above its block's bottom a knot
+/// sits.
+const KNOT_OFFSET_Y: f64 = 0.375;
 /// `MinecartFurnace.tick`'s `LARGE_SMOKE` height.
 const FURNACE_SMOKE_HEIGHT: f64 = 0.8;
 /// `MinecartTNT.tick`'s `SMOKE` height.
@@ -365,7 +369,11 @@ impl NonLivingEntity {
     /// `HangingEntity.recalculateBoundingBox`: the entity sits at the centre
     /// of the box `calculateBoundingBox` gives for its block and facing.
     fn recalculate_bounding_box(&mut self) {
-        if let Some(aabb) = self.bounding_box() {
+        if self.is_leash_knot() {
+            // `LeashFenceKnotEntity.recalculateBoundingBox`.
+            self.position = Position::from(knot_position(self.block_pos));
+            self.prev_position = self.position;
+        } else if let Some(aabb) = self.bounding_box() {
             let center = aabb.center();
             self.position = Position::from(center);
             self.prev_position = self.position;
@@ -379,6 +387,9 @@ impl NonLivingEntity {
 
     /// `Painting.calculateBoundingBox` and `ItemFrame.createBoundingBox`.
     pub fn bounding_box(&self) -> Option<Aabb> {
+        if self.is_leash_knot() {
+            return Some(EntityDimensions::of(self.kind).make_bounding_box(*self.position));
+        }
         let direction = self.direction;
         let center = self.block_pos.center() - direction.step() * 0.46875;
         let (center, width, height) = match self.kind {
@@ -440,7 +451,17 @@ impl NonLivingEntity {
     /// projectile is spent.
     // TODO: `EndCrystal` and `Cushion` take a player's projectile too.
     pub fn hurt_client(&self) -> bool {
-        self.is_hanging() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
+        self.is_block_anchored() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
+    }
+
+    pub fn is_leash_knot(&self) -> bool {
+        self.kind == EntityKind::LeashKnot
+    }
+
+    /// A `BlockAttachedEntity` whose `setPos` re-derives its position from
+    /// the block the point is in.
+    pub fn is_block_anchored(&self) -> bool {
+        self.is_hanging() || self.is_leash_knot()
     }
 
     /// `AbstractArrow.setInGround`: the client's own `set`, which fires
@@ -464,7 +485,7 @@ impl NonLivingEntity {
     /// `Interaction`, `PrimedTnt`, `FallingBlockEntity`, `ShulkerBullet`, and
     /// `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
-        self.is_hanging()
+        self.is_block_anchored()
             || self.picks_by_its_box()
             || self.kind == EntityKind::ShulkerBullet
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
@@ -495,7 +516,7 @@ impl NonLivingEntity {
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
     /// 1 for a pickable projectile.
     pub fn pick_box(&self) -> Option<Aabb> {
-        if self.is_hanging() {
+        if self.is_block_anchored() {
             self.bounding_box()
         } else if self.picks_by_its_box() {
             Some(self.dimensions_box(*self.position))
@@ -543,7 +564,7 @@ impl NonLivingEntity {
     /// `may_snap` for a position sync or teleport, which snap a jump over 64
     /// blocks where a move packet always eases.
     fn set_position(&mut self, position: Position, may_snap: bool) {
-        if self.is_hanging() {
+        if self.is_block_anchored() {
             self.block_pos = BlockPos::containing(*position);
             self.recalculate_bounding_box();
         } else if self.snaps_moves()
@@ -833,6 +854,9 @@ impl NonLivingStore {
         if entity.is_hanging() {
             entity.block_pos = BlockPos::containing(*position);
             entity.set_direction(Direction::from_3d(data));
+        } else if entity.is_leash_knot() {
+            entity.block_pos = BlockPos::containing(*position);
+            entity.recalculate_bounding_box();
         } else if kind == EntityKind::FallingBlock {
             // `FallingBlockEntity.recreateFromPacket`.
             entity.block_state = Some(data as u32);
@@ -850,7 +874,7 @@ impl NonLivingStore {
     /// which the caller passes only if that entity is loaded.
     pub fn set_owner(&mut self, id: i32, owner: i32) {
         if let Some(e) = self.entities.get_mut(&id)
-            && !e.is_hanging()
+            && !e.is_block_anchored()
             && e.kind != EntityKind::ExperienceOrb
         {
             e.owner = Some(owner);
@@ -1784,6 +1808,12 @@ fn tick_minecart(
     }
 }
 
+/// `LeashFenceKnotEntity.recalculateBoundingBox`'s position for a knot on
+/// `block`: the middle of it, `KNOT_OFFSET_Y` up.
+fn knot_position(block: BlockPos) -> DVec3 {
+    block.corner() + DVec3::new(0.5, KNOT_OFFSET_Y, 0.5)
+}
+
 /// `ExperienceOrb.tick` as the client runs it: merging, unsticking and
 /// pickup are server-side.
 fn tick_orb(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
@@ -1849,6 +1879,24 @@ fn tick_orb(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_leash_knot_sits_on_its_block_at_its_offset() {
+        let mut store = spawn(EntityKind::LeashKnot, DVec3::new(3.0, 64.0, -2.0), 0);
+        let knot = store.get(1).unwrap();
+        assert_eq!(*knot.position, DVec3::new(3.5, 64.375, -1.5));
+        let aabb = knot.bounding_box().unwrap();
+        assert_eq!(aabb.min, DVec3::new(3.5 - 0.1875, 64.375, -1.5 - 0.1875));
+        assert_eq!(aabb.max, DVec3::new(3.5 + 0.1875, 64.875, -1.5 + 0.1875));
+        assert!(knot.is_pickable());
+        let pick = knot.pick_box().unwrap();
+        assert_eq!((pick.min, pick.max), (aabb.min, aabb.max));
+        store.teleport(1, Position::from(DVec3::new(5.0, 70.0, 5.0)), None);
+        assert_eq!(
+            *store.get(1).unwrap().position,
+            DVec3::new(5.5, 70.375, 5.5)
+        );
+    }
 
     #[test]
     fn lit_tnt_falls_with_drag_and_settles_on_the_ground() {

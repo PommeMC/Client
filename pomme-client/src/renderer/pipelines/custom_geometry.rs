@@ -4,7 +4,9 @@
 //! (`ExperienceOrbRenderer`, `entityTranslucent`), a burning entity's
 //! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas),
 //! the end portal's and gateway's faces (`AbstractEndPortalRenderer`) and the
-//! gateway's beam (`BeaconRenderer.submitBeaconBeam`). The end portal shader
+//! gateway's beam (`BeaconRenderer.submitBeaconBeam`) and a lead
+//! (`LeashFeatureRenderer`, which takes no diffuse light: its quads have no
+//! normal). The end portal shader
 //! also fills the win screen (`WinScreen.extractBackground`).
 //! Each vertex carries its own light, since a painting samples one per block
 //! it covers.
@@ -39,6 +41,8 @@ pub enum CustomTexture {
     EndCrystalBeam,
     /// `GuardianRenderer.GUARDIAN_BEAM_LOCATION`.
     GuardianBeam,
+    /// A white texel, for the lead, which `rendertype_leash` draws untextured.
+    White,
 }
 
 /// Which render type a quad draws with.
@@ -251,6 +255,8 @@ impl CustomGeometryPipeline {
         let (pixels, size) = crate::ui::object_glyph::missing_tile();
         let missing = util::create_sampled_texture(device, "missing", &pixels, size, size);
         self.insert_texture(device, CustomTexture::Missing, missing);
+        let white = util::create_sampled_texture(device, "white", &[255; 4], 1, 1);
+        self.insert_texture(device, CustomTexture::White, white);
         let repeating = |id| {
             let texture = super::entity_renderer::load_entity_texture(device, resources, &[id], 16);
             self.loaded(device, texture, self.repeat_sampler)

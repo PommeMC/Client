@@ -25,9 +25,9 @@ use crate::world::piston::{self, MovingPiston};
 // Vanilla mixes float and double physics values. Keep float values as f32 until
 // the exact point where vanilla widens them into Vec3/AABB doubles; an
 // attribute is a double that its reader casts.
-const VERTICAL_DRAG: f32 = 0.98;
-const HORIZONTAL_DRAG: f32 = 0.91;
-const GROUND_ACCEL_FACTOR: f32 = 0.216_000_02;
+pub(crate) const VERTICAL_DRAG: f32 = 0.98;
+pub(crate) const HORIZONTAL_DRAG: f32 = 0.91;
+pub(crate) const GROUND_ACCEL_FACTOR: f32 = 0.216_000_02;
 const INPUT_DAMPING: f32 = 0.98;
 const AIR_ACCELERATION: f32 = 0.02;
 const WATER_ACCELERATION: f32 = 0.02;
@@ -43,15 +43,15 @@ const SPRINT_AIR_ACCELERATION: f32 = 0.025_999_999;
 const SPRINT_HUNGER_THRESHOLD: u32 = 6;
 const JUMP_DELAY_TICKS: u32 = 10;
 // Vanilla `Entity.getFluidJumpThreshold`; always 0.4 for the player.
-const FLUID_JUMP_THRESHOLD: f64 = 0.4;
+pub(crate) const FLUID_JUMP_THRESHOLD: f64 = 0.4;
 // Vanilla `LivingEntity.jumpInLiquid` / `goDownInWater` add/subtract 0.04f.
 const LIQUID_JUMP_ACCELERATION: f32 = 0.04;
 const FLY_TOGGLE_WINDOW: u32 = 7;
 // Mth.equal(double, double) widens the float EPSILON constant to double.
 const MTH_EQUAL_EPSILON: f64 = 1.0e-5_f32 as f64;
 const MINOR_COLLISION_ANGLE: f64 = 0.139_626_339_077_949_52;
-const CLIMB_UP_VELOCITY: f64 = 0.2;
-const CLIMB_MAX_FALL_SPEED: f32 = 0.15;
+pub(crate) const CLIMB_UP_VELOCITY: f64 = 0.2;
+pub(crate) const CLIMB_MAX_FALL_SPEED: f32 = 0.15;
 pub(crate) const DEG_TO_RAD: f32 = std::f32::consts::PI / 180.0_f32;
 const SIN_SCALE: f64 = 10_430.378_350_470_453;
 
@@ -574,13 +574,30 @@ fn on_climbable_state(
     if player.flying || is_spectator(player.game_mode) {
         return None;
     }
+    climbable_state_at(
+        *player.position,
+        player.fall_flying,
+        chunk_store,
+        block_state_table,
+        tags,
+    )
+}
 
-    let x = player.position.x.floor() as i32;
-    let y = player.position.y.floor() as i32;
-    let z = player.position.z.floor() as i32;
+/// `LivingEntity.onClimbable` by position: the climbable block the entity's
+/// feet are in, or an open trapdoor over a matching ladder.
+pub(crate) fn climbable_state_at(
+    position: DVec3,
+    fall_flying: bool,
+    chunk_store: &ChunkStore,
+    block_state_table: BlockStateTable,
+    tags: &BlockTags,
+) -> Option<pomme_block::BlockState> {
+    let x = position.x.floor() as i32;
+    let y = position.y.floor() as i32;
+    let z = position.z.floor() as i32;
     let state = chunk_store.get_block_state(x, y, z);
     let state_id = block_state_table.block_state_data(state).id();
-    if player.fall_flying && tags.contains("minecraft:can_glide_through", state_id) {
+    if fall_flying && tags.contains("minecraft:can_glide_through", state_id) {
         return None;
     }
     if is_climbable_state(block_state_table.block_state_data(state), tags) {
@@ -595,19 +612,43 @@ fn on_climbable_state(
     .then_some(state)
 }
 
+/// `LivingEntity.onClimbable` by position, `false` for a spectator.
+pub(crate) fn on_climbable_at(
+    position: DVec3,
+    fall_flying: bool,
+    spectator: bool,
+    chunk_store: &ChunkStore,
+    block_state_table: BlockStateTable,
+    tags: &BlockTags,
+) -> bool {
+    !spectator
+        && climbable_state_at(position, fall_flying, chunk_store, block_state_table, tags).is_some()
+}
+
 fn apply_climbable_velocity(
     player: &mut LocalPlayer,
     block_state_data: &BlockStateData,
     suppress_slide: bool,
 ) {
     player.fall_distance = 0.0;
-    let max = f64::from(CLIMB_MAX_FALL_SPEED);
-    player.velocity.x = player.velocity.x.clamp(-max, max);
-    player.velocity.z = player.velocity.z.clamp(-max, max);
-    player.velocity.y = player.velocity.y.max(-max);
+    clamp_climbable_velocity(&mut player.velocity, block_state_data.id(), suppress_slide);
+}
 
-    if player.velocity.y < 0.0 && block_state_data.id() != "scaffolding" && suppress_slide {
-        player.velocity.y = 0.0;
+/// `LivingEntity.handleOnClimbable`'s clamp, shared with the ridden mounts:
+/// horizontal speed and downward fall capped at 0.15, and a sneak
+/// (`suppress_slide`) stops the fall on a non-scaffolding.
+pub(crate) fn clamp_climbable_velocity(
+    velocity: &mut DVec3,
+    block_state_id: &str,
+    suppress_slide: bool,
+) {
+    let max = f64::from(CLIMB_MAX_FALL_SPEED);
+    velocity.x = velocity.x.clamp(-max, max);
+    velocity.z = velocity.z.clamp(-max, max);
+    velocity.y = velocity.y.max(-max);
+
+    if velocity.y < 0.0 && block_state_id != "scaffolding" && suppress_slide {
+        velocity.y = 0.0;
     }
 }
 
@@ -712,7 +753,7 @@ fn tick_land(
     overwrite_flying_vy(player, saved_vy);
 }
 
-fn water_falling_adjusted_y(
+pub(crate) fn water_falling_adjusted_y(
     movement_y: f64,
     base_gravity: f64,
     is_falling: bool,
@@ -844,7 +885,7 @@ fn overwrite_flying_vy(player: &mut LocalPlayer, saved_vy: f64) {
 
 /// Vanilla `LevelReader.containsAnyLiquid`: any fluid in an overlapped cell,
 /// whatever its height.
-fn contains_any_liquid(world: CollisionWorld<'_>, aabb: &Aabb) -> bool {
+pub(crate) fn contains_any_liquid(world: CollisionWorld<'_>, aabb: &Aabb) -> bool {
     let x0 = aabb.min.x.floor() as i32;
     let x1 = aabb.max.x.ceil() as i32;
     let y0 = aabb.min.y.floor() as i32;
@@ -1417,7 +1458,7 @@ fn movement_speed(player: &LocalPlayer) -> f32 {
 
 /// `LivingEntity.computeModifiedFriction`: a friction or drag scaled by its
 /// attribute, which leaves it alone at 1.
-fn modified_friction(friction: f32, modifier: f32) -> f32 {
+pub(crate) fn modified_friction(friction: f32, modifier: f32) -> f32 {
     (1.0 - (1.0 - friction) * modifier).clamp(0.0, 1.0)
 }
 
@@ -1460,7 +1501,7 @@ fn move_relative(
     player.velocity.z += z;
 }
 
-fn movement_delta(
+pub(crate) fn movement_delta(
     forward: f32,
     strafe: f32,
     speed: f32,
@@ -1659,6 +1700,24 @@ fn block_speed_factor(player: &LocalPlayer, world: CollisionWorld<'_>, tags: &Bl
     factor + efficiency * (1.0 - factor)
 }
 
+/// `Entity.getBlockJumpFactor`.
+pub(crate) fn entity_block_jump_factor(
+    position: DVec3,
+    support: Option<BlockPos>,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+) -> f32 {
+    let here_factor = world
+        .block_data(BlockPos::containing(position))
+        .movement_jump_factor();
+    if f64::from(here_factor) == 1.0 {
+        let below = on_pos_of(position, support, world, tags, 0.500_001);
+        world.block_data(below).movement_jump_factor()
+    } else {
+        here_factor
+    }
+}
+
 /// `Entity.getBlockSpeedFactor`.
 pub(crate) fn entity_block_speed_factor(
     position: DVec3,
@@ -1834,7 +1893,7 @@ pub(crate) fn mth_cos(angle: f32) -> f32 {
     SIN[index]
 }
 
-fn vanilla_yaw_sin_cos(yaw_degrees: f32) -> (f32, f32) {
+pub(crate) fn vanilla_yaw_sin_cos(yaw_degrees: f32) -> (f32, f32) {
     let angle = yaw_degrees * DEG_TO_RAD;
     (mth_sin(angle), mth_cos(angle))
 }

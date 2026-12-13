@@ -20,13 +20,16 @@ use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
 use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
-use crate::chat_component::ComponentText;
+use crate::chat_component::{Argument, Component, ComponentText, Content};
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
 use crate::entity::minecart::is_minecart;
+use crate::entity::ridden::Rider;
+use crate::entity::{camel, horse, is_camel, is_equine};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
+use crate::physics::collision::CollisionWorld;
 use crate::physics::movement;
 use crate::player::LocalPlayer;
 use crate::player::skin::{self, SkinData};
@@ -651,6 +654,7 @@ impl GameState {
         self.entity_positions.clear();
         self.entity_kinds.clear();
         self.vehicle_passengers.clear();
+        self.leash_holders.clear();
         self.silent_entities.clear();
     }
 
@@ -1012,9 +1016,14 @@ struct ResolvedPlayerCorrection {
 
 /// `ServerboundMoveVehiclePacket.fromEntity`.
 fn move_vehicle_packet(vehicle: &crate::entity::LivingEntity) -> Vec<u8> {
+    let y_rot = if is_camel(vehicle.entity_type) || is_equine(&vehicle.entity_type) {
+        vehicle.look_dir.y_rot_deg()
+    } else {
+        vehicle.body_y_rot_deg
+    };
     pomme_protocol::wire::encode_move_vehicle(
         *vehicle.position,
-        vehicle.body_y_rot_deg,
+        y_rot,
         vehicle.look_dir.x_rot_deg(),
         vehicle.on_ground,
     )
@@ -2190,6 +2199,7 @@ impl AppCore {
         }
         for id in ids {
             game.vehicle_passengers.remove(id);
+            game.leash_holders.remove(id);
         }
         for (vehicle, passengers) in &mut game.vehicle_passengers {
             passengers.retain(|p| !ids.contains(p));
@@ -2761,6 +2771,17 @@ impl AppCore {
                                 game.player.prev_look_dir = look;
                                 renderer.set_camera_look_dir(look);
                             }
+                            // `AbstractHorse.addPassenger`.
+                            if let Some(mount) =
+                                game.entity_store.living.get(&vehicle).filter(|v| {
+                                    is_camel(v.entity_type) || is_equine(&v.entity_type)
+                                })
+                            {
+                                let look = mount.look_dir;
+                                game.player.look_dir = look;
+                                game.player.prev_look_dir = look;
+                                renderer.set_camera_look_dir(look);
+                            }
                             if game
                                 .non_living_store
                                 .get(vehicle)
@@ -2778,10 +2799,7 @@ impl AppCore {
                                     }),
                                 );
                             }
-                            let key = self.input.key_bindings.key_name(Action::Sneak);
-                            let hint = crate::lang::translate("mount.onboard")
-                                .unwrap_or("Press %s to Dismount")
-                                .replace("%s", &key);
+                            let hint = dismount_hint(&self.input.key_bindings);
                             game.action_bar = Some((
                                 vec![crate::ui::text::TextSpan::new(hint, [1.0; 4])],
                                 game.tick_count,
@@ -2805,6 +2823,15 @@ impl AppCore {
                         e.is_vehicle = !passengers.is_empty();
                     }
                     game.vehicle_passengers.insert(vehicle, passengers);
+                }
+                NetworkEvent::EntityLeashed { source, holder } => {
+                    if game.entity_store.living.contains_key(&source) {
+                        if holder == 0 {
+                            game.leash_holders.remove(&source);
+                        } else {
+                            game.leash_holders.insert(source, holder);
+                        }
+                    }
                 }
                 NetworkEvent::EntityEquipment { entity_id, slots } => {
                     if let Some(e) = game.entity_store.living.get_mut(&entity_id) {
@@ -3053,7 +3080,7 @@ impl AppCore {
                     y_rot_deg,
                     x_rot_deg,
                 } => {
-                    if let Some(id) = game.steered_boat()
+                    if let Some(id) = game.steered_vehicle()
                         && let Some(boat) = game.entity_store.living.get(&id)
                     {
                         let moved =
@@ -3694,7 +3721,7 @@ impl AppCore {
                     // Vanilla `handleMoveEntity`: an entity this client moves
                     // only takes the position as the base later moves decode
                     // against.
-                    if game.steered_boat() == Some(id) {
+                    if game.steered_vehicle() == Some(id) {
                         game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
                     } else {
                         game.entity_store
@@ -3712,7 +3739,7 @@ impl AppCore {
                     x_rot_deg,
                     on_ground,
                 } => {
-                    if game.steered_boat() == Some(id) {
+                    if game.steered_vehicle() == Some(id) {
                         game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
                     } else {
                         game.entity_store
@@ -3731,7 +3758,7 @@ impl AppCore {
                     x_rot_deg,
                     on_ground,
                 } => {
-                    if game.steered_boat() != Some(id) {
+                    if game.steered_vehicle() != Some(id) {
                         game.entity_store
                             .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
                         game.non_living_store
@@ -3768,7 +3795,7 @@ impl AppCore {
                     // `handleEntityPositionSync` (no velocity) only moves the
                     // base of an entity this client moves; a teleport still
                     // moves it.
-                    if velocity.is_none() && game.steered_boat() == Some(id) {
+                    if velocity.is_none() && game.steered_vehicle() == Some(id) {
                         game.entity_store.set_living_base(id, position);
                     } else {
                         game.entity_store.teleport_living(id, position, on_ground);
@@ -4463,7 +4490,9 @@ impl AppCore {
         // A passenger ticks after its vehicle, so the player waits for the
         // remote entities when riding one it doesn't move itself.
         game.rider_yaw_turn = 0.0;
-        if game.riding_vehicle_id.is_some() && game.steered_boat().is_none() {
+        game.entity_store.game_time = game.sky_state.game_time as i64;
+        Self::tick_steered_mount(renderer, game);
+        if game.riding_vehicle_id.is_some() && game.steered_vehicle().is_none() {
             self.tick_remote_entities(game);
             self.tick_local_player(renderer, connection, game);
         } else {
@@ -4503,11 +4532,12 @@ impl AppCore {
     fn tick_remote_entities(&self, game: &mut GameState) {
         let push_box = local_push_box(game);
         let local_name = self.user.username.as_str();
-        let vehicle = game.riding_vehicle_id;
+        let vehicle_of = game.every_rider_vehicle();
+        let local_root = root_vehicle(&vehicle_of, game.player.entity_id);
         let (scoreboard, tab_list) = (&game.scoreboard, &game.tab_list);
         let pusher_allowed = |id: i32, entity: &crate::entity::LivingEntity| {
-            // `isPassengerOfSameVehicle`. TODO: co-passengers.
-            if Some(id) == vehicle {
+            // `isPassengerOfSameVehicle`, including co-passengers.
+            if root_vehicle(&vehicle_of, id) == local_root {
                 return false;
             }
             // `Player.tick` sets `noPhysics` for spectators, so `Entity.push`
@@ -4754,10 +4784,10 @@ impl AppCore {
         // Vanilla LocalPlayer.aiStep ride-jump charge. `was_jump_pressed`
         // still holds last tick's key here (movement::tick overwrites it
         // below), matching vanilla's wasJumping sampled before input.tick().
-        // Equine jump cooldown is always 0, so the cooldown gate collapses
-        // into the vehicle check.
+        // A mount whose jump is on cooldown (a camel's or nautilus' dash)
+        // takes no charge until it runs out.
         let jump_held = input.performing_action(Action::Jump);
-        if game.riding_jumpable_vehicle() {
+        if game.jumpable_vehicle_cooldown() == Some(0) {
             let p = &mut game.player;
             if p.jump_riding_ticks < 0 {
                 p.jump_riding_ticks += 1;
@@ -4767,13 +4797,24 @@ impl AppCore {
             }
             if p.was_jump_pressed && !jump_held {
                 p.jump_riding_ticks = -10;
-                // Vanilla also calls vehicle.onPlayerJump() for client horse
-                // physics; pomme has no vehicle physics, the server moves us.
+                let amount = (p.jump_riding_scale * 100.0).floor() as i32;
                 connection.packet_tx.send(GamePacket::PlayerCommand {
                     entity: p.entity_id,
                     action: PlayerCommand::StartRidingJump,
-                    data: (p.jump_riding_scale * 100.0).floor() as i32,
+                    data: amount,
                 });
+                // TODO: `handleStartJump`'s sound and rear, which pomme leaves
+                // to the server.
+                if let Some(mount) = game
+                    .steered_mount()
+                    .and_then(|id| game.entity_store.living.get_mut(&id))
+                {
+                    if is_camel(mount.entity_type) {
+                        camel::on_player_jump(mount, amount);
+                    } else {
+                        horse::on_player_jump(mount, amount);
+                    }
+                }
             } else if !p.was_jump_pressed && jump_held {
                 p.jump_riding_ticks = 0;
                 p.jump_riding_scale = 0.0;
@@ -5086,7 +5127,7 @@ impl AppCore {
     /// Vanilla `AbstractBoat.tick` for the boat the player steers, which
     /// sends `PaddleBoat` from its tick.
     fn tick_steered_boat(game: &mut GameState, connection: &ConnectionHandle) {
-        let Some(id) = game.steered_boat() else {
+        let Some(id) = game.steered_vehicle() else {
             return;
         };
         let colliders = game.boat_colliders(id);
@@ -5105,6 +5146,34 @@ impl AppCore {
             .send_raw(pomme_protocol::wire::encode_paddle_boat(left, right));
     }
 
+    /// `Camel.tick`/`AbstractHorse.tickRidden` for the mount the player
+    /// steers, from the keys it held last tick; it ticks before its rider.
+    fn tick_steered_mount(renderer: &Renderer, game: &mut GameState) {
+        let Some(id) = game.steered_mount() else {
+            return;
+        };
+        let rider = Rider {
+            forward: game.player.move_forward,
+            strafe: game.player.move_strafe,
+            sprinting: game.player.sprinting,
+            look: renderer.camera_look_dir(),
+        };
+        let colliders = game.collidable_entity_boxes();
+        let game_time = game.entity_store.game_time;
+        let Some(mount) = game.entity_store.living.get_mut(&id) else {
+            return;
+        };
+        let world = CollisionWorld::new(&game.chunk_store, game.block_registry.block_state_table())
+            .with_extra_boxes(&colliders);
+        mount.ridden.rider = rider;
+        if is_camel(mount.entity_type) {
+            mount.camel.game_time = game_time;
+            camel::tick_ridden(mount, world, game.block_registry.tags());
+        } else {
+            horse::tick_ridden(mount, world, game.block_registry.tags());
+        }
+    }
+
     /// `LocalPlayer.sendChanges` for a passenger: its look, then the vehicle
     /// it moves and its sprint.
     fn send_passenger_packets(&self, connection: &ConnectionHandle, game: &mut GameState) {
@@ -5116,11 +5185,11 @@ impl AppCore {
                 horizontal_collision: game.player.horizontal_collision,
             },
         });
-        if let Some(boat) = game
-            .steered_boat()
+        if let Some(vehicle) = game
+            .steered_vehicle()
             .and_then(|id| game.entity_store.living.get(&id))
         {
-            connection.packet_tx.send_raw(move_vehicle_packet(boat));
+            connection.packet_tx.send_raw(move_vehicle_packet(vehicle));
             self.send_sprint_command(connection, game);
         }
     }
@@ -5356,6 +5425,16 @@ fn worn_for<'a>(
     }
 }
 
+fn dismount_hint(bindings: &crate::app::input::KeyBindings) -> String {
+    Component::translate(
+        "mount.onboard",
+        vec![Argument::Component(Box::new(Component::new(
+            Content::Keybind("key.sneak".into()),
+        )))],
+    )
+    .plain_text_with_bindings(bindings)
+}
+
 /// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`, narrowed over the
 /// first second of `bow_draw_ticks`. `effect_scale` is the `fovEffectScale`
 /// accessibility value (1.0 = full effect).
@@ -5388,7 +5467,7 @@ const DEFAULT_PAINTING: pomme_protocol::entity_data::PaintingVariant =
 /// block, facing and contents set.
 fn sync_hanging_position(game: &mut GameState, id: i32) {
     if let Some(e) = game.non_living_store.get(id)
-        && e.is_hanging()
+        && e.is_block_anchored()
     {
         game.entity_positions.insert(id, e.position);
     }
@@ -5436,20 +5515,43 @@ mod tests {
     use super::{
         CHUNK_PACKET_BUDGET, CursorOp, DeathRoute, HeadProfile, MENU_REPEAT_DELAY,
         MENU_REPEAT_INTERVAL, RepeatStepper, accepted_player_chat_tag, cursor_step, death_route,
-        player_input_state, resolve_corrected_look, resolve_head_profile,
+        dismount_hint, player_input_state, resolve_corrected_look, resolve_head_profile,
         resolve_player_position_correction, serverbound_player_input,
         sync_living_attribute_mirrors, sync_player_attribute_mirrors, sync_respawn_attributes,
     };
-    use crate::app::input::{InputState, gamepad_movement_axes};
+    use crate::app::input::{InputState, KeyBindings, gamepad_movement_axes};
     use crate::attribute::{
         AttributeKind, AttributeMap, AttributeModifier, AttributeModifierOperation,
         AttributeSnapshot,
     };
+    use crate::chat_component::{Argument, Component, ComponentText, Content, Resolver};
     use crate::entity::components::{LookDirection, Position, Velocity};
     use crate::net::chat_security::SignedChatBody;
     use crate::player::tab_list::{PlayerInfoEntry, TabList};
     use crate::player::{LocalPlayer, valid_player_name};
     use crate::ui::chat::ChatMessageTag;
+
+    #[test]
+    fn dismount_hint_formats_the_indexed_keybind_placeholder() {
+        struct Text;
+        impl Resolver for Text {
+            fn translate(&self, _: &str) -> Option<&str> {
+                Some("Press %1$s to dismount")
+            }
+            fn keybind<'a>(&self, _: &'a str) -> std::borrow::Cow<'a, str> {
+                "Left Shift".into()
+            }
+        }
+        let hint = Component::new(Content::Translate {
+            key: "mount.onboard".into(),
+            fallback: None,
+            args: vec![Argument::Component(Box::new(Component::new(
+                Content::Keybind("key.sneak".into()),
+            )))],
+        });
+        assert_eq!(hint.plain_text_with(&Text), "Press Left Shift to dismount");
+        assert_eq!(dismount_hint(&KeyBindings::default()), hint.plain_text());
+    }
 
     fn tab_list_with(uuid: uuid::Uuid, name: &str, textures: Option<&str>) -> TabList {
         let mut tab_list = TabList::new();
