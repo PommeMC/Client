@@ -633,7 +633,7 @@ mod tests {
             CollisionWorld::new(&store, table),
             &tags,
         );
-        assert!((camel.velocity.y + 0.098).abs() < 1.0e-9);
+        assert!((camel.velocity.y + f64::from(0.098_f32)).abs() < 1.0e-9);
 
         camel.position.y = f64::from(store.min_y());
         camel.velocity.y = -1.0;
