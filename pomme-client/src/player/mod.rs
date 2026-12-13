@@ -123,7 +123,7 @@ pub(crate) fn water_contact(
     block_state_table: BlockStateTable,
     tags: &BlockTags,
     bounds: &crate::physics::aabb::Aabb,
-) -> WaterContact {
+) -> FluidContact {
     fluid_contact(
         chunks,
         block_state_table,
@@ -142,7 +142,7 @@ pub(crate) fn fluid_contact(
     tags: &BlockTags,
     bounds: &crate::physics::aabb::Aabb,
     kind: FluidKind,
-) -> WaterContact {
+) -> FluidContact {
     const MARGIN: f64 = 0.001;
     let feet_y = bounds.min.y;
     let x0 = (bounds.min.x + MARGIN).floor() as i32;
@@ -152,7 +152,7 @@ pub(crate) fn fluid_contact(
     let z0 = (bounds.min.z + MARGIN).floor() as i32;
     let z1 = (bounds.max.z - MARGIN).ceil() as i32 - 1;
 
-    let mut contact = WaterContact::default();
+    let mut contact = FluidContact::default();
     for bx in x0..=x1 {
         for by in y0..=y1 {
             for bz in z0..=z1 {
@@ -188,9 +188,9 @@ pub(crate) fn fluid_contact(
     contact
 }
 
-/// [`water_contact`]'s result.
+/// [`fluid_contact`]'s result.
 #[derive(Default)]
-pub(crate) struct WaterContact {
+pub(crate) struct FluidContact {
     pub height: f64,
     current: glam::DVec3,
     count: u32,
@@ -202,7 +202,7 @@ pub(crate) const WATER_CURRENT_SCALE: f64 = 0.014;
 /// default).
 pub(crate) const LAVA_CURRENT_SCALE: f64 = 0.002_333_333_333_333_333_5;
 
-impl WaterContact {
+impl FluidContact {
     /// `CurrentAccumulator.applyTo` at water's 0.014: players average the
     /// currents (`average`), other entities normalize them.
     pub(crate) fn current_impulse(&self, velocity: glam::DVec3, average: bool) -> glam::DVec3 {

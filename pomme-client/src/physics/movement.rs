@@ -844,7 +844,7 @@ fn overwrite_flying_vy(player: &mut LocalPlayer, saved_vy: f64) {
 
 /// Vanilla `LevelReader.containsAnyLiquid`: any fluid in an overlapped cell,
 /// whatever its height.
-fn contains_any_liquid(world: CollisionWorld<'_>, aabb: &Aabb) -> bool {
+pub(crate) fn contains_any_liquid(world: CollisionWorld<'_>, aabb: &Aabb) -> bool {
     let x0 = aabb.min.x.floor() as i32;
     let x1 = aabb.max.x.ceil() as i32;
     let y0 = aabb.min.y.floor() as i32;

@@ -730,8 +730,6 @@ mod tests {
         (store, table)
     }
 
-    /// `travelInLava` drags a mount far harder than air and sinks it with a
-    /// quarter of its gravity: it settles slower than the same fall in air.
     #[test]
     fn lava_sinks_a_camel_gently() {
         let air = stone_floor();
@@ -745,8 +743,6 @@ mod tests {
         sunk.position = Position::new(0.5, 62.0, 0.5);
         ride(&mut sunk, &lava, 10);
         assert!(sunk.ridden.is_in_lava());
-        // Lava's own gravity is a quarter and the drag is 0.5-0.8: much
-        // less distance than falling through air.
         assert!(62.0 - sunk.position.y < air_sink, "sank {}", 62.0 - sunk.position.y);
     }
 

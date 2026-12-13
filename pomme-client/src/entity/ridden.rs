@@ -11,11 +11,11 @@ use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, no_collision, resolve_collision};
 use crate::physics::movement::{
     Bouncer, FLUID_JUMP_THRESHOLD, GROUND_ACCEL_FACTOR, HORIZONTAL_DRAG, VERTICAL_DRAG,
-    block_bounce, check_supporting_block, collided_axes, entity_block_speed_factor,
-    modified_friction, movement_delta, on_pos_of, restitute_after_collisions, vanilla_yaw_sin_cos,
-    water_falling_adjusted_y,
+    block_bounce, check_supporting_block, collided_axes, contains_any_liquid,
+    entity_block_speed_factor, modified_friction, movement_delta, on_pos_of,
+    restitute_after_collisions, vanilla_yaw_sin_cos, water_falling_adjusted_y,
 };
-use crate::player::{LAVA_CURRENT_SCALE, WaterContact, fluid_contact, water_contact};
+use crate::player::{LAVA_CURRENT_SCALE, FluidContact, fluid_contact, water_contact};
 use crate::position::BlockPos;
 use crate::world::block::{BlockTags, FluidKind};
 
@@ -113,17 +113,24 @@ impl LivingEntity {
         self.body_y_rot_deg = look.y_rot_deg();
         self.head_y_rot_deg = look.y_rot_deg();
     }
+
+    /// `EntityTypeTags.CAN_FLOAT_WHILE_RIDDEN`: which mounts the fluid travel
+    /// floats at the surface. The 26.3 tag holds camels (and the horses,
+    /// which this client doesn't simulate yet).
+    pub fn can_float_while_ridden(&self) -> bool {
+        crate::entity::is_camel(self.entity_type)
+    }
 }
 
 /// `Entity.updateFluidInteraction`'s water and lava contact, which also push.
 pub fn update_fluids(mob: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) {
     let bounds = living_entity_aabb(mob);
-    let water: WaterContact = water_contact(world.chunks, world.block_state_table, tags, &bounds);
+    let water: FluidContact = water_contact(world.chunks, world.block_state_table, tags, &bounds);
     mob.ridden.water_height = water.height;
     mob.is_in_water = water.height > 0.0;
     mob.velocity += water.current_impulse(mob.velocity, false);
 
-    let lava: WaterContact = fluid_contact(
+    let lava: FluidContact = fluid_contact(
         world.chunks,
         world.block_state_table,
         tags,
@@ -259,7 +266,7 @@ fn travel_in_water(
     jump_out_of_fluid(mob, old_y, world);
     // `floatInLiquidWhileRidden` reads `FluidTags.ENTITY_FLOATABLE`, water
     // only, so lava never floats a mount.
-    if mob.ridden.water_height > FLUID_JUMP_THRESHOLD {
+    if mob.can_float_while_ridden() && mob.ridden.water_height > FLUID_JUMP_THRESHOLD {
         mob.velocity.y += FLOAT_ACCELERATION;
     }
 }
@@ -307,7 +314,9 @@ fn jump_out_of_fluid(mob: &mut LivingEntity, old_y: f64, world: CollisionWorld<'
     let v = mob.velocity;
     let rise = f64::from(JUMP_OUT_OF_FLUID_HEIGHT) - mob.position.y + old_y;
     let shifted = living_entity_aabb(mob).offset(dvec3(v.x, v.y + rise, v.z));
-    if no_collision(world, &shifted, &CollisionContext::position(mob.position.y)) {
+    if no_collision(world, &shifted, &CollisionContext::position(mob.position.y))
+        && !contains_any_liquid(world, &shifted)
+    {
         mob.velocity.y = f64::from(JUMP_OUT_OF_FLUID_SPEED);
     }
 }
@@ -370,4 +379,63 @@ pub fn move_mob(mob: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockT
     let speed_factor = f64::from(mob.block_speed_factor(world, tags));
     mob.velocity.x *= speed_factor;
     mob.velocity.z *= speed_factor;
+}
+
+#[cfg(test)]
+mod tests {
+    use pomme_registry::builtin::EntityKind;
+
+    use super::*;
+    use crate::entity::components::Position;
+    use crate::world::block::BlockStateTable;
+    use crate::world::chunk::ChunkStore;
+
+    fn camel_at(feet_y: f64) -> LivingEntity {
+        LivingEntity::new(
+            EntityKind::Camel,
+            Position::new(0.5, feet_y, 0.5),
+            LookDirection::new(0.0, 0.0),
+            uuid::Uuid::from_u128(1),
+        )
+    }
+
+    /// `Entity.isFree` rejects a destination holding any liquid, so a
+    /// climb-out into water is refused and the vertical speed is left alone.
+    #[test]
+    fn a_liquid_at_the_destination_blocks_the_fluid_jump_out() {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
+            }
+        }
+        let water = table.find_state("water", &[]);
+        for y in 60..64 {
+            store.set_block_state(0, y, 0, water, table);
+        }
+        let mut camel = camel_at(60.0);
+        camel.ridden.horizontal_collision = true;
+        camel.velocity = dvec3(0.0, 0.1, 0.0);
+        jump_out_of_fluid(&mut camel, 60.0, CollisionWorld::new(&store, table));
+        assert_ne!(camel.velocity.y, f64::from(JUMP_OUT_OF_FLUID_SPEED));
+    }
+
+    /// Without a liquid in the way, the same collision does force the jump
+    /// out's .3 rise.
+    #[test]
+    fn a_clear_liquidless_destination_allows_the_fluid_jump_out() {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
+            }
+        }
+        let mut camel = camel_at(60.0);
+        camel.ridden.horizontal_collision = true;
+        camel.velocity = dvec3(0.0, 0.1, 0.0);
+        jump_out_of_fluid(&mut camel, 60.0, CollisionWorld::new(&store, table));
+        assert_eq!(camel.velocity.y, f64::from(JUMP_OUT_OF_FLUID_SPEED));
+    }
 }
