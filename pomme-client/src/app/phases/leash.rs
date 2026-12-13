@@ -13,7 +13,7 @@ use crate::entity::leash::{
     quad_leash_offsets, y_rot,
 };
 use crate::entity::light::entity_light;
-use crate::entity::{LivingEntity, lerp_angle, living_entity_dimensions};
+use crate::entity::{LivingEntity, is_camel, lerp_angle, living_entity_dimensions};
 use crate::renderer::chunk::block_lighter::{LightLevels, WorldLight};
 use crate::renderer::chunk::occlusion_graph::aabb_in_frustum;
 use crate::renderer::entity_model::pack_normal;
@@ -47,6 +47,8 @@ struct End {
     body_y_rot_deg: f32,
     body: LeashBody,
     light: LightLevels,
+    /// Where a single lead ties on this entity, before its yaw.
+    offset: DVec3,
 }
 
 /// What a frame's ropes read off the game.
@@ -90,7 +92,7 @@ fn states(leashed: &End, holder: &End, rope: &RopeHolder) -> Vec<LeashState> {
             })
             .collect()
     } else {
-        let start = leashed.position + y_rot(leash_offset(leashed.kind, leashed.body), -yaw);
+        let start = leashed.position + y_rot(leashed.offset, -yaw);
         vec![state(start, rope.rope_hold_position(), true)]
     }
 }
@@ -184,16 +186,23 @@ fn living_end(view: &View, e: &LivingEntity) -> End {
     let position = e.prev_position.lerp(e.position, f64::from(partial));
     let eye = e.eye_position(partial);
     let dims = living_entity_dimensions(e);
+    let body = LeashBody {
+        width: dims.width,
+        height: dims.height,
+        eye_height: (eye.y - position.y) as f32,
+        is_baby: e.is_baby,
+    };
+    let offset = if is_camel(e.entity_type) {
+        e.camel
+            .leash_offset(partial, body.height, body.width, body.is_baby)
+    } else {
+        leash_offset(e.entity_type, body)
+    };
     End {
         kind: e.entity_type,
         position: *position,
         body_y_rot_deg: lerp_angle(e.prev_body_y_rot_deg, e.body_y_rot_deg, partial),
-        body: LeashBody {
-            width: dims.width,
-            height: dims.height,
-            eye_height: (eye.y - position.y) as f32,
-            is_baby: e.is_baby,
-        },
+        body,
         light: entity_light(
             view.world_light,
             e.entity_type,
@@ -201,6 +210,7 @@ fn living_end(view: &View, e: &LivingEntity) -> End {
             e.on_fire_flag(),
             e.dark_ticks,
         ),
+        offset,
     }
 }
 
@@ -252,6 +262,7 @@ fn holder(view: &View, id: i32) -> Option<(End, RopeHolder)> {
             false,
             0,
         ),
+        offset: DVec3::ZERO,
     };
     Some((end, RopeHolder::Knot { position }))
 }
@@ -347,6 +358,7 @@ fn local_player_holder(view: &View) -> (End, RopeHolder) {
             player.on_fire,
             0,
         ),
+        offset: DVec3::ZERO,
     };
     (end, RopeHolder::Player(hold))
 }
@@ -451,5 +463,43 @@ mod tests {
     #[test]
     fn a_straight_up_rope_draws_nothing() {
         assert!(rope(DVec3::ZERO, DVec3::new(0.0, 3.0, 0.0), true).is_empty());
+    }
+
+    #[test]
+    fn a_single_lead_starts_at_the_leashed_entitys_own_offset() {
+        let body = LeashBody {
+            width: 1.7,
+            height: 2.375,
+            eye_height: 2.1,
+            is_baby: false,
+        };
+        let offset = DVec3::new(0.0, 1.8, 0.952);
+        let leashed = End {
+            kind: EntityKind::Camel,
+            position: DVec3::new(10.0, 60.0, 10.0),
+            body_y_rot_deg: 90.0,
+            body,
+            light: LightLevels::new(15, 0),
+            offset,
+        };
+        let holder = End {
+            kind: EntityKind::Camel,
+            position: DVec3::new(10.0, 60.0, 10.0),
+            body_y_rot_deg: 90.0,
+            body,
+            light: LightLevels::new(15, 0),
+            offset: DVec3::ZERO,
+        };
+        let rope = RopeHolder::Other {
+            position: DVec3::new(10.0, 61.0, 12.0),
+            eye_height: 1.5,
+        };
+        let lead = states(&leashed, &holder, &rope);
+        assert_eq!(lead.len(), 1);
+        assert!(lead[0].slack);
+        // A quarter turn puts the forward reach along -x, as `Vec3.yRot` does.
+        assert!((lead[0].start.x - (10.0 - offset.z)).abs() < 1.0e-5);
+        assert!((lead[0].start.y - (60.0 + offset.y)).abs() < 1.0e-5);
+        assert!((lead[0].start.z - 10.0).abs() < 1.0e-5);
     }
 }

@@ -39,9 +39,9 @@ fn offset(y: f32, z: f32) -> DVec3 {
 }
 
 /// `Leashable.getLeashOffset` of each override, the default being the eye
-/// height out front by 0.4 of the width.
-// TODO: `Camel.getLeashOffset` while it sits or changes pose
-// (`getBodyAnchorAnimationYOffset`); pomme doesn't track the camel's pose.
+/// height out front by 0.4 of the width. A camel's offset follows its pose
+/// (`CamelSim::leash_offset`), which the lead extractor uses; this case is the
+/// standing one it falls back to elsewhere.
 pub fn leash_offset(kind: EntityKind, body: LeashBody) -> DVec3 {
     let LeashBody {
         width,

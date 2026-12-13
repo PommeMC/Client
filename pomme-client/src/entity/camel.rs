@@ -48,10 +48,21 @@ const STANDING_UP_FLEX_FRONT: f32 = 0.6;
 const STANDING_UP_FLEX_BACK: f32 = 0.35;
 /// `Camel.SITTING_HEIGHT_DIFFERENCE`.
 const SITTING_HEIGHT_DIFFERENCE: f32 = 1.43;
+/// `Camel.getAgeScale`.
+const BABY_AGE_SCALE: f32 = 0.6;
+/// `Camel.getLeashOffset`'s drop below the body anchor.
+const LEASH_ANCHOR_DROP: f32 = 0.2;
+/// `Camel.getLeashOffset`'s reach forward along the body.
+const LEASH_FORWARD_FRACTION: f32 = 0.56;
 /// `Camel.BABY_STANDING_DIMENSIONS`.
 const BABY_STANDING_DIMENSIONS: (f32, f32) = (0.95, 1.4);
 /// `Camel.BABY_SITTING_DIMENSIONS`.
 const BABY_SITTING_DIMENSIONS: (f32, f32) = (0.95, 0.425);
+
+/// `Camel.getAgeScale`.
+fn age_scale(is_baby: bool) -> f32 {
+    if is_baby { BABY_AGE_SCALE } else { 1.0 }
+}
 
 /// `Camel.getDefaultDimensions`: a baby's own sizes in either pose, an adult
 /// sitting lower than the type's.
@@ -316,6 +327,21 @@ impl CamelSim {
             offset += f64::from(bottom);
         }
         offset
+    }
+
+    /// `Camel.getLeashOffset`: the front body anchor, dropped a fifth of the
+    /// age scale, and out by the body width's 0.56.
+    pub(crate) fn leash_offset(
+        &self,
+        partial: f32,
+        height: f32,
+        width: f32,
+        is_baby: bool,
+    ) -> DVec3 {
+        let scale = age_scale(is_baby);
+        let y = self.body_anchor_y_offset(true, partial, height, scale, is_baby)
+            - f64::from(LEASH_ANCHOR_DROP * scale);
+        dvec3(0.0, y, f64::from(width * LEASH_FORWARD_FRACTION))
     }
 
     /// `getPassengerAttachmentPoint` for passenger `index` of `passengers`,
@@ -819,5 +845,56 @@ mod tests {
             (sat_camel(152, 100).body_anchor_y_offset(true, 0.0, 2.375, 1.0, false) - 2.0).abs()
                 < 1.0e-5
         );
+    }
+
+    #[test]
+    fn a_standing_camel_ties_its_lead_at_the_front_hump() {
+        let camel = camel_at(0, STANDING_GAME_TIME);
+        let offset = camel.leash_offset(0.0, 2.375, 1.7, false);
+        let anchor = camel.body_anchor_y_offset(true, 0.0, 2.375, 1.0, false);
+        assert_eq!(offset.y, anchor - f64::from(LEASH_ANCHOR_DROP));
+        assert!((offset.y - (2.375 - 0.375 - 0.2)).abs() < 1.0e-6);
+        assert_eq!(offset.x, 0.0);
+        assert!((offset.z - f64::from(1.7_f32 * LEASH_FORWARD_FRACTION)).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_sitting_camel_ties_its_lead_at_the_lowered_hump() {
+        let camel = camel_at(-100, STANDING_GAME_TIME);
+        let height = 2.375 - SITTING_HEIGHT_DIFFERENCE;
+        let offset = camel.leash_offset(0.0, height, 1.7, false);
+        let anchor = camel.body_anchor_y_offset(true, 0.0, height, 1.0, false);
+        // The anchor sits at the body's base partway down, then the drop.
+        assert!((anchor - (f64::from(height) - 0.375 + 0.2)).abs() < 1.0e-6);
+        assert_eq!(offset.y, anchor - f64::from(LEASH_ANCHOR_DROP));
+        assert!((offset.z - f64::from(1.7_f32 * LEASH_FORWARD_FRACTION)).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_baby_camel_ties_its_lead_with_its_age_scale() {
+        let camel = camel_at(0, STANDING_GAME_TIME);
+        let offset = camel.leash_offset(0.0, 1.4, 0.95, true);
+        let anchor = camel.body_anchor_y_offset(true, 0.0, 1.4, BABY_AGE_SCALE, true);
+        assert_eq!(
+            offset.y,
+            anchor - f64::from(LEASH_ANCHOR_DROP * BABY_AGE_SCALE)
+        );
+        assert!((offset.y - (1.4 - 0.09375 - 0.2 * 0.6)).abs() < 1.0e-6);
+        assert!((offset.z - f64::from(0.95_f32 * LEASH_FORWARD_FRACTION)).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_leash_follows_the_front_anchor_through_a_pose_transition() {
+        let partial = 0.5;
+        let height = 2.375;
+        let early = sat_camel(120, 100).leash_offset(partial, height, 1.7, false);
+        let late = sat_camel(150, 100).leash_offset(partial, height, 1.7, false);
+        let anchor = |camel: CamelSim| {
+            camel.body_anchor_y_offset(true, partial, height, 1.0, false)
+                - f64::from(LEASH_ANCHOR_DROP)
+        };
+        assert_eq!(early.y, anchor(sat_camel(120, 100)));
+        assert_eq!(late.y, anchor(sat_camel(150, 100)));
+        assert!(early.y < late.y);
     }
 }
