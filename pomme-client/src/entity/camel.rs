@@ -795,7 +795,11 @@ mod tests {
         sunk.position = Position::new(0.5, 62.0, 0.5);
         ride(&mut sunk, &lava, 10);
         assert!(sunk.ridden.is_in_lava());
-        assert!(62.0 - sunk.position.y < air_sink, "sank {}", 62.0 - sunk.position.y);
+        assert!(
+            62.0 - sunk.position.y < air_sink,
+            "sank {}",
+            62.0 - sunk.position.y
+        );
     }
 
     #[test]

@@ -622,14 +622,7 @@ pub(crate) fn on_climbable_at(
     tags: &BlockTags,
 ) -> bool {
     !spectator
-        && climbable_state_at(
-            position,
-            fall_flying,
-            chunk_store,
-            block_state_table,
-            tags,
-        )
-        .is_some()
+        && climbable_state_at(position, fall_flying, chunk_store, block_state_table, tags).is_some()
 }
 
 fn apply_climbable_velocity(

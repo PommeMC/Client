@@ -124,13 +124,7 @@ pub(crate) fn water_contact(
     tags: &BlockTags,
     bounds: &crate::physics::aabb::Aabb,
 ) -> FluidContact {
-    fluid_contact(
-        chunks,
-        block_state_table,
-        tags,
-        bounds,
-        FluidKind::Water,
-    )
+    fluid_contact(chunks, block_state_table, tags, bounds, FluidKind::Water)
 }
 
 /// Vanilla `EntityFluidInteraction.update` for `kind` over `bounds`, a

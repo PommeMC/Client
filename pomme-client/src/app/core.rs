@@ -2772,11 +2772,10 @@ impl AppCore {
                                 renderer.set_camera_look_dir(look);
                             }
                             // `AbstractHorse.addPassenger`.
-                            if let Some(mount) = game
-                                .entity_store
-                                .living
-                                .get(&vehicle)
-                                .filter(|v| is_camel(v.entity_type) || is_equine(&v.entity_type))
+                            if let Some(mount) =
+                                game.entity_store.living.get(&vehicle).filter(|v| {
+                                    is_camel(v.entity_type) || is_equine(&v.entity_type)
+                                })
                             {
                                 let look = mount.look_dir;
                                 game.player.look_dir = look;
@@ -5521,11 +5520,11 @@ mod tests {
         sync_living_attribute_mirrors, sync_player_attribute_mirrors, sync_respawn_attributes,
     };
     use crate::app::input::{InputState, KeyBindings, gamepad_movement_axes};
-    use crate::chat_component::{Argument, Component, ComponentText, Content, Resolver};
     use crate::attribute::{
         AttributeKind, AttributeMap, AttributeModifier, AttributeModifierOperation,
         AttributeSnapshot,
     };
+    use crate::chat_component::{Argument, Component, ComponentText, Content, Resolver};
     use crate::entity::components::{LookDirection, Position, Velocity};
     use crate::net::chat_security::SignedChatBody;
     use crate::player::tab_list::{PlayerInfoEntry, TabList};
@@ -5550,10 +5549,7 @@ mod tests {
                 Content::Keybind("key.sneak".into()),
             )))],
         });
-        assert_eq!(
-            hint.plain_text_with(&Text),
-            "Press Left Shift to dismount"
-        );
+        assert_eq!(hint.plain_text_with(&Text), "Press Left Shift to dismount");
         assert_eq!(dismount_hint(&KeyBindings::default()), hint.plain_text());
     }
 

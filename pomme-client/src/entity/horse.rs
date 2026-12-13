@@ -115,8 +115,8 @@ pub fn tick_ridden(horse: &mut LivingEntity, world: CollisionWorld<'_>, tags: &B
 mod tests {
     use pomme_registry::builtin::EntityKind;
 
-    use crate::entity::ridden::test_support::{pressing_forward, ride, saddled_mount, stone_floor};
     use super::*;
+    use crate::entity::ridden::test_support::{pressing_forward, ride, saddled_mount, stone_floor};
 
     #[test]
     fn base_attributes_follow_the_horse_family() {
@@ -195,7 +195,8 @@ mod tests {
     fn a_standing_horse_holds_still_until_it_may_slide() {
         let floor = stone_floor();
         let mut horse = saddled_mount(EntityKind::Horse);
-        // Start in the state the server syncs for a horse standing on the floor.
+        // Start in the state the server syncs for a horse standing on the
+        // floor.
         horse.is_standing = true;
         horse.on_ground = true;
         horse.ridden.rider = pressing_forward();

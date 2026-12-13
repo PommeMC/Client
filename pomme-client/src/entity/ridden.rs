@@ -19,7 +19,7 @@ use crate::physics::movement::{
     entity_block_speed_factor, modified_friction, movement_delta, on_climbable_at, on_pos_of,
     restitute_after_collisions, vanilla_yaw_sin_cos, water_falling_adjusted_y,
 };
-use crate::player::{LAVA_CURRENT_SCALE, FluidContact, fluid_contact, water_contact};
+use crate::player::{FluidContact, LAVA_CURRENT_SCALE, fluid_contact, water_contact};
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::{BlockTags, FluidKind};
 
