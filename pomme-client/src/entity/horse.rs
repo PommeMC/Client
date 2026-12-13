@@ -34,12 +34,15 @@ pub fn can_jump(saddled: bool) -> bool {
 
 /// `AbstractHorse.getRiddenInput` under the horse's `getRiddenInput`: it holds
 /// still while rearing on the ground with no charge unless it may slide.
-fn ridden_input(horse: &LivingEntity, rider: Rider) -> glam::DVec3 {
-    if horse.on_ground
+fn refusal_to_move(horse: &LivingEntity) -> bool {
+    horse.on_ground
         && horse.ridden.jump_pending_scale == 0.0
         && horse.is_standing
         && !horse.ridden.allow_stand_sliding
-    {
+}
+
+fn ridden_input(horse: &LivingEntity, rider: Rider) -> glam::DVec3 {
+    if refusal_to_move(horse) {
         return glam::DVec3::ZERO;
     }
     ridden::ridden_input(rider)
@@ -70,6 +73,11 @@ pub fn tick_ridden(horse: &mut LivingEntity, world: CollisionWorld<'_>, tags: &B
     ridden::begin_tick(horse);
     ridden::update_fluids(horse, world, tags);
     ridden::zero_tiny_velocity(horse);
+    // `LivingEntity.aiStep`'s on-ground reset of `jumping` (the previous
+    // jump's flag), before this tick's charge may execute.
+    if horse.on_ground {
+        horse.ridden.jumping = false;
+    }
     // `AbstractHorse.aiStep`: `allowStandSliding` is cleared once the rear
     // ends (the equine flag byte's 0x20).
     if !horse.is_standing {
@@ -82,10 +90,19 @@ pub fn tick_ridden(horse: &mut LivingEntity, world: CollisionWorld<'_>, tags: &B
         rider.look.x_rot_deg() * ridden::RIDDEN_PITCH_FACTOR,
     );
     horse.face_as_ridden(look);
+    // A rearing horse that refuses to move keeps no horizontal momentum
+    // (`AbstractHorse.isImmobile` only zeroes the AI input, so the port
+    // zeroes the velocity the rider's keys left). Before the jump so a
+    // charge's own impulse survives.
+    if refusal_to_move(horse) {
+        horse.velocity.x = 0.0;
+        horse.velocity.z = 0.0;
+    }
     if horse.on_ground {
         let pending = horse.ridden.jump_pending_scale;
-        if pending > 0.0 {
+        if pending > 0.0 && !horse.ridden.jumping {
             execute_riders_jump(horse, pending, input.z > 0.0, world, tags);
+            horse.ridden.jumping = true;
         }
         horse.ridden.jump_pending_scale = 0.0;
     }
@@ -135,10 +152,38 @@ mod tests {
         on_player_jump(&mut horse, 100);
         assert_eq!(horse.ridden.jump_pending_scale, 1.0);
         ride(&mut horse, &floor, 1);
-        assert!(horse.velocity.y > 0.6, "vy={}", horse.velocity.y);
+        let launch_vy = horse.velocity.y;
+        assert!(launch_vy > 0.6, "vy={launch_vy}");
         assert!(horse.position.z > 0.5 + 0.3, "z={}", horse.position.z);
+
         on_player_jump(&mut horse, 100);
-        assert_eq!(horse.ridden.jump_pending_scale, 0.0);
+        assert_eq!(horse.ridden.jump_pending_scale, 1.0);
+        ride(&mut horse, &floor, 1);
+        assert!(
+            horse.velocity.y < launch_vy,
+            "second charge must not re-launch: {launch_vy} -> {}",
+            horse.velocity.y
+        );
+    }
+
+    #[test]
+    fn only_a_landed_horse_consumes_a_second_charge() {
+        let floor = stone_floor();
+        let mut horse = saddled_mount(EntityKind::Horse);
+        horse.ridden.rider = pressing_forward();
+        ride(&mut horse, &floor, 2);
+        on_player_jump(&mut horse, 100);
+        ride(&mut horse, &floor, 1);
+        assert!(horse.ridden.jumping);
+        assert!(!horse.on_ground);
+        on_player_jump(&mut horse, 100);
+        ride(&mut horse, &floor, 1);
+        assert_eq!(horse.ridden.jump_pending_scale, 1.0);
+        while !horse.on_ground {
+            ride(&mut horse, &floor, 1);
+        }
+        assert!(!horse.ridden.jumping);
+        assert!(horse.velocity.y < 0.7);
     }
 
     #[test]
@@ -147,10 +192,23 @@ mod tests {
         let mut horse = saddled_mount(EntityKind::Horse);
         horse.is_standing = true;
         horse.ridden.rider = pressing_forward();
+        horse.velocity = glam::dvec3(0.3, 0.0, 0.4);
         ride(&mut horse, &floor, 10);
         assert_eq!(horse.position.z, 0.5);
+        assert_eq!(horse.position.x, 0.5);
         horse.ridden.allow_stand_sliding = true;
         ride(&mut horse, &floor, 10);
         assert!(horse.position.z > 0.5);
+    }
+
+    #[test]
+    fn a_standing_horse_still_jumps_on_a_charge() {
+        let floor = stone_floor();
+        let mut horse = saddled_mount(EntityKind::Horse);
+        horse.is_standing = true;
+        horse.ridden.rider = pressing_forward();
+        on_player_jump(&mut horse, 100);
+        ride(&mut horse, &floor, 1);
+        assert!(horse.velocity.y > 0.6, "vy={}", horse.velocity.y);
     }
 }
