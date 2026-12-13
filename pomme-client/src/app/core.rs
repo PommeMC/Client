@@ -5540,7 +5540,7 @@ mod tests {
                 Some("Press %1$s to dismount")
             }
             fn keybind<'a>(&self, _: &'a str) -> std::borrow::Cow<'a, str> {
-                "key.sneak".into()
+                "Left Shift".into()
             }
         }
         let hint = Component::new(Content::Translate {
