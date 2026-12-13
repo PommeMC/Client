@@ -10,7 +10,7 @@ use super::ridden::{self, Rider, attribute};
 use super::{EquipmentSlot, LivingEntity, POSE_SITTING};
 use crate::attribute::AttributeKind;
 use crate::physics::collision::CollisionWorld;
-use crate::physics::movement::{entity_block_jump_factor, mth_cos, mth_sin, view_vector};
+use crate::physics::movement::{mth_cos, mth_sin, view_vector};
 use crate::util::java_normalize;
 use crate::world::block::BlockTags;
 
@@ -31,14 +31,6 @@ const DASH_VERTICAL_MOMENTUM: f32 = 1.4285;
 const DASH_HORIZONTAL_MOMENTUM: f32 = 22.2222;
 /// `Camel.RUNNING_SPEED_BONUS`.
 const RUNNING_SPEED_BONUS: f32 = 0.1;
-/// The rider's pitch a mount looks up by (`AbstractHorse.getRiddenRotation`).
-const RIDDEN_PITCH_FACTOR: f32 = 0.5;
-/// `AbstractHorse.getRiddenInput`: strafing is halved, backing up quartered.
-const RIDDEN_STRAFE_FACTOR: f32 = 0.5;
-const RIDDEN_BACKWARD_FACTOR: f32 = 0.25;
-/// `PlayerRideableJumping.getPlayerJumpPendingScale`.
-const FULL_JUMP_AMOUNT: i32 = 90;
-const MIN_JUMP_PENDING_SCALE: f32 = 0.4;
 /// `Camel.getPassengerAttachmentPoint`'s offsets along the camel.
 const DRIVER_OFFSET: f32 = 0.5;
 const SECOND_RIDER_OFFSET: f32 = -0.7;
@@ -73,21 +65,12 @@ pub fn dimensions(camel: &CamelSim, is_baby: bool, adult: EntityDimensions) -> E
     EntityDimensions::scalable(width, height)
 }
 
-/// `PlayerRideableJumping.getPlayerJumpPendingScale`.
-fn player_jump_pending_scale(amount: i32) -> f32 {
-    if amount >= FULL_JUMP_AMOUNT {
-        1.0
-    } else {
-        MIN_JUMP_PENDING_SCALE + 0.4 * amount as f32 / FULL_JUMP_AMOUNT as f32
-    }
-}
-
 /// `Camel.onPlayerJump`: a saddled camel standing on the ground whose dash
 /// is ready takes the charge as its next dash.
 pub fn on_player_jump(camel: &mut LivingEntity, amount: i32) {
     let saddled = camel.equipment(EquipmentSlot::Saddle).is_some();
     if saddled && camel.camel.jump_cooldown() <= 0 && camel.on_ground {
-        camel.ridden.jump_pending_scale = player_jump_pending_scale(amount.max(0));
+        camel.ridden.jump_pending_scale = ridden::player_jump_pending_scale(amount.max(0));
     }
 }
 
@@ -96,16 +79,7 @@ fn ridden_input(camel: &LivingEntity, rider: Rider) -> DVec3 {
     if camel.camel.refuse_to_move() {
         return DVec3::ZERO;
     }
-    let forward = if rider.forward <= 0.0 {
-        rider.forward * RIDDEN_BACKWARD_FACTOR
-    } else {
-        rider.forward
-    };
-    dvec3(
-        f64::from(rider.strafe * RIDDEN_STRAFE_FACTOR),
-        0.0,
-        f64::from(forward),
-    )
+    ridden::ridden_input(rider)
 }
 
 /// `Camel.executeRidersJump`: the dash.
@@ -115,8 +89,7 @@ fn execute_riders_jump(
     world: CollisionWorld<'_>,
     tags: &BlockTags,
 ) {
-    let jump_power = attribute(camel, AttributeKind::JumpStrength) as f32
-        * entity_block_jump_factor(*camel.position, camel.ridden.supporting_block, world, tags);
+    let jump_power = ridden::get_jump_power(camel, 1.0, world, tags);
     let look = view_vector(camel.look_dir.x_rot_deg(), camel.look_dir.y_rot_deg());
     let horizontal = java_normalize(dvec3(look.x, 0.0, look.z));
     let speed = attribute(camel, AttributeKind::MovementSpeed);
@@ -146,7 +119,7 @@ pub fn tick_ridden(camel: &mut LivingEntity, world: CollisionWorld<'_>, tags: &B
     } else {
         LookDirection::new(
             rider.look.y_rot_deg(),
-            rider.look.x_rot_deg() * RIDDEN_PITCH_FACTOR,
+            rider.look.x_rot_deg() * ridden::RIDDEN_PITCH_FACTOR,
         )
     };
     camel.face_as_ridden(look);

@@ -9,6 +9,7 @@ pub mod elytra;
 pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
+pub mod horse;
 pub mod illusioner;
 pub mod light;
 pub mod minecart;
@@ -3534,6 +3535,13 @@ pub fn is_equine(kind: &EntityKind) -> bool {
             | EntityKind::SkeletonHorse
             | EntityKind::ZombieHorse
     )
+}
+
+/// The `AbstractHorse` kinds this client simulates ridden: the saddle-ridable
+/// horses and the chested donkey/mule (movement is shared; only their chest
+/// inventories differ). Excludes llama/trader llama, pigs and striders.
+pub fn is_horse_family(kind: EntityKind) -> bool {
+    is_equine(&kind)
 }
 
 /// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor

@@ -15,9 +15,9 @@ use crate::physics::collision::{CollisionWorld, no_collision, resolve_collision}
 use crate::physics::movement::{
     Bouncer, CLIMB_UP_VELOCITY, FLUID_JUMP_THRESHOLD, GROUND_ACCEL_FACTOR, HORIZONTAL_DRAG,
     VERTICAL_DRAG, block_bounce, check_supporting_block, clamp_climbable_velocity,
-    climbable_state_at, collided_axes, contains_any_liquid, entity_block_speed_factor,
-    modified_friction, movement_delta, on_climbable_at, on_pos_of, restitute_after_collisions,
-    vanilla_yaw_sin_cos, water_falling_adjusted_y,
+    climbable_state_at, collided_axes, contains_any_liquid, entity_block_jump_factor,
+    entity_block_speed_factor, modified_friction, movement_delta, on_climbable_at, on_pos_of,
+    restitute_after_collisions, vanilla_yaw_sin_cos, water_falling_adjusted_y,
 };
 use crate::player::{LAVA_CURRENT_SCALE, FluidContact, fluid_contact, water_contact};
 use crate::position::BlockPos;
@@ -43,6 +43,14 @@ const FLOAT_ACCELERATION: f64 = 0.04;
 /// `LivingEntity.jumpOutOfFluid`.
 const JUMP_OUT_OF_FLUID_HEIGHT: f32 = 0.6;
 const JUMP_OUT_OF_FLUID_SPEED: f32 = 0.3;
+/// The rider's pitch a mount looks up by (`AbstractHorse.getRiddenRotation`).
+pub(crate) const RIDDEN_PITCH_FACTOR: f32 = 0.5;
+/// `AbstractHorse.getRiddenInput`: strafing is halved, backing up quartered.
+const RIDDEN_STRAFE_FACTOR: f32 = 0.5;
+const RIDDEN_BACKWARD_FACTOR: f32 = 0.25;
+/// `PlayerRideableJumping.getPlayerJumpPendingScale`.
+const FULL_JUMP_AMOUNT: i32 = 90;
+const MIN_JUMP_PENDING_SCALE: f32 = 0.4;
 
 /// What a mount reads of its controlling player (`xxa`, `zza`,
 /// `isSprinting` and its rotation) at the start of its tick.
@@ -71,6 +79,8 @@ pub struct RiddenState {
     /// box each tick.
     in_powder_snow: bool,
     was_in_powder_snow: bool,
+    /// `AbstractHorse.allowStandSliding`, cleared once the mount stops rearing.
+    pub allow_stand_sliding: bool,
     /// `Entity.isNoGravity`.
     pub no_gravity: bool,
 }
@@ -100,7 +110,66 @@ fn base_attribute(mob: &LivingEntity, attribute: AttributeKind) -> f64 {
             _ => {}
         }
     }
+    if crate::entity::is_horse_family(mob.entity_type) {
+        // `AbstractHorse.createBaseHorseAttributes`, overridden per kind. These
+        // are the pre-spawn defaults; the server's `UpdateAttributes` replaces
+        // them with each horse's randomized values once it arrives.
+        use pomme_registry::builtin::EntityKind;
+        let speed = match mob.entity_type {
+            // `AbstractChestedHorse.createBaseChestedHorseAttributes`.
+            EntityKind::Donkey | EntityKind::Mule => 0.175_f32,
+            // `SkeletonHorse.createAttributes`.
+            EntityKind::SkeletonHorse => 0.2,
+            _ => 0.225,
+        };
+        let jump = match mob.entity_type {
+            EntityKind::Donkey | EntityKind::Mule => 0.5_f32,
+            _ => 0.7,
+        };
+        match attribute {
+            AttributeKind::MovementSpeed => return f64::from(speed),
+            AttributeKind::JumpStrength => return f64::from(jump),
+            AttributeKind::StepHeight => return 1.0,
+            _ => {}
+        }
+    }
     attribute.definition().default_value
+}
+
+/// `PlayerRideableJumping.getPlayerJumpPendingScale`.
+pub(crate) fn player_jump_pending_scale(amount: i32) -> f32 {
+    if amount >= FULL_JUMP_AMOUNT {
+        1.0
+    } else {
+        MIN_JUMP_PENDING_SCALE + 0.4 * amount as f32 / FULL_JUMP_AMOUNT as f32
+    }
+}
+
+/// `LivingEntity.getJumpPower(float)`: `JUMP_STRENGTH * multiplier * block
+/// jump factor`, with no jump boost (Pomme tracks no mount mob effects).
+pub(crate) fn get_jump_power(
+    mob: &LivingEntity,
+    multiplier: f32,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+) -> f32 {
+    attribute(mob, AttributeKind::JumpStrength) as f32
+        * multiplier
+        * entity_block_jump_factor(*mob.position, mob.ridden.supporting_block, world, tags)
+}
+
+/// `AbstractHorse.getRiddenInput`: strafe halved, backing up quartered.
+pub(crate) fn ridden_input(rider: Rider) -> DVec3 {
+    let forward = if rider.forward <= 0.0 {
+        rider.forward * RIDDEN_BACKWARD_FACTOR
+    } else {
+        rider.forward
+    };
+    dvec3(
+        f64::from(rider.strafe * RIDDEN_STRAFE_FACTOR),
+        0.0,
+        f64::from(forward),
+    )
 }
 
 impl LivingEntity {
