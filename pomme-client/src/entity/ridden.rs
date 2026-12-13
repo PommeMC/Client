@@ -78,7 +78,7 @@ pub struct RiddenState {
     on_ground_no_blocks: bool,
     horizontal_collision: bool,
     water_height: f64,
-    lava_height: f64,
+    pub(crate) lava_height: f64,
     /// `Entity.isInPowderSnow` / `wasInPowderSnow`, refreshed from the mount's
     /// box each tick.
     in_powder_snow: bool,
