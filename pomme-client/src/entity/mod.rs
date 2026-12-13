@@ -2933,10 +2933,11 @@ impl EntityStore {
             (kind, 17, Int(id)) if is_guardian(kind) => {
                 entity.guardian.set_attack_target(id);
             }
-            (kind, 18, Bool(b)) if is_camel(kind) => {
+            // `Camel.DASH`/`LAST_POSE_CHANGE_TICK`.
+            (kind, 19, Bool(b)) if is_camel(kind) => {
                 entity.camel.set_dashing(b, entity.age_in_ticks == 0);
             }
-            (kind, 19, Long(tick)) if is_camel(kind) => {
+            (kind, 20, Long(tick)) if is_camel(kind) => {
                 entity.camel.set_last_pose_change_tick(tick);
             }
             (EntityKind::Creaking, 16, Bool(b)) => entity.creaking.set_can_move(b),
@@ -4145,6 +4146,29 @@ mod tests {
         // No jukebox block in an empty world: the next tick ends it.
         tick(&mut store);
         assert!(!store.living[&1].party_parrot);
+    }
+
+    #[test]
+    fn camel_dash_and_pose_land_past_the_horse_flags() {
+        let camel = EntityKind::Camel;
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, camel, Position::default());
+        store.apply_entity_data(1, 18, MetaValue::Bool(true));
+        assert_eq!(store.living[&1].camel.jump_cooldown(), 0);
+        assert!(!store.living[&1].camel.is_sitting());
+        store.living.get_mut(&1).unwrap().age_in_ticks = 1;
+        store.apply_entity_data(1, 19, MetaValue::Bool(true));
+        assert!(store.living[&1].camel.jump_cooldown() > 0);
+        store.apply_entity_data(1, 20, MetaValue::Long(-1));
+        assert!(store.living[&1].camel.is_sitting());
+
+        for protocol in [774, 767, 763] {
+            let as_native = |index| normalize_ageable_index_at(camel, index, protocol);
+            assert_eq!(as_native(18), 19, "{protocol}");
+            assert_eq!(as_native(19), 20, "{protocol}");
+        }
+        assert_eq!(normalize_ageable_index_at(camel, 18, 775), 18);
+        assert_eq!(normalize_ageable_index_at(camel, 19, 776), 19);
     }
 
     /// `Turtle.HAS_EGG`/`LAYING_EGG` land at 18/19 on every wire: 26.1 added

@@ -173,7 +173,7 @@ fn animate_when(state: &mut Option<i64>, condition: bool, tick_count: i64) {
 }
 
 impl CamelSim {
-    /// `DASH` (data 18); `onSyncedDataUpdated` arms the cooldown unless it
+    /// `DASH` (data 19); `onSyncedDataUpdated` arms the cooldown unless it
     /// is the first tick.
     pub fn set_dashing(&mut self, dashing: bool, first_tick: bool) {
         self.dashing = dashing;
@@ -182,7 +182,7 @@ impl CamelSim {
         }
     }
 
-    /// `LAST_POSE_CHANGE_TICK` (data 19).
+    /// `LAST_POSE_CHANGE_TICK` (data 20).
     pub fn set_last_pose_change_tick(&mut self, tick: i64) {
         self.last_pose_change_tick = tick;
     }
