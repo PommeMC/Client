@@ -3,6 +3,9 @@
 //! simulates and reports with `MoveVehicle`.
 
 use glam::{DVec3, dvec3};
+use pomme_item::ItemStack;
+use pomme_item::components::EquipmentSlot;
+use pomme_registry::builtin::{EntityKind, ItemKind};
 
 use crate::attribute::AttributeKind;
 use crate::entity::components::LookDirection;
@@ -10,10 +13,11 @@ use crate::entity::{LivingEntity, living_entity_aabb};
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, no_collision, resolve_collision};
 use crate::physics::movement::{
-    Bouncer, FLUID_JUMP_THRESHOLD, GROUND_ACCEL_FACTOR, HORIZONTAL_DRAG, VERTICAL_DRAG,
-    block_bounce, check_supporting_block, collided_axes, contains_any_liquid,
-    entity_block_speed_factor, modified_friction, movement_delta, on_pos_of,
-    restitute_after_collisions, vanilla_yaw_sin_cos, water_falling_adjusted_y,
+    Bouncer, CLIMB_UP_VELOCITY, FLUID_JUMP_THRESHOLD, GROUND_ACCEL_FACTOR, HORIZONTAL_DRAG,
+    VERTICAL_DRAG, block_bounce, check_supporting_block, clamp_climbable_velocity,
+    climbable_state_at, collided_axes, contains_any_liquid, entity_block_speed_factor,
+    modified_friction, movement_delta, on_climbable_at, on_pos_of, restitute_after_collisions,
+    vanilla_yaw_sin_cos, water_falling_adjusted_y,
 };
 use crate::player::{LAVA_CURRENT_SCALE, FluidContact, fluid_contact, water_contact};
 use crate::position::BlockPos;
@@ -63,6 +67,10 @@ pub struct RiddenState {
     horizontal_collision: bool,
     water_height: f64,
     lava_height: f64,
+    /// `Entity.isInPowderSnow` / `wasInPowderSnow`, refreshed from the mount's
+    /// box each tick.
+    in_powder_snow: bool,
+    was_in_powder_snow: bool,
     /// `Entity.isNoGravity`.
     pub no_gravity: bool,
 }
@@ -115,10 +123,45 @@ impl LivingEntity {
     }
 
     /// `EntityTypeTags.CAN_FLOAT_WHILE_RIDDEN`: which mounts the fluid travel
-    /// floats at the surface. The 26.3 tag holds camels (and the horses,
-    /// which this client doesn't simulate yet).
+    /// floats at the surface (camels and the horse family in 26.3).
     pub fn can_float_while_ridden(&self) -> bool {
-        crate::entity::is_camel(self.entity_type)
+        matches!(
+            self.entity_type,
+            EntityKind::Horse
+                | EntityKind::ZombieHorse
+                | EntityKind::Mule
+                | EntityKind::Donkey
+                | EntityKind::Camel
+                | EntityKind::CamelHusk
+        )
+    }
+
+    /// `PowderSnowBlock.canEntityWalkOnPowderSnow`: the
+    /// `POWDER_SNOW_WALKABLE_MOBS` tag, or leather boots on a living entity.
+    /// A camel is in neither, so it never walks on powder snow.
+    pub fn can_walk_on_powder_snow(&self) -> bool {
+        pomme_registry::tags::entities::POWDER_SNOW_WALKABLE_MOBS.contains(&self.entity_type)
+            || matches!(
+                self.equipment(EquipmentSlot::Feet),
+                Some(ItemStack::Present(data)) if data.kind == ItemKind::LeatherBoots
+            )
+    }
+
+    /// `Entity.isInPowderSnow` for the mount's current box: any overlapped
+    /// cell holds a powder-snow block.
+    fn probe_powder_snow(&self, world: CollisionWorld<'_>) -> bool {
+        let hull = living_entity_aabb(self);
+        let x0 = hull.min.x.floor() as i32;
+        let x1 = hull.max.x.ceil() as i32;
+        let y0 = hull.min.y.floor() as i32;
+        let y1 = hull.max.y.ceil() as i32;
+        let z0 = hull.min.z.floor() as i32;
+        let z1 = hull.max.z.ceil() as i32;
+        (x0..x1).any(|x| {
+            (y0..y1).any(|y| {
+                (z0..z1).any(|z| world.block_data(BlockPos::new(x, y, z)).id() == "powder_snow")
+            })
+        })
     }
 }
 
@@ -153,7 +196,6 @@ pub fn zero_tiny_velocity(mob: &mut LivingEntity) {
 
 /// `LivingEntity.travel` for a mount a player controls, with `input` the
 /// (strafe, up, forward) it was given.
-// TODO: powder snow and climbing.
 pub fn travel(mob: &mut LivingEntity, input: DVec3, world: CollisionWorld<'_>, tags: &BlockTags) {
     if mob.is_in_water {
         travel_in_water(mob, input, world, tags);
@@ -162,6 +204,15 @@ pub fn travel(mob: &mut LivingEntity, input: DVec3, world: CollisionWorld<'_>, t
     } else {
         travel_in_air(mob, input, world, tags);
     }
+    // `Entity.checkInsideBlocks` sets `isInPowderSnow` after the move; the
+    // next tick's `baseTick` copies it to `wasInPowderSnow`.
+    mob.ridden.in_powder_snow = mob.probe_powder_snow(world);
+}
+
+/// `Entity.baseTick`'s `wasInPowderSnow = isInPowderSnow`, before the mount
+/// moves this tick.
+pub fn begin_tick(mob: &mut LivingEntity) {
+    mob.ridden.was_in_powder_snow = mob.ridden.in_powder_snow;
 }
 
 fn gravity(mob: &LivingEntity) -> f64 {
@@ -170,6 +221,36 @@ fn gravity(mob: &LivingEntity) -> f64 {
     } else {
         attribute(mob, AttributeKind::Gravity)
     }
+}
+
+/// `LivingEntity.onClimbable` for a mount, from its feet position.
+fn on_climbable(mob: &LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) -> bool {
+    on_climbable_at(
+        *mob.position,
+        mob.is_fall_flying,
+        false,
+        world.chunks,
+        world.block_state_table,
+        tags,
+    )
+}
+
+/// `LivingEntity.handleOnClimbable`: cap the mount's velocity while it
+/// climbs (it never sneak-holds a ladder: `isShiftKeyDown` is the player's).
+fn handle_on_climbable(mob: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) {
+    let Some(state) = climbable_state_at(
+        *mob.position,
+        mob.is_fall_flying,
+        world.chunks,
+        world.block_state_table,
+        tags,
+    ) else {
+        return;
+    };
+    // `resetFallDistance` is server-side fall damage, which a mount's client
+    // sim doesn't track.
+    let id = world.block_state_table.block_state_data(state).id();
+    clamp_climbable_velocity(mob.velocity, id, false);
 }
 
 /// `LivingEntity.moveRelative`.
@@ -215,7 +296,14 @@ fn travel_in_air(
         1.0
     };
     move_relative(mob, input, friction_influenced_speed(mob, block_friction));
+    handle_on_climbable(mob, world, tags);
     move_mob(mob, world, tags);
+    if mob.ridden.horizontal_collision
+        && (on_climbable(mob, world, tags)
+            || mob.ridden.was_in_powder_snow && mob.can_walk_on_powder_snow())
+    {
+        mob.velocity.y = CLIMB_UP_VELOCITY;
+    }
     // TODO: over an unloaded chunk vanilla sets the vertical speed to -0.1.
     let y = mob.velocity.y - gravity(mob);
     let modifier = attribute(mob, AttributeKind::AirDragModifier) as f32;
@@ -253,9 +341,13 @@ fn travel_in_water(
     }
     move_relative(mob, input, speed);
     move_mob(mob, world, tags);
+    let mut movement_y = mob.velocity.y;
+    if mob.ridden.horizontal_collision && on_climbable(mob, world, tags) {
+        movement_y = CLIMB_UP_VELOCITY;
+    }
     let movement = dvec3(
         mob.velocity.x * f64::from(slow_down),
-        mob.velocity.y * f64::from(WATER_VERTICAL_DRAG),
+        movement_y * f64::from(WATER_VERTICAL_DRAG),
         mob.velocity.z * f64::from(slow_down),
     );
     mob.velocity = dvec3(

@@ -136,6 +136,7 @@ fn execute_riders_jump(
 /// movement.
 pub fn tick_ridden(camel: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTags) {
     camel.save_previous_state();
+    ridden::begin_tick(camel);
     ridden::update_fluids(camel, world, tags);
     ridden::zero_tiny_velocity(camel);
     let rider = camel.ridden.rider;
@@ -728,6 +729,101 @@ mod tests {
             }
         }
         (store, table)
+    }
+
+    /// `travel`, run against a bare world with no fluid, wall or climbable.
+    fn open_air() -> (ChunkStore, BlockStateTable) {
+        (ChunkStore::with_origin_chunk(), BlockStateTable::native())
+    }
+
+    /// A stone wall at z = 3 the camel pushes into, with `fill` cells in its
+    /// own lane (0, y, 0..3) for `y` in `60..72`.
+    fn wall_and_column(fill: &str, props: &[(&str, &str)]) -> (ChunkStore, BlockStateTable) {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
+            }
+        }
+        let state = table.find_state(fill, props);
+        let wall = table.find_state("stone", &[]);
+        for y in 60..72 {
+            for z in 0..3 {
+                store.set_block_state(0, y, z, state, table);
+            }
+            store.set_block_state(0, y, 3, wall, table);
+        }
+        (store, table)
+    }
+
+    #[test]
+    fn a_camel_rises_against_a_ladder_it_pushes_into() {
+        let world = wall_and_column("ladder", &[("facing", "north")]);
+        let mut camel = saddled_camel();
+        camel.ridden.rider = pressing_forward();
+        ride(&mut camel, &world, 15);
+        assert!(camel.position.y > 60.0, "y={}", camel.position.y);
+    }
+
+    #[test]
+    fn a_camel_slides_down_a_ladder_slower_than_it_falls() {
+        let ladder = wall_and_column("ladder", &[("facing", "north")]);
+        let mut on_ladder = saddled_camel();
+        on_ladder.position = Position::new(0.5, 68.0, 0.5);
+        ride(&mut on_ladder, &ladder, 6);
+
+        let air = open_air();
+        let mut free = saddled_camel();
+        free.position = Position::new(0.5, 68.0, 0.5);
+        ride(&mut free, &air, 6);
+
+        assert!(on_ladder.position.y > free.position.y);
+    }
+
+    #[test]
+    fn pressing_into_a_ladder_underwater_rises() {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
+            }
+        }
+        let ladder = table.find_state("ladder", &[("facing", "north")]);
+        let water = table.find_state("water", &[]);
+        for y in 60..72 {
+            store.set_block_state(0, y, 0, ladder, table);
+            store.set_block_state(0, y, 1, table.find_state("stone", &[]), table);
+            store.set_block_state(-1, y, 0, water, table);
+            store.set_block_state(1, y, 0, water, table);
+        }
+        let mut camel = saddled_camel();
+        camel.position = Position::new(0.5, 62.0, 0.5);
+        camel.ridden.rider = pressing_forward();
+        ride(&mut camel, &(store, table), 10);
+        assert!(camel.is_in_water);
+        assert!(camel.position.y > 62.0, "y={}", camel.position.y);
+    }
+
+    /// A camel is not in `POWDER_SNOW_WALKABLE_MOBS` and wears no leather
+    /// boots, so powder snow never lifts it: it isn't lifted into the .2
+    /// climb even when it pushes into it.
+    #[test]
+    fn powder_snow_never_lifts_a_camel() {
+        let table = BlockStateTable::native();
+        let store = ChunkStore::with_origin_chunk();
+        for x in -8..24 {
+            for z in -8..24 {
+                store.set_block_state(x, 59, z, table.find_state("stone", &[]), table);
+                store.set_block_state(x, 60, z, table.find_state("powder_snow", &[]), table);
+            }
+        }
+        let mut camel = saddled_camel();
+        camel.ridden.rider = pressing_forward();
+        assert!(!camel.can_walk_on_powder_snow());
+        ride(&mut camel, &(store, table), 10);
+        assert!(camel.position.y <= 60.0, "y={}", camel.position.y);
     }
 
     #[test]
