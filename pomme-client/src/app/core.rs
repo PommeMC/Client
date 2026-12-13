@@ -4525,11 +4525,12 @@ impl AppCore {
     fn tick_remote_entities(&self, game: &mut GameState) {
         let push_box = local_push_box(game);
         let local_name = self.user.username.as_str();
-        let vehicle = game.riding_vehicle_id;
+        let vehicle_of = game.every_rider_vehicle();
+        let local_root = super::in_game::root_vehicle(&vehicle_of, game.player.entity_id);
         let (scoreboard, tab_list) = (&game.scoreboard, &game.tab_list);
         let pusher_allowed = |id: i32, entity: &crate::entity::LivingEntity| {
-            // `isPassengerOfSameVehicle`. TODO: co-passengers.
-            if Some(id) == vehicle {
+            // `isPassengerOfSameVehicle`, including co-passengers.
+            if super::in_game::root_vehicle(&vehicle_of, id) == local_root {
                 return false;
             }
             // `Player.tick` sets `noPhysics` for spectators, so `Entity.push`

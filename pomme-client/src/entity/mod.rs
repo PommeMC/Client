@@ -1358,10 +1358,10 @@ fn pushes_local_player(entity: &LivingEntity) -> bool {
 }
 
 /// The pusher's `isPushable`, which gates only the reciprocal impulse.
-// TODO: AbstractHorse.isPushable is `!isVehicle()`; ridden equines aren't
-// tracked.
+// TODO: climbing mobs and Warden / Creaking are not pushable either.
 fn accepts_reciprocal_push(entity: &LivingEntity) -> bool {
-    is_equine(&entity.entity_type) || is_llama(entity.entity_type) || entity.health > 0.0
+    !entity.is_vehicle
+        && (is_equine(&entity.entity_type) || is_llama(entity.entity_type) || entity.health > 0.0)
 }
 
 /// `Entity.push(Entity)` impulses as (local player, remote entity).
@@ -4765,10 +4765,14 @@ mod tests {
             (5, EntityKind::Zombie),
             (6, EntityKind::Parrot),
             (7, EntityKind::EnderDragon),
+            (8, EntityKind::Camel),
+            (9, EntityKind::Horse),
         ] {
             spawn(&mut store, id, kind, Position::new(0.25, 64.0, 0.0));
         }
         store.living.get_mut(&4).unwrap().health = 0.0;
+        store.living.get_mut(&8).unwrap().is_vehicle = true;
+        store.living.get_mut(&9).unwrap().is_vehicle = true;
 
         let local = Position::new(0.0, 64.0, 0.0);
         let local_box = Aabb::from_center(local.into(), 0.3, 0.9);
@@ -4784,10 +4788,10 @@ mod tests {
         );
         let expected = f64::from(0.05_f32) * 0.5;
 
-        // A normal mob, a remote player, and a dying mob all push the local
-        // player. Bat and Parrot override the vanilla push path and don't, and
-        // the dragon has `noPhysics`.
-        assert_eq!(impulse, DVec3::new(-expected * 3.0, 0.0, 0.0));
+        // A normal mob, a remote player, a dying mob, and vehicles all push
+        // the local player. Bat and Parrot override the vanilla push path and
+        // don't, and the dragon has `noPhysics`.
+        assert_eq!(impulse, DVec3::new(-expected * 5.0, 0.0, 0.0));
         assert_eq!(store.living[&1].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&2].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&3].velocity, DVec3::ZERO);
@@ -4798,6 +4802,10 @@ mod tests {
         // player.
         assert_eq!(store.living[&4].velocity, DVec3::ZERO);
         assert_eq!(store.living[&5].velocity, DVec3::ZERO);
+        // A vehicle never receives the reciprocal impulse. Its passengers
+        // remain pushable by mobs outside their vehicle stack.
+        assert_eq!(store.living[&8].velocity, DVec3::ZERO);
+        assert_eq!(store.living[&9].velocity, DVec3::ZERO);
     }
 
     #[test]
