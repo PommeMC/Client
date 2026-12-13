@@ -15,6 +15,10 @@ timeout_ms = 30000
 expect = { player = { position = [1500.5, -60.0, 0.5] } }
 
 [[step]]
+expect = { block = "grass_block", at = [1500, -61, 5] }
+timeout_ms = 30000
+
+[[step]]
 option = { gui_scale = 3 }
 
 [[step]]
