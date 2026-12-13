@@ -3080,7 +3080,7 @@ impl AppCore {
                     y_rot_deg,
                     x_rot_deg,
                 } => {
-                    if let Some(id) = game.steered_boat()
+                    if let Some(id) = game.steered_vehicle()
                         && let Some(boat) = game.entity_store.living.get(&id)
                     {
                         let moved =
@@ -3721,7 +3721,7 @@ impl AppCore {
                     // Vanilla `handleMoveEntity`: an entity this client moves
                     // only takes the position as the base later moves decode
                     // against.
-                    if game.steered_boat() == Some(id) {
+                    if game.steered_vehicle() == Some(id) {
                         game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
                     } else {
                         game.entity_store
@@ -3739,7 +3739,7 @@ impl AppCore {
                     x_rot_deg,
                     on_ground,
                 } => {
-                    if game.steered_boat() == Some(id) {
+                    if game.steered_vehicle() == Some(id) {
                         game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
                     } else {
                         game.entity_store
@@ -3758,7 +3758,7 @@ impl AppCore {
                     x_rot_deg,
                     on_ground,
                 } => {
-                    if game.steered_boat() != Some(id) {
+                    if game.steered_vehicle() != Some(id) {
                         game.entity_store
                             .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
                         game.non_living_store
@@ -3795,7 +3795,7 @@ impl AppCore {
                     // `handleEntityPositionSync` (no velocity) only moves the
                     // base of an entity this client moves; a teleport still
                     // moves it.
-                    if velocity.is_none() && game.steered_boat() == Some(id) {
+                    if velocity.is_none() && game.steered_vehicle() == Some(id) {
                         game.entity_store.set_living_base(id, position);
                     } else {
                         game.entity_store.teleport_living(id, position, on_ground);
@@ -4492,7 +4492,7 @@ impl AppCore {
         game.rider_yaw_turn = 0.0;
         game.entity_store.game_time = game.sky_state.game_time as i64;
         Self::tick_steered_mount(renderer, game);
-        if game.riding_vehicle_id.is_some() && game.steered_boat().is_none() {
+        if game.riding_vehicle_id.is_some() && game.steered_vehicle().is_none() {
             self.tick_remote_entities(game);
             self.tick_local_player(renderer, connection, game);
         } else {
@@ -5127,7 +5127,7 @@ impl AppCore {
     /// Vanilla `AbstractBoat.tick` for the boat the player steers, which
     /// sends `PaddleBoat` from its tick.
     fn tick_steered_boat(game: &mut GameState, connection: &ConnectionHandle) {
-        let Some(id) = game.steered_boat() else {
+        let Some(id) = game.steered_vehicle() else {
             return;
         };
         let colliders = game.boat_colliders(id);

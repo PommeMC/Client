@@ -77,6 +77,12 @@ key_up = { action = "key.jump" }
 wait_ms = 300
 
 [[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
 screenshot = "horse_jump"
 
 [[step]]

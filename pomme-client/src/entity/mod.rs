@@ -4854,6 +4854,26 @@ mod tests {
     }
 
     #[test]
+    fn controlled_vehicle_position_sync_only_updates_its_base() {
+        let mut store = EntityStore::new();
+        spawn(
+            &mut store,
+            1,
+            EntityKind::Horse,
+            Position::new(0.5, 64.0, 0.5),
+        );
+        let horse = store.living.get_mut(&1).unwrap();
+        horse.velocity.y = 0.5413334;
+        horse.look_dir = LookDirection::new(90.0, 10.0);
+        let before = store.living[&1].position;
+        store.set_living_base(1, Position::new(0.5, 60.0, 0.5));
+        assert_eq!(store.living[&1].position, before);
+        assert_eq!(store.living[&1].velocity.y, 0.5413334);
+        assert_eq!(store.living[&1].look_dir.y_rot_deg(), 90.0);
+        assert_eq!(store.living[&1].position_base.y, 60.0);
+    }
+
+    #[test]
     fn remote_velocity_decays_only_while_not_interpolating() {
         let mut store = EntityStore::new();
         spawn(
