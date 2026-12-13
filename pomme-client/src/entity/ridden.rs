@@ -309,7 +309,7 @@ fn handle_on_climbable(mob: &mut LivingEntity, world: CollisionWorld<'_>, tags: 
     // `resetFallDistance` is server-side fall damage, which a mount's client
     // sim doesn't track.
     let id = world.block_state_table.block_state_data(state).id();
-    clamp_climbable_velocity(mob.velocity, id, false);
+    clamp_climbable_velocity(&mut mob.velocity, id, false);
 }
 
 /// `LivingEntity.moveRelative`.
