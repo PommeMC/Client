@@ -393,6 +393,10 @@ impl ArmadilloState {
 
 /// `ArmadilloState.SCARED.animationDuration()`.
 const ARMADILLO_SCARED_ANIMATION_TICKS: i64 = 50;
+/// `AbstractNautilus.DASH_COOLDOWN_TICKS`.
+const NAUTILUS_DASH_COOLDOWN_TICKS: u32 = 40;
+/// `AbstractNautilus.DASH_MINIMUM_DURATION_TICKS`, below which a dash ends.
+const NAUTILUS_DASH_MINIMUM_DURATION_TICKS: u32 = 5;
 
 /// Vanilla `Fox` client state: the synced flags byte and the crouch spring
 /// (`Fox.tick`). The interested head tilt reuses the wolf's spring.
@@ -722,6 +726,8 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
             | EntityKind::HappyGhast
             | EntityKind::Strider
             | EntityKind::Hoglin
+            | EntityKind::Nautilus
+            | EntityKind::ZombieNautilus
     ) || is_equine(&kind)
         || is_llama(kind)
         || is_camel(kind)
@@ -735,6 +741,11 @@ pub const POSE_SITTING: u32 = 10;
 /// `Camel` and its `CamelHusk` subclass.
 pub fn is_camel(kind: EntityKind) -> bool {
     matches!(kind, EntityKind::Camel | EntityKind::CamelHusk)
+}
+
+/// Vanilla `AbstractNautilus`.
+pub fn is_nautilus(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Nautilus | EntityKind::ZombieNautilus)
 }
 
 /// `LivingEntity.getVoicePitch`: a baby's voice an octave-ish higher.
@@ -870,6 +881,10 @@ pub struct LivingEntity {
     pub is_baby: bool,
     /// `AgeableMob.AGE_LOCKED`: a baby held at its age by a golden dandelion.
     pub age_locked: bool,
+    /// `AbstractNautilus.DASH`.
+    pub dashing: bool,
+    /// `AbstractNautilus.dashCooldown`, vanilla's `getJumpCooldown`.
+    pub dash_cooldown: u32,
     pub is_crouching: bool,
     /// Vanilla LivingEntity SLEEPING_POS metadata.
     pub sleeping_pos: Option<BlockPos>,
@@ -1429,6 +1444,8 @@ impl LivingEntity {
             prev_walk_anim_speed: 0.0,
             is_baby: false,
             age_locked: false,
+            dashing: false,
+            dash_cooldown: 0,
             is_crouching: false,
             sleeping_pos: None,
             // Spawn grounded: on_ground is packet-driven and a stationary
@@ -1918,6 +1935,28 @@ impl LivingEntity {
         self.flap += self.flapping * 2.0;
     }
 
+    /// `AbstractNautilus.onSyncedDataUpdated`: any received DASH value starts
+    /// the cooldown unless it is already running or the mob has not ticked.
+    fn set_dashing(&mut self, dashing: bool) {
+        self.dashing = dashing;
+        if self.age_in_ticks > 0 && self.dash_cooldown == 0 {
+            self.dash_cooldown = NAUTILUS_DASH_COOLDOWN_TICKS;
+        }
+    }
+
+    /// `AbstractNautilus.tick`'s dash: the flag ends below the minimum and
+    /// the cooldown counts down. TODO: its dash-ready sound and the `BUBBLE`
+    /// trail it spawns in water, which pomme has no particle for.
+    fn tick_dash(&mut self) {
+        if self.dashing
+            && self.dash_cooldown
+                < NAUTILUS_DASH_COOLDOWN_TICKS - NAUTILUS_DASH_MINIMUM_DURATION_TICKS
+        {
+            self.dashing = false;
+        }
+        self.dash_cooldown = self.dash_cooldown.saturating_sub(1);
+    }
+
     /// Client-side springs for the wolf beg tilt / shake ramp, cat lie-down
     /// and relax, and the rabbit hop clock (vanilla ticks these on both
     /// sides; only the driving flags are synced). Inert for other mobs.
@@ -2227,6 +2266,7 @@ impl LivingEntity {
                 self.bat_anim_start = Some(self.age_in_ticks + 1);
             }
             k if is_equine(&k) => self.tick_equine_anims(),
+            k if is_nautilus(k) => self.tick_dash(),
             EntityKind::IronGolem => {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
                 self.golem_offer_flower_ticks = self.golem_offer_flower_ticks.saturating_sub(1);
@@ -2940,6 +2980,7 @@ impl EntityStore {
             (kind, 20, Long(tick)) if is_camel(kind) => {
                 entity.camel.set_last_pose_change_tick(tick);
             }
+            (k, 20, Bool(b)) if is_nautilus(k) => entity.set_dashing(b),
             (EntityKind::Creaking, 16, Bool(b)) => entity.creaking.set_can_move(b),
             (EntityKind::Creaking, 17, Bool(b)) => entity.creaking.set_active(b),
             (EntityKind::Creaking, 18, Bool(b)) => entity.creaking.set_tearing_down(b),
@@ -3689,6 +3730,8 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::ZombifiedPiglin
                 | EntityKind::Hoglin
                 | EntityKind::Zoglin
+                | EntityKind::Nautilus
+                | EntityKind::ZombieNautilus
         )
 }
 
@@ -4895,6 +4938,56 @@ mod tests {
             entity.age_in_ticks, 1,
             "remote living entities must keep receiving client ticks"
         );
+    }
+
+    /// `AbstractNautilus.DASH` (index 20, past `TamableAnimal`'s flags and
+    /// owner) arms the 40-tick dash cooldown that `tick` counts down and
+    /// that ends a dash below its 5-tick minimum.
+    #[test]
+    fn nautilus_dash_arms_a_cooldown_and_ends_after_the_minimum_duration() {
+        let nautilus = EntityKind::Nautilus;
+        assert!(is_living_mob(&nautilus) && is_living_mob(&EntityKind::ZombieNautilus));
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, nautilus, Position::default());
+        store.apply_entity_data(1, 20, MetaValue::Bool(true));
+        assert!(store.living[&1].dashing, "the flag lands at 20");
+        assert_eq!(
+            store.living[&1].dash_cooldown, 0,
+            "data applied before the first tick starts no cooldown"
+        );
+
+        tick(&mut store);
+        store.apply_entity_data(1, 20, MetaValue::Bool(true));
+        assert_eq!(store.living[&1].dash_cooldown, NAUTILUS_DASH_COOLDOWN_TICKS);
+
+        for _ in 0..NAUTILUS_DASH_MINIMUM_DURATION_TICKS + 1 {
+            tick(&mut store);
+        }
+        assert!(store.living[&1].dashing);
+        tick(&mut store);
+        assert!(!store.living[&1].dashing);
+        for _ in 0..NAUTILUS_DASH_COOLDOWN_TICKS {
+            tick(&mut store);
+        }
+        assert_eq!(store.living[&1].dash_cooldown, 0);
+
+        // The nautilus arrives with 26.1 (protocol 775), where the
+        // age-locked flag already sits ahead of it: 20 on every wire version.
+        assert_eq!(normalize_ageable_index_at(nautilus, 20, 775), 20);
+        assert_eq!(normalize_ageable_index_at(nautilus, 20, 776), 20);
+    }
+
+    /// The dash cooldown belongs to `AbstractNautilus` only: a camel's own
+    /// dash keeps its flag at 19 and cooldown at 20 of its own class.
+    #[test]
+    fn a_camel_does_not_take_the_nautilus_dash() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Camel, Position::default());
+        store.living.get_mut(&1).unwrap().age_in_ticks = 1;
+        store.apply_entity_data(1, 20, MetaValue::Bool(true));
+        assert!(!store.living[&1].dashing);
+        assert_eq!(store.living[&1].dash_cooldown, 0);
+        assert_eq!(store.living[&1].camel.jump_cooldown(), 0);
     }
 
     #[test]

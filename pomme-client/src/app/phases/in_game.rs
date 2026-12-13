@@ -27,8 +27,8 @@ use crate::entity::light::entity_light;
 use crate::entity::minecart::is_minecart;
 use crate::entity::ridden::attribute;
 use crate::entity::{
-    EntityStore, ItemEntityStore, LivingEntity, is_camel, is_container_entity, is_living_mob,
-    lerp_angle, living_entity_dimensions,
+    EntityStore, ItemEntityStore, LivingEntity, is_camel, is_container_entity, is_equine,
+    is_living_mob, is_nautilus, lerp_angle, living_entity_dimensions,
 };
 use crate::net::connection::ConnectionHandle;
 use crate::particle::ServerParticleKind;
@@ -769,25 +769,12 @@ impl GameState {
         }
     }
 
-    /// Vanilla `LocalPlayer.jumpableVehicle()`'s `getJumpCooldown()`:
-    /// controlling a saddled equine, whose cooldown is always 0, or a camel
-    /// that `canJump`.
-    // TODO: nautilus, whose dash has a cooldown too.
+    /// Vanilla `LocalPlayer.jumpableVehicle()`'s `getJumpCooldown()` for the
+    /// controlled vehicle.
     pub fn jumpable_vehicle_cooldown(&self) -> Option<i32> {
-        let vehicle = self
-            .controlled_vehicle_id
-            .and_then(|id| self.entity_store.living.get(&id))?;
-        let saddled = vehicle.equipment(EquipmentSlot::Saddle).is_some();
-        if crate::entity::is_equine(&vehicle.entity_type) {
-            saddled.then_some(0)
-        } else if is_camel(vehicle.entity_type) {
-            vehicle
-                .camel
-                .can_jump(saddled)
-                .then(|| vehicle.camel.jump_cooldown())
-        } else {
-            None
-        }
+        self.controlled_vehicle_id
+            .and_then(|id| self.entity_store.living.get(&id))
+            .and_then(jumpable_vehicle_cooldown)
     }
 
     /// Vanilla `LocalPlayer.jumpableVehicle() != null`.
@@ -8399,11 +8386,17 @@ fn lightmap_info(game: &GameState, brightness: f32, partial_tick: f32) -> Lightm
 
 #[cfg(test)]
 mod tests {
+    use pomme_item::ItemStack;
+    use pomme_item::components::EquipmentSlot;
+    use pomme_registry::builtin::{EntityKind, ItemKind};
+
     use super::{
-        MeshGate, detached_distance, has_red_overlay, scroll_wheel, section_bit, section_bits,
-        tick_block_light_flicker, ticks_to_run, vehicle_chain,
+        MeshGate, detached_distance, has_red_overlay, jumpable_vehicle_cooldown, scroll_wheel,
+        section_bit, section_bits, tick_block_light_flicker, ticks_to_run, vehicle_chain,
     };
     use crate::app::TICK_RATE;
+    use crate::entity::LivingEntity;
+    use crate::entity::components::{LookDirection, Position};
 
     /// The chain climbs from a rider to its root vehicle, and a loop stops
     /// after as many steps as there are riders.
@@ -8414,6 +8407,64 @@ mod tests {
         assert_eq!(vehicle_chain(&stack, 3).count(), 0);
         let looped = std::collections::HashMap::from([(1, 2), (2, 1)]);
         assert_eq!(vehicle_chain(&looped, 1).count(), 2);
+    }
+
+    /// A saddled nautilus is a jumpable vehicle at its dash cooldown; an
+    /// unsaddled one never is, and a camel keeps its own cooldown.
+    #[test]
+    fn only_a_saddled_nautilus_is_a_jumpable_vehicle() {
+        let vehicle = |kind, saddled| {
+            let mut entity = LivingEntity::new(
+                kind,
+                Position::default(),
+                LookDirection::default(),
+                uuid::Uuid::nil(),
+            );
+            if saddled {
+                entity.set_equipment(EquipmentSlot::Saddle, ItemStack::new(ItemKind::Saddle, 1));
+            }
+            entity
+        };
+        let nautilus = jumpable_vehicle_cooldown(&vehicle(EntityKind::Nautilus, true));
+        assert_eq!(nautilus, Some(0));
+        assert_eq!(
+            jumpable_vehicle_cooldown(&vehicle(EntityKind::ZombieNautilus, true)),
+            Some(0)
+        );
+        assert_eq!(
+            jumpable_vehicle_cooldown(&vehicle(EntityKind::Nautilus, false)),
+            None
+        );
+
+        let mut dashing = vehicle(EntityKind::Nautilus, true);
+        dashing.dash_cooldown = 40;
+        assert_eq!(jumpable_vehicle_cooldown(&dashing), Some(40));
+
+        let mut camel = vehicle(EntityKind::Camel, true);
+        camel.camel.set_dashing(true, false);
+        assert_eq!(
+            jumpable_vehicle_cooldown(&camel),
+            Some(camel.camel.jump_cooldown())
+        );
+
+        // `LocalPlayer.aiStep` only charges a jump while the cooldown is 0,
+        // so a dashing nautilus takes none until its cooldown runs out.
+        let mut cooling = vehicle(EntityKind::Nautilus, true);
+        cooling.dash_cooldown = 39;
+        assert_ne!(jumpable_vehicle_cooldown(&cooling), Some(0));
+        cooling.dash_cooldown = 0;
+        assert_eq!(jumpable_vehicle_cooldown(&cooling), Some(0));
+
+        assert_eq!(
+            jumpable_vehicle_cooldown(&vehicle(EntityKind::Horse, true)),
+            Some(0),
+            "an equine's cooldown is always 0"
+        );
+        assert_eq!(
+            jumpable_vehicle_cooldown(&vehicle(EntityKind::Llama, true)),
+            None,
+            "a llama is not a jumpable vehicle"
+        );
     }
 
     #[test]
@@ -8568,6 +8619,25 @@ pub(crate) fn pickup_target(
         (entity.position, entity.eye_position(1.0))
     };
     Some(feet.lerp(eye, 0.5))
+}
+
+/// `PlayerRideableJumping`: the cooldown of the vehicle the local player
+/// controls, or `None` when it does not let one jump. An equine's
+/// `getJumpCooldown` is always 0; a nautilus' is its dash cooldown.
+fn jumpable_vehicle_cooldown(vehicle: &LivingEntity) -> Option<i32> {
+    let saddled = vehicle.equipment(EquipmentSlot::Saddle).is_some();
+    if is_equine(&vehicle.entity_type) {
+        saddled.then_some(0)
+    } else if is_camel(vehicle.entity_type) {
+        vehicle
+            .camel
+            .can_jump(saddled)
+            .then(|| vehicle.camel.jump_cooldown())
+    } else if is_nautilus(vehicle.entity_type) {
+        saddled.then_some(vehicle.dash_cooldown as i32)
+    } else {
+        None
+    }
 }
 
 /// `Entity.getRootVehicle`: the bottom of `id`'s stack, or `id` itself.
