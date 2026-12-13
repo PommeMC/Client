@@ -4526,11 +4526,11 @@ impl AppCore {
         let push_box = local_push_box(game);
         let local_name = self.user.username.as_str();
         let vehicle_of = game.every_rider_vehicle();
-        let local_root = super::in_game::root_vehicle(&vehicle_of, game.player.entity_id);
+        let local_root = root_vehicle(&vehicle_of, game.player.entity_id);
         let (scoreboard, tab_list) = (&game.scoreboard, &game.tab_list);
         let pusher_allowed = |id: i32, entity: &crate::entity::LivingEntity| {
             // `isPassengerOfSameVehicle`, including co-passengers.
-            if super::in_game::root_vehicle(&vehicle_of, id) == local_root {
+            if root_vehicle(&vehicle_of, id) == local_root {
                 return false;
             }
             // `Player.tick` sets `noPhysics` for spectators, so `Entity.push`
