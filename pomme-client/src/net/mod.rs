@@ -140,6 +140,7 @@ pub struct DimensionInfo {
 /// The painting variants' registry, which also names its tags.
 pub(crate) const PAINTING_VARIANT_REGISTRY: &str = "minecraft:painting_variant";
 pub(crate) const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+pub(crate) const DAMAGE_TYPE_REGISTRY: &str = "minecraft:damage_type";
 
 pub enum NetworkEvent {
     /// Ordered before login/configuration events on both transports.
@@ -735,6 +736,8 @@ pub enum NetworkEvent {
     },
     EntityDamaged {
         id: i32,
+        /// Its protocol id in the synced `damage_type` registry.
+        damage_type: u32,
     },
     EntityDied {
         id: i32,

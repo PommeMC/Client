@@ -1,0 +1,84 @@
+# The server leaves the player out of its own hurt sound, so the client plays
+# the one its damage type's effects name.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+expect = { player = { game_mode = 0 } }
+
+# So the health checked after each hit doesn't regenerate, under the rule's
+# name before 1.21.11 too.
+[[step]]
+chat = "/gamerule natural_health_regeneration false"
+
+[[step]]
+chat = "/gamerule naturalRegeneration false"
+
+[[step]]
+chat = "/damage @s 1 minecraft:generic"
+
+[[step]]
+expect = { player = { health = 19 } }
+
+[[step]]
+expect = { sound = "entity.player.hurt" }
+
+# Well past the 10 ticks a hit leaves the player invulnerable for, so a slow
+# server still takes the next one.
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/damage @s 1 minecraft:drown"
+
+[[step]]
+expect = { player = { health = 18 } }
+
+[[step]]
+expect = { sound = "entity.player.hurt_drown" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/damage @s 1 minecraft:on_fire"
+
+[[step]]
+expect = { player = { health = 17 } }
+
+[[step]]
+expect = { sound = "entity.player.hurt_on_fire" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/damage @s 1 minecraft:sweet_berry_bush"
+
+[[step]]
+expect = { player = { health = 16 } }
+
+[[step]]
+expect = { sound = "entity.player.hurt_sweet_berry_bush" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/damage @s 1 minecraft:freeze"
+
+[[step]]
+expect = { player = { health = 15 } }
+
+[[step]]
+expect = { sound = "entity.player.hurt_freeze" }
+
+[[step]]
+chat = "/gamerule natural_health_regeneration true"
+
+[[step]]
+chat = "/gamerule naturalRegeneration true"
