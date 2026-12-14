@@ -684,6 +684,9 @@ impl GameState {
         // Vanilla `EnvironmentAttributeProbe.reset`: no biomes until the
         // next tick samples the new level's.
         self.biome_weights = Default::default();
+        // A new `ClientLevel` starts dry; the server resends its weather.
+        self.sky_state.rain_level = 0.0;
+        self.sky_state.thunder_level = 0.0;
         self.environment_probe = EnvironmentProbe::new(self.resolve_environment());
         // The old level's columns stay as its distant terrain; the name
         // still names it until `DimensionName`.

@@ -112,6 +112,9 @@ impl SkyDraw {
     }
 }
 
+/// `Level.isRaining`'s threshold on the rain level.
+const RAINING_LEVEL: f32 = 0.2;
+
 #[derive(Clone)]
 pub struct SkyState {
     pub day_time: u64,
@@ -156,6 +159,11 @@ impl SkyState {
     /// == current, so no sub-tick interpolation is needed here.
     pub fn rain(&self) -> f32 {
         self.rain_level.clamp(0.0, 1.0)
+    }
+
+    /// Vanilla `Level.isRaining`: weather needs a dimension that can have it.
+    pub fn is_raining(&self, can_have_weather: bool) -> bool {
+        can_have_weather && self.rain() > RAINING_LEVEL
     }
 
     /// Effective thunder, gated by rain (vanilla `getThunderLevel` multiplies
@@ -759,6 +767,16 @@ fn create_pipelines(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rain_needs_weather_and_more_than_a_fifth() {
+        let mut sky = SkyState::default_day();
+        sky.rain_level = 0.2;
+        assert!(!sky.is_raining(true));
+        sky.rain_level = 1.0;
+        assert!(sky.is_raining(true));
+        assert!(!sky.is_raining(false));
+    }
 
     fn stages(sky: &SkyState, top_down: bool) -> Vec<SkyStage> {
         elements(sky, top_down, 0.0)
