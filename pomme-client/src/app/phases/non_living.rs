@@ -12,7 +12,9 @@ use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
 use crate::entity::minecart::{is_minecart, rail_points};
-use crate::entity::non_living::{self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame};
+use crate::entity::non_living::{
+    self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame, is_wind_charge,
+};
 use crate::position::BlockPos;
 use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
@@ -174,6 +176,17 @@ fn push_entity(
         kind if is_arrow(kind) => out
             .entities
             .push(arrow(e, position, partial, outline, light())),
+        // `WindChargeRenderer`: no turn, just the model's own spin.
+        kind if is_wind_charge(kind) => out.entities.push(EntityRenderInfo {
+            position,
+            entity_kind: kind,
+            // `entity_matrix` turns by 180 minus this: no turn.
+            body_y_rot_deg: 180.0,
+            age_in_ticks: e.tick_count as f32 + partial,
+            outline_color: outline,
+            light: light(),
+            ..Default::default()
+        }),
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a
             // flyer.
@@ -347,7 +360,9 @@ fn render_reach(kind: EntityKind, size: f64) -> f64 {
         EntityKind::FireworkRocket => 64.0,
         EntityKind::ShulkerBullet => 128.0,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
-        kind if non_living::thrown_item_style(kind).is_some() => size * 4.0 * 64.0,
+        kind if non_living::thrown_item_style(kind).is_some() || is_wind_charge(kind) => {
+            size * 4.0 * 64.0
+        }
         _ => size * 64.0,
     }
 }

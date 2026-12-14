@@ -1,3 +1,4 @@
+mod breeze;
 mod copper_golem;
 pub mod core;
 mod ender_dragon;
