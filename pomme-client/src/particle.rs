@@ -1750,27 +1750,22 @@ mod tests {
                 .id_of(ClientRegistry::ParticleType, name)
                 .and_then(ServerParticleKind::from_id)
         };
-        assert_eq!(named("large_smoke"), Some(ServerParticleKind::LargeSmoke));
-        assert_eq!(named("smoke"), Some(ServerParticleKind::Smoke));
-        assert_eq!(named("flame"), Some(ServerParticleKind::Flame));
-        assert_eq!(named("end_rod"), Some(ServerParticleKind::EndRod));
-        assert_eq!(named("poof"), Some(ServerParticleKind::Poof));
-        assert_eq!(named("explosion"), Some(ServerParticleKind::Explosion));
-        assert_eq!(named("bubble"), Some(ServerParticleKind::Bubble));
-        assert_eq!(named("gust"), Some(ServerParticleKind::Gust));
-        assert_eq!(named("small_gust"), Some(ServerParticleKind::SmallGust));
-        assert_eq!(
-            named("gust_emitter_large"),
-            Some(ServerParticleKind::GustEmitterLarge)
-        );
-        assert_eq!(
-            named("gust_emitter_small"),
-            Some(ServerParticleKind::GustEmitterSmall)
-        );
-        assert_eq!(
-            named("explosion_emitter"),
-            Some(ServerParticleKind::ExplosionEmitter)
-        );
+        for (name, kind) in [
+            ("smoke", ServerParticleKind::Smoke),
+            ("large_smoke", ServerParticleKind::LargeSmoke),
+            ("flame", ServerParticleKind::Flame),
+            ("end_rod", ServerParticleKind::EndRod),
+            ("poof", ServerParticleKind::Poof),
+            ("explosion", ServerParticleKind::Explosion),
+            ("explosion_emitter", ServerParticleKind::ExplosionEmitter),
+            ("bubble", ServerParticleKind::Bubble),
+            ("gust", ServerParticleKind::Gust),
+            ("small_gust", ServerParticleKind::SmallGust),
+            ("gust_emitter_large", ServerParticleKind::GustEmitterLarge),
+            ("gust_emitter_small", ServerParticleKind::GustEmitterSmall),
+        ] {
+            assert_eq!(named(name), Some(kind), "{name}");
+        }
     }
 
     /// `LargeSmokeParticle`: the smoke at 2.5 times the size, living as

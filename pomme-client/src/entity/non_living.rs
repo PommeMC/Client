@@ -739,10 +739,11 @@ pub struct EntityParticle {
 }
 
 impl EntityParticle {
-    fn at_rest(kind: ServerParticleKind, pos: DVec3) -> Self {
+    /// A particle at rest `lift` above `pos`.
+    fn above(kind: ServerParticleKind, pos: DVec3, lift: f64) -> Self {
         Self {
             kind,
-            pos,
+            pos: pos + DVec3::Y * lift,
             velocity: DVec3::ZERO,
         }
     }
@@ -1624,9 +1625,10 @@ fn tick_thrown(
     update_in_water(e, world, true);
     // `AbstractHurtingProjectile.createParticleTrail`: smoke half a block up.
     if matches!(e.kind, EntityKind::Fireball | EntityKind::SmallFireball) {
-        particles.push(EntityParticle::at_rest(
+        particles.push(EntityParticle::above(
             ServerParticleKind::Smoke,
-            *e.position + DVec3::Y * 0.5,
+            *e.position,
+            0.5,
         ));
     }
 }
@@ -1638,9 +1640,10 @@ fn tick_shulker_bullet(e: &mut NonLivingEntity, particles: &mut Vec<EntityPartic
     let movement = e.velocity;
     e.position += movement;
     rotate_towards_movement(e, 0.5);
-    particles.push(EntityParticle::at_rest(
+    particles.push(EntityParticle::above(
         ServerParticleKind::EndRod,
-        *e.position - movement + DVec3::Y * 0.15,
+        *e.position - movement,
+        0.15,
     ));
 }
 
@@ -1799,9 +1802,10 @@ fn tick_tnt(
         return false;
     }
     update_in_water(e, world, true);
-    particles.push(EntityParticle::at_rest(
+    particles.push(EntityParticle::above(
         ServerParticleKind::Smoke,
-        DVec3::new(e.position.x, e.position.y + 0.5, e.position.z),
+        *e.position,
+        0.5,
     ));
     true
 }
@@ -1829,19 +1833,20 @@ fn tick_minecart(
         e.x_rot %= 360.0;
         e.y_rot %= 360.0;
     }
-    let at = |y: f64| DVec3::new(e.position.x, e.position.y + y, e.position.z);
     match e.kind {
         EntityKind::FurnaceMinecart if e.minecart.has_fuel && fastrand::i32(0..4) == 0 => {
-            particles.push(EntityParticle::at_rest(
+            particles.push(EntityParticle::above(
                 ServerParticleKind::LargeSmoke,
-                at(FURNACE_SMOKE_HEIGHT),
+                *e.position,
+                FURNACE_SMOKE_HEIGHT,
             ));
         }
         EntityKind::TntMinecart if e.fuse > 0 => {
             e.fuse -= 1;
-            particles.push(EntityParticle::at_rest(
+            particles.push(EntityParticle::above(
                 ServerParticleKind::Smoke,
-                at(TNT_SMOKE_HEIGHT),
+                *e.position,
+                TNT_SMOKE_HEIGHT,
             ));
         }
         _ => {}
@@ -1984,10 +1989,7 @@ mod tests {
             let at = store.get(1).unwrap().position;
             assert_eq!(
                 store.take_particles(),
-                [EntityParticle::at_rest(
-                    ServerParticleKind::Smoke,
-                    DVec3::new(at.x, at.y + 0.5, at.z)
-                )]
+                [EntityParticle::above(ServerParticleKind::Smoke, *at, 0.5)]
             );
         }
         assert_eq!(store.tick(&world), [1]);
@@ -2005,10 +2007,7 @@ mod tests {
         let at = store.get(1).unwrap().position;
         assert_eq!(
             store.take_particles(),
-            [EntityParticle::at_rest(
-                ServerParticleKind::Smoke,
-                DVec3::new(at.x, at.y + 0.5, at.z)
-            )]
+            [EntityParticle::above(ServerParticleKind::Smoke, *at, 0.5)]
         );
         let mut store = spawn(EntityKind::WindCharge, DVec3::new(0.5, 70.0, 0.5), 0);
         store.tick(&world);
@@ -2088,10 +2087,7 @@ mod tests {
         assert_eq!(store.get(1).unwrap().fuse, PRIMED_FUSE - 1);
         assert_eq!(
             store.take_particles(),
-            [EntityParticle::at_rest(
-                ServerParticleKind::Smoke,
-                DVec3::new(at.x, at.y + 0.5, at.z)
-            )]
+            [EntityParticle::above(ServerParticleKind::Smoke, *at, 0.5)]
         );
     }
 
@@ -2113,10 +2109,7 @@ mod tests {
         let puffs = store.take_particles();
         assert!(!puffs.is_empty() && puffs.len() < 200);
         let at = store.get(1).unwrap().position;
-        let puff = EntityParticle::at_rest(
-            ServerParticleKind::LargeSmoke,
-            DVec3::new(at.x, at.y + 0.8, at.z),
-        );
+        let puff = EntityParticle::above(ServerParticleKind::LargeSmoke, *at, 0.8);
         assert!(puffs.iter().all(|p| *p == puff));
     }
 
@@ -2180,9 +2173,10 @@ mod tests {
         assert!(e.x_rot.abs() < 1e-4);
         assert_eq!(
             store.take_particles(),
-            [EntityParticle::at_rest(
+            [EntityParticle::above(
                 ServerParticleKind::EndRod,
-                start + DVec3::Y * 0.15
+                start,
+                0.15
             )]
         );
     }
