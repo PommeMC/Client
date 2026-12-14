@@ -8,24 +8,31 @@ use pomme_registry::builtin::EntityKind;
 use crate::app::phases::in_game::GameState;
 use crate::audio::{AudioEngine, CATEGORY_HOSTILE, SoundRef};
 use crate::entity::breeze::JUMP_TRAIL_PARTICLES_AMOUNT;
+use crate::physics::collision::CollisionWorld;
+use crate::physics::movement::on_pos_of;
 use crate::position::BlockPos;
 
 /// `getOnPos`' nudge below the feet.
-const ON_POS_OFFSET: f64 = 1.0e-5;
+const ON_POS_OFFSET: f32 = 1.0e-5;
 /// `emitJumpTrailParticles`' lift above the feet.
 const JUMP_TRAIL_LIFT: f64 = 0.1f32 as f64;
 
 /// `getInBlockState`, or `getBlockStateOn` while that is air.
+// TODO: a remote mob's `mainSupportingBlockPos`, which `getOnPos` prefers.
 fn ground_state(game: &GameState, feet: DVec3) -> BlockState {
     let state = |pos: BlockPos| game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
     let in_block = state(BlockPos::containing(feet));
-    if game.block_registry.block_state_data(in_block).is_air() {
-        state(BlockPos::containing(
-            feet - DVec3::new(0.0, ON_POS_OFFSET, 0.0),
-        ))
-    } else {
-        in_block
+    if !game.block_registry.block_state_data(in_block).is_air() {
+        return in_block;
     }
+    let world = CollisionWorld::new(&game.chunk_store, game.block_registry.block_state_table());
+    state(on_pos_of(
+        feet,
+        None,
+        world,
+        game.block_registry.tags(),
+        ON_POS_OFFSET,
+    ))
 }
 
 fn add_block_particles(
@@ -47,8 +54,8 @@ fn add_block_particles(
     }
 }
 
-/// Runs after the living entities tick, so ages are the post-increment
-/// `tickCount` and the sim takes the pre-increment one `Breeze.tick` sees.
+/// Runs after the living entities tick: an age is the `tickCount`
+/// `Breeze.tick` sees, which `commonTick` has already counted up.
 pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DVec3) {
     let breezes: Vec<i32> = game
         .entity_store
@@ -62,7 +69,7 @@ pub(super) fn tick(audio: &mut AudioEngine, game: &mut GameState, camera_pos: DV
         let Some(e) = game.entity_store.living.get_mut(&id) else {
             continue;
         };
-        let tick_count = e.age_in_ticks.wrapping_sub(1);
+        let tick_count = e.age_in_ticks;
         let (feet, velocity) = (DVec3::from(e.position), e.velocity);
         let out = e.breeze.tick(tick_count);
         let ambient = e.breeze.ambient(e.health > 0.0).then_some(e.on_ground);

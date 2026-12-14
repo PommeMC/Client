@@ -622,6 +622,9 @@ pub struct HitTarget {
     pub takes_arrow: bool,
     /// `Entity.deflection` isn't `NONE` for an arrow: a breeze's.
     pub deflects_arrows: bool,
+    /// `AbstractWindCharge.canHitEntity` refuses it: another wind charge or
+    /// an end crystal.
+    pub wind_charges_pass: bool,
 }
 
 /// What `ThrownTrident.tick` reads off its owner.
@@ -1352,6 +1355,7 @@ fn hit_candidates<'w>(
             && Some(target.root) != owner_root
             && !e.pierced.contains(&target.id)
             && !spared
+            && !(is_wind_charge(e.kind) && target.wind_charges_pass)
     })
 }
 
@@ -1932,6 +1936,7 @@ mod tests {
             is_player: false,
             takes_arrow: false,
             deflects_arrows: false,
+            wind_charges_pass: false,
         }
     }
 
@@ -1991,6 +1996,28 @@ mod tests {
             data,
         );
         store
+    }
+
+    /// `AbstractWindCharge.canHitEntity`: a wind charge flies on through
+    /// another charge or an end crystal, and stops at anything else.
+    #[test]
+    fn a_wind_charge_passes_other_charges() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let x_after = |wind_charges_pass| {
+            let frame = [HitTarget {
+                wind_charges_pass,
+                ..pig_at(3, 2.0)
+            }];
+            let world = TickWorld {
+                targets: &frame,
+                ..quiet_world(&chunks)
+            };
+            let mut store = flying(EntityKind::WindCharge, 1);
+            store.tick(&world);
+            store.get(1).unwrap().position.x
+        };
+        assert_eq!(x_after(true), 2.5);
+        assert!(x_after(false) < 2.0);
     }
 
     /// A wind charge is tracked, redirectable, and its box hangs 0.15 below

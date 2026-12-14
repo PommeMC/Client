@@ -10,7 +10,7 @@ use crate::entity::components::Position;
 use crate::entity::dimensions;
 use crate::player::default_skin;
 use crate::renderer::camera::CameraUniform;
-use crate::renderer::chunk::block_lighter::{LightLevels, UNLIT_LANE};
+use crate::renderer::chunk::block_lighter::{LightLevels, NO_CARDINAL_LIGHTING, UNLIT_LANE};
 use crate::renderer::entity_model::{BakedEntityModel, EntityVertex};
 use crate::renderer::pipelines::held_item;
 use crate::renderer::pipelines::lightmap::Lightmap;
@@ -528,8 +528,9 @@ enum OverlayKind {
     /// Additive, full-bright, depth-writing, scrolling UV — charged creeper
     /// swirl.
     SwirlAdditive,
-    /// Translucent, depth-writing, uncolored by the hurt flash, with a
-    /// scrolling U — the breeze's wind (`RenderTypes.breezeWind`).
+    /// Translucent, depth-writing, uncolored by the hurt flash, lit without
+    /// per-face shading and never outlined, with a scrolling U: the breeze's
+    /// wind and the wind charge (`RenderTypes.breezeWind`).
     BreezeWind,
     /// Depth only, no colour: a boat's water patch (`RenderTypes.waterMask`),
     /// which keeps water out of its hull.
@@ -4262,7 +4263,7 @@ impl EntityRenderer {
             // outline-only parts use the unculled `RenderTypes.outline`.
             let outline = [
                 outline_records(
-                    &[&opaque, &armor, &body, &wind, &outline_only],
+                    &[&opaque, &armor, &body, &outline_only],
                     &vis,
                     &mut instances,
                 ),
@@ -4699,6 +4700,11 @@ impl<'a> VariantGroups<'a> {
                 OverlayKind::BreezeWind | OverlayKind::BodyTranslucent => TRANSLUCENT_ALPHA_CUTOFF,
                 _ => ENTITY_ALPHA_CUTOFF,
             };
+            let lane_flags = if variant.overlay_kind == OverlayKind::BreezeWind {
+                NO_CARDINAL_LIGHTING
+            } else {
+                0.0
+            };
             let own: Option<Vec<Vec<glam::Mat4>>> = variant.own_pivots.then(|| {
                 members
                     .iter()
@@ -4719,7 +4725,7 @@ impl<'a> VariantGroups<'a> {
                     let light = if unlit {
                         UNLIT_LANE
                     } else {
-                        vis[*vi].info.light.lane()
+                        vis[*vi].info.light.lane() + lane_flags
                     };
                     instances.push(
                         *vi,

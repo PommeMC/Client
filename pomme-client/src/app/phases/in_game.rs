@@ -8213,6 +8213,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
             is_player: true,
             takes_arrow: false,
             deflects_arrows: false,
+            wind_charges_pass: false,
         });
     }
     for (&id, e) in &game.entity_store.living {
@@ -8227,6 +8228,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
                 // `VehicleEntity.hurtClient` and `RemotePlayer.hurtClient`.
                 takes_arrow: boat || e.entity_type == EntityKind::Player,
                 deflects_arrows: DEFLECTS_PROJECTILES.contains(&e.entity_type),
+                wind_charges_pass: false,
             });
         }
     }
@@ -8242,6 +8244,8 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
                 is_player: false,
                 takes_arrow: e.hurt_client(),
                 deflects_arrows: false,
+                wind_charges_pass: crate::entity::non_living::is_wind_charge(e.kind)
+                    || e.kind == EntityKind::EndCrystal,
             });
         }
     }
@@ -8255,6 +8259,7 @@ fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
             is_player: false,
             takes_arrow: false,
             deflects_arrows: false,
+            wind_charges_pass: false,
         });
     }
     targets
