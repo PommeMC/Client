@@ -8,7 +8,7 @@ use crate::app::input::{Action, KeyBindings};
 use crate::entity::wrap_degrees;
 use crate::mob_effect::ActiveMobEffects;
 use crate::position::BlockPos;
-use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
+use crate::renderer::pipelines::menu_overlay::{FIRE_OVERLAY_FRAMES, MenuElement, SpriteId};
 use crate::ui::boss_bar::BossBarState;
 use crate::ui::debug_entries::DebugColumns;
 use crate::ui::text::TextSpan;
@@ -598,6 +598,51 @@ pub fn build_underwater_overlay(
         u0: -yaw_deg / 64.0,
         v0: pitch_deg / 64.0,
         brightness,
+    });
+}
+
+const FIRE_OVERLAY_Z: f32 = -0.5;
+const FIRE_OVERLAY_OFFSET: [f32; 2] = [0.24, -0.3];
+const FIRE_OVERLAY_TILT: f32 = std::f32::consts::PI / 18.0;
+
+/// Vanilla `ScreenEffectRenderer.submitFire`: two unit quads half a block
+/// ahead of the eye, offset and tilted either way, seen through the hand
+/// projection. Corners are returned in screen pixels, in `buildQuad` order.
+fn fire_overlay_quads(screen_w: f32, screen_h: f32, hud_fov: f32) -> [[[f32; 2]; 4]; 2] {
+    let tan_half_fov = (hud_fov / 2.0).tan();
+    let aspect = screen_w / screen_h;
+    [
+        (FIRE_OVERLAY_OFFSET[0], -FIRE_OVERLAY_TILT),
+        (-FIRE_OVERLAY_OFFSET[0], FIRE_OVERLAY_TILT),
+    ]
+    .map(|(offset_x, tilt)| {
+        let (sin, cos) = tilt.sin_cos();
+        [(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)].map(|(x, y)| {
+            let view_x = x * cos + FIRE_OVERLAY_Z * sin + offset_x;
+            let view_y = y + FIRE_OVERLAY_OFFSET[1];
+            let depth = -(-x * sin + FIRE_OVERLAY_Z * cos);
+            let ndc_x = view_x / depth / (tan_half_fov * aspect);
+            let ndc_y = view_y / depth / tan_half_fov;
+            [
+                (ndc_x + 1.0) / 2.0 * screen_w,
+                (1.0 - ndc_y) / 2.0 * screen_h,
+            ]
+        })
+    })
+}
+
+/// Vanilla `ScreenEffectRenderer.submit`'s fire: the `fire_1` flames over
+/// the view while the player burns, animated one frame per tick.
+pub fn build_fire_overlay(
+    elements: &mut Vec<MenuElement>,
+    screen_w: f32,
+    screen_h: f32,
+    hud_fov: f32,
+    tick_count: u64,
+) {
+    elements.push(MenuElement::FireOverlay {
+        frame: (tick_count % u64::from(FIRE_OVERLAY_FRAMES)) as u8,
+        quads: fire_overlay_quads(screen_w, screen_h, hud_fov),
     });
 }
 
@@ -1846,6 +1891,16 @@ fn facing(y_rot_deg: f32) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_fire_overlay_sits_in_the_lower_half_of_the_view() {
+        let [right, left] = fire_overlay_quads(1280.0, 720.0, 70f32.to_radians());
+        let min_y = |quad: &[[f32; 2]; 4]| quad.iter().map(|c| c[1]).fold(f32::MAX, f32::min);
+        let center_x = |quad: &[[f32; 2]; 4]| quad.iter().map(|c| c[0]).sum::<f32>() / 4.0;
+        assert!(min_y(&right) > 0.0 && min_y(&left) > 0.0);
+        assert!(center_x(&right) > 640.0 && center_x(&left) < 640.0);
+        assert!(((center_x(&right) - 640.0) + (center_x(&left) - 640.0)).abs() < 1.0);
+    }
 
     fn heart_sprites(hardcore: bool, health: f32, absorption_halves: i32) -> Vec<SpriteId> {
         let layout = heart_layout(20.0, health, absorption_halves);

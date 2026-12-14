@@ -1,0 +1,35 @@
+# A burning player sees flames over the lower view.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+option = { gui_scale = 3 }
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/tp @s 1250.5 -60 0.5 180 10"
+
+[[step]]
+expect = { block = "grass_block", at = [1250, -61, 0] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 1250 -60 0 fire"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "burning"
+
+[[step]]
+chat = "/setblock 1250 -60 0 air"
+
+[[step]]
+chat = "/effect give @s fire_resistance 5 0 true"
+
+[[step]]
+chat = "/gamemode creative"
