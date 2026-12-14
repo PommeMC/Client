@@ -32,6 +32,14 @@ pub struct BlockEntityRenderInfo {
     /// `yaw`.
     pub placement: Option<(u32, glam::Mat4)>,
     pub banner: Option<BannerRender>,
+    pub pot: Option<PotRender>,
+}
+
+/// A decorated pot's four sides.
+pub struct PotRender {
+    /// `DecoratedPotRenderer.getSideSprite`'s pattern `asset_id` per side, in
+    /// front, back, left, right; `None` is the blank side.
+    pub sides: [Option<String>; 4],
 }
 
 /// A banner's sway and the layers drawn over its flag.
@@ -121,6 +129,17 @@ pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
 /// Where the banner pattern textures are, `Sheets.BANNER_MAPPER`'s
 /// `entity/banner` under `textures/`.
 const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
+/// `Sheets.DECORATED_POT_BASE`: the neck and the top and bottom planes.
+const DECORATED_POT_TEXTURES: &[&[ResourceId]] = &[&[resource_id!(
+    "minecraft:textures/entity/decorated_pot/decorated_pot_base.png"
+)]];
+
+/// Where the decorated pot's side textures are, `Sheets.DECORATED_POT_MAPPER`'s
+/// `entity/decorated_pot` under `textures/`.
+const DECORATED_POT_DIR: &str = "textures/entity/decorated_pot";
+
+/// `Sheets.DECORATED_POT_SIDE`: a side with no pattern.
+const POT_SIDE_BLANK: &str = "minecraft:decorated_pot_side";
 const HANGING_SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("hanging/");
 
 /// A texture only the assets from before 26.2 have. From 26.2 a sign is a
@@ -269,6 +288,16 @@ fn push_part(
     bytes[80..96].copy_from_slice(bytemuck::cast_slice(&no_overlay));
     bytes[96..112].copy_from_slice(bytemuck::cast_slice(&uv_params));
     pass.set_push_constants(rhi::ShaderStages::VERTEX, 0, &bytes);
+}
+
+/// How many of `model`'s parts take the kind's own texture: a decorated pot's
+/// sides are drawn apart, each in its pattern's.
+fn base_part_count(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> usize {
+    if info.pot.is_some() {
+        block_entity_model::POT_BASE_PARTS
+    } else {
+        model.part_ranges.len()
+    }
 }
 
 /// The parts' pose: a chest's or shulker box's lid, or a banner's flag.
@@ -472,6 +501,12 @@ fn base_kind_definitions() -> Vec<KindDef> {
             tex_variants: BANNER_TEXTURES,
             tex_size: 64,
         },
+        KindDef {
+            kind: BlockEntityKind::DecoratedPot,
+            models: vec![block_entity_model::bake_decorated_pot_model()],
+            tex_variants: DECORATED_POT_TEXTURES,
+            tex_size: 32,
+        },
     ]
 }
 
@@ -493,6 +528,8 @@ pub struct BlockEntityPipeline {
     entries: HashMap<BlockEntityKind, KindEntry>,
     /// Banner pattern textures by `asset_id`.
     banner_patterns: HashMap<String, TextureSlot>,
+    /// The decorated pot's side textures by `asset_id`.
+    pot_sides: HashMap<String, TextureSlot>,
 }
 
 impl BlockEntityPipeline {
@@ -543,22 +580,26 @@ impl BlockEntityPipeline {
             );
             entries.insert(def.kind, entry);
         }
-        let banner_patterns = banner_pattern_ids(resources)
-            .into_iter()
-            .map(|(asset_id, id)| {
-                let slot = build_texture_slot(
-                    device,
-                    texture_layout,
-                    texture_sampler,
-                    resources,
-                    &[id],
-                    64,
-                    &mut pending_uploads,
-                    &mut staging_to_free,
-                );
-                (asset_id, slot)
-            })
-            .collect();
+        let mut texture_set = |dir| {
+            entity_texture_ids(resources, dir)
+                .into_iter()
+                .map(|(asset_id, id)| {
+                    let slot = build_texture_slot(
+                        device,
+                        texture_layout,
+                        texture_sampler,
+                        resources,
+                        &[id],
+                        64,
+                        &mut pending_uploads,
+                        &mut staging_to_free,
+                    );
+                    (asset_id, slot)
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let banner_patterns = texture_set(BANNER_PATTERN_DIR);
+        let pot_sides = texture_set(DECORATED_POT_DIR);
 
         util::upload_images_batched(device, &pending_uploads);
 
@@ -577,6 +618,7 @@ impl BlockEntityPipeline {
             texture_sampler,
             entries,
             banner_patterns,
+            pot_sides,
         }
     }
 
@@ -625,14 +667,52 @@ impl BlockEntityPipeline {
             let model = placed_model(entry, info);
             let model_mat = model_matrix(info, model, anchor);
             let part_transforms = model.compute_part_transforms(&part_anim(info, model));
-            for (i, &(start, count)) in model.part_ranges.iter().enumerate() {
+            let drawn = base_part_count(info, model);
+            for (i, &(start, count)) in model.part_ranges.iter().enumerate().take(drawn) {
                 if count > 0 {
                     push_part(pass, model_mat * part_transforms[i], WHITE_TINT, info.light);
                     pass.draw(count, 1, start, 0);
                 }
             }
         }
+        self.draw_pot_sides(pass, frame, anchor, items);
         self.draw_banner_patterns(pass, frame, anchor, items);
+    }
+
+    /// `DecoratedPotRenderer.submit`: each side in its pattern's texture.
+    fn draw_pot_sides(
+        &self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        anchor: glam::DVec3,
+        items: &[BlockEntityRenderInfo],
+    ) {
+        let Some(entry) = self.entries.get(&BlockEntityKind::DecoratedPot) else {
+            return;
+        };
+        for (info, pot) in items
+            .iter()
+            .filter_map(|info| Some((info, info.pot.as_ref()?)))
+        {
+            let model = placed_model(entry, info);
+            let model_mat = model_matrix(info, model, anchor);
+            let transforms = model.compute_part_transforms(&PartAnim::default());
+            pass.set_vertex_buffer(0, entry.vertex_buffer.handle());
+            for (side, asset_id) in pot.sides.iter().enumerate() {
+                let part = block_entity_model::POT_BASE_PARTS + side;
+                let Some(slot) = self
+                    .pot_sides
+                    .get(asset_id.as_deref().unwrap_or(POT_SIDE_BLANK))
+                    .or_else(|| self.pot_sides.get(POT_SIDE_BLANK))
+                else {
+                    continue;
+                };
+                let (start, count) = model.part_ranges[part];
+                self.bind_texture(pass, frame, slot.set);
+                push_part(pass, model_mat * transforms[part], WHITE_TINT, info.light);
+                pass.draw(count, 1, start, 0);
+            }
+        }
     }
 
     /// `BannerRenderer.submitPatterns`: each layer redraws the flag in its
@@ -716,7 +796,11 @@ impl BlockEntityPipeline {
                 slot.destroy(device);
             }
         }
-        for slot in self.banner_patterns.values_mut() {
+        for slot in self
+            .banner_patterns
+            .values_mut()
+            .chain(self.pot_sides.values_mut())
+        {
             slot.destroy(device);
         }
 
@@ -739,11 +823,11 @@ fn create_pipelines(
         .map(|blend| create_pipeline(device, targets, layout, blend, ModelInput::PushConstant))
 }
 
-/// Every pattern texture under [`BANNER_PATTERN_DIR`], by the `asset_id`
-/// that names it (`Sheets.getBannerSprite`).
-fn banner_pattern_ids(resources: &dyn ResourceManager) -> Vec<(String, ResourceId)> {
-    let prefix = format!("{BANNER_PATTERN_DIR}/");
-    match resources.list_resources(BANNER_PATTERN_DIR, &|id| id.path().ends_with(".png")) {
+/// Every texture under `dir`, by the `asset_id` that names it
+/// (`Sheets.getBannerSprite`, `Sheets.DECORATED_POT_MAPPER`).
+fn entity_texture_ids(resources: &dyn ResourceManager, dir: &str) -> Vec<(String, ResourceId)> {
+    let prefix = format!("{dir}/");
+    match resources.list_resources(dir, &|id| id.path().ends_with(".png")) {
         Ok(entries) => entries
             .into_keys()
             .filter_map(|id| {
@@ -752,7 +836,7 @@ fn banner_pattern_ids(resources: &dyn ResourceManager) -> Vec<(String, ResourceI
             })
             .collect(),
         Err(error) => {
-            tracing::warn!("Failed to list banner pattern textures: {error}");
+            tracing::warn!("Failed to list {dir} textures: {error}");
             Vec::new()
         }
     }

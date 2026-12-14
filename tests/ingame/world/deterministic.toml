@@ -8,12 +8,6 @@ deterministic = false
 wait_ms = 2000
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/gamemode creative"
 
 # Sunk into the grass layer, so it can't flow.

@@ -10,12 +10,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/fill 58 -60 -6 60 -58 -4 minecraft:ender_chest"
 
 [[step]]
@@ -30,10 +24,6 @@ expect = { block = "ender_chest", at = [70, -58, 6] }
 [[step]]
 look_at = [64.0, -59.0, 0.5]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "piles"
 
@@ -43,5 +33,3 @@ chat = "/fill 58 -60 -6 60 -58 -4 minecraft:air"
 [[step]]
 chat = "/fill 68 -60 4 70 -58 6 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"
