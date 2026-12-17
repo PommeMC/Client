@@ -89,7 +89,7 @@ toml = { version = "1", optional = true }
 image = "0.25"
 fontdue = "0.9.3"
 freetype-rs = { version = "0.38", optional = true }
-simdnbt = "0.10"
+simdnbt = "0.11"
 scopeguard = "1.2"
 libloading = "0.9"
 open = { workspace = true }
