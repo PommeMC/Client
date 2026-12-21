@@ -1037,8 +1037,8 @@ fn destroy_armor_assets(device: &rhi::backend::Device, assets: &mut HashMap<Stri
 }
 
 impl ArmorMeshes {
-    // TODO: the other vanilla `HumanoidArmorLayer` wearers once pomme renders
-    // them: parched, giant.
+    // TODO: the giant, the other vanilla `HumanoidArmorLayer` wearer, once
+    // pomme renders its armor.
     fn for_entity(&self, kind: EntityKind, is_baby: bool, slot: usize) -> Option<&ArmorMesh> {
         if slot >= 4 {
             return None;
@@ -1063,7 +1063,8 @@ impl ArmorMeshes {
             | EntityKind::Drowned
             | EntityKind::Skeleton
             | EntityKind::Stray
-            | EntityKind::Bogged => Some(&self.humanoid[slot]),
+            | EntityKind::Bogged
+            | EntityKind::Parched => Some(&self.humanoid[slot]),
             _ => None,
         }
     }
@@ -1541,6 +1542,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const STRAY_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "stray_overlay");
     const BOGGED_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged");
     const BOGGED_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged_overlay");
+    const PARCHED_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "parched");
     const CREEPER_TEX: &[&[ResourceId]] = tex_table!("creeper" => "creeper");
     const CREEPER_ARMOR_TEX: &[&[ResourceId]] = tex_table!("creeper" => "creeper_armor");
     // Indexed by whether the invulnerable texture shows.
@@ -2177,6 +2179,14 @@ fn mob_definitions() -> Vec<MobDef> {
                 BOGGED_OVERLAY_TEX,
                 64,
             )],
+            baby_overlays: vec![],
+        },
+        MobDef {
+            kind: EntityKind::Parched,
+            anim: AnimationType::Skeleton,
+            adult: vec![opaque(entity_model::bake_parched_model(), PARCHED_TEX, 64)],
+            baby: None,
+            adult_overlays: vec![],
             baby_overlays: vec![],
         },
         MobDef {
@@ -3987,6 +3997,7 @@ impl EntityRenderer {
                 | EntityKind::Skeleton
                 | EntityKind::Stray
                 | EntityKind::Bogged
+                | EntityKind::Parched
                 | EntityKind::WitherSkeleton
                 | EntityKind::Piglin
                 | EntityKind::PiglinBrute
