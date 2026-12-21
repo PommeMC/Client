@@ -2721,6 +2721,11 @@ pub enum SpriteId {
     StonecutterRecipe,
     StonecutterRecipeHighlighted,
     StonecutterRecipeSelected,
+    CartographyTableBackground,
+    CartographyTableScaledMap,
+    CartographyTableDuplicatedMap,
+    CartographyTableMap,
+    CartographyTableLocked,
     VillagerBackground,
     VillagerOutOfStock,
     VillagerXpBarBackground,
@@ -3526,6 +3531,30 @@ fn build_sprite_atlas(
             resource_id!(
                 "minecraft:textures/gui/sprites/container/stonecutter/recipe_selected.png"
             ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableScaledMap,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/cartography_table/scaled_map.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableDuplicatedMap,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/cartography_table/duplicated_map.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableMap,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/map.png"),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableLocked,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/locked.png"),
             0.0,
         ),
         (
@@ -4705,6 +4734,13 @@ fn build_sprite_atlas(
         (
             SpriteId::StonecutterBackground,
             resource_id!("minecraft:textures/gui/container/stonecutter.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::CartographyTableBackground,
+            resource_id!("minecraft:textures/gui/container/cartography_table.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,

@@ -2997,6 +2997,7 @@ impl AppCore {
                         MenuKind::Crafter3x3 => Some(ContainerScreen::Crafter),
                         MenuKind::Smithing => Some(ContainerScreen::Smithing),
                         MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
+                        MenuKind::CartographyTable => Some(ContainerScreen::CartographyTable),
                         MenuKind::Merchant => Some(ContainerScreen::Merchant),
                         _ => None,
                     };

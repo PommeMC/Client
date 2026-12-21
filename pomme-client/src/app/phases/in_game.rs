@@ -64,7 +64,7 @@ use crate::ui::chat::{ChatState, ChatUiAction};
 use crate::ui::death::{self, DeathAction};
 use crate::ui::debug_entries::{self, DebugColumns, DebugEntryInput};
 use crate::ui::pause::{self, PauseAction, PauseScreen};
-use crate::ui::{common, hud};
+use crate::ui::{cartography_table, common, hud};
 use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
 use crate::world::block::item_model::{DisplayContext, ItemContext};
@@ -123,6 +123,7 @@ pub enum ContainerScreen {
     Crafter,
     Smithing,
     Stonecutter,
+    CartographyTable,
     Merchant,
 }
 
@@ -143,6 +144,7 @@ impl ContainerScreen {
             Self::Crafter => ContainerKind::Crafter { disabled: 0 },
             Self::Smithing => ContainerKind::Smithing(None),
             Self::Stonecutter => ContainerKind::Stonecutter(None),
+            Self::CartographyTable => ContainerKind::CartographyTable,
             Self::Merchant => ContainerKind::Merchant,
         }
     }
@@ -1295,6 +1297,9 @@ impl GameState {
                     && let Some(stonecutter) = &mut c.stonecutter
                 {
                     stonecutter.input_set(&mut c.slots, &mut c.data[0], &self.recipe_book);
+                }
+                if index < 3 && c.screen == ContainerScreen::CartographyTable {
+                    cartography_table::slots_changed(&mut c.slots);
                 }
                 if index < 2
                     && let Some(merchant) = &mut c.merchant
@@ -2916,8 +2921,7 @@ pub(crate) fn send_container_clicks(
         // the click, so the slots a slot's listeners set (the stonecutter's
         // result) go out too.
         // TODO: the anvil, grindstone and loom results, which their
-        // `slotsChanged` sets on the client too, and the cartography table's,
-        // which it clears there.
+        // `slotsChanged` sets on the client too.
         let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before
@@ -4845,6 +4849,20 @@ pub fn update_game(
                     }
                     result
                 }
+                ContainerScreen::CartographyTable => cartography_table::build_cartography_table(
+                    &mut elements,
+                    sw,
+                    sh,
+                    core.input.cursor_pos(),
+                    &input,
+                    container.click_kind(&game.recipe_book),
+                    &container.slots,
+                    &container.title,
+                    &game.cursor_item,
+                    &mut game.inv_drag,
+                    &mut game.inv_last_click,
+                    gs,
+                ),
                 ContainerScreen::Merchant => {
                     let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
                     let kind = container.click_kind(&game.recipe_book);
