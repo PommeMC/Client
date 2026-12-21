@@ -6,7 +6,9 @@ use crate::position::BlockPos;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::{MAX_MIP_LEVEL, MippedSprite, SpritePlayback};
 use crate::renderer::chunk::block_lighter::LightLevels;
-use crate::renderer::entity_model::{BakedEntityModel, EntityVertex, ModelConvention, PartAnim};
+use crate::renderer::entity_model::{
+    BakedEntityModel, EntityVertex, ModelConvention, PartAnim, STATUE_POSES,
+};
 use crate::renderer::pipelines::block_overlay;
 use crate::renderer::pipelines::entity_renderer::{
     BlendMode, ENTITY_ALPHA_CUTOFF, ModelInput, WHITE_TINT, create_pipeline, fallback_texture,
@@ -338,6 +340,31 @@ const TRAPPED_CHEST_TEXTURES: &[&[ResourceId]] = chest_textures!("trapped");
 const ENDER_CHEST_TEXTURES: &[&[ResourceId]] =
     &[&[resource_id!("minecraft:textures/entity/chest/ender.png")]];
 
+/// Copper golem statue textures mirroring `CopperGolemOxidationLevels`:
+/// stage-major with the stage's texture once for each of the four
+/// [`STATUE_POSES`], so `variant = stage * 4 + pose` and `variant % 4` is the
+/// model index. Stage order matches [`variant_for_block`].
+macro_rules! statue_textures {
+    (@one $stage:literal) => {
+        &[resource_id!(concat!("minecraft:textures/entity/copper_golem/", $stage, ".png"))]
+    };
+    ($($stage:literal),+ $(,)?) => {
+        &[$(
+            statue_textures!(@one $stage),
+            statue_textures!(@one $stage),
+            statue_textures!(@one $stage),
+            statue_textures!(@one $stage),
+        )+]
+    };
+}
+
+const STATUE_TEXTURES: &[&[ResourceId]] = statue_textures!(
+    "copper_golem",
+    "copper_golem_exposed",
+    "copper_golem_weathered",
+    "copper_golem_oxidized",
+);
+
 const SHULKER_TEXTURES: &[&[ResourceId]] = &[
     &[resource_id!(
         "minecraft:textures/entity/shulker/shulker_white.png"
@@ -535,6 +562,19 @@ pub fn variant_for_block(
             };
             material * 3 + ty
         }
+        BlockEntityKind::CopperGolemStatue => {
+            let stage = match name.strip_prefix("waxed_").unwrap_or(name) {
+                "exposed_copper_golem_statue" => 1,
+                "weathered_copper_golem_statue" => 2,
+                "oxidized_copper_golem_statue" => 3,
+                _ => 0,
+            };
+            let pose = props
+                .get("copper_golem_pose")
+                .and_then(|pose| name_index(&STATUE_POSES, pose))
+                .unwrap_or(0);
+            stage * STATUE_POSES.len() as u32 + pose
+        }
         BlockEntityKind::ShulkerBox => name
             .strip_suffix("_shulker_box")
             .and_then(|s| name_index(&DYE_COLOR_NAMES, s))
@@ -572,6 +612,7 @@ pub fn yaw_for_block(kind: BlockEntityKind, props: &crate::world::block::PropMap
         BlockEntityKind::Chest
         | BlockEntityKind::TrappedChest
         | BlockEntityKind::EnderChest
+        | BlockEntityKind::CopperGolemStatue
         | BlockEntityKind::ShulkerBox => match props.get("facing") {
             Some("south") => 0.0,
             Some("west") => 90.0,
@@ -618,6 +659,12 @@ fn base_kind_definitions() -> Vec<KindDef> {
     // Ender chests have no double form; only the single model applies.
     let ender_models = vec![chest_models[0].clone()];
     vec![
+        KindDef {
+            kind: BlockEntityKind::CopperGolemStatue,
+            models: crate::renderer::entity_model::bake_copper_golem_statue_models(),
+            tex_variants: STATUE_TEXTURES,
+            tex_size: 64,
+        },
         KindDef {
             kind: BlockEntityKind::Chest,
             models: chest_models.clone(),
@@ -1223,4 +1270,26 @@ fn upload_texture_slot(
     let set = util::create_texture_group(device, texture_layout, texture.handle(), sampler);
 
     TextureSlot { texture, set }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::block::PropMap;
+
+    #[test]
+    fn a_statue_picks_its_pose_model_and_its_stage_texture() {
+        let props = PropMap::from_pairs(vec![("copper_golem_pose", "running"), ("facing", "east")]);
+        let kind = BlockEntityKind::CopperGolemStatue;
+        let variant = variant_for_block(kind, "waxed_weathered_copper_golem_statue", &props);
+        assert_eq!(variant as usize % STATUE_POSES.len(), 2);
+        assert_eq!(STATUE_TEXTURES.len(), 4 * STATUE_POSES.len());
+        assert_eq!(
+            STATUE_TEXTURES[variant as usize],
+            &[resource_id!(
+                "minecraft:textures/entity/copper_golem/copper_golem_weathered.png"
+            )]
+        );
+        assert_eq!(yaw_for_block(kind, &props), 270.0);
+    }
 }

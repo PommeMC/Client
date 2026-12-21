@@ -223,6 +223,7 @@ impl GatewayBeam {
 /// block-entity blocks either have real block models or placeholder cubes.
 pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
     match name {
+        s if s.ends_with("copper_golem_statue") => Some(BlockEntityKind::CopperGolemStatue),
         "chest" => Some(BlockEntityKind::Chest),
         "trapped_chest" => Some(BlockEntityKind::TrappedChest),
         "ender_chest" => Some(BlockEntityKind::EnderChest),
@@ -269,7 +270,8 @@ fn synthesized_kind(name: &str) -> Option<BlockEntityKind> {
 fn is_synthesized(kind: BlockEntityKind) -> bool {
     matches!(
         kind,
-        BlockEntityKind::Chest
+        BlockEntityKind::CopperGolemStatue
+            | BlockEntityKind::Chest
             | BlockEntityKind::TrappedChest
             | BlockEntityKind::EnderChest
             | BlockEntityKind::ShulkerBox

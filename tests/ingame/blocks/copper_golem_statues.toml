@@ -1,0 +1,95 @@
+# Copper golem statues in each pose, then in each weathering stage (one
+# waxed) turned to different sides, loaded inside a chunk packet; the chunk
+# is forgotten once the player leaves, and they come back when it's sent
+# again.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/forceload add 320 320"
+
+[[step]]
+expect = { chat = "Marked chunk" }
+
+[[step]]
+chat = "/setblock 318 -60 324 minecraft:copper_golem_statue[copper_golem_pose=standing,facing=north]"
+
+[[step]]
+chat = "/setblock 320 -60 324 minecraft:copper_golem_statue[copper_golem_pose=sitting,facing=north]"
+
+[[step]]
+chat = "/setblock 322 -60 324 minecraft:copper_golem_statue[copper_golem_pose=running,facing=north]"
+
+[[step]]
+chat = "/setblock 324 -60 324 minecraft:copper_golem_statue[copper_golem_pose=star,facing=north]"
+
+[[step]]
+chat = "/setblock 318 -60 327 minecraft:exposed_copper_golem_statue[copper_golem_pose=standing,facing=east]"
+
+[[step]]
+chat = "/setblock 320 -60 327 minecraft:weathered_copper_golem_statue[copper_golem_pose=sitting,facing=west]"
+
+[[step]]
+chat = "/setblock 322 -60 327 minecraft:oxidized_copper_golem_statue[copper_golem_pose=star,facing=south]"
+
+[[step]]
+chat = "/setblock 324 -60 327 minecraft:waxed_oxidized_copper_golem_statue[copper_golem_pose=running,facing=north]"
+
+[[step]]
+expect = { chat = "Changed the block at 324, -60, 327" }
+
+[[step]]
+chat = "/forceload remove 320 320"
+
+[[step]]
+chat = "/tp @s 321.5 -60 320.5 0 0"
+
+[[step]]
+expect = { block = "copper_golem_statue", at = [320, -60, 324], block_entity = "copper_golem_statue" }
+timeout_ms = 10000
+
+[[step]]
+expect = { block = "waxed_oxidized_copper_golem_statue", at = [324, -60, 327], block_entity = "copper_golem_statue" }
+
+[[step]]
+look_at = [321.5, -59.5, 325.5]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "loaded"
+
+# Out of view distance: the client drops the chunk.
+[[step]]
+chat = "/tp @s 0.5 -60 0.5"
+
+[[step]]
+expect = { block = "air", at = [320, -60, 324] }
+timeout_ms = 10000
+
+[[step]]
+chat = "/tp @s 321.5 -60 320.5 0 0"
+
+[[step]]
+expect = { block = "copper_golem_statue", at = [320, -60, 324], block_entity = "copper_golem_statue" }
+timeout_ms = 10000
+
+[[step]]
+expect = { block = "waxed_oxidized_copper_golem_statue", at = [324, -60, 327], block_entity = "copper_golem_statue" }
+
+[[step]]
+look_at = [321.5, -59.5, 325.5]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "reloaded"
+
+[[step]]
+match_screenshots = ["loaded", "reloaded"]
+
+[[step]]
+chat = "/fill 318 -60 324 324 -60 327 minecraft:air"
