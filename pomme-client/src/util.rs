@@ -27,6 +27,18 @@ pub fn uuid_from_ints(ints: &[i32]) -> Option<uuid::Uuid> {
     Some(uuid::Uuid::from_u64_pair(bits(a, b), bits(c, d)))
 }
 
+/// Vanilla `Mth.clamp(float)`. Unlike `f32::clamp`, it never panics when
+/// `min > max`; values below `min` give `min`, then `max` caps the rest.
+pub fn mth_clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
 /// Vanilla `Mth.clampedLerp`.
 pub fn clamped_lerp(factor: f32, min: f32, max: f32) -> f32 {
     if factor < 0.0 {

@@ -1,6 +1,7 @@
 //! The client half of vanilla `Shulker`: the face it clings to and the lid
 //! its synced peek amount opens.
 
+use crate::util::mth_clamp;
 use crate::world::block::model::Direction;
 
 /// `Shulker.updatePeekAmount`'s step a tick.
@@ -49,9 +50,9 @@ impl ShulkerSim {
         self.peek_o = self.peek;
         let target = f32::from(self.raw_peek) * 0.01;
         if self.peek > target {
-            self.peek = (self.peek - PEEK_STEP).clamp(target, 1.0);
+            self.peek = mth_clamp(self.peek - PEEK_STEP, target, 1.0);
         } else if self.peek < target {
-            self.peek = (self.peek + PEEK_STEP).clamp(0.0, target);
+            self.peek = mth_clamp(self.peek + PEEK_STEP, 0.0, target);
         }
     }
 
@@ -80,5 +81,18 @@ mod tests {
         sim.set_raw_peek(0);
         sim.tick();
         assert!(close(sim.peek_amount(0.5), 0.275));
+    }
+
+    #[test]
+    fn a_peek_above_one_hundred_never_panics() {
+        let mut sim = ShulkerSim::default();
+        sim.set_raw_peek(255);
+        for _ in 0..60 {
+            sim.tick();
+        }
+        // Vanilla's clamp lets `max` win when it is below `min`.
+        sim.set_raw_peek(150);
+        sim.tick();
+        assert!((sim.peek_amount(1.0) - 1.0).abs() < 1e-6);
     }
 }
