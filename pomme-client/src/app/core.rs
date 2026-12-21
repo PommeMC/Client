@@ -1702,6 +1702,14 @@ impl AppCore {
         }
     }
 
+    /// Whether to present with vsync: the setting, but never in a test
+    /// window. Compositors throttle the frame callbacks of a window nobody
+    /// sees (niri to about one a second), and FIFO presentation would pace
+    /// the script to them, missing states that last a few ticks.
+    pub fn vsync(&self) -> bool {
+        self.menu.vsync && !self.test_window
+    }
+
     fn lock_os_cursor(&self, window: &Window) {
         if !self.test_window {
             let _ = window
