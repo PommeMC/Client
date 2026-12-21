@@ -16,6 +16,7 @@ pub mod minecart_lerp;
 pub mod non_living;
 pub mod ravager;
 pub mod shadow;
+pub mod shulker;
 pub mod vehicle;
 pub mod villager;
 pub mod warden;
@@ -1031,6 +1032,7 @@ pub struct LivingEntity {
     pub ravager: ravager::RavagerSim,
     pub warden: warden::WardenSim,
     pub breeze: breeze::BreezeSim,
+    pub shulker: shulker::ShulkerSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
@@ -1338,10 +1340,15 @@ pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
 // and Warden / Creaking gate the reciprocal impulse in isPushable.
 fn pushes_local_player(entity: &LivingEntity) -> bool {
     // `Parrot.doPush` skips players; `ArmorStand.isPushable` keeps stands out
-    // of the player's `getPushableEntities`; the dragon has `noPhysics`.
+    // of the player's `getPushableEntities`; the dragon has `noPhysics`;
+    // `Shulker.push` does nothing.
     !matches!(
         entity.entity_type,
-        EntityKind::Bat | EntityKind::Parrot | EntityKind::ArmorStand | EntityKind::EnderDragon
+        EntityKind::Bat
+            | EntityKind::Parrot
+            | EntityKind::ArmorStand
+            | EntityKind::EnderDragon
+            | EntityKind::Shulker
     )
 }
 
@@ -1398,6 +1405,12 @@ impl LivingEntity {
             EntityKind::Wither => 300.0,
             _ => 20.0,
         };
+        // `Shulker.recreateFromPacket` then zeroes the body yaw.
+        let body_y_rot_deg = if entity_type == EntityKind::Shulker {
+            0.0
+        } else {
+            y_rot_deg
+        };
         Self {
             position,
             prev_position: position,
@@ -1405,8 +1418,8 @@ impl LivingEntity {
             prev_look_dir: look_dir,
             head_y_rot_deg: y_rot_deg,
             prev_head_y_rot_deg: y_rot_deg,
-            body_y_rot_deg: y_rot_deg,
-            prev_body_y_rot_deg: y_rot_deg,
+            body_y_rot_deg,
+            prev_body_y_rot_deg: body_y_rot_deg,
             entity_type,
             uuid,
             player_uuid: (entity_type == EntityKind::Player).then_some(uuid),
@@ -1532,6 +1545,7 @@ impl LivingEntity {
             ravager: ravager::RavagerSim::default(),
             warden: warden::WardenSim::default(),
             breeze: breeze::BreezeSim::default(),
+            shulker: shulker::ShulkerSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
@@ -2131,6 +2145,7 @@ impl LivingEntity {
             // folds while a passenger. TODO: passengers (no client-side
             // vehicle tracking for other entities yet).
             EntityKind::Chicken | EntityKind::Parrot => self.tick_flap(),
+            EntityKind::Shulker => self.shulker.tick(),
             // TODO: `Bee.tick`'s falling-nectar drip particles (no drip
             // particle type yet).
             EntityKind::Bee => self.bee.tick(),
@@ -2224,6 +2239,10 @@ impl LivingEntity {
         // `ArmorStand.tickHeadTurn`: the body follows the yaw.
         if self.entity_type == EntityKind::ArmorStand {
             self.body_y_rot_deg = y_rot;
+            return;
+        }
+        // `ShulkerBodyRotationControl.clientTick` does nothing.
+        if self.entity_type == EntityKind::Shulker {
             return;
         }
         // A scared armadillo's control skips its client tick.
@@ -2876,6 +2895,16 @@ impl EntityStore {
             (EntityKind::Wither, 19, Int(t)) => entity.wither.invulnerable_ticks = t,
             (EntityKind::Ghast, 16, Bool(b)) => entity.is_charging = b,
             (EntityKind::Blaze, 16, Byte(f)) => entity.is_charging = f & 1 != 0,
+            // `Shulker.DATA_ATTACH_FACE_ID`, `DATA_PEEK_ID` and
+            // `DATA_COLOR_ID`, a dye id or 16 for the undyed shell.
+            (EntityKind::Shulker, 16, MetaValue::Direction(face)) => {
+                let face = crate::world::block::model::Direction::from_3d(face as i32);
+                entity.shulker.set_attach_face(face);
+            }
+            (EntityKind::Shulker, 17, Byte(peek)) => entity.shulker.set_raw_peek(peek),
+            (EntityKind::Shulker, 18, Byte(color)) => {
+                entity.variant = if color < 16 { u32::from(color) + 1 } else { 0 };
+            }
             (EntityKind::Piglin, 17, Bool(b)) => entity.is_baby = b,
             (EntityKind::Piglin, 18, Bool(b)) => entity.is_charging_crossbow = b,
             (EntityKind::Piglin, 19, Bool(b)) => entity.is_dancing = b,
@@ -3565,6 +3594,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::ZombieVillager
                 | EntityKind::Stray
                 | EntityKind::Bogged
+                | EntityKind::Shulker
                 | EntityKind::WitherSkeleton
                 | EntityKind::Wolf
                 | EntityKind::Cat
@@ -3897,6 +3927,23 @@ mod tests {
     fn spawn(store: &mut EntityStore, id: i32, kind: EntityKind, position: Position) {
         let uuid = uuid::Uuid::from_u128(id as u128);
         store.spawn_living(id, kind, position, LookDirection::default(), uuid);
+    }
+
+    #[test]
+    fn a_shulker_reads_its_face_peek_and_dye() {
+        use crate::world::block::model::Direction;
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Shulker, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::Direction(4));
+        store.apply_entity_data(1, 17, MetaValue::Byte(100));
+        store.apply_entity_data(1, 18, MetaValue::Byte(14));
+        let shulker = store.living.get_mut(&1).unwrap();
+        shulker.tick_kind_anims();
+        assert_eq!(shulker.shulker.attach_face(), Direction::West);
+        assert!((shulker.shulker.peek_amount(1.0) - 0.05).abs() < 1e-6);
+        assert_eq!(shulker.variant, 15);
+        store.apply_entity_data(1, 18, MetaValue::Byte(16));
+        assert_eq!(store.living[&1].variant, 0);
     }
 
     #[test]

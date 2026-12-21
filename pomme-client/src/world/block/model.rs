@@ -336,6 +336,18 @@ impl Direction {
         }
     }
 
+    /// Vanilla `Direction.getRotation`: turns up onto this direction.
+    pub fn rotation(self) -> Quat {
+        match self {
+            Direction::Down => Quat::from_rotation_x(PI),
+            Direction::Up => Quat::IDENTITY,
+            Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
+            Direction::South => Quat::from_rotation_x(FRAC_PI_2),
+            Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
+            Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
+        }
+    }
+
     /// Vanilla `Direction.from3DDataValue`: `abs(id % 6)`, Java's remainder.
     pub fn from_3d(id: i32) -> Self {
         Self::VALUES[(id % 6).unsigned_abs() as usize]

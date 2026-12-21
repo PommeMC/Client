@@ -5543,6 +5543,7 @@ pub fn update_game(
                     creaking: extras.creaking,
                     warden: extras.warden,
                     breeze: extras.breeze,
+                    shulker: extras.shulker,
                     arrow_shake: 0.0,
                     crystal_shows_bottom: true,
                     crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
@@ -7018,6 +7019,7 @@ struct EntityExtras {
     creaking: crate::renderer::entity_model::CreakingAnims,
     warden: crate::renderer::entity_model::WardenAnims,
     breeze: crate::renderer::entity_model::BreezeAnims,
+    shulker: crate::renderer::entity_model::ShulkerAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -7371,6 +7373,20 @@ fn entity_extras(
                 ..Default::default()
             }
         }
+        // `ShulkerRenderer.extractRenderState` and `setupRotations`, which
+        // turns by the body yaw plus 180. The head turns by the raw yaws.
+        EntityKind::Shulker => EntityExtras {
+            variant_index: e.variant,
+            body_y_rot_deg: Some(e.body_y_rot_deg + 180.0),
+            body_transform: Some(crate::renderer::entity_model::shulker_body_transform(
+                e.shulker.attach_face(),
+            )),
+            shulker: crate::renderer::entity_model::ShulkerAnims {
+                peek: e.shulker.peek_amount(alpha),
+                head_y_rot_deg: e.head_y_rot_deg - 180.0 - e.body_y_rot_deg,
+            },
+            ..Default::default()
+        },
         // `CreakingRenderer.extractRenderState` and its eyes layer.
         EntityKind::Creaking => {
             let c = &e.creaking;
