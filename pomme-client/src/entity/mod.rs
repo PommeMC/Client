@@ -14,6 +14,7 @@ pub mod light;
 pub mod minecart;
 pub mod minecart_lerp;
 pub mod non_living;
+pub mod ravager;
 pub mod shadow;
 pub mod vehicle;
 pub mod villager;
@@ -1027,6 +1028,7 @@ pub struct LivingEntity {
     pub illusioner: illusioner::IllusionerSim,
     pub guardian: guardian::GuardianSim,
     pub creaking: creaking::CreakingSim,
+    pub ravager: ravager::RavagerSim,
     pub warden: warden::WardenSim,
     pub breeze: breeze::BreezeSim,
     pub wither: wither::WitherSim,
@@ -1527,6 +1529,7 @@ impl LivingEntity {
             illusioner: illusioner::IllusionerSim::default(),
             guardian: guardian::GuardianSim::default(),
             creaking: creaking::CreakingSim::default(),
+            ravager: ravager::RavagerSim::default(),
             warden: warden::WardenSim::default(),
             breeze: breeze::BreezeSim::default(),
             wither: wither::WitherSim::default(),
@@ -2195,6 +2198,12 @@ impl LivingEntity {
             // TODO: `Endermite.aiStep`'s two PORTAL particles a tick (no
             // PORTAL particle in `ServerParticleKind` yet; the Enderman needs
             // it too).
+            // TODO: `Ravager.aiStep`'s stun `ENTITY_EFFECT` particles at the
+            // head (no colored `ENTITY_EFFECT` particle yet).
+            EntityKind::Ravager if self.health > 0.0 => {
+                self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
+                self.ravager.tick();
+            }
             // `Hoglin.aiStep`, `Zoglin.aiStep`.
             EntityKind::Hoglin | EntityKind::Zoglin => {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
@@ -3119,13 +3128,17 @@ impl EntityStore {
     }
 
     /// Iron golem punch (entity event 4): vanilla runs a 10-tick swing. The
-    /// hoglin and zoglin headbutt on the same event
-    /// (`Hoglin.handleEntityEvent`, `Zoglin.handleEntityEvent`).
+    /// hoglin and zoglin headbutt and the ravager's lunge on the same event
+    /// (`Hoglin.handleEntityEvent`, `Zoglin.handleEntityEvent`,
+    /// `Ravager.handleEntityEvent`).
     pub fn golem_punch(&mut self, id: i32) {
         if let Some(entity) = self.living.get_mut(&id)
             && matches!(
                 entity.entity_type,
-                EntityKind::IronGolem | EntityKind::Hoglin | EntityKind::Zoglin
+                EntityKind::IronGolem
+                    | EntityKind::Hoglin
+                    | EntityKind::Zoglin
+                    | EntityKind::Ravager
             )
         {
             entity.golem_attack_ticks = 10;
@@ -3154,6 +3167,12 @@ impl EntityStore {
                 entity
                     .warden
                     .handle_entity_event(event as u8, entity.age_in_ticks);
+                None
+            }
+            EntityKind::Ravager => {
+                if event == ravager::EVENT_STUNNED {
+                    entity.ravager.stun();
+                }
                 None
             }
             _ => None,
@@ -3534,6 +3553,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Spider
                 | EntityKind::CaveSpider
                 | EntityKind::Silverfish
+                | EntityKind::Ravager
                 | EntityKind::Endermite
                 | EntityKind::Villager
                 | EntityKind::Enderman
@@ -4430,6 +4450,22 @@ mod tests {
         assert_eq!(store.living[&1].use_item_ticks, Some(2));
         store.apply_entity_data(1, 8, MetaValue::Byte(0));
         assert_eq!(store.living[&1].use_item_ticks, None);
+    }
+
+    /// A ravager's lunge (event 4) and stun (event 39) count down in its
+    /// `aiStep`, which stops once it's dead.
+    #[test]
+    fn ravager_lunge_and_stun_count_down() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Ravager, Position::default());
+        store.golem_punch(1);
+        assert_eq!(store.mob_event(1, ravager::EVENT_STUNNED, false), None);
+        tick(&mut store);
+        store.living.get_mut(&1).unwrap().health = 0.0;
+        tick(&mut store);
+        let e = &store.living[&1];
+        assert_eq!(e.golem_attack_ticks, 9);
+        assert_eq!(e.ravager.stunned_ticks(), 39);
     }
 
     /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` (18) past `AgeableMob`'s flags,

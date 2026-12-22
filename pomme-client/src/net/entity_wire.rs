@@ -11,6 +11,7 @@ use pomme_registry::builtin::EntityKind;
 
 use super::NetworkEvent;
 use super::handler::send_ordered;
+use crate::entity::ravager;
 
 /// `ClientboundAnimatePacket.WAKE_UP`.
 const WAKE_UP: u8 = 0;
@@ -199,7 +200,8 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
         },
         63 => NetworkEvent::SnifferDigging { id },
         64 => NetworkEvent::ArmadilloPeek { id },
-        61 | 62 | 66 | 70 => NetworkEvent::MobEvent { id, event },
+        61 | 62 | 66 | 70 | ravager::EVENT_STUNNED => NetworkEvent::MobEvent { id, event },
+        ravager::EVENT_ROAR => NetworkEvent::RavagerRoar { id },
         _ => return None,
     })
 }
