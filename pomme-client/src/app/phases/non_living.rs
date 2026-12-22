@@ -140,8 +140,8 @@ fn push_entity(
             );
         }
     };
-    // TODO: a glowing painting's, orb's or dragon fireball's outline; the custom
-    // geometry has no outline pass.
+    // TODO: a glowing painting's, orb's or dragon fireball's outline; the
+    // custom geometry has no outline pass.
     if let Some(style) = non_living::thrown_item_style(e.kind) {
         // `ThrowableProjectile.shouldRenderAtSqrDistance`'s first two ticks,
         // and `Fireball`'s and `EyeOfEnder`'s copies of it, from the current
@@ -169,7 +169,8 @@ fn push_entity(
                 .push(dragon_fireball(relative, frame.orientation, light()));
         }
         EntityKind::FireworkRocket => {
-            // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
+            // `FireworkRocketEntity.shouldRender`: never while boosting a
+            // flyer.
             if e.attached_to.is_some() {
                 return;
             }
