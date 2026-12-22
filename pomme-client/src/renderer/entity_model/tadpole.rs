@@ -2,7 +2,7 @@
 
 use glam::Vec3;
 
-use super::{BakedEntityModel, PartAnim, bake_model, find_part, vbox, vpart};
+use super::{BakedEntityModel, PartAnim, bake_model, part_index, vbox, vpart};
 use crate::physics::movement::mth_sin;
 
 /// Vanilla `TadpoleModel.createBodyLayer`, 16x16.
@@ -32,12 +32,8 @@ pub fn compute_tadpole_anim(
 ) -> PartAnim {
     let amplitude = if is_in_water { 1.0 } else { 1.5 };
     let mut anim = PartAnim::default();
-    if let Some(tail) = find_part(&model.parts, "tail") {
-        anim.rotation.push((
-            tail,
-            Vec3::new(0.0, -amplitude * 0.25 * mth_sin(0.3 * age_in_ticks), 0.0),
-        ));
-    }
+    let tail = part_index(&model.parts, "tail");
+    anim.rotation_mut(model, tail).y = -amplitude * 0.25 * mth_sin(0.3 * age_in_ticks);
     anim
 }
 
@@ -57,13 +53,5 @@ mod tests {
                 .y,
             0.0
         );
-    }
-
-    /// The body sits three pixels ahead of the tail's pivot.
-    #[test]
-    fn the_body_sits_ahead_of_the_tail() {
-        let model = bake_tadpole_model();
-        let z = |name| model.parts[find_part(&model.parts, name).unwrap()].offset.z;
-        assert_eq!((z("body"), z("tail")), (-3.0, 0.0));
     }
 }

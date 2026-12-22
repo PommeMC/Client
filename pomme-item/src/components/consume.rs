@@ -7,12 +7,15 @@ use pomme_registry::builtin::{
     ConsumeEffectKind, DataComponentKind, MobEffect, Potion, SoundEvent,
 };
 use pomme_registry::{Holder, HolderSet, Identifier};
+use simdnbt::owned::{NbtCompound, NbtTag};
 
 use super::Component;
 use super::codec::{
-    Sound, entries_value, entry_value, holder_set, id_enum, identifier, registry, sound,
-    sound_value, string, write_bool, write_f32, write_holder_set, write_i32, write_identifier,
-    write_list, write_optional, write_registry, write_sound, write_var_i32,
+    Sound, entries_value, entry_value, float_range, holder_set, id_enum, identifier, nbt_builtin,
+    nbt_compounds, nbt_flag, nbt_float, nbt_float_or, nbt_holder_set, nbt_identifier, nbt_int,
+    nbt_optional, nbt_or, nbt_sound, non_negative, positive, registry, sound, sound_value, string,
+    write_bool, write_f32, write_holder_set, write_i32, write_identifier, write_list,
+    write_optional, write_registry, write_sound, write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
 
@@ -32,6 +35,17 @@ impl Component for Food {
             nutrition: r.var_i32()?,
             saturation: r.f32()?,
             can_always_eat: r.bool()?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        Some(Self {
+            nutrition: nbt_int(compound.get("nutrition")?).filter(|n| *n >= 0)?,
+            saturation: nbt_float(compound.get("saturation")?)?,
+            can_always_eat: nbt_flag(compound, "can_always_eat", false)?,
         })
     }
 
@@ -82,6 +96,28 @@ impl Component for UseEffects {
         })
     }
 
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let default = Self::default();
+        let speed = nbt_float_or(
+            compound,
+            "speed_multiplier",
+            default.speed_multiplier,
+            |speed| float_range(speed, 0.0, 1.0),
+        )?;
+        Some(Self {
+            can_sprint: nbt_flag(compound, "can_sprint", default.can_sprint)?,
+            interact_vibrations: nbt_flag(
+                compound,
+                "interact_vibrations",
+                default.interact_vibrations,
+            )?,
+            speed_multiplier: speed,
+        })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_bool(buf, self.can_sprint);
         write_bool(buf, self.interact_vibrations);
@@ -123,6 +159,16 @@ impl Component for UseCooldown {
         })
     }
 
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        Some(Self {
+            seconds: nbt_float(compound.get("seconds")?).filter(|seconds| positive(*seconds))?,
+            cooldown_group: nbt_optional(compound, "cooldown_group", nbt_identifier)?,
+        })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_f32(buf, self.seconds);
         write_optional(buf, &self.cooldown_group, write_identifier);
@@ -159,6 +205,28 @@ impl MobEffectDetails {
             show_particles: r.bool()?,
             show_icon: r.bool()?,
             hidden_effect: r.optional(|r| Self::read(r).map(Box::new))?,
+        })
+    }
+
+    /// `Details.MAP_CODEC`; the icon shows with the particles unless it says
+    /// otherwise.
+    fn from_nbt(compound: &NbtCompound) -> Option<Self> {
+        let show_particles = nbt_flag(compound, "show_particles", true)?;
+        let hidden_effect = match compound.get("hidden_effect") {
+            Some(NbtTag::Compound(hidden)) => Some(Box::new(Self::from_nbt(hidden)?)),
+            Some(_) => return None,
+            None => None,
+        };
+        Some(Self {
+            // `ExtraCodecs.UNSIGNED_BYTE`: `Codec.BYTE` read unsigned.
+            amplifier: nbt_or(compound, "amplifier", 0, |tag| {
+                Some(i32::from(nbt_int(tag)? as u8))
+            })?,
+            duration: compound.get("duration").map_or(Some(0), nbt_int)?,
+            ambient: nbt_flag(compound, "ambient", false)?,
+            show_particles,
+            show_icon: nbt_flag(compound, "show_icon", show_particles)?,
+            hidden_effect,
         })
     }
 
@@ -206,6 +274,13 @@ impl MobEffectInstance {
         })
     }
 
+    fn from_nbt(compound: &NbtCompound) -> Option<Self> {
+        Some(Self {
+            id: nbt_builtin(&compound.string("id")?.to_str())?,
+            details: MobEffectDetails::from_nbt(compound)?,
+        })
+    }
+
     fn write(&self, buf: &mut Vec<u8>) {
         write_registry(buf, &self.id);
         self.details.write(buf);
@@ -238,6 +313,31 @@ impl Component for PotionContents {
             custom_color: r.optional(Reader::i32)?,
             custom_effects: r.list(usize::MAX, MobEffectInstance::read)?,
             custom_name: r.optional(string)?,
+        })
+    }
+
+    /// `PotionContents.CODEC`: a potion's name, or the whole record.
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let potion = |tag: &NbtTag| nbt_builtin(&tag.string()?.to_str());
+        let NbtTag::Compound(compound) = tag else {
+            return Some(Self {
+                potion: Some(potion(tag)?),
+                ..Self::default()
+            });
+        };
+        let custom_effects = nbt_or(compound, "custom_effects", Vec::new(), |tag| {
+            nbt_compounds(tag)?
+                .iter()
+                .map(MobEffectInstance::from_nbt)
+                .collect()
+        })?;
+        Some(Self {
+            potion: nbt_optional(compound, "potion", potion)?,
+            custom_color: nbt_optional(compound, "custom_color", nbt_int)?,
+            custom_effects,
+            custom_name: nbt_optional(compound, "custom_name", |tag| {
+                Some(tag.string()?.to_string())
+            })?,
         })
     }
 
@@ -320,6 +420,33 @@ impl ConsumeEffect {
                 directional_particles: r.bool()?,
             },
             ConsumeEffectKind::PlaySound => Self::PlaySound { sound: sound(r)? },
+        })
+    }
+
+    /// `ConsumeEffect.CODEC`: the type's own fields beside its name.
+    fn from_nbt(compound: &NbtCompound) -> Option<Self> {
+        let kind = nbt_builtin(&compound.string("type")?.to_str())?;
+        Some(match kind {
+            ConsumeEffectKind::ApplyEffects => Self::ApplyEffects {
+                effects: nbt_compounds(compound.get("effects")?)?
+                    .iter()
+                    .map(MobEffectInstance::from_nbt)
+                    .collect::<Option<_>>()?,
+                probability: nbt_float_or(compound, "probability", 1.0, |p| {
+                    float_range(p, 0.0, 1.0)
+                })?,
+            },
+            ConsumeEffectKind::RemoveEffects => Self::RemoveEffects {
+                effects: nbt_holder_set(compound.get("effects")?)?,
+            },
+            ConsumeEffectKind::ClearAllEffects => Self::ClearAllEffects,
+            ConsumeEffectKind::TeleportRandomly => Self::TeleportRandomly {
+                diameter: nbt_float_or(compound, "diameter", 16.0, positive)?,
+                directional_particles: nbt_flag(compound, "directional_particles", true)?,
+            },
+            ConsumeEffectKind::PlaySound => Self::PlaySound {
+                sound: nbt_sound(compound.get("sound")?)?,
+            },
         })
     }
 
@@ -413,6 +540,31 @@ impl Component for Consumable {
             sound: sound(r)?,
             has_consume_particles: r.bool()?,
             on_consume_effects: r.list(usize::MAX, ConsumeEffect::read)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let on_consume_effects = nbt_or(compound, "on_consume_effects", Vec::new(), |tag| {
+            nbt_compounds(tag)?
+                .iter()
+                .map(ConsumeEffect::from_nbt)
+                .collect()
+        })?;
+        Some(Self {
+            consume_seconds: nbt_float_or(compound, "consume_seconds", 1.6, non_negative)?,
+            animation: match compound.get("animation") {
+                Some(tag) => ItemUseAnimation::from_name(&tag.string()?.to_str())?,
+                None => ItemUseAnimation::Eat,
+            },
+            sound: match compound.get("sound") {
+                Some(tag) => nbt_sound(tag)?,
+                None => Holder::Reference(SoundEvent::EntityGenericEat),
+            },
+            has_consume_particles: nbt_flag(compound, "has_consume_particles", true)?,
+            on_consume_effects,
         })
     }
 

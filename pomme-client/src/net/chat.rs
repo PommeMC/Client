@@ -414,7 +414,8 @@ fn parse_player_chat(
     let missing_profile = decorate(validation_error, &bound);
 
     // Keep the unfiltered trust inputs with and without unsigned content;
-    // text-dependent trust must use the same bindings as receipt-time rendering.
+    // text-dependent trust must use the same bindings as receipt-time
+    // rendering.
     let decorated = decorate(
         unsigned
             .clone()

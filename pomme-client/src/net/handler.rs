@@ -1,5 +1,6 @@
 use crossbeam_channel::{Sender, TrySendError};
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_registry::Identifier;
 use pomme_registry::builtin::EntityKind;
 
 use super::NetworkEvent;
@@ -36,18 +37,17 @@ pub(super) fn send_ordered(event_tx: &Sender<NetworkEvent>, event: NetworkEvent)
     }
 }
 
-/// Resolves a variant registry holder id to the mob's renderer pool slot.
-/// Matches vanilla, which reads the entry's synced NBT and never the registry
-/// id: a known `asset_id` picks the exact slot, else the `model` field picks
-/// the mesh (its values name slots; absent means "normal" = slot 0), else the
-/// registry path as a last resort for entries synced without NBT.
-pub(super) fn variant_index(
-    registry_holder: &RegistryHolder,
+/// A registry-backed mob's variant registry, renderer pool order, asset
+/// prefix and vanilla's default texture variant.
+fn variant_pool(
     kind: EntityKind,
-    protocol_id: u32,
-) -> u32 {
-    // (registry, pool order, asset prefix, vanilla's default texture variant).
-    let (registry, order, asset_prefix, default) = match kind {
+) -> Option<(
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+    &'static str,
+)> {
+    Some(match kind {
         EntityKind::Cow => (
             "minecraft:cow_variant",
             COW_VARIANT_ORDER,
@@ -74,17 +74,46 @@ pub(super) fn variant_index(
             "entity/wolf/wolf_",
             "pale",
         ),
-        _ => return 0,
+        _ => return None,
+    })
+}
+
+/// The slot of the variant called `name` in `kind`'s pool; the default's
+/// for a name absent or the server doesn't have, which leaves a mob the
+/// default it was built with.
+pub(crate) fn named_variant_index(
+    registry_holder: &RegistryHolder,
+    kind: EntityKind,
+    name: Option<&Identifier>,
+) -> Option<u32> {
+    let (registry, order, _, default) = variant_pool(kind)?;
+    let protocol_id =
+        name.and_then(|name| registry_holder.protocol_id(&Identifier::new(registry), name));
+    Some(match protocol_id {
+        Some(protocol_id) => variant_index(registry_holder, kind, protocol_id),
+        None => order.iter().position(|p| *p == default).unwrap_or(0) as u32,
+    })
+}
+
+/// Resolves a variant registry holder id to the mob's renderer pool slot.
+/// Matches vanilla, which reads the entry's synced NBT and never the registry
+/// id: a known `asset_id` picks the exact slot, else the `model` field picks
+/// the mesh (its values name slots; absent means "normal" = slot 0), else the
+/// registry path as a last resort for entries synced without NBT.
+pub(super) fn variant_index(
+    registry_holder: &RegistryHolder,
+    kind: EntityKind,
+    protocol_id: u32,
+) -> u32 {
+    let Some((registry, order, asset_prefix, default)) = variant_pool(kind) else {
+        return 0;
     };
     let order_pos = |name: &str| order.iter().position(|p| *p == name).map(|i| i as u32);
     let fallback = order_pos(default).unwrap_or(0);
     // Position == protocol id only holds while every entry carries NBT
     // (the holder takes NBT-less ones out). Entries the server skips for a
     // pack pomme claimed are filled in first (`net::known_packs`).
-    let Some((ident, nbt)) = registry_holder.entry(
-        &pomme_registry::identifier::Identifier::new(registry),
-        protocol_id,
-    ) else {
+    let Some((ident, nbt)) = registry_holder.entry(&Identifier::new(registry), protocol_id) else {
         return fallback;
     };
     if let Some(asset) = nbt.string("asset_id").map(|s| s.to_str())
@@ -331,7 +360,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "low_disk_space_warning",
     "map_item_data",
     "mount_screen_open",
-    "move_minecart_along_track",
     "open_book",
     "player_combat_end",
     "player_combat_enter",
@@ -345,8 +373,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "store_cookie",
     "tag_query",
     "test_instance_block_status",
-    "ticking_state",
-    "ticking_step",
     "transfer",
 ];
 

@@ -72,37 +72,53 @@ impl Translation {
         let ids = self.game_ids.as_ref()?;
         let entity = var_u32(&mut Cursor::new(payload))?;
         let lift = state.index_lifts.get(&entity).copied();
+        let minecart = state.legacy_minecarts.get_mut(&entity);
 
-        translate_entity_data(id, payload, ids, self.to_native, lift)
+        translate_entity_data(id, payload, ids, self.to_native, lift, minecart)
     }
 
-    /// Notes a wire `add_entity` whose kind syncs a field this wire lacks:
-    /// 1.21.6 gave hanging entities a `direction` at 8, 1.21.2 arrows an
-    /// `in_ground` at 10 and 1.20.2 displays a `teleport_duration` at 10,
-    /// each moving what followed up one. A spawn of any other kind clears
-    /// what its id held.
-    fn record_index_lift(&self, ids: &GameIds, payload: &[u8], state: &mut SessionState) {
+    /// Notes a wire `add_entity` whose kind the session rewrites later
+    /// packets for. A kind that syncs a field this wire lacks lifts the
+    /// indices after it: 1.21.6 gave hanging entities a `direction` at 8,
+    /// 1.21.2 arrows an `in_ground` at 10 and 1.20.2 displays a
+    /// `teleport_duration` at 10. A spawn of any other kind clears what its
+    /// id held.
+    fn record_spawn(&self, payload: &[u8], state: &mut SessionState) {
         use pomme_registry::builtin::EntityKind;
 
         use crate::entity::display::is_display;
+        use crate::entity::minecart::is_minecart;
         use crate::entity::non_living::{is_arrow, is_item_frame};
 
         let mut cur = Cursor::new(payload);
         let Some(entity) = var_u32(&mut cur) else {
             return;
         };
-        state.index_lifts.remove(&entity);
-        let kind = advance(&mut cur, 16)
+        state.forget_entity(entity);
+        let Some(kind) = advance(&mut cur, 16)
             .and_then(|()| var_u32(&mut cur))
             .and_then(|wire| self.remap_to_native(ClientRegistry::EntityType, wire))
-            .and_then(<EntityKind as pomme_registry::Registry>::from_u32);
-        let inserted_at = match kind {
-            Some(kind) if is_item_frame(kind) || kind == EntityKind::Painting => {
-                ids.v770.is_some().then_some(8)
-            }
-            Some(kind) if is_arrow(kind) => ids.v767.is_some().then_some(10),
-            Some(kind) if is_display(kind) => ids.v763.is_some().then_some(10),
-            _ => None,
+            .and_then(<EntityKind as pomme_registry::Registry>::from_u32)
+        else {
+            return;
+        };
+        if kind == EntityKind::TntMinecart {
+            state.tnt_minecarts.insert(entity);
+        }
+        let Some(ids) = self.game_ids.as_ref() else {
+            return;
+        };
+        if is_minecart(kind) && ids.v769.is_some() {
+            state.legacy_minecarts.insert(entity, Default::default());
+        }
+        let inserted_at = if is_item_frame(kind) || kind == EntityKind::Painting {
+            ids.v770.is_some().then_some(8)
+        } else if is_arrow(kind) {
+            ids.v767.is_some().then_some(10)
+        } else if is_display(kind) {
+            ids.v763.is_some().then_some(10)
+        } else {
+            None
         };
         if let Some(at) = inserted_at {
             state.index_lifts.insert(entity, at);
@@ -380,7 +396,7 @@ impl Translation {
         state: &mut SessionState,
     ) -> Vec<Box<[u8]>> {
         // The client drops every entity on entering configuration.
-        state.index_lifts.clear();
+        state.forget_entities();
         let Some(ids) = self.config_ids.as_ref().filter(|ids| !ids.inbound_identity) else {
             return vec![raw];
         };
@@ -491,16 +507,14 @@ impl Translation {
             None => None,
         };
         let payload: &[u8] = converted.as_deref().unwrap_or(&raw[id_end..]);
-        if let Some(ids) = self.game_ids.as_ref()
-            && let Some(v772) = ids.v772.as_ref()
-        {
-            if id == v772.add_entity_id {
-                self.record_index_lift(ids, payload, state);
-            } else if id == v772.remove_entities_id {
-                forget_index_lifts(payload, state);
-            } else if ids.v776.as_ref().is_some_and(|v| id == v.login_id) {
+        if let Some(v775) = self.v775.as_ref() {
+            if id == v775.add_entity_id {
+                self.record_spawn(payload, state);
+            } else if id == v775.remove_entities_id {
+                forget_removed(payload, state);
+            } else if id == v775.game_login_id {
                 // A new level holds none of the old entities.
-                state.index_lifts.clear();
+                state.forget_entities();
             }
         }
         let Some(rewrite) = self.rewrites.get(id as usize).copied().flatten() else {
@@ -561,8 +575,8 @@ impl Translation {
     }
 }
 
-/// Drops the `index_lifts` of the entities a wire `remove_entities` names.
-fn forget_index_lifts(payload: &[u8], state: &mut SessionState) {
+/// Forgets the entities a wire `remove_entities` names.
+fn forget_removed(payload: &[u8], state: &mut SessionState) {
     let mut cur = Cursor::new(payload);
     let Some(count) = var_u32(&mut cur) else {
         return;
@@ -571,6 +585,6 @@ fn forget_index_lifts(payload: &[u8], state: &mut SessionState) {
         let Some(entity) = var_u32(&mut cur) else {
             return;
         };
-        state.index_lifts.remove(&entity);
+        state.forget_entity(entity);
     }
 }
