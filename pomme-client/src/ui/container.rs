@@ -596,9 +596,14 @@ pub fn resolve_gesture(
             }
             ops.push(quick_craft(&drag_kind, QuickCraftStatus::End));
         } else if carrying {
-            // Vanilla only falls back to a click while still carrying.
+            // Vanilla only falls back to a click while still carrying, a
+            // quick-move with Shift held.
             if let Some(s) = hovered {
-                ops.push(pickup(&drag_kind, Some(s)));
+                ops.push(if input.shift {
+                    quick_move(&drag_kind, s)
+                } else {
+                    pickup(&drag_kind, Some(s))
+                });
             } else if outside {
                 ops.push(pickup(&drag_kind, None));
             }
@@ -642,10 +647,7 @@ pub fn resolve_gesture(
         input.left_pressed && double_click(last_click, slot) && kind.can_take_for_pick_all(slot);
 
     if input.shift {
-        ops.push(ClickOperation::QuickMove(match click_kind {
-            QuickCraftKind::Left => QuickMoveClick::Left { slot },
-            _ => QuickMoveClick::Right { slot },
-        }));
+        ops.push(quick_move(&click_kind, slot));
     } else if double {
         // Vanilla `mouseClicked` still sends the press's PICKUP when nothing is
         // carried (the crafter toggles a slot on it), then `mouseReleased`
@@ -709,6 +711,13 @@ fn pickup(kind: &QuickCraftKind, slot: Option<u16>) -> ClickOperation {
     ClickOperation::Pickup(match kind {
         QuickCraftKind::Left => PickupClick::Left { slot },
         _ => PickupClick::Right { slot },
+    })
+}
+
+fn quick_move(kind: &QuickCraftKind, slot: u16) -> ClickOperation {
+    ClickOperation::QuickMove(match kind {
+        QuickCraftKind::Left => QuickMoveClick::Left { slot },
+        _ => QuickMoveClick::Right { slot },
     })
 }
 
@@ -870,6 +879,22 @@ mod tests {
             drag,
         );
         (ctx.preview.is_some(), ctx.hidden)
+    }
+
+    /// Vanilla `mouseReleased`: a carrying press that covered no slot clicks
+    /// the hovered one on release, a quick-move with Shift held.
+    #[test]
+    fn a_shift_release_while_carrying_quick_moves_the_hovered_slot() {
+        let mut drag = None;
+        assert!(drag_frame(left(true, true, false), 9, &mut drag).is_empty());
+        let release = ContainerInput {
+            shift: true,
+            ..left(false, false, false)
+        };
+        assert!(matches!(
+            drag_frame(release, 9, &mut drag).as_slice(),
+            [ClickOperation::QuickMove(QuickMoveClick::Left { slot: 9 })]
+        ));
     }
 
     /// Vanilla `mouseClicked` starts a carrying drag with no slots, and
