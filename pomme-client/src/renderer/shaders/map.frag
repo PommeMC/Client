@@ -17,7 +17,7 @@ layout(location = 5) in vec3 v_fog_color;
 layout(location = 0) out vec4 out_color;
 
 // Vanilla `text.fsh`, as `world_text.frag`, whose `tex` 2 samples a map
-// layer: a held map's paper, colours or decoration sprites.
+// layer: a map's paper, colours or decoration sprites.
 void main() {
     vec4 color = v_color;
     if (v_tex > 1.5) {

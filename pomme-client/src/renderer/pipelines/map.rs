@@ -1,7 +1,8 @@
-//! A map held in first person (vanilla
-//! `FirstPersonHandsAndItemsRenderer.renderOneHandedMap`, `renderTwoHandedMap`
-//! and `renderMap`, with `MapRenderer.render`), drawn in vanilla's `text`
-//! render types: its paper, its colours, then its decorations and their names.
+//! Maps drawn in vanilla's `text` render types (`MapRenderer.render`): one
+//! held in first person (`FirstPersonHandsAndItemsRenderer.renderOneHandedMap`,
+//! `renderTwoHandedMap` and `renderMap`) or one in an item frame
+//! (`ItemFrameRenderer.submit`). Each map's colours take a layer of one
+//! texture array, as `MapTextureManager` keeps a texture per map.
 
 use std::f32::consts::PI;
 
@@ -14,25 +15,28 @@ use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::pipelines::world_text::{
     WorldTextVertex, push_quad, push_spans, spans_advance, spans_width,
 };
-use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
+use crate::renderer::{rhi, shader, util};
 use crate::resources::{ResourceId, ResourceManager};
 use crate::ui::font::GlyphMap;
 use crate::ui::object_glyph::resample_square;
 use crate::ui::text::font_spans;
 use crate::world::map_data::{MAP_SIZE, MapData};
 
-const MAX_VERTS: usize = 16384;
+const MAX_VERTS: usize = 65536;
 const LAYER_SIZE: u32 = MAP_SIZE as u32;
 const LAYER_BYTES: usize = (LAYER_SIZE * LAYER_SIZE * 4) as usize;
-/// Layers 0 and 1 hold the main hand's and the offhand's map.
-const HAND_LAYERS: u32 = 2;
-/// `MAP_BACKGROUND_CHECKERBOARD`, under a map with data.
-const CHECKERBOARD_LAYER: u32 = 2;
-/// `MAP_BACKGROUND`, for a map id with no data.
-const BACKGROUND_LAYER: u32 = 3;
+/// `MAP_BACKGROUND_CHECKERBOARD`, under a held map with data.
+const CHECKERBOARD_LAYER: u32 = 0;
+/// `MAP_BACKGROUND`, for a held map id with no data.
+const BACKGROUND_LAYER: u32 = 1;
 /// The map decoration sprites, in cells of `DECORATION_SIZE`.
-const DECORATIONS_LAYER: u32 = 4;
-const LAYERS: u32 = 5;
+const DECORATIONS_LAYER: u32 = 2;
+/// The first of the layers that hold maps' colours.
+const FIRST_MAP_LAYER: u32 = 3;
+const MAP_LAYERS: usize = 256;
+const LAYERS: u32 = FIRST_MAP_LAYER + MAP_LAYERS as u32;
+/// The map colours one frame uploads at most; the rest wait for the next.
+const MAX_UPLOADS: usize = 32;
 const DECORATION_SIZE: u32 = 8;
 const DECORATION_COLUMNS: u32 = LAYER_SIZE / DECORATION_SIZE;
 /// The vertex `tex` that samples the map layers rather than the font.
@@ -43,11 +47,26 @@ const WHITE: [f32; 4] = [1.0; 4];
 /// `Integer.MIN_VALUE`, the decoration names' background.
 const NAME_BACKGROUND: [f32; 4] = [0.0, 0.0, 0.0, 128.0 / 255.0];
 
-/// A held stack with a map id, and the map's data if the client has it.
+/// A map's data and the texture layer holding its colours.
+#[derive(Clone, Copy)]
+pub struct MapLayer<'a> {
+    pub data: &'a MapData,
+    pub layer: u32,
+}
+
+/// A held stack with a map id: its map, if the client has its data, and the
+/// layer, once one is free for it.
 #[derive(Clone, Copy)]
 pub struct HeldMap<'a> {
-    pub id: i32,
     pub data: Option<&'a MapData>,
+    pub layer: Option<u32>,
+}
+
+/// A map in an item frame, at `pose` in anchor-relative map pixels.
+pub struct FramedMap {
+    pub id: i32,
+    pub pose: Mat4,
+    pub light: f32,
 }
 
 /// `renderOneHandedMap`: the arm's pose, then the map's, both in hand space.
@@ -115,59 +134,56 @@ fn map_matrix() -> Mat4 {
         * Mat4::from_scale(Vec3::splat(1.0 / MAP_SIZE as f32))
 }
 
-/// `renderMap`: the paper, then with `data` its colours from `layer` and
-/// every decoration (`MapRenderer.render` with `showOnlyFrame` false), at
-/// `pose` and light lane `light`.
-pub fn push_map(
-    verts: &mut Vec<WorldTextVertex>,
-    glyph_map: &GlyphMap,
-    pose: Mat4,
-    layer: u32,
-    data: Option<&MapData>,
-    light: f32,
-) {
-    let at = |m: Mat4, x: f32, y: f32, z: f32| m.transform_point3(vec3(x, y, z));
-    let quad = |m: Mat4, [x0, y0, x1, y1]: [f32; 4], z: f32| {
-        [
-            at(m, x0, y0, z),
-            at(m, x1, y0, z),
-            at(m, x1, y1, z),
-            at(m, x0, y1, z),
-        ]
-    };
+/// `renderMap`'s paper behind a held map at `pose`: the checkerboard
+/// under a map with data, the plain background without.
+pub fn push_paper(verts: &mut Vec<WorldTextVertex>, pose: Mat4, has_data: bool, light: f32) {
     let (lo, hi) = (-MAP_BORDER, MAP_SIZE as f32 + MAP_BORDER);
-    let paper = if data.is_some() {
+    let paper = if has_data {
         CHECKERBOARD_LAYER
     } else {
         BACKGROUND_LAYER
     };
-    let corners = quad(pose, [lo, lo, hi, hi], 0.0);
     push_quad(
         verts,
-        corners,
+        quad(pose, [lo, lo, hi, hi], 0.0),
         [0.0, 0.0, 1.0, 1.0],
         paper as f32,
         MAP_TEX,
         WHITE,
         light,
     );
-    let Some(data) = data else {
-        return;
-    };
+}
+
+/// `MapRenderer.render`: `map`'s colours, then its decorations and their
+/// names, only those shown on a frame when `on_frame`, at `pose` and light
+/// lane `light`.
+pub fn push_map(
+    verts: &mut Vec<WorldTextVertex>,
+    glyph_map: &GlyphMap,
+    pose: Mat4,
+    map: MapLayer<'_>,
+    on_frame: bool,
+    light: f32,
+) {
     let size = MAP_SIZE as f32;
-    let corners = quad(pose, [0.0, 0.0, size, size], -0.01);
     push_quad(
         verts,
-        corners,
+        quad(pose, [0.0, 0.0, size, size], -0.01),
         [0.0, 0.0, 1.0, 1.0],
-        layer as f32,
+        map.layer as f32,
         MAP_TEX,
         WHITE,
         light,
     );
 
     let half = size / 2.0;
-    for (count, decoration) in data.decorations.iter().enumerate() {
+    let shown = map.data.decorations.iter().filter(|decoration| {
+        !on_frame
+            || DECORATION_TYPES
+                .get(decoration.kind as usize)
+                .is_some_and(|kind| kind.show_on_item_frame)
+    });
+    for (count, decoration) in shown.enumerate() {
         let (cx, cy) = (
             f32::from(decoration.x) / 2.0 + half,
             f32::from(decoration.y) / 2.0 + half,
@@ -223,6 +239,41 @@ pub fn push_map(
     }
 }
 
+/// `ItemFrameRenderer.submit`'s turn from the frame's pose, at the item's
+/// depth, into map pixels: a quarter turn per rotation, so four of its
+/// eight rotations look alike.
+pub fn framed_map_matrix(frame_pose: Mat4, rotation: i32) -> Mat4 {
+    let rotation = (rotation % 4 * 2) as f32;
+    frame_pose
+        * Mat4::from_rotation_z((rotation * 360.0 / 8.0).to_radians())
+        * Mat4::from_rotation_z(PI)
+        * Mat4::from_scale(Vec3::splat(1.0 / MAP_SIZE as f32))
+        * Mat4::from_translation(vec3(-64.0, -64.0, 0.0))
+        * Mat4::from_translation(vec3(0.0, 0.0, -1.0))
+}
+
+/// Whether the text render type's back-face culling keeps a map at `pose`
+/// seen from `camera`.
+pub fn faces(pose: Mat4, camera: Vec3) -> bool {
+    let facing = pose
+        .transform_vector3(Vec3::Y)
+        .cross(pose.transform_vector3(Vec3::X));
+    facing.dot(camera - pose.transform_point3(Vec3::ZERO)) > 0.0
+}
+
+fn at(m: Mat4, x: f32, y: f32, z: f32) -> Vec3 {
+    m.transform_point3(vec3(x, y, z))
+}
+
+fn quad(m: Mat4, [x0, y0, x1, y1]: [f32; 4], z: f32) -> [Vec3; 4] {
+    [
+        at(m, x0, y0, z),
+        at(m, x1, y0, z),
+        at(m, x1, y1, z),
+        at(m, x0, y1, z),
+    ]
+}
+
 /// `decoration`'s sprite in the decorations layer.
 fn decoration_uv(kind: u32) -> [f32; 4] {
     let cell = |index: u32| (index * DECORATION_SIZE) as f32 / LAYER_SIZE as f32;
@@ -230,26 +281,139 @@ fn decoration_uv(kind: u32) -> [f32; 4] {
     [cell(col), cell(row), cell(col + 1), cell(row + 1)]
 }
 
-pub struct HeldMapPipeline {
+/// The layer a map's colours take, and the frame it was last drawn in.
+#[derive(Clone, Copy)]
+struct Slot {
+    id: i32,
+    revision: u64,
+    used: u64,
+}
+
+/// Which map each colour layer holds, and the colours waiting to upload.
+struct MapSlots {
+    slots: Vec<Option<Slot>>,
+    /// Counts `begin_frame` calls, for the least recently drawn slot.
+    frame: u64,
+    /// Layers waiting for the next frame's upload, with their colours.
+    pending: Vec<(u32, Vec<u8>)>,
+}
+
+impl MapSlots {
+    fn new() -> Self {
+        Self {
+            slots: vec![None; MAP_LAYERS],
+            frame: 0,
+            pending: Vec::new(),
+        }
+    }
+
+    /// See [`MapPipeline::prepare`]; `rgba` gives the colours to upload.
+    fn prepare(&mut self, id: i32, revision: u64, rgba: impl FnOnce() -> Vec<u8>) -> Option<u32> {
+        let index = match self
+            .slots
+            .iter()
+            .position(|slot| slot.is_some_and(|slot| slot.id == id))
+        {
+            Some(index) => index,
+            None => self.free_slot()?,
+        };
+        let layer = FIRST_MAP_LAYER + index as u32;
+        let current = self.slots[index].filter(|slot| slot.id == id);
+        let mut revision = revision;
+        if current.is_none_or(|slot| slot.revision != revision) {
+            if self.pending.len() < MAX_UPLOADS {
+                self.pending.retain(|&(queued, _)| queued != layer);
+                self.pending.push((layer, rgba()));
+            } else {
+                revision = current?.revision;
+            }
+        }
+        self.slots[index] = Some(Slot {
+            id,
+            revision,
+            used: self.frame,
+        });
+        Some(layer)
+    }
+
+    /// An empty slot, else the one drawn longest ago, if not this frame.
+    fn free_slot(&self) -> Option<usize> {
+        if let Some(index) = self.slots.iter().position(Option::is_none) {
+            return Some(index);
+        }
+        self.slots
+            .iter()
+            .enumerate()
+            .filter_map(|(index, slot)| Some((index, slot.as_ref()?.used)))
+            .filter(|&(_, used)| used != self.frame)
+            .min_by_key(|&(_, used)| used)
+            .map(|(index, _)| index)
+    }
+}
+
+/// Per frame in flight: a camera and the vertices it draws.
+struct DrawSet {
+    camera_sets: Vec<rhi::backend::BindGroup>,
+    camera_buffers: Vec<rhi::backend::Buffer>,
+    vertex_buffers: Vec<rhi::backend::Buffer>,
+}
+
+impl DrawSet {
+    fn new(
+        device: &rhi::backend::Device,
+        layout: rhi::backend::BindGroupLayout,
+        label: &str,
+    ) -> Self {
+        let (camera_sets, camera_buffers) = util::create_uniform_sets(
+            device,
+            layout,
+            size_of::<CameraUniform>() as u64,
+            &format!("{label}_camera"),
+        );
+        let vertex_buffers = util::create_per_frame_host_buffers(
+            device,
+            (MAX_VERTS * size_of::<WorldTextVertex>()) as u64,
+            rhi::BufferUsages::VERTEX,
+            &format!("{label}_vertices"),
+        );
+        Self {
+            camera_sets,
+            camera_buffers,
+            vertex_buffers,
+        }
+    }
+
+    fn destroy(&mut self, device: &rhi::backend::Device) {
+        util::destroy_buffers(device, &mut self.camera_buffers);
+        util::destroy_buffers(device, &mut self.vertex_buffers);
+        util::destroy_bind_groups(device, self.camera_sets.drain(..));
+    }
+}
+
+/// Which camera a draw uses.
+#[derive(Clone, Copy)]
+pub enum MapView {
+    /// The world's, for maps in item frames.
+    World,
+    /// The hand pass's projection, for held maps.
+    Hand(Mat4),
+}
+
+pub struct MapPipeline {
     pipeline: rhi::backend::RenderPipeline,
     pipeline_layout: rhi::backend::PipelineLayout,
     camera_layout: rhi::backend::BindGroupLayout,
     texture_layout: rhi::backend::BindGroupLayout,
-    camera_sets: Vec<rhi::backend::BindGroup>,
-    camera_buffers: Vec<rhi::backend::Buffer>,
+    world: DrawSet,
+    hand: DrawSet,
     texture_set: rhi::backend::BindGroup,
     lightmap_set: rhi::backend::BindGroup,
-    vertex_buffers: Vec<rhi::backend::Buffer>,
-    vertex_counts: Vec<u32>,
     texture: rhi::backend::Texture,
     staging: Vec<rhi::backend::Buffer>,
-    /// The map and colour revision each hand's layer holds.
-    uploaded: [Option<(i32, u64)>; 2],
-    /// Hand layers waiting for the next frame's upload, with their colours.
-    pending: Vec<(u32, Vec<u8>)>,
+    slots: MapSlots,
 }
 
-impl HeldMapPipeline {
+impl MapPipeline {
     pub fn new(
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
@@ -275,12 +439,6 @@ impl HeldMapPipeline {
             None,
         );
         let pipeline = create_pipeline(device, targets, pipeline_layout);
-        let (camera_sets, camera_buffers) = util::create_uniform_sets(
-            device,
-            camera_layout,
-            size_of::<CameraUniform>() as u64,
-            "held_map_camera",
-        );
         let texture = create_texture(device, resources);
         let texture_set = device.create_bind_group(
             texture_layout,
@@ -291,33 +449,24 @@ impl HeldMapPipeline {
                 texture.handle(),
             ),
         );
-        let vertex_buffers = util::create_per_frame_host_buffers(
-            device,
-            (MAX_VERTS * size_of::<WorldTextVertex>()) as u64,
-            rhi::BufferUsages::VERTEX,
-            "held_map_vertices",
-        );
         let staging = util::create_per_frame_host_buffers(
             device,
-            (LAYER_BYTES * HAND_LAYERS as usize) as u64,
+            (LAYER_BYTES * MAX_UPLOADS) as u64,
             rhi::BufferUsages::COPY_SRC,
-            "held_map_staging",
+            "map_staging",
         );
         Self {
             pipeline,
             pipeline_layout,
             camera_layout,
             texture_layout,
-            camera_sets,
-            camera_buffers,
+            world: DrawSet::new(device, camera_layout, "framed_map"),
+            hand: DrawSet::new(device, camera_layout, "held_map"),
             texture_set,
             lightmap_set: lightmap.group,
-            vertex_buffers,
-            vertex_counts: vec![0; MAX_FRAMES_IN_FLIGHT],
             texture,
             staging,
-            uploaded: [None; 2],
-            pending: Vec::new(),
+            slots: MapSlots::new(),
         }
     }
 
@@ -340,28 +489,26 @@ impl HeldMapPipeline {
         );
     }
 
-    /// Queues each hand's map colours for upload when they changed
-    /// (`MapTextureManager.prepareMapTexture`).
-    pub fn sync(&mut self, maps: &[Option<HeldMap<'_>>; 2]) {
-        for (layer, map) in maps.iter().enumerate() {
-            let Some((id, data)) = map.and_then(|map| Some((map.id, map.data?))) else {
-                continue;
-            };
-            let key = Some((id, data.revision()));
-            if self.uploaded[layer] != key {
-                self.uploaded[layer] = key;
-                self.pending.retain(|&(queued, _)| queued != layer as u32);
-                self.pending.push((layer as u32, data.rgba()));
-            }
-        }
+    /// Starts a frame's `prepare` calls.
+    pub fn begin_frame(&mut self) {
+        self.slots.frame += 1;
+    }
+
+    /// `MapTextureManager.prepareMapTexture`: the layer holding map `id`'s
+    /// colours, queued for upload when they changed. `None` when every
+    /// layer holds a map drawn this frame, or a new map finds this frame's
+    /// uploads full; a changed one keeps its old colours until there is room.
+    pub fn prepare(&mut self, id: i32, data: &MapData) -> Option<u32> {
+        self.slots.prepare(id, data.revision(), || data.rgba())
     }
 
     pub fn record_upload(&mut self, encoder: &rhi::backend::CommandEncoder, frame: usize) {
-        if self.pending.is_empty() {
+        if self.slots.pending.is_empty() {
             return;
         }
         let staging = &mut self.staging[frame];
         let copies: Vec<_> = self
+            .slots
             .pending
             .drain(..)
             .enumerate()
@@ -398,29 +545,41 @@ impl HeldMapPipeline {
         )]);
     }
 
-    /// Draws `verts` from [`push_map`] under `view_proj`.
-    pub fn update_and_draw(
+    /// The world camera the framed maps draw under.
+    pub fn update_camera(&mut self, frame: usize, uniform: &CameraUniform) {
+        self.world.camera_buffers[frame].write(bytemuck::bytes_of(uniform));
+    }
+
+    /// Draws `verts` from [`push_paper`] and [`push_map`] under `view`;
+    /// past the buffer's room the last-pushed quads are left out.
+    pub fn draw(
         &mut self,
         pass: &mut rhi::backend::RenderPassEncoder,
         frame: usize,
-        view_proj: Mat4,
+        view: MapView,
         verts: &[WorldTextVertex],
     ) {
         if verts.is_empty() {
             return;
         }
-        self.camera_buffers[frame].write(bytemuck::bytes_of(&CameraUniform::with_view_proj(
-            view_proj,
-        )));
-        self.vertex_buffers[frame].write(bytemuck::cast_slice(verts));
-        self.vertex_counts[frame] = verts.len() as u32;
+        let set = match view {
+            MapView::World => &mut self.world,
+            MapView::Hand(view_proj) => {
+                self.hand.camera_buffers[frame].write(bytemuck::bytes_of(
+                    &CameraUniform::with_view_proj(view_proj),
+                ));
+                &mut self.hand
+            }
+        };
+        let verts = &verts[..verts.len().min(MAX_VERTS)];
+        set.vertex_buffers[frame].write(bytemuck::cast_slice(verts));
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_groups(
             0,
-            &[self.camera_sets[frame], self.texture_set, self.lightmap_set],
+            &[set.camera_sets[frame], self.texture_set, self.lightmap_set],
         );
-        pass.set_vertex_buffer(0, self.vertex_buffers[frame].handle());
-        pass.draw(self.vertex_counts[frame], 1, 0, 0);
+        pass.set_vertex_buffer(0, set.vertex_buffers[frame].handle());
+        pass.draw(verts.len() as u32, 1, 0, 0);
     }
 
     pub fn recreate_pipeline(
@@ -433,13 +592,12 @@ impl HeldMapPipeline {
     }
 
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
-        util::destroy_buffers(device, &mut self.camera_buffers);
-        util::destroy_buffers(device, &mut self.vertex_buffers);
+        self.world.destroy(device);
+        self.hand.destroy(device);
         util::destroy_buffers(device, &mut self.staging);
         std::mem::take(&mut self.texture).destroy(device);
         self.pipeline.destroy(device);
         self.pipeline_layout.destroy(device);
-        util::destroy_bind_groups(device, self.camera_sets.drain(..));
         self.texture_set.destroy(device);
         self.camera_layout.destroy(device);
         self.texture_layout.destroy(device);
@@ -463,8 +621,8 @@ fn texture_bindings(
     ]
 }
 
-/// The map layers: the hands' maps blank, then the two papers and the
-/// decoration sprites, each sampled nearest as its own texture would be.
+/// The two papers, the decoration sprites, then the maps' layers blank,
+/// each sampled nearest as its own texture would be.
 fn create_texture(
     device: &rhi::backend::Device,
     resources: &dyn ResourceManager,
@@ -516,12 +674,12 @@ fn create_texture(
         &rhi::TextureDesc {
             layers: LAYERS,
             dimension: rhi::TextureViewDimension::D2Array,
-            ..util::sampled_texture_desc("held_maps", LAYER_SIZE, LAYER_SIZE)
+            ..util::sampled_texture_desc("maps", LAYER_SIZE, LAYER_SIZE)
         },
     );
     let staging = rhi::backend::Buffer::with_data(
         device,
-        "held_maps_staging",
+        "maps_upload",
         &pixels,
         rhi::BufferUsages::COPY_SRC,
     );
@@ -555,9 +713,9 @@ fn create_pipeline(
             depth: Some(rhi::DepthState::WRITE),
             blend: Some(rhi::BlendState::TRANSLUCENT),
             ..rhi::RenderPipelineDesc::new(
-                "held_map",
+                "map",
                 shader::include_shader!("world_text.vert"),
-                shader::include_shader!("held_map.frag"),
+                shader::include_shader!("map.frag"),
                 &[WorldTextVertex::BUFFER],
             )
         },
@@ -583,6 +741,93 @@ mod tests {
         assert!(centre.z < 0.0, "{centre}");
         let normal = pose.transform_vector3(Vec3::NEG_Z);
         assert!(normal.z > 0.0, "the map's front faces the eye: {normal}");
+    }
+
+    #[test]
+    fn a_framed_map_sits_centred_on_the_frame_and_faces_out() {
+        let pose = framed_map_matrix(Mat4::IDENTITY, 0);
+        let centre = pose.transform_point3(vec3(64.0, 64.0, 0.0));
+        assert!(
+            centre.abs_diff_eq(vec3(0.0, 0.0, -1.0 / 128.0), 1e-6),
+            "{centre}"
+        );
+        assert!(faces(pose, Vec3::NEG_Z));
+        assert!(!faces(pose, Vec3::Z));
+    }
+
+    #[test]
+    fn a_framed_map_turns_a_quarter_per_rotation() {
+        let corner =
+            |rotation| framed_map_matrix(Mat4::IDENTITY, rotation).transform_point3(Vec3::ZERO);
+        let quarter = Mat4::from_rotation_z(PI / 2.0);
+        assert!(corner(1).abs_diff_eq(quarter.transform_point3(corner(0)), 1e-6));
+        assert!(corner(5).abs_diff_eq(corner(1), 1e-6));
+    }
+
+    /// Prepares `ids` in a new frame of `slots`.
+    fn frame(slots: &mut MapSlots, ids: &[i32]) -> Vec<Option<u32>> {
+        slots.frame += 1;
+        slots.pending.clear();
+        ids.iter()
+            .map(|&id| slots.prepare(id, 1, Vec::new))
+            .collect()
+    }
+
+    #[test]
+    fn a_map_keeps_its_layer_and_uploads_once_per_change() {
+        let mut slots = MapSlots::new();
+        let layer = slots.prepare(7, 1, Vec::new);
+        assert_eq!(layer, Some(FIRST_MAP_LAYER));
+        assert_eq!(slots.prepare(7, 1, Vec::new), layer);
+        assert_eq!(slots.pending.len(), 1);
+        assert_eq!(frame(&mut slots, &[7]), [layer]);
+        assert!(slots.pending.is_empty());
+        assert_eq!(slots.prepare(7, 2, Vec::new), layer);
+        assert_eq!(slots.pending.len(), 1);
+    }
+
+    #[test]
+    fn a_new_map_takes_the_layer_drawn_longest_ago() {
+        let mut slots = MapSlots::new();
+        let all: Vec<i32> = (0..MAP_LAYERS as i32).collect();
+        for chunk in all.chunks(MAX_UPLOADS) {
+            frame(&mut slots, chunk);
+        }
+        frame(&mut slots, &all[1..MAX_UPLOADS]);
+        assert_eq!(frame(&mut slots, &[-1]), [Some(FIRST_MAP_LAYER)]);
+    }
+
+    #[test]
+    fn layers_drawn_this_frame_are_never_taken() {
+        let mut slots = MapSlots::new();
+        let all: Vec<i32> = (0..MAP_LAYERS as i32).collect();
+        for chunk in all.chunks(MAX_UPLOADS) {
+            frame(&mut slots, chunk);
+        }
+        slots.frame += 1;
+        for &id in &all {
+            slots.prepare(id, 1, Vec::new);
+        }
+        assert_eq!(slots.prepare(-1, 1, Vec::new), None);
+    }
+
+    #[test]
+    fn a_full_upload_queue_defers_new_maps_and_keeps_old_colours() {
+        let mut slots = MapSlots::new();
+        let last = MAX_UPLOADS as i32;
+        let layer = Some(FIRST_MAP_LAYER + MAX_UPLOADS as u32);
+        let ids: Vec<i32> = (0..=last).collect();
+        assert_eq!(frame(&mut slots, &ids)[MAX_UPLOADS], None);
+        assert_eq!(frame(&mut slots, &[last]), [layer]);
+        frame(&mut slots, &[]);
+        for id in 0..last {
+            slots.prepare(id, 2, Vec::new);
+        }
+        assert_eq!(slots.prepare(last, 2, Vec::new), layer);
+        assert_eq!(slots.pending.len(), MAX_UPLOADS);
+        frame(&mut slots, &[]);
+        assert_eq!(slots.prepare(last, 2, Vec::new), layer);
+        assert_eq!(slots.pending.len(), 1, "the deferred change uploads next");
     }
 
     #[test]

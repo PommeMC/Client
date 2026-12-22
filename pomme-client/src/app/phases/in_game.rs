@@ -5781,6 +5781,7 @@ pub fn update_game(
             flames,
             block_render: game.block_registry.render_view(),
             mesh_dispatcher: &game.mesh_dispatcher,
+            maps: &game.maps,
             outline: &|glowing, uuid| {
                 outline(glowing, false, &|| {
                     scoreboard_name(&game.tab_list, uuid, None)
@@ -5802,6 +5803,7 @@ pub fn update_game(
     moving_block_renders.extend(non_living.moving_blocks);
     let mut custom_quads = non_living.quads;
     gfx.renderer.set_text_displays(non_living.text_displays);
+    gfx.renderer.set_framed_maps(non_living.framed_maps);
     let anchor = gfx.renderer.camera_anchor();
     for info in &entity_renders {
         let relative = (*info.position - anchor).as_vec3();
