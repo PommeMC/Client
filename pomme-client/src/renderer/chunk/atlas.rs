@@ -273,13 +273,10 @@ struct AnimatedSprite {
 impl AnimatedSprite {
     /// Vanilla `AnimationState.tick`.
     fn tick(&mut self) {
-        self.sub_frame += 1;
-        let (slot, time) = self.animation.frames[self.frame];
-        if self.sub_frame >= time {
-            self.frame = (self.frame + 1) % self.animation.frames.len();
-            self.sub_frame = 0;
-            self.dirty |= self.animation.frames[self.frame].0 != slot;
-        }
+        let frames = &self.animation.frames;
+        let (slot, _) = frames[self.frame];
+        advance_frame(frames, &mut self.frame, &mut self.sub_frame);
+        self.dirty |= frames[self.frame].0 != slot;
     }
 
     /// Vanilla `AnimationState.needsToDraw`.
@@ -309,6 +306,107 @@ impl AnimatedSprite {
     }
 }
 
+/// One tick through `(slot, ticks shown)` frames.
+fn advance_frame(frames: &[(usize, u32)], frame: &mut usize, sub_frame: &mut u32) {
+    *sub_frame += 1;
+    if *sub_frame >= frames[*frame].1 {
+        *frame = (*frame + 1) % frames.len();
+        *sub_frame = 0;
+    }
+}
+
+/// A block atlas sprite that a pipeline draws from textures of its own, one
+/// for each frame it plays.
+// TODO: `interpolate`d animations step instead of blending.
+pub(crate) struct MippedSprite {
+    /// A frame's width and height.
+    pub size: (u32, u32),
+    /// Each unique frame's levels, level 0 first.
+    pub frames: Vec<Vec<Vec<u8>>>,
+    pub playback: SpritePlayback,
+}
+
+impl MippedSprite {
+    /// `None` if the texture or its metadata is missing or invalid.
+    pub fn load(resources: &dyn ResourceManager, id: &ResourceId) -> Option<Self> {
+        let resource = resources.get_resource(id).ok()??;
+        let input = SpriteInput {
+            content: resource.content().clone(),
+            metadata: resource.metadata(),
+        };
+        let (data, width, height) = util::load_resource_png(&input.content)?;
+        let metadata = read_texture_metadata(&input)?;
+        let layout = animation_layout_from_metadata(metadata.animation.as_ref(), width, height)?;
+        let texture = metadata.texture.unwrap_or_default();
+        Some(Self::new(data, (width, height), &layout, &texture))
+    }
+
+    fn new(
+        data: Vec<u8>,
+        (width, height): (u32, u32),
+        layout: &AnimationLayout,
+        texture: &TextureMetadata,
+    ) -> Self {
+        let size = (layout.frame_width, layout.frame_height);
+        let mip_level = MAX_MIP_LEVEL.min(sprite_mip_level(size.0, size.1));
+        let frames = SpriteAnimation::new(&data, width, layout)
+            .map_or_else(|| vec![(0, 1)], |animation| animation.frames);
+        let mips = generate_rgba_mips(
+            data,
+            width,
+            height,
+            mip_level,
+            texture.mipmap_strategy,
+            texture.alpha_cutoff_bias,
+        );
+        Self {
+            size,
+            frames: layout
+                .unique_frames
+                .iter()
+                .map(|&frame| frame_levels(&mips, width, layout, frame))
+                .collect(),
+            playback: SpritePlayback {
+                frames,
+                ..SpritePlayback::still()
+            },
+        }
+    }
+}
+
+/// Where a [`MippedSprite`] is in its frames.
+pub(crate) struct SpritePlayback {
+    /// `(slot in the unique frames, ticks shown)` in play order.
+    frames: Vec<(usize, u32)>,
+    frame: usize,
+    sub_frame: u32,
+}
+
+impl SpritePlayback {
+    /// A sprite with a single frame.
+    pub fn still() -> Self {
+        Self {
+            frames: vec![(0, 1)],
+            frame: 0,
+            sub_frame: 0,
+        }
+    }
+
+    pub fn tick(&mut self) {
+        advance_frame(&self.frames, &mut self.frame, &mut self.sub_frame);
+    }
+
+    pub fn hold(&mut self) {
+        self.frame = 0;
+        self.sub_frame = 0;
+    }
+
+    /// The shown frame's place in the unique frames.
+    pub fn slot(&self) -> usize {
+        self.frames[self.frame].0
+    }
+}
+
 /// `animate_sprite_interpolate.fsh`: `mix` on the atlas's RGBA8 values.
 fn mix_rgba8(current: &[u8], next: &[u8], progress: f32, out: &mut Vec<u8>) {
     out.clear();
@@ -335,7 +433,7 @@ struct TextureMetadataFile {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum MipmapStrategy {
+enum MipmapStrategy {
     #[default]
     Auto,
     Mean,
@@ -344,7 +442,7 @@ pub(crate) enum MipmapStrategy {
     DarkCutout,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 struct TextureMetadata {
     #[serde(default)]
     mipmap_strategy: MipmapStrategy,
@@ -1042,8 +1140,13 @@ fn effective_mip_level(sources: &[Source]) -> u32 {
         .iter()
         .filter(|source| !source.data.is_empty() && source.mip_source.is_some())
         .fold(MAX_MIP_LEVEL, |level, source| {
-            level.min(source.w.trailing_zeros().min(source.h.trailing_zeros()))
+            level.min(sprite_mip_level(source.w, source.h))
         })
+}
+
+/// The deepest level a `width` by `height` sprite halves evenly to.
+fn sprite_mip_level(width: u32, height: u32) -> u32 {
+    width.trailing_zeros().min(height.trailing_zeros())
 }
 
 fn build_mip_chain(
@@ -1098,19 +1201,7 @@ fn build_mip_chain(
             mip_source.strategy,
             mip_source.alpha_cutoff_bias,
         );
-        let frame_levels = |frame| -> Vec<Vec<u8>> {
-            (0..=mip_level)
-                .map(|level| {
-                    extract_frame_rgba_at_mip(
-                        &full_mips[level as usize],
-                        mip_source.full_width >> level,
-                        layout,
-                        frame,
-                        level,
-                    )
-                })
-                .collect()
-        };
+        let frame_levels = |frame| frame_levels(&full_mips, mip_source.full_width, layout, frame);
         if let Some(animation) = &mut source.animation {
             animation.pixels = layout
                 .unique_frames
@@ -1136,6 +1227,22 @@ fn build_mip_chain(
     }
 
     levels
+}
+
+/// `frame`'s levels, cut from the mips of its whole strip.
+fn frame_levels(
+    full_mips: &[Vec<u8>],
+    full_width: u32,
+    layout: &AnimationLayout,
+    frame: u32,
+) -> Vec<Vec<u8>> {
+    full_mips
+        .iter()
+        .zip(0..)
+        .map(|(mip, level)| {
+            extract_frame_rgba_at_mip(mip, full_width >> level, layout, frame, level)
+        })
+        .collect()
 }
 
 fn extract_frame_rgba_at_mip(
@@ -1243,7 +1350,7 @@ fn missing_tile_rgba() -> Vec<u8> {
         .collect()
 }
 
-pub(crate) fn generate_rgba_mips(
+fn generate_rgba_mips(
     mut level_zero: Vec<u8>,
     width: u32,
     height: u32,
@@ -1548,8 +1655,8 @@ fn pixel_region(x: u32, y: u32, w: u32, h: u32, atlas_size: u32) -> AtlasRegion 
         u_max,
         v_max,
         pixel_rect: [x, y, w, h],
-        // Filled in by the caller from the sprite's texels; the missing tile is a
-        // solid checker at index 0, so these are its values.
+        // Filled in by the caller from the sprite's texels; the missing tile is
+        // a solid checker at index 0, so these are its values.
         sprite: 0,
         opaque: true,
         translucent: false,
@@ -2013,6 +2120,43 @@ mod tests {
         assert_eq!(pixels[1].len(), 3);
         assert_eq!(pixels[1][1], [0, 0, 255, 255].repeat(4));
         assert_eq!(pixels[1][2], [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn a_mipped_sprite_plays_its_metadata_frames() {
+        let metadata: AnimationMetadata =
+            serde_json::from_str(r#"{"height":4,"frametime":3,"frames":[1,{"index":0,"time":1}]}"#)
+                .unwrap();
+        let layout = animation_layout_from_metadata(Some(&metadata), 8, 8).unwrap();
+        let strip = [[255, 0, 0, 255].repeat(32), [0, 0, 255, 255].repeat(32)].concat();
+        let mut sprite = MippedSprite::new(strip, (8, 8), &layout, &TextureMetadata::default());
+        assert_eq!(sprite.size, (8, 4));
+        assert_eq!(sprite.frames[0][0], [0, 0, 255, 255].repeat(32));
+        assert_eq!(sprite.frames[0][2], [0, 0, 255, 255].repeat(2));
+        assert_eq!(sprite.frames[1].len(), 3);
+        let shown: Vec<_> = (0..5)
+            .map(|_| {
+                let slot = sprite.playback.slot();
+                sprite.playback.tick();
+                slot
+            })
+            .collect();
+        assert_eq!(shown, [0, 0, 0, 1, 0]);
+        sprite.playback.tick();
+        sprite.playback.tick();
+        sprite.playback.hold();
+        assert_eq!(sprite.playback.slot(), 0);
+    }
+
+    #[test]
+    fn a_still_sprite_mips_to_its_smaller_side() {
+        let sprite = MippedSprite::new(
+            vec![255; util::rgba_len(32, 16)],
+            (32, 16),
+            &static_animation_layout(32, 16),
+            &TextureMetadata::default(),
+        );
+        assert_eq!((sprite.frames.len(), sprite.frames[0].len()), (1, 5));
     }
 
     #[test]

@@ -612,7 +612,8 @@ fn apply_op(
             }
         }
         ClickOperation::Clone(c) => {
-            // Vanilla CLONE: creative only, empty cursor, fills to a full stack.
+            // Vanilla CLONE: creative only, empty cursor, fills to a full
+            // stack.
             if creative
                 && cursor.is_empty()
                 && let Some(ItemStack::Present(d)) = menu.get(c.slot as usize)
@@ -1584,7 +1585,8 @@ mod quick_move_tests {
         let helmet = ItemStack::new(ItemKind::IronHelmet, 1);
         let stone = ItemStack::new(ItemKind::Stone, 5);
 
-        // An armor piece goes to its own free slot, from the rows or the hotbar.
+        // An armor piece goes to its own free slot, from the rows or the
+        // hotbar.
         for from in [9, 36] {
             let menu = shift_clicked(kind, &[(from, helmet.clone())], from);
             assert_eq!(filled(&menu), [(5, ItemKind::IronHelmet, 1)]);

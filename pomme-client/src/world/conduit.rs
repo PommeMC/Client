@@ -6,8 +6,7 @@ use pomme_registry::tags::blocks::CONDUIT_EFFECT_BLOCK;
 use simdnbt::owned::NbtCompound;
 use uuid::Uuid;
 
-use crate::entity::EntityStore;
-use crate::entity::dimensions::EntityDimensions;
+use crate::entity::{EntityStore, living_entity_dimensions};
 use crate::particle::{ParticleStore, ServerParticleKind};
 use crate::physics::movement::mth_sin;
 use crate::player::is_water_block;
@@ -49,11 +48,11 @@ impl ConduitState {
     }
 
     /// New data over the entity already there: it keeps what its ticks made.
-    pub fn load_over(mut self, old: &Self) -> Self {
-        let Self { target, .. } = self;
-        self = old.clone();
-        self.target = target;
-        self
+    pub fn keep_ticks(&mut self, old: &Self) {
+        *self = Self {
+            target: self.target,
+            ..old.clone()
+        };
     }
 
     /// `getActiveRotation`.
@@ -61,21 +60,16 @@ impl ConduitState {
         (self.active_rotation + partial_tick) * Self::ROTATION_SPEED
     }
 
-    /// The shape `updateShape` found around `center`: whether it is active,
-    /// and its prismarine blocks. `is_water` and `is_effect_block` read the
-    /// level.
+    /// `updateShape` around `center`: whether it is active, and its prismarine
+    /// blocks.
     fn shape(
         center: BlockPos,
         is_water: impl Fn(BlockPos) -> bool,
         is_effect_block: impl Fn(BlockPos) -> bool,
     ) -> (bool, Vec<BlockPos>) {
         let at = |dx, dy, dz| BlockPos::new(center.x + dx, center.y + dy, center.z + dz);
-        let range = -1..=1;
-        let all_water = range.clone().all(|dx| {
-            range
-                .clone()
-                .all(|dy| range.clone().all(|dz| is_water(at(dx, dy, dz))))
-        });
+        let all_water =
+            (-1..=1).all(|dx| (-1..=1).all(|dy| (-1..=1).all(|dz| is_water(at(dx, dy, dz)))));
         if !all_water {
             return (false, Vec::new());
         }
@@ -87,7 +81,7 @@ impl ConduitState {
                     let in_frame = (dx == 0 && (ay == 2 || az == 2))
                         || (dy == 0 && (ax == 2 || az == 2))
                         || (dz == 0 && (ax == 2 || ay == 2));
-                    if (ax > 1 || ay > 1 || az > 1) && in_frame && is_effect_block(at(dx, dy, dz)) {
+                    if in_frame && is_effect_block(at(dx, dy, dz)) {
                         blocks.push(at(dx, dy, dz));
                     }
                 }
@@ -96,8 +90,7 @@ impl ConduitState {
         (blocks.len() >= Self::MIN_ACTIVE_SIZE, blocks)
     }
 
-    /// `clientTick` with the shape `shape` found, when this tick is the one
-    /// that looks for it. `target` is where the entity it hunts is.
+    /// `clientTick`, with the shape found on the ticks that look for it.
     fn tick(
         &mut self,
         pos: BlockPos,
@@ -126,12 +119,8 @@ impl ConduitState {
         add_particle: &mut impl FnMut(DVec3, DVec3),
     ) {
         let mut hh = f64::from(mth_sin((self.tick_count + 35) as f32 * 0.1) / 2.0 + 0.5);
-        hh = f64::from(((hh * hh + hh) * f64::from(0.3f32)) as f32);
-        let end = dvec3(
-            f64::from(pos.x) + 0.5,
-            f64::from(pos.y) + 1.5 + hh,
-            f64::from(pos.z) + 0.5,
-        );
+        hh = (hh * hh + hh) * f64::from(0.3f32);
+        let end = pos.corner() + dvec3(0.5, 1.5 + hh, 0.5);
         for block in &self.effect_blocks {
             if fastrand::i32(0..50) == 0 {
                 let dx = -0.5 + fastrand::f32() + (block.x - pos.x) as f32;
@@ -163,21 +152,9 @@ impl ConduitTarget {
             .living
             .values()
             .find(|entity| entity.uuid == uuid)?;
-        let kind = entity.entity_type;
-        let (dimensions, eye_height) = if entity.is_baby {
-            (
-                EntityDimensions::of(kind).baby(kind),
-                EntityDimensions::baby_eye_height(kind),
-            )
-        } else {
-            (
-                EntityDimensions::of(kind),
-                EntityDimensions::eye_height(kind),
-            )
-        };
-        let position = *entity.position;
+        let dimensions = living_entity_dimensions(entity);
         Some(Self {
-            eye: dvec3(position.x, position.y + f64::from(eye_height), position.z),
+            eye: *entity.eye_position(1.0),
             width: dimensions.width,
             height: dimensions.height,
         })
@@ -232,7 +209,10 @@ pub fn tick_conduits(
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::EntityKind;
+
     use super::*;
+    use crate::entity::components::{LookDirection, Position};
 
     const CENTER: BlockPos = BlockPos::new(10, 64, 10);
 
@@ -285,5 +265,26 @@ mod tests {
         nbt.insert("Target", simdnbt::owned::NbtTag::IntArray(vec![1, 2, 3, 4]));
         let target = ConduitState::from_nbt(&nbt).target;
         assert_eq!(target, Some(Uuid::from_u64_pair(1 << 32 | 2, 3 << 32 | 4)));
+    }
+
+    #[test]
+    fn a_big_slime_is_hunted_at_its_size() {
+        let mut entities = EntityStore::new();
+        let uuid = Uuid::from_u128(7);
+        entities.spawn_living(
+            1,
+            EntityKind::Slime,
+            Position::default(),
+            LookDirection::default(),
+            uuid,
+        );
+        let base = ConduitTarget::of(&entities, uuid).unwrap();
+        entities.living.get_mut(&1).unwrap().slime_size = 4;
+        let big = ConduitTarget::of(&entities, uuid).unwrap();
+        assert_eq!(
+            (big.width, big.height, big.eye.y),
+            (base.width * 4.0, base.height * 4.0, base.eye.y * 4.0)
+        );
+        assert!(ConduitTarget::of(&entities, Uuid::nil()).is_none());
     }
 }

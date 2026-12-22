@@ -19,4 +19,7 @@ chat = '/summon minecraft:zombie_villager ~2 ~ ~3 {VillagerData:{type:"minecraft
 expect = { entity = "zombie_villager", villager_type = "snow", profession = "farmer" }
 
 [[step]]
+wait_ticks = 60
+
+[[step]]
 screenshot = "villagers"

@@ -245,6 +245,10 @@ impl Names for Unnamed {
     fn name(&self, _: &str, _: u32) -> Option<Identifier> {
         None
     }
+
+    fn id(&self, _: &str, _: &Identifier) -> Option<u32> {
+        None
+    }
 }
 
 /// The names of entries in the registries a server sends, which a value's
@@ -253,6 +257,9 @@ pub trait Names {
     /// The entry numbered `id` in the registry at `registry`, like
     /// `enchantment`.
     fn name(&self, registry: &str, id: u32) -> Option<Identifier>;
+
+    /// The number of the entry called `name` in the registry at `registry`.
+    fn id(&self, registry: &str, name: &Identifier) -> Option<u32>;
 }
 
 #[cfg(test)]

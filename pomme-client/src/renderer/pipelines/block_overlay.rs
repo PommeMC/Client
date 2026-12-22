@@ -127,18 +127,18 @@ impl BlockOverlayPipeline {
         block_pos: &BlockPos,
         anchor: glam::DVec3,
         stage: u32,
-        block_entity_vertices: &[OverlayVertex],
+        block_entity_vertices: Vec<OverlayVertex>,
     ) {
-        let mut vertices = if block_entity_vertices.is_empty() {
+        let vertices = if block_entity_vertices.is_empty() {
             build_overlay_vertices(registry, state, block_pos, anchor)
         } else {
-            block_entity_vertices.to_vec()
+            block_entity_vertices
         };
-        vertices.truncate(MAX_OVERLAY_VERTS);
         if vertices.is_empty() {
             return;
         }
-        // TODO: one overlay per frame; multiple draws would need a write cursor.
+        // TODO: one overlay per frame; multiple draws would need a write
+        // cursor.
         let bytes = bytemuck::cast_slice::<OverlayVertex, u8>(&vertices);
         self.vertex_buffers[frame].write(bytes);
 
@@ -215,7 +215,8 @@ fn build_overlay_vertices(
             push_quad(&mut verts, origin, quad);
         }
     } else if registry.get_textures(state).is_some() {
-        // Blocks rendered as a plain opaque cube (no baked model): crack a unit cube.
+        // Blocks rendered as a plain opaque cube (no baked model): crack a unit
+        // cube.
         for dir in CUBE_FACE_DIRS {
             let (positions, _) = cube_face_geometry(dir);
             push_face(&mut verts, origin, &positions, dir);
@@ -409,8 +410,6 @@ mod tests {
         assert_eq!(origin, (block + offset).as_vec3().to_array());
     }
 
-    /// Each axis-aligned cube face must project to exactly one crack tile: its
-    /// four corners span 1.0 in both texture axes (no axis collapse, scale 1).
     #[test]
     fn a_block_entity_model_cracks_where_its_triangles_are() {
         let [shell, ..] = crate::renderer::block_entity_model::bake_conduit_models();
@@ -421,6 +420,8 @@ mod tests {
         assert_eq!(verts[0].position, first.to_array());
     }
 
+    /// Each axis-aligned cube face must project to exactly one crack tile: its
+    /// four corners span 1.0 in both texture axes (no axis collapse, scale 1).
     #[test]
     fn projection_maps_each_face_to_a_unit_tile() {
         let span = |xs: [f32; 4]| {
