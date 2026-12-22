@@ -1,19 +1,23 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
-use pomme_item::ItemStackData;
-use pomme_item::components::stack_from_nbt;
-use pomme_registry::builtin::BlockEntityKind;
-use pomme_registry::data::Enchantment;
-use pomme_registry::{DataRegistry, Identifier};
-use simdnbt::owned::NbtCompound;
+use pomme_item::components::ProvidesPotteryPattern;
+use pomme_item::{ItemStack, ItemStackData};
+use pomme_registry::builtin::{BlockEntityKind, ItemKind};
+use pomme_registry::data::DecoratedPotPatternKey;
+use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
+use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
+use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::block_entity_model::SkullKind;
 use crate::ui::common::HeadProfile;
-use crate::world::block::BlockStateData;
+use crate::world::block::{BlockStateData, PropMap};
+use crate::world::conduit::ConduitState;
+use crate::world::spawner::Spawner;
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -29,6 +33,11 @@ pub struct StoredBlockEntity {
     pub skull: Option<SkullAnimation>,
     /// A skull's owner, whose skin a player head draws.
     pub owner: Option<HeadProfile>,
+    pub conduit: Option<ConduitState>,
+    /// A mob spawner's spin and delay.
+    pub spawner: Option<Spawner>,
+    /// A decorated pot's last wobble.
+    pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
 }
@@ -48,6 +57,8 @@ impl StoredBlockEntity {
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
         let skull = (kind == BlockEntityKind::Skull).then(SkullAnimation::default);
         let owner = skull.and_then(|_| HeadProfile::of_skull_nbt(&nbt));
+        let conduit = (kind == BlockEntityKind::Conduit).then(|| ConduitState::from_nbt(&nbt));
+        let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
         Self {
@@ -57,13 +68,17 @@ impl StoredBlockEntity {
             gateway,
             skull,
             owner,
+            conduit,
+            spawner,
+            pot_wobble: None,
             vault,
         }
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
-    /// position: a gateway keeps its cooldown, a skull its animation and a
-    /// vault its spin, which their data doesn't carry.
+    /// position: a gateway keeps its cooldown, a skull its animation, a
+    /// spawner and a vault their spin and a pot its wobble, which their data
+    /// doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
@@ -71,6 +86,17 @@ impl StoredBlockEntity {
         if let (Some(skull), Some(old)) = (&mut self.skull, old.and_then(|old| old.skull)) {
             *skull = old;
         }
+        if let (Some(conduit), Some(old)) =
+            (&mut self.conduit, old.and_then(|old| old.conduit.as_ref()))
+        {
+            conduit.keep_ticks(old);
+        }
+        if let (Some(spawner), Some(old)) =
+            (&mut self.spawner, old.and_then(|old| old.spawner.as_ref()))
+        {
+            spawner.keep_spin(old);
+        }
+        self.pot_wobble = old.and_then(|old| old.pot_wobble);
         if let (Some(vault), Some(old)) = (&mut self.vault, old.and_then(|old| old.vault.as_ref()))
         {
             vault.spin = old.spin;
@@ -106,6 +132,41 @@ impl SkullAnimation {
     }
 }
 
+/// `DecoratedPotBlockEntity.wobbleStartedAtTick` and `lastWobbleStyle`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PotWobble {
+    started_at: i64,
+    duration: u8,
+}
+
+impl PotWobble {
+    /// `DecoratedPotBlockEntity.triggerEvent`: block event 1, its data a
+    /// `WobbleStyle` ordinal (`POSITIVE` lasts 7 ticks, `NEGATIVE` 10).
+    pub fn from_event(action_id: u8, data: u8, game_time: i64) -> Option<Self> {
+        let duration = match data {
+            0 => 7,
+            1 => 10,
+            _ => return None,
+        };
+        (action_id == 1).then_some(Self {
+            started_at: game_time,
+            duration,
+        })
+    }
+
+    /// `DecoratedPotRenderer.extractRenderState`'s `wobbleProgress`, then
+    /// `submit`'s turn about the block's vertical axis. The render state
+    /// never gets the wobble style, so both styles turn this way.
+    pub fn angle(self, game_time: i64, partial_tick: f32) -> Option<f32> {
+        let progress =
+            ((game_time - self.started_at) as f32 + partial_tick) / f32::from(self.duration);
+        (0.0..=1.0).contains(&progress).then(|| {
+            let turn = mth_sin(-progress * 3.0 * std::f32::consts::PI) * 0.125;
+            turn * (1.0 - progress)
+        })
+    }
+}
+
 /// Vanilla `VaultSharedData`'s display item, and `VaultClientData`'s spin.
 #[derive(Clone, Debug, Default)]
 pub struct VaultDisplay {
@@ -119,15 +180,11 @@ impl VaultDisplay {
     const ROTATION_SPEED: f32 = 10.0;
 
     fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
-        let enchantments = |name: &Identifier| {
-            registries
-                .index_of(&ENCHANTMENT_REGISTRY.into(), name)
-                .map(Enchantment::new_raw)
-        };
         let item = nbt
             .compound("shared_data")
             .and_then(|shared| shared.compound("display_item"))
-            .and_then(|item| stack_from_nbt(item, &enchantments));
+            .and_then(|item| ItemStack::from_nbt(item, &SessionNames(registries)))
+            .and_then(|stack| stack.as_present().cloned());
         Self {
             item,
             ..Self::default()
@@ -215,8 +272,10 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         s if s == "shulker_box" || s.ends_with("_shulker_box") => Some(BlockEntityKind::ShulkerBox),
         s if s.ends_with("_banner") => Some(BlockEntityKind::Banner),
         s if SkullKind::from_block(s).is_some() => Some(BlockEntityKind::Skull),
+        "decorated_pot" => Some(BlockEntityKind::DecoratedPot),
         "end_portal" => Some(BlockEntityKind::EndPortal),
         "end_gateway" => Some(BlockEntityKind::EndGateway),
+        "conduit" => Some(BlockEntityKind::Conduit),
         _ => None,
     }
 }
@@ -257,6 +316,8 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::ShulkerBox
             | BlockEntityKind::Banner
             | BlockEntityKind::Skull
+            | BlockEntityKind::Conduit
+            | BlockEntityKind::DecoratedPot
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
     )
@@ -335,22 +396,28 @@ impl BlockEntities {
         }
     }
 
-    /// `SkullBlock.getTicker`'s `SkullBlockEntity.animation` on each skull
-    /// `powered` lists, as `(position, whether its block is powered)`.
-    pub fn tick_skulls(&mut self, powered: impl IntoIterator<Item = (BlockPos, bool)>) {
-        for (pos, powered) in powered {
-            if let Some(skull) = self.get_mut(&pos).and_then(|entity| entity.skull.as_mut()) {
-                skull.tick(powered);
-            }
-        }
-    }
-
-    pub fn skull_positions(&self) -> impl Iterator<Item = &BlockPos> {
+    pub fn positions(&self, kind: BlockEntityKind) -> Vec<BlockPos> {
         self.columns
             .values()
             .flatten()
-            .filter(|(_, entity)| entity.skull.is_some())
-            .map(|(pos, _)| pos)
+            .filter(|(_, entity)| entity.kind == kind)
+            .map(|(pos, _)| *pos)
+            .collect()
+    }
+
+    /// `Level.tickBlockEntities` for the mob spawners: each one's
+    /// `clientTick`, with the positions of those throwing smoke and flame.
+    pub fn tick_spawners(&mut self, players: &[glam::DVec3]) -> Vec<BlockPos> {
+        let mut smoking = Vec::new();
+        for (pos, entity) in self.columns.values_mut().flat_map(HashMap::iter_mut) {
+            if let Some(spawner) = &mut entity.spawner {
+                let near = spawner.is_near_player(pos.corner(), players.iter().copied());
+                if spawner.tick(near) {
+                    smoking.push(*pos);
+                }
+            }
+        }
+        smoking
     }
 
     /// The block entities of every column within `blocks` of `center` on X
@@ -574,30 +641,18 @@ fn attachment_angle(wall: bool, props: &crate::world::block::PropMap) -> Option<
 pub struct SkullBlock {
     pub kind: SkullKind,
     pub powered: bool,
-    transformation: Mat4,
+    wall: bool,
+    angle: f32,
 }
 
 impl SkullBlock {
-    pub fn of(name: &str, props: &crate::world::block::PropMap) -> Option<Self> {
+    pub fn of(name: &str, props: &PropMap) -> Option<Self> {
         let (kind, wall) = SkullKind::from_block(name)?;
-        let placement = if wall {
-            let (step_x, step_z, opposite_yaw) = match props.get("facing")? {
-                "north" => (0.0, -1.0, 0.0),
-                "south" => (0.0, 1.0, 180.0),
-                "west" => (-1.0, 0.0, 270.0),
-                _ => (1.0, 0.0, 90.0),
-            };
-            Mat4::from_translation(Vec3::new(0.5 - step_x * 0.25, 0.25, 0.5 - step_z * 0.25))
-                * Mat4::from_rotation_y(-f32::to_radians(opposite_yaw))
-        } else {
-            let degrees = props.get("rotation")?.parse::<f32>().ok()? * 22.5;
-            Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5))
-                * Mat4::from_rotation_y(-degrees.to_radians())
-        };
         Some(Self {
             kind,
             powered: props.get("powered") == Some("true"),
-            transformation: placement * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0)),
+            wall,
+            angle: attachment_angle(wall, props)?,
         })
     }
 
@@ -608,7 +663,17 @@ impl SkullBlock {
 
     /// `SkullBlockRenderer.TRANSFORMATIONS`, block-local.
     pub fn transformation(self) -> Mat4 {
-        self.transformation
+        let yaw = Mat4::from_rotation_y((-self.angle).to_radians());
+        if self.wall {
+            Mat4::from_translation(Vec3::new(0.5, 0.25, 0.5))
+                * yaw
+                * Mat4::from_translation(Vec3::new(0.0, 0.0, -0.25))
+                * Mat4::from_scale(Vec3::new(1.0, -1.0, -1.0))
+        } else {
+            Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5))
+                * yaw
+                * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
+        }
     }
 }
 
@@ -698,7 +763,80 @@ pub fn banner_layers(
 }
 
 const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
-const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+
+/// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
+/// about the block's center to face `facing`.
+pub fn decorated_pot_transformation(props: &PropMap, wobble: Option<f32>) -> Option<Mat4> {
+    let to_y_rot = match props.get("facing")? {
+        "south" => 0.0,
+        "west" => 90.0,
+        "north" => 180.0,
+        "east" => 270.0,
+        _ => return None,
+    };
+    let center = Vec3::splat(0.5);
+    let about = |rotation: Mat4, pivot: Vec3| {
+        Mat4::from_translation(pivot) * rotation * Mat4::from_translation(-pivot)
+    };
+    let facing = about(
+        Mat4::from_rotation_y((180.0f32 - to_y_rot).to_radians()),
+        center,
+    );
+    Some(match wobble {
+        Some(angle) => facing * about(Mat4::from_rotation_y(angle), Vec3::new(0.5, 0.0, 0.5)),
+        None => facing,
+    })
+}
+
+/// `DecoratedPotBlockEntity.loadAdditional`'s `sherds` (`PotDecorations.CODEC`,
+/// each side an `ItemStackTemplate` by its id alone or in full), as the
+/// `asset_id` of each side's pattern (`DecoratedPotRenderer.getSideSprite`)
+/// in back, left, right, front order: the side item's
+/// `provides_pottery_pattern`, looked up in the connection's registry. A side
+/// without one, as a brick has none, is `None`.
+// TODO: older servers' form isn't rewritten yet (`net/translate` changelog).
+pub fn decorated_pot_patterns(
+    nbt: &NbtCompound,
+    registries: &crate::net::registry_holder::RegistryHolder,
+) -> [Option<String>; 4] {
+    let Some(sides) = nbt.compound("sherds") else {
+        return Default::default();
+    };
+    let patterns = registries.get(&DECORATED_POT_PATTERN_REGISTRY.into());
+    let item_pattern = |id: &str| {
+        let kind: ItemKind = id.parse().ok()?;
+        pottery_pattern(&ItemStackData::new(kind, 1))
+    };
+    ["back", "left", "right", "front"].map(|side| {
+        let pattern = match sides.get(side)? {
+            NbtTag::String(id) => item_pattern(&id.to_str())?,
+            NbtTag::Compound(stack) => match stack
+                .compound("components")
+                .and_then(|components| components.string("minecraft:provides_pottery_pattern"))
+            {
+                Some(name) => Identifier::new(&*name.to_str()),
+                None => item_pattern(&stack.string("id")?.to_str())?,
+            },
+            _ => return None,
+        };
+        let asset_id = patterns?.map.get(&pattern)?.string("asset_id")?;
+        Some(Identifier::new(&*asset_id.to_str()).to_string())
+    })
+}
+
+/// `PROVIDES_POTTERY_PATTERN`: the pattern `stack` puts on a pot's side.
+// TODO: read the id by the connection's registry; it is taken as the game's
+// own, as the defaults' are (`pomme_item::defaults`).
+pub fn pottery_pattern(stack: &ItemStackData) -> Option<Identifier> {
+    let id = stack
+        .component::<ProvidesPotteryPattern>()?
+        .pattern
+        .protocol_id();
+    let key = DecoratedPotPatternKey::ALL.get(id as usize)?.clone();
+    Some(key.into_ident())
+}
+
+const DECORATED_POT_PATTERN_REGISTRY: &str = "minecraft:decorated_pot_pattern";
 
 /// A sign's two faces, vanilla `SignBlockEntity.frontText` and `backText`.
 #[derive(Clone, Debug, Default)]
@@ -816,7 +954,7 @@ mod tests {
 
     use super::*;
     use crate::chat_component::ComponentText;
-    use crate::renderer::block_entity_model::{bake_skull_model, skull_pose};
+    use crate::renderer::block_entity_model::{bake_skull_model, part_named, skull_pose};
 
     /// A gateway's data sets its age; new data keeps the cooldown its block
     /// event started, which ticks down as the age ticks up.
@@ -999,6 +1137,97 @@ mod tests {
     }
 
     #[test]
+    fn a_decorated_pot_turns_about_its_center_to_face_away() {
+        let props = |facing| crate::world::block::PropMap::from_pairs(vec![("facing", facing)]);
+        let turn = |facing| decorated_pot_transformation(&props(facing), None).unwrap();
+        let center = Vec3::splat(0.5);
+        for facing in ["north", "east", "south", "west"] {
+            assert!(
+                turn(facing)
+                    .transform_point3(center)
+                    .abs_diff_eq(center, 1e-6)
+            );
+        }
+        assert_eq!(
+            turn("south").transform_point3(Vec3::ZERO).round(),
+            Vec3::new(1.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            turn("north").transform_point3(Vec3::ZERO).round(),
+            Vec3::ZERO
+        );
+        assert!(decorated_pot_transformation(&props("up"), None).is_none());
+    }
+
+    #[test]
+    fn a_pot_wobbles_for_its_style_s_ticks_and_settles() {
+        let wobble = PotWobble::from_event(1, 1, 100).unwrap();
+        assert_eq!(wobble.angle(100, 0.0), Some(0.0));
+        assert!(wobble.angle(103, 0.0).is_some_and(|angle| angle != 0.0));
+        assert_eq!(wobble.angle(111, 0.0), None);
+        assert_eq!(PotWobble::from_event(1, 0, 0).unwrap().angle(8, 0.0), None);
+        assert!(PotWobble::from_event(1, 2, 0).is_none());
+        assert!(PotWobble::from_event(0, 0, 0).is_none());
+    }
+
+    /// Each side's pattern is its item's, or the one its components name,
+    /// drawn with the `asset_id` the connection's registry gives it.
+    #[test]
+    fn decorated_pot_sides_take_their_pattern_s_asset() {
+        let mut registries = crate::net::registry_holder::RegistryHolder::default();
+        let pattern = |asset: &str| {
+            let mut data = NbtCompound::new();
+            data.insert("asset_id", NbtTag::String(asset.into()));
+            Some(data)
+        };
+        registries.append(
+            DECORATED_POT_PATTERN_REGISTRY.into(),
+            vec![
+                (
+                    "minecraft:angler".into(),
+                    pattern("minecraft:angler_pottery_pattern"),
+                ),
+                ("minecraft:heart".into(), pattern("custom:hearts")),
+            ],
+        );
+        let item = |id: &str| {
+            let mut stack = NbtCompound::new();
+            stack.insert("id", NbtTag::String(id.into()));
+            stack
+        };
+        let mut patched = item("minecraft:brick");
+        let mut components = NbtCompound::new();
+        components.insert(
+            "minecraft:provides_pottery_pattern",
+            NbtTag::String("minecraft:heart".into()),
+        );
+        patched.insert("components", NbtTag::Compound(components));
+        let mut sides = NbtCompound::new();
+        sides.insert(
+            "back",
+            NbtTag::String("minecraft:angler_pottery_sherd".into()),
+        );
+        sides.insert("left", NbtTag::Compound(item("minecraft:brick")));
+        sides.insert("right", NbtTag::Compound(patched));
+        let mut nbt = NbtCompound::new();
+        nbt.insert("sherds", NbtTag::Compound(sides));
+
+        assert_eq!(
+            decorated_pot_patterns(&nbt, &registries),
+            [
+                Some("minecraft:angler_pottery_pattern".to_owned()),
+                None,
+                Some("custom:hearts".to_owned()),
+                None,
+            ]
+        );
+        assert_eq!(
+            decorated_pot_patterns(&NbtCompound::new(), &registries),
+            [None, None, None, None]
+        );
+    }
+
+    #[test]
     fn sign_blocks_by_name() {
         let props = |pairs| crate::world::block::PropMap::from_pairs(pairs);
         let standing = SignBlock::of("dark_oak_sign", &props(vec![("rotation", "4")])).unwrap();
@@ -1082,7 +1311,7 @@ mod tests {
 
     #[test]
     fn skull_blocks_by_name() {
-        let props = |pairs| crate::world::block::PropMap::from_pairs(pairs);
+        let props = PropMap::from_pairs;
         let ground = props(vec![("rotation", "0"), ("powered", "true")]);
         let wall = props(vec![("facing", "north")]);
         let skull = SkullBlock::of("piglin_head", &ground).unwrap();
@@ -1106,37 +1335,48 @@ mod tests {
 
     #[test]
     fn a_skull_stands_on_the_floor_or_hangs_off_a_wall() {
-        let props = |pairs| crate::world::block::PropMap::from_pairs(pairs);
-        let at = |name, pairs, point| {
-            SkullBlock::of(name, &props(pairs))
+        let check = |name, prop, point, expected: Vec3| {
+            let at = SkullBlock::of(name, &PropMap::from_pairs(vec![prop]))
                 .unwrap()
                 .transformation()
-                .transform_point3(point)
+                .transform_point3(point);
+            assert!((at - expected).length() < 1.0e-6, "{name} {prop:?}: {at}");
         };
-        let up = Vec3::new(0.0, 1.0, 0.0);
-        let front = Vec3::new(0.0, 0.0, 1.0);
-        assert_eq!(
-            at("creeper_head", vec![("rotation", "0")], Vec3::ZERO),
-            Vec3::new(0.5, 0.0, 0.5)
+        let (ground, wall) = ("creeper_head", "creeper_wall_head");
+        let origin = Vec3::ZERO;
+        check(ground, ("rotation", "0"), origin, Vec3::new(0.5, 0.0, 0.5));
+        check(
+            ground,
+            ("rotation", "0"),
+            Vec3::Y,
+            Vec3::new(0.5, -1.0, 0.5),
         );
-        assert_eq!(
-            at("creeper_head", vec![("rotation", "0")], up),
-            Vec3::new(0.5, -1.0, 0.5)
+        // A quarter turn carries the model's front from +Z to -X.
+        check(
+            ground,
+            ("rotation", "4"),
+            Vec3::Z,
+            Vec3::new(-0.5, 0.0, 0.5),
         );
-        // Rotation 4 is a quarter turn, which carries the model's front from +Z to -X.
-        let turned = at("creeper_head", vec![("rotation", "4")], front);
-        assert!(
-            (turned - Vec3::new(-0.5, 0.0, 0.5)).length() < 1.0e-6,
-            "{turned}"
+        // The model's face is its -Z side, which points off the wall.
+        check(
+            wall,
+            ("facing", "south"),
+            origin,
+            Vec3::new(0.5, 0.25, 0.25),
         );
-        // A wall head sits a quarter block off the wall it hangs on, its face out.
-        assert_eq!(
-            at("creeper_wall_head", vec![("facing", "south")], Vec3::ZERO),
-            Vec3::new(0.5, 0.25, 0.25)
+        check(
+            wall,
+            ("facing", "south"),
+            -Vec3::Z,
+            Vec3::new(0.5, 0.25, 1.25),
         );
-        assert_eq!(
-            at("creeper_wall_head", vec![("facing", "east")], Vec3::ZERO),
-            Vec3::new(0.25, 0.25, 0.5)
+        check(wall, ("facing", "east"), origin, Vec3::new(0.25, 0.25, 0.5));
+        check(
+            wall,
+            ("facing", "east"),
+            -Vec3::Z,
+            Vec3::new(1.25, 0.25, 0.5),
         );
     }
 
@@ -1154,11 +1394,7 @@ mod tests {
     fn a_dragon_head_opens_its_jaw_and_a_piglin_head_flaps_its_ears() {
         let pose = |kind, name, animation| {
             let model = bake_skull_model(kind);
-            let part = model
-                .parts
-                .iter()
-                .position(|part| part.name == name)
-                .unwrap();
+            let part = part_named(&model, name).unwrap();
             skull_pose(&model, animation)
                 .rotation
                 .into_iter()
@@ -1267,10 +1503,11 @@ mod tests {
     fn vault_display_item_keeps_its_components() {
         use pomme_item::components::StoredEnchantments;
         use pomme_registry::DataRegistry;
+        use pomme_registry::data::Enchantment;
 
         let mut registries = RegistryHolder::default();
         registries.append(
-            ENCHANTMENT_REGISTRY.into(),
+            "minecraft:enchantment".into(),
             vec![
                 ("minecraft:protection".into(), Some(NbtCompound::new())),
                 ("minecraft:sharpness".into(), Some(NbtCompound::new())),

@@ -1,5 +1,7 @@
 # Placed skulls and heads draw as their models: every kind standing at a few
 # rotations, powered dragon and piglin heads animating, and heads on a wall.
+# The front player heads draw their profile's texture and their id's default
+# skin. A head being broken cracks on its model.
 
 [[step]]
 wait_ms = 2000
@@ -47,7 +49,7 @@ chat = "/setblock 1551 -60 -1 minecraft:dragon_head[rotation=8,powered=true]"
 chat = '/setblock 1549 -60 3 minecraft:player_head[rotation=8]{profile:{texture:"minecraft:entity/player/wide/ari"}}'
 
 [[step]]
-chat = '/setblock 1552 -60 3 minecraft:player_head[rotation=8]{profile:"LiteApp"}'
+chat = '/setblock 1552 -60 3 minecraft:player_head[rotation=8]{profile:{name:"pomme",id:[I;0,0,0,5]}}'
 
 [[step]]
 chat = "/setblock 1547 -58 -1 minecraft:creeper_wall_head[facing=south]"
@@ -59,10 +61,31 @@ chat = "/setblock 1555 -58 -1 minecraft:dragon_wall_head[facing=south]"
 expect = { block = "dragon_wall_head", at = [1555, -58, -1] }
 
 [[step]]
-wait_ms = 11000
+wait_ms = 2000
 
 [[step]]
 screenshot = "skulls"
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/tp @s 1549.5 -60 5.0 180 42"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 700
+
+[[step]]
+screenshot = "breaking"
+
+[[step]]
+mouse_up = "left"
 
 [[step]]
 chat = "/gamemode spectator"

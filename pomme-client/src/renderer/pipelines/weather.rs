@@ -206,8 +206,8 @@ impl WeatherPipeline {
                 (-dz / dist * 0.5, dx / dist * 0.5)
             };
 
-            // Distance falloff (vanilla lerp(min(distSq/radiusSq,1), maxAlpha, 0.5))
-            // folded with rain intensity.
+            // Distance falloff (vanilla lerp(min(distSq/radiusSq,1), maxAlpha,
+            // 0.5)) folded with rain intensity.
             let falloff = max_alpha + (0.5 - max_alpha) * (dist_sq / radius_sq).min(1.0);
             let alpha = falloff * intensity;
             let light = if is_snow {

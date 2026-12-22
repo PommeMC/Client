@@ -9,9 +9,9 @@ use pomme_registry::builtin::{
 };
 use pomme_registry::data::{
     BannerPatternKind, BlockTransformer, CatSoundVariant, CatVariant, ChickenSoundVariant,
-    ChickenVariant, CowSoundVariant, CowVariant, DamageKind, DecoratedPotPattern, FrogVariant,
-    Instrument, JukeboxSong, PaintingVariant, PigSoundVariant, PigVariant, WolfSoundVariant,
-    WolfVariant, ZombieNautilusVariant,
+    ChickenVariant, CowSoundVariant, CowVariant, DamageKind, FrogVariant, Instrument, JukeboxSong,
+    PaintingVariant, PigSoundVariant, PigVariant, WolfSoundVariant, WolfVariant,
+    ZombieNautilusVariant,
 };
 use pomme_registry::{DataRegistry, Identifier};
 
@@ -263,17 +263,6 @@ fn read(kind: DataComponentKind, r: &mut Reader, names: &dyn Names) -> DecodeRes
                 })
                 .build()
         }
-        Kind::PotDecorations => {
-            let mut record = Record::new();
-            for side in ["back", "left", "right", "front"] {
-                match r.optional(template)? {
-                    Some(Some(item)) => record = record.field(side, item),
-                    Some(None) => return Ok(None),
-                    None => {}
-                }
-            }
-            record.build()
-        }
         Kind::Container => {
             // `ItemContainerContents.asSlots`: each filled slot with its
             // place.
@@ -413,7 +402,6 @@ fn read(kind: DataComponentKind, r: &mut Reader, names: &dyn Names) -> DecodeRes
             .field("visibility", Value::Float(r.f32()?))
             .build(),
         Kind::BlockTransformer => return data_entry::<BlockTransformer>(r, names),
-        Kind::ProvidesPotteryPattern => return data_entry::<DecoratedPotPattern>(r, names),
         Kind::SignTextFront | Kind::SignTextBack => {
             let lines = |r: &mut Reader| -> DecodeResult<Option<Value>> {
                 let lines = [(); 4].map(|()| Text::read(r).map(|line| line.value()));

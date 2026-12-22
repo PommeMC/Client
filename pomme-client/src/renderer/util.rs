@@ -1,7 +1,27 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use super::{MAX_FRAMES_IN_FLIGHT, rhi};
 use crate::resources::{ResourceId, ResourceManager};
+
+/// Makes `held` hold exactly `wanted`: creates the ones it lacks and returns
+/// the ones no longer wanted, for the caller to destroy.
+pub fn sync_keyed<'a, T>(
+    held: &mut HashMap<String, T>,
+    wanted: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    mut create: impl FnMut(&[u8]) -> T,
+) -> Vec<T> {
+    let mut keys = HashSet::new();
+    for (key, pixels) in wanted {
+        keys.insert(key);
+        if !held.contains_key(key) {
+            held.insert(key.to_owned(), create(pixels));
+        }
+    }
+    held.extract_if(|key, _| !keys.contains(key.as_str()))
+        .map(|(_, dropped)| dropped)
+        .collect()
+}
 
 /// A texture holding `pixels`, ready for shaders to read.
 pub fn create_sampled_texture(

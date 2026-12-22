@@ -1,15 +1,19 @@
 use pomme_item::components::{CustomName, ItemName, Profile, ProfileContents, ProfileProperty};
 use pomme_item::{ItemStack, ItemStackData};
+use pomme_registry::Identifier;
 use pomme_registry::tags::items::BUNDLES;
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::benchmark::UploadStatus;
 use crate::chat_component::{Component, ComponentText};
+use crate::net::connection::nbt_string_from_compound;
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::bundle::Frac;
+use crate::ui::text::TextSpan;
 use crate::ui::text_edit::TextFieldRenderInfo;
+use crate::util::uuid_from_ints;
 use crate::world::block::item_model::ItemHolder;
 
 pub const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -201,6 +205,33 @@ pub fn push_stack_tooltip(
     }
 }
 
+/// `text` in one colour as a tooltip at the cursor, split like vanilla
+/// `Font.split(text, max_width)`, `max_width` in gui units.
+#[allow(clippy::too_many_arguments)]
+pub fn push_wrapped_tooltip(
+    elements: &mut Vec<MenuElement>,
+    cursor: (f32, f32),
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+    text: String,
+    color: [f32; 4],
+    max_width: f32,
+    text_width_fn: &dyn Fn(&str, f32) -> f32,
+) {
+    let width0 = |spans: &[TextSpan]| {
+        spans
+            .iter()
+            .map(|span| text_width_fn(&span.text, FONT_SIZE))
+            .sum()
+    };
+    let lines = super::chat::wrap_spans(&[TextSpan::new(text, color)], max_width, &width0)
+        .into_iter()
+        .map(TooltipLine::from_spans)
+        .collect();
+    push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
+}
+
 pub fn push_tooltip_lines(
     elements: &mut Vec<MenuElement>,
     cursor: (f32, f32),
@@ -328,7 +359,8 @@ pub fn push_results_overlay(
         });
     }
 
-    // Debug builds produce unrepresentative timings, so don't let them be shared.
+    // Debug builds produce unrepresentative timings, so don't let them be
+    // shared.
     let debug_build = crate::benchmark::is_debug_build();
     let (label, enabled) = if debug_build {
         ("Upload disabled (debug build)", false)
@@ -713,13 +745,6 @@ pub fn push_item_icon(
     );
 }
 
-/// `UUIDUtil.CODEC`: four ints, most significant first.
-fn nbt_uuid(ints: &[i32]) -> Option<uuid::Uuid> {
-    let [a, b, c, d] = <[i32; 4]>::try_from(ints).ok()?;
-    let bits = |hi: i32, lo: i32| (u64::from(hi as u32) << 32) | u64::from(lo as u32);
-    Some(uuid::Uuid::from_u64_pair(bits(a, b), bits(c, d)))
-}
-
 /// The identity vanilla's `PlayerSkinRenderCache` keys on: a whole
 /// `ResolvableProfile`, so two heads with the same id but different textures
 /// are different entries.
@@ -798,8 +823,8 @@ impl HeadProfile {
                     .and_then(|list| list.iter().find_map(|texture| texture.string("Value")))
                     .map(|value| value.to_string());
                 Some(Self {
-                    id: nbt_uuid(owner.int_array("Id")?),
-                    name: owner.string("Name").map(|name| name.to_string()),
+                    id: owner.int_array("Id").and_then(uuid_from_ints),
+                    name: nbt_string_from_compound(owner, "Name"),
                     textures,
                     patch_texture: None,
                 })
@@ -835,17 +860,11 @@ impl HeadProfile {
             })
             .and_then(|property| property.string("value"))
             .map(|value| value.to_string());
-        let patch_texture = profile.string("texture").map(|texture| {
-            let texture = texture.to_string();
-            if texture.contains(':') {
-                texture
-            } else {
-                format!("minecraft:{texture}")
-            }
-        });
+        let patch_texture = nbt_string_from_compound(profile, "texture")
+            .map(|texture| Identifier::new(texture).to_string());
         Some(Self {
-            id: profile.int_array("id").and_then(nbt_uuid),
-            name: profile.string("name").map(|name| name.to_string()),
+            id: profile.int_array("id").and_then(uuid_from_ints),
+            name: nbt_string_from_compound(profile, "name"),
             textures,
             patch_texture,
         })
@@ -884,12 +903,12 @@ impl HeadProfile {
             .chain([Self::asset_skin_key(&self.asset_skin())])
     }
 
-    /// The key its skin is held under: its id, else its skin textures, else
-    /// its name.
+    /// The key its skin is held under: its skin textures, which heads sharing
+    /// an id can differ in, else its id, else its name.
     pub(crate) fn skin_key(&self) -> String {
-        match (self.id, &self.textures, &self.name) {
-            (Some(id), _, _) => id.to_string(),
-            (None, Some(textures), _) => format!("textures:{textures}"),
+        match (&self.textures, self.id, &self.name) {
+            (Some(textures), _, _) => format!("textures:{textures}"),
+            (None, Some(id), _) => id.to_string(),
             (None, None, name) => name.clone().unwrap_or_default(),
         }
     }
@@ -1585,7 +1604,25 @@ mod tests {
         assert_eq!(legacy.name.as_deref(), Some("Alex"));
         assert_eq!(legacy.id, Some(uuid::Uuid::from_u64_pair(0, 5)));
         assert_eq!(legacy.textures.as_deref(), Some("legacy"));
+        let unidentified = compound(vec![("Name", string("Alex"))]);
+        let unidentified = owner(("SkullOwner", NbtTag::Compound(unidentified))).unwrap();
+        assert_eq!(unidentified.name.as_deref(), Some("Alex"));
         assert!(owner(("other", string("x"))).is_none());
+    }
+
+    #[test]
+    fn heads_sharing_an_id_keep_their_own_skins() {
+        let key = |textures: Option<&str>| {
+            HeadProfile {
+                id: Some(uuid::Uuid::nil()),
+                name: None,
+                textures: textures.map(str::to_owned),
+                patch_texture: None,
+            }
+            .skin_key()
+        };
+        assert_ne!(key(Some("a")), key(Some("b")));
+        assert_eq!(key(None), uuid::Uuid::nil().to_string());
     }
 
     fn present(stack: ItemStack) -> ItemStackData {

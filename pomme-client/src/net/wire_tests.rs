@@ -4405,19 +4405,7 @@ fn entity_nine_index(
     protocol: i32,
     index: u8,
 ) -> u8 {
-    let mut old = Vec::new();
-    wire::write_varint(
-        &mut old,
-        old_id(protocol, Direction::Clientbound, "set_entity_data"),
-    );
-    old.extend_from_slice(&[9, index, 1, 3, 0xFF]); // entity 9, int 3
-    let native = session
-        .translate_game_frame(old.into_boxed_slice())
-        .unwrap();
-    let mut at = 0;
-    wire::read_varint(&native, &mut at).unwrap(); // packet id
-    assert_eq!(native[at], 9);
-    native[at + 1]
+    entity_nine_data(session, protocol, &[index, 1, 3])[0]
 }
 
 /// 1.21.6 gave hanging entities a synced direction at 8, 1.21.2 arrows
@@ -4437,6 +4425,81 @@ fn older_entity_data_indices_lift_by_kind() {
     assert_eq!(lifted_index(770, "snowball", 9), 9);
     // A 1.21.4 arrow already has `in_ground`.
     assert_eq!(lifted_index(769, "arrow", 10), 10);
+}
+
+/// Entity 9's `set_entity_data` entries (`entries`, then the end marker)
+/// as they reach 26.3 on `session`.
+fn entity_nine_data(
+    session: &crate::net::translate::TranslationSession,
+    protocol: i32,
+    entries: &[u8],
+) -> Vec<u8> {
+    let mut old = Vec::new();
+    wire::write_varint(
+        &mut old,
+        old_id(protocol, Direction::Clientbound, "set_entity_data"),
+    );
+    old.push(9);
+    old.extend_from_slice(entries);
+    old.push(0xFF);
+    let native = session
+        .translate_game_frame(old.into_boxed_slice())
+        .unwrap();
+    let mut at = 0;
+    wire::read_varint(&native, &mut at).unwrap(); // packet id
+    native[at + 1..native.len() - 1].to_vec()
+}
+
+/// Before 1.21.5 a minecart synced its shown block as a state id at 11 and
+/// a flag at 13, the furnace's fuel following at 14; 26.3 reads one
+/// optional state at 11 and the fuel at 13.
+#[test]
+fn an_old_minecart_shows_its_block_once_flagged() {
+    let optional_block_state = pomme_protocol::entity_serializers::SerializerTable::for_protocol(
+        pomme_protocol::version::NATIVE.protocol,
+    )
+    .unwrap()
+    .names()
+    .iter()
+    .position(|name| name == "optional_block_state")
+    .unwrap() as u8;
+    let session = spawned_nine(769, "furnace_minecart");
+    // Block 5 (int), then the flag and the fuel (booleans).
+    assert_eq!(
+        entity_nine_data(&session, 769, &[11, 1, 5]),
+        [11, optional_block_state, 0]
+    );
+    assert_eq!(
+        entity_nine_data(&session, 769, &[13, 8, 1]),
+        [11, optional_block_state, 5]
+    );
+    assert_eq!(entity_nine_data(&session, 769, &[14, 8, 1]), [13, 8, 1]);
+    // A 1.21.5 cart already syncs 26.3's layout.
+    let session = spawned_nine(770, "furnace_minecart");
+    assert_eq!(entity_nine_data(&session, 770, &[13, 8, 1]), [13, 8, 1]);
+}
+
+/// Before 26.2 `MinecartTNT` primed on event 10, which 26.2 renumbered 70.
+/// The same event on another entity (a sheep starting to eat) passes.
+#[test]
+fn a_tnt_minecart_primes_on_the_old_event() {
+    let event = |protocol: i32, kind: &str| {
+        let session = spawned_nine(protocol, kind);
+        let mut old = Vec::new();
+        wire::write_varint(
+            &mut old,
+            old_id(protocol, Direction::Clientbound, "entity_event"),
+        );
+        old.extend_from_slice(&[0, 0, 0, 9, 10]);
+        *session
+            .translate_game_frame(old.into_boxed_slice())
+            .unwrap()
+            .last()
+            .unwrap()
+    };
+    assert_eq!(event(775, "tnt_minecart"), 70);
+    assert_eq!(event(769, "tnt_minecart"), 70);
+    assert_eq!(event(775, "sheep"), 10);
 }
 
 /// A removed entity's lift goes with it.

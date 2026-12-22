@@ -9,19 +9,15 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode creative"
 
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
 # A pillar to look down from.
-
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
 
 [[step]]
 chat = "/tp @s 0.5 -57 0.5 0 50"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 0.5] } }
 
 [[step]]
 chat = '/summon minecraft:pig 0.5 -60 4.5 {NoAI:1b,Silent:1b,Rotation:[180f,0f]}'
@@ -35,10 +31,9 @@ look_at = [0.5, -60.0, 4.5]
 [[step]]
 press = { action = "key.toggleGui" }
 
-# Chat fades after 10 seconds.
-
+# The summoned pig lands and its first position update passes.
 [[step]]
-wait_ms = 11000
+wait_ticks = 20
 
 [[step]]
 screenshot = "still"
@@ -670,5 +665,3 @@ chat = "/kill @e[type=pig]"
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"

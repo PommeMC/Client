@@ -125,8 +125,10 @@ vec4 pomme_ftransform() {
     return pomme_ModelViewProjectionMatrix * pomme_Vertex;
 }
 
-// Light lanes (`LightLevels::lane`): block + sky * 256, each 0..240.
+// Light lanes (`LightLevels::lane`): block + sky * 256, each 0..240, plus
+// 65536 for a NO_CARDINAL_LIGHTING layer.
 vec4 pomme_light_coords(float lane) {
+    lane = mod(lane, 65536.0);
     return vec4(mod(lane, 256.0), floor(lane / 256.0), 0.0, 1.0);
 }
 ";
