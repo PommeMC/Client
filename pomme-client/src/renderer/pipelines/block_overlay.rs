@@ -131,7 +131,8 @@ impl BlockOverlayPipeline {
         if vertices.is_empty() {
             return;
         }
-        // TODO: one overlay per frame; multiple draws would need a write cursor.
+        // TODO: one overlay per frame; multiple draws would need a write
+        // cursor.
         let bytes = bytemuck::cast_slice::<OverlayVertex, u8>(&vertices);
         self.vertex_buffers[frame].write(bytes);
 
@@ -208,7 +209,8 @@ fn build_overlay_vertices(
             push_quad(&mut verts, origin, quad);
         }
     } else if registry.get_textures(state).is_some() {
-        // Blocks rendered as a plain opaque cube (no baked model): crack a unit cube.
+        // Blocks rendered as a plain opaque cube (no baked model): crack a unit
+        // cube.
         for dir in CUBE_FACE_DIRS {
             let (positions, _) = cube_face_geometry(dir);
             push_face(&mut verts, origin, &positions, dir);

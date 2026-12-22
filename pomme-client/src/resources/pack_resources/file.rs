@@ -147,8 +147,8 @@ impl PackMetadataResources for FilePackResources {
         if let Some(metadata) = self.metadata.borrow().as_ref() {
             return Ok(metadata.get(name).cloned());
         }
-        // Match Path: cache successful objects/absence, retry parse/read errors,
-        // and preserve a present JSON null for the section decoder.
+        // Match Path: cache successful objects/absence, retry parse/read
+        // errors, and preserve a present JSON null for the section decoder.
         let metadata = self.load_metadata()?;
         let section = metadata.get(name).cloned();
         *self.metadata.borrow_mut() = Some(metadata);
@@ -570,7 +570,8 @@ mod pack_resources_tests {
     #[test]
     fn test_list_resources_empty_directory() {
         let (_temp, pack) = fixture(default_location());
-        // Vanilla FilePackResources uses root + directory + "/", even when empty.
+        // Vanilla FilePackResources uses root + directory + "/", even when
+        // empty.
         tests::test_list_resources(&pack, PackType::ClientResources, "api_test", "", &[]);
     }
 

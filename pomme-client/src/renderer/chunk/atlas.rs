@@ -1548,8 +1548,8 @@ fn pixel_region(x: u32, y: u32, w: u32, h: u32, atlas_size: u32) -> AtlasRegion 
         u_max,
         v_max,
         pixel_rect: [x, y, w, h],
-        // Filled in by the caller from the sprite's texels; the missing tile is a
-        // solid checker at index 0, so these are its values.
+        // Filled in by the caller from the sprite's texels; the missing tile is
+        // a solid checker at index 0, so these are its values.
         sprite: 0,
         opaque: true,
         translucent: false,
