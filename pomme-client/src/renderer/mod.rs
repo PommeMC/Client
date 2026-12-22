@@ -44,7 +44,8 @@ use pipelines::clouds::CloudPipeline;
 use pipelines::entity_outline::EntityOutline;
 use pipelines::entity_renderer::{ArmorRenderInfo, DrawTarget, EntityRenderInfo, EntityRenderer};
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
-use pipelines::hand::HandPipeline;
+use pipelines::hand::{self, ArmDraw, HandPipeline};
+use pipelines::held_map::{self, HeldMap, HeldMapPipeline};
 use pipelines::lightmap::{Lightmap, LightmapInfo};
 use pipelines::menu_overlay::{
     MenuElement, MenuMesh, MenuOverlayPipeline, PreparedFontAtlas, SpriteId,
@@ -59,6 +60,7 @@ pub use pipelines::sky::{SkyPipeline, SkyState};
 pub use pipelines::weather::{WeatherColumn, WeatherPipeline};
 use pipelines::world_text::{WorldTextPipeline, WorldTextVertices};
 use pomme_block::BlockState;
+use pomme_item::components::MapId;
 use thiserror::Error;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -282,6 +284,10 @@ enum RenderMode<'a> {
         use_anim: [Option<UseAnim>; 2],
         /// The main hand's then the offhand's item.
         held_items: [Option<pipelines::held_item::HeldItemInfo>; 2],
+        /// Each hand's stack with a map id, drawn as a map instead.
+        held_maps: [Option<HeldMap<'a>>; 2],
+        /// The local player is invisible, so first person draws no arms.
+        hand_invisible: bool,
         /// The same items as the inventory's player preview holds them.
         preview_items: Option<[Option<pipelines::held_item::HeldItemInfo>; 2]>,
         /// Whether each hand holds a stack, which shows no arm even when it
@@ -387,6 +393,7 @@ pub struct Renderer {
     chunk_border_pipeline: ChunkBorderPipeline,
     item_entity_pipeline: ItemEntityPipeline,
     held_item_pipeline: pipelines::held_item::HeldItemPipeline,
+    held_map_pipeline: HeldMapPipeline,
     weather_pipeline: WeatherPipeline,
     world_border_pipeline: pipelines::world_border::WorldBorderPipeline,
     custom_geometry_pipeline: pipelines::custom_geometry::CustomGeometryPipeline,
@@ -720,6 +727,15 @@ impl Renderer {
             menu_pipeline.mc_font_sampler(),
             &lightmap,
         );
+        let held_map_pipeline = HeldMapPipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            resources,
+            menu_pipeline.mc_font_texture(),
+            menu_pipeline.mc_font_color_texture(),
+            menu_pipeline.mc_font_sampler(),
+            &lightmap,
+        );
 
         let initial_slot_px =
             pipelines::gui_item_atlas::slot_px_for_screen(sw, sh, font_options.uniform);
@@ -772,6 +788,7 @@ impl Renderer {
             chunk_border_pipeline,
             item_entity_pipeline,
             held_item_pipeline,
+            held_map_pipeline,
             weather_pipeline,
             world_border_pipeline,
             custom_geometry_pipeline,
@@ -1304,6 +1321,8 @@ impl Renderer {
             self.item_entity_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.held_item_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
+            self.held_map_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.weather_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
@@ -1872,6 +1891,8 @@ impl Renderer {
         item_uses: [Option<ItemUse>; 2],
         main_hand_right: bool,
         hand_light: LightLevels,
+        hand_invisible: bool,
+        maps: &MapStore,
         shown_hands: HandRenderSelection,
         player_team_color: Option<u32>,
         render_first_person_hand: bool,
@@ -1900,6 +1921,14 @@ impl Renderer {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
         let hands_held = held_items.each_ref().map(Option::is_some);
+        let held_maps = held_items.each_ref().map(|stack| {
+            let MapId { id } = stack.as_ref()?.component::<MapId>()?;
+            Some(HeldMap {
+                id,
+                data: maps.get(id),
+            })
+        });
+        self.held_map_pipeline.sync(&held_maps);
         let hands = PlayerHands {
             stacks: &held_items,
             uses: item_uses,
@@ -1930,6 +1959,8 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                held_maps,
+                hand_invisible,
                 preview_items,
                 hands_held,
                 main_hand_right,
@@ -2159,6 +2190,12 @@ impl Renderer {
             tracing::warn!("Keeping previous Minecraft fonts after reload failure: {error}");
         }
         self.world_text_pipeline.rebind_font(
+            &self.ctx.device,
+            self.menu_pipeline.mc_font_texture(),
+            self.menu_pipeline.mc_font_color_texture(),
+            self.menu_pipeline.mc_font_sampler(),
+        );
+        self.held_map_pipeline.rebind_font(
             &self.ctx.device,
             self.menu_pipeline.mc_font_texture(),
             self.menu_pipeline.mc_font_color_texture(),
@@ -2683,6 +2720,7 @@ impl Renderer {
             timer.begin_frame(&encoder, frame);
         }
         self.atlas.record_animation_upload(&encoder, frame);
+        self.held_map_pipeline.record_upload(&encoder, frame);
         if let Some(distant) = &mut self.distant {
             distant.buffers.record_model_upload(&encoder, frame);
             distant.buffers.record_uploads(&encoder, frame);
@@ -2963,6 +3001,12 @@ impl Renderer {
                 self.menu_pipeline.mc_font_color_texture(),
                 self.menu_pipeline.mc_font_sampler(),
             );
+            self.held_map_pipeline.rebind_font(
+                &self.ctx.device,
+                self.menu_pipeline.mc_font_texture(),
+                self.menu_pipeline.mc_font_color_texture(),
+                self.menu_pipeline.mc_font_sampler(),
+            );
         }
         let pack_drawn = self.render_pack_world(&encoder, frame, &mode);
 
@@ -2987,6 +3031,8 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                held_maps,
+                hand_invisible,
                 preview_items,
                 hands_held,
                 main_hand_right,
@@ -3243,37 +3289,87 @@ impl Renderer {
                     let view_effect = self.camera.view_effect_matrix();
                     let hand_pose = self.camera.hand_pose();
                     // Vanilla submitArmWithItem draws the bare arm only for an
-                    // empty main hand; held items render alone, and an empty
-                    // offhand draws nothing. The main arm is the options' one,
-                    // which the server echoes back as `getMainArm`.
-                    // TODO: map (`renderOneHandedMap`/`renderTwoHandedMap`)
-                    // and the crossbow loading pose, once crossbow use is
+                    // empty main hand; held items render alone, a map with
+                    // its arms, and an empty offhand draws nothing. The main
+                    // arm is the options' one, which the server echoes back
+                    // as `getMainArm`.
+                    // TODO: the crossbow loading pose, once crossbow use is
                     // tracked.
-                    if shown_hands.main && !hands_held[0] {
-                        self.hand_pipeline.update_and_draw(
-                            &mut pass,
-                            frame,
-                            aspect,
-                            hud_fov,
-                            swing_progress[0],
-                            *main_hand_right,
-                            // `FirstPersonHandsAndItemsRenderer`: the sleeve of
-                            // the arm drawn.
-                            if *main_hand_right {
-                                PlayerModelPart::RightSleeve
-                            } else {
-                                PlayerModelPart::LeftSleeve
-                            }
-                            .shown_in(self.skin_parts),
-                            view_effect,
-                            hand_pose,
-                            *hand_light,
-                            sky.cardinal_light,
-                        );
-                    }
                     let shown = [shown_hands.main, shown_hands.off];
+                    let sleeve = |right_arm: bool| {
+                        if right_arm {
+                            PlayerModelPart::RightSleeve
+                        } else {
+                            PlayerModelPart::LeftSleeve
+                        }
+                        .shown_in(self.skin_parts)
+                    };
+                    let arm = |model: Mat4, right_arm: bool| ArmDraw {
+                        model,
+                        right_arm,
+                        sleeve: sleeve(right_arm),
+                    };
+                    let light = hand_light.lane();
+                    let x_rot = self.camera.render_look_dir().x_rot_deg();
+                    let mut arms = Vec::new();
+                    let mut map_verts = Vec::new();
+                    for hand in (0..2).filter(|&hand| shown[hand]) {
+                        let main = hand == 0;
+                        let right_arm = *main_hand_right == main;
+                        let swing = swing_progress[hand];
+                        if !hands_held[hand] {
+                            if main && !hand_invisible {
+                                let model = hand::arm_matrix(swing, hand::arm_invert(right_arm));
+                                arms.push(arm(model, right_arm));
+                            }
+                            continue;
+                        }
+                        let Some(map) = held_maps[hand] else {
+                            continue;
+                        };
+                        let pose = if main && !hands_held[1] {
+                            let ([right, left], pose) = held_map::two_handed_map(swing, x_rot);
+                            if !hand_invisible {
+                                arms.extend([arm(right, true), arm(left, false)]);
+                            }
+                            pose
+                        } else {
+                            let (model, pose) = held_map::one_handed_map(swing, right_arm);
+                            if !hand_invisible {
+                                arms.push(arm(model, right_arm));
+                            }
+                            pose
+                        };
+                        if let Some(glyph_map) = self.menu_pipeline.mc_glyph_map() {
+                            held_map::push_map(
+                                &mut map_verts,
+                                glyph_map,
+                                pose,
+                                hand as u32,
+                                map.data,
+                                light,
+                            );
+                        }
+                    }
+                    self.hand_pipeline.draw_arms(
+                        &mut pass,
+                        frame,
+                        aspect,
+                        hud_fov,
+                        &arms,
+                        view_effect,
+                        hand_pose,
+                        *hand_light,
+                        sky.cardinal_light,
+                    );
+                    self.held_map_pipeline.update_and_draw(
+                        &mut pass,
+                        frame,
+                        hand::projection(aspect, hud_fov) * view_effect,
+                        &map_verts,
+                    );
                     let hands: Vec<_> = (0..2)
-                        .filter(|&i| shown[i])
+                        .filter(|&i| shown[i] && held_maps[i].is_none())
                         .filter_map(|i| {
                             Some(HeldHand {
                                 item: held_items[i].as_ref()?,
@@ -3608,6 +3704,7 @@ impl Drop for Renderer {
         self.chunk_border_pipeline.destroy(&self.ctx.device);
         self.item_entity_pipeline.destroy(&self.ctx.device);
         self.held_item_pipeline.destroy(&self.ctx.device);
+        self.held_map_pipeline.destroy(&self.ctx.device);
         self.weather_pipeline.destroy(&self.ctx.device);
         self.world_border_pipeline.destroy(&self.ctx.device);
         self.custom_geometry_pipeline.destroy(&self.ctx.device);

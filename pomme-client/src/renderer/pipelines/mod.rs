@@ -14,6 +14,7 @@ pub mod gui_item;
 pub mod gui_item_atlas;
 pub mod hand;
 pub mod held_item;
+pub mod held_map;
 pub mod item_display;
 pub mod item_entity;
 pub mod lightmap;

@@ -565,7 +565,7 @@ fn apply_palette(mut base: Vec<u8>, key: &[u8], value: &[u8]) -> Vec<u8> {
 
 /// Nearest-neighbour resample onto a square tile, which is how a non-square
 /// sprite ends up stretched over the glyph's square quad.
-fn resample_square(rgba: &[u8], w: u32, h: u32, size: u32) -> Vec<u8> {
+pub(crate) fn resample_square(rgba: &[u8], w: u32, h: u32, size: u32) -> Vec<u8> {
     let mut out = vec![0u8; (size * size * 4) as usize];
     if w == 0 || h == 0 {
         return out;

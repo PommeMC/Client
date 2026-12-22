@@ -6237,6 +6237,8 @@ pub fn update_game(
         HANDS.map(|hand| game.interaction.item_use(hand)),
         core.menu.main_hand_right(),
         player_light,
+        game.player.invisible,
+        &game.maps,
         shown_hands,
         game.scoreboard.member_team_color(&core.user.username),
         renders_first_person_hand(game),
