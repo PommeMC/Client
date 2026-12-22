@@ -203,9 +203,10 @@
 //!   appended UPDATE_HAT after UPDATE_LIST_ORDER rather than inserting it, so
 //!   every older mask is a prefix of 26.2's, and `writeFixedBitSet` is one byte
 //!   at 6, 7 and 8 actions alike
-//! - serverbound `move_vehicle` lacks the trailing onGround bool and 1.21.4
-//!   split `pick_item` into the from_block/from_entity pair; the pair is
-//!   suppressed quietly below 769 (TODO: port the slot-based `pick_item`)
+//! - serverbound `move_vehicle` lacks the trailing onGround bool, which is
+//!   stripped, and 1.21.4 split `pick_item` into the from_block/from_entity
+//!   pair; the pair is suppressed quietly below 769 (TODO: port the slot-based
+//!   `pick_item`)
 //! - clientbound `set_held_slot` reads a byte where 26.2 reads a varint; hotbar
 //!   slots encode identically
 //!
@@ -562,6 +563,8 @@ struct Ids774 {
 /// 768 need.
 struct Ids768 {
     level_particles_id: u32,
+    move_vehicle_id: u32,
+    move_vehicle_old_id: u32,
 }
 
 /// Dispatch ids and synthesis targets for the 1.21.2 rework (protocol 767).

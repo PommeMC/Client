@@ -159,6 +159,11 @@ impl Translation {
                 return translate_container_click(v769.container_click_old_id, &frame[pos..]);
             }
         }
+        if let Some(v768) = &ids.v768
+            && id == v768.move_vehicle_id
+        {
+            return strip_last_byte(v768.move_vehicle_old_id, &frame[pos..]);
+        }
         if let Some(v766) = &ids.v766
             && id == v766.use_item_id
         {
