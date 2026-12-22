@@ -2827,6 +2827,7 @@ impl AppCore {
                     game.player.experience_progress = progress;
                     game.player.experience_level = level;
                 }
+                NetworkEvent::MapItemData(update) => game.maps.apply(update),
                 NetworkEvent::Waypoint {
                     operation,
                     waypoint,

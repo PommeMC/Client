@@ -164,6 +164,7 @@ import net.minecraft.network.protocol.game.ClientboundTeleportEntityPacket;
 import net.minecraft.network.protocol.game.ClientboundTickingStatePacket;
 import net.minecraft.network.protocol.game.ClientboundTickingStepPacket;
 import net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket;
+import net.minecraft.network.protocol.game.ClientboundMapItemDataPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAdvancementsPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateAttributesPacket;
 import net.minecraft.network.protocol.game.ClientboundUpdateMobEffectPacket;
@@ -390,6 +391,7 @@ public final class CodecOracle {
         chunks();
         containers();
         hud();
+        maps();
         scoreboard();
         playerList();
         sounds();
@@ -436,6 +438,7 @@ public final class CodecOracle {
         idsOf(ids, "dialog", dialogs);
         idsOf(ids, "enchantment", enchantments);
         idsOf(ids, "banner_pattern", bannerPatterns);
+        idsOf(ids, "map_decoration_type", net.minecraft.core.registries.BuiltInRegistries.MAP_DECORATION_TYPE);
         // The entries `entities` and `entityData` send, out of registries too large to list whole.
         for (String entry : List.of("damage_type/mob_attack", "entity_type/zombie", "villager_type/swamp",
                 "villager_profession/farmer", "item/stone", "attribute/max_health", "mob_effect/haste",
@@ -452,6 +455,7 @@ public final class CodecOracle {
         JsonObject sizes = new JsonObject();
         sizes.addProperty("block_state", Block.BLOCK_STATE_REGISTRY.size());
         sizes.addProperty("worldgen/biome", biomes.size());
+        sizes.addProperty("map_decoration_type", net.minecraft.core.registries.BuiltInRegistries.MAP_DECORATION_TYPE.size());
         for (ResourceKey<? extends Registry<?>> key : List.of(Registries.CAT_VARIANT, Registries.CHICKEN_VARIANT,
                 Registries.COW_VARIANT, Registries.WOLF_VARIANT, Registries.PAINTING_VARIANT)) {
             sizes.addProperty(key.identifier().getPath(), registries.lookupOrThrow(key).size());
@@ -1491,6 +1495,24 @@ public final class CodecOracle {
         return new ClientboundUpdateAdvancementsPacket.PositionedAdvancement(new AdvancementHolder(id,
                 new Advancement(parent, display, AdvancementRewards.EMPTY, Map.of(),
                         new AdvancementRequirements(requirements), false)), x, -2.0f);
+    }
+
+    /// `map_item_data` (`pomme-protocol/src/map.rs`).
+    private static void maps() {
+        encode("map_item_data/bare", ClientboundMapItemDataPacket.STREAM_CODEC::encode,
+                new ClientboundMapItemDataPacket(new net.minecraft.world.level.saveddata.maps.MapId(0), (byte) 0, false,
+                        Optional.empty(), Optional.empty()));
+        encode("map_item_data/patch", ClientboundMapItemDataPacket.STREAM_CODEC::encode,
+                new ClientboundMapItemDataPacket(new net.minecraft.world.level.saveddata.maps.MapId(7), (byte) 2, true,
+                        Optional.of(List.of(
+                                new net.minecraft.world.level.saveddata.maps.MapDecoration(
+                                        net.minecraft.world.level.saveddata.maps.MapDecorationTypes.FRAME,
+                                        (byte) -12, (byte) 34, (byte) 5, Optional.of(Component.literal("Home"))),
+                                new net.minecraft.world.level.saveddata.maps.MapDecoration(
+                                        net.minecraft.world.level.saveddata.maps.MapDecorationTypes.TARGET_X,
+                                        (byte) 0, (byte) -128, (byte) 31, Optional.empty()))),
+                        Optional.of(new net.minecraft.world.level.saveddata.maps.MapItemSavedData.MapPatch(
+                                1, 2, 2, 1, new byte[] {(byte) 0x2d, (byte) 0x87}))));
     }
 
     /// The title, tab list and boss bar packets (`pomme-protocol/src/hud.rs`).

@@ -285,6 +285,12 @@ pub(crate) fn decode_raw_game_packet(
     })
     .or_else(|| {
         claimed(
+            "map",
+            super::map_wire::handle_raw_map_packet(packet_id, payload, event_tx),
+        )
+    })
+    .or_else(|| {
+        claimed(
             "border",
             super::border_wire::handle_raw_border_packet(packet_id, payload, event_tx),
         )
@@ -358,7 +364,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "game_rule_values",
     "game_test_highlight_pos",
     "low_disk_space_warning",
-    "map_item_data",
     "mount_screen_open",
     "open_book",
     "player_combat_end",

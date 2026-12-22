@@ -1,6 +1,7 @@
-# The cartography table: a fresh map put in, then paper, an empty map and a
-# glass pane in turn beside it, each framing the result its own way; taking
-# an input out clears the result, and taking the locked map uses one of each.
+# The cartography table: a map of water, sand and a named banner put in, then
+# paper, an empty map and a glass pane in turn beside it, each framing the
+# result its own way; taking an input out clears the result, and taking the
+# locked map uses one of each.
 
 [[step]]
 option = { gui_scale = 3 }
@@ -20,6 +21,18 @@ chat = "/tp @s 0.5 -60 0.5 0 0"
 [[step]]
 expect = { block = "grass_block", at = [0, -61, 3] }
 timeout_ms = 30000
+
+[[step]]
+chat = "/fill 2 -61 -6 8 -61 6 minecraft:water"
+
+[[step]]
+chat = "/fill -8 -61 -6 -2 -61 6 minecraft:sand"
+
+[[step]]
+chat = "/setblock 1 -60 1 minecraft:white_banner{CustomName:\"Home\"}"
+
+[[step]]
+expect = { block = "white_banner", at = [1, -60, 1] }
 
 [[step]]
 chat = "/setblock 0 -60 3 minecraft:cartography_table"
@@ -48,6 +61,22 @@ mouse_up = "right"
 [[step]]
 expect = { slot = 36, item = "filled_map", components = ["map_id"] }
 timeout_ms = 5000
+
+# One press: a held use repeats, and a second use takes the marker off.
+[[step]]
+look_at = [1.5, -59.5, 1.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 50
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ms = 2000
 
 [[step]]
 chat = "/give @s minecraft:paper"
@@ -176,6 +205,12 @@ expect = { menu = "none" }
 
 [[step]]
 chat = "/setblock 0 -60 3 minecraft:air"
+
+[[step]]
+chat = "/setblock 1 -60 1 minecraft:air"
+
+[[step]]
+chat = "/fill -8 -61 -6 8 -61 6 minecraft:grass_block"
 
 [[step]]
 chat = "/clear @s"

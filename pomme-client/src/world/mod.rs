@@ -7,6 +7,7 @@ pub mod clock;
 pub mod environment;
 pub mod level;
 pub mod light;
+pub mod map_data;
 pub mod piston;
 pub mod spawner;
 pub mod tick_rate;

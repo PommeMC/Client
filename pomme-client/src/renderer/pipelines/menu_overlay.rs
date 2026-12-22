@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pomme_protocol::map::DECORATION_TYPES;
+
 use crate::assets::load_resource_image;
 use crate::player::default_skin;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, packing, rhi, shader, util};
@@ -10,6 +12,7 @@ use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
 use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphInfo, GlyphMap};
 use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
 use crate::world::block::item_model::ItemHolder;
+use crate::world::map_data::MAP_SIZE;
 
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
@@ -21,7 +24,7 @@ const INITIAL_COLORED_FONT_LAYERS: u32 = 4;
 
 /// menu_overlay.frag's texture slots: slot `n` binds its texture at `n` and
 /// its sampler at `TEXTURE_SLOTS + n`.
-const TEXTURE_SLOTS: u32 = 9;
+const TEXTURE_SLOTS: u32 = 10;
 const TEXTURES: &[rhi::BindGroupLayoutEntry] = &{
     let stage = rhi::ShaderStages::FRAGMENT;
     let mut entries = [rhi::BindGroupLayoutEntry::texture(stage); 2 * TEXTURE_SLOTS as usize];
@@ -446,6 +449,8 @@ pub struct MenuGeometry {
     mc_glyph_map: Option<GlyphMap>,
     obfuscation_rng: ObfuscationRng,
     favicon_regions: std::collections::HashMap<String, [f32; 4]>,
+    /// Each map's place in the map atlas, by map id.
+    map_regions: HashMap<i32, [f32; 4]>,
     /// Inline objects drawn since the app last drained them, so the next
     /// frame's atlas holds what the text actually asked for.
     drawn_inline_objects: std::collections::HashMap<String, InlineObject>,
@@ -481,6 +486,7 @@ impl MenuGeometry {
             mc_glyph_map,
             obfuscation_rng: ObfuscationRng::new(obfuscation_seed),
             favicon_regions: std::collections::HashMap::new(),
+            map_regions: HashMap::new(),
             drawn_inline_objects: std::collections::HashMap::new(),
             overlay_uvs,
         };
@@ -895,6 +901,57 @@ impl MenuGeometry {
                         *size,
                         [1.0, 1.0, 1.0, 1.0],
                     );
+                }
+                MenuElement::Map { x, y, size, id } => {
+                    if let Some(&[u0, v0, u1, v1]) = self.map_regions.get(id) {
+                        push_quad(
+                            &mut vertices,
+                            *x,
+                            *y,
+                            *size,
+                            *size,
+                            u0,
+                            v0,
+                            u1,
+                            v1,
+                            [1.0; 4],
+                            MAP_MODE,
+                            [*size, *size],
+                            0.0,
+                        );
+                    }
+                }
+                MenuElement::MapDecoration {
+                    kind,
+                    x,
+                    y,
+                    size,
+                    pivot,
+                    rotation,
+                } => {
+                    if let Some(r) = self
+                        .sprite_atlas
+                        .regions
+                        .get(&SpriteId::MapDecoration(*kind))
+                    {
+                        let start = vertices.len();
+                        push_quad(
+                            &mut vertices,
+                            *x,
+                            *y,
+                            *size,
+                            *size,
+                            r.u0,
+                            r.v1,
+                            r.u1,
+                            r.v0,
+                            [1.0; 4],
+                            2.0,
+                            [*size, *size],
+                            0.0,
+                        );
+                        rotate_verts(&mut vertices[start..], *pivot, *rotation);
+                    }
                 }
                 MenuElement::SkinFace {
                     x,
@@ -1680,6 +1737,7 @@ pub struct MenuOverlayPipeline {
     vertex_slots: Vec<VertexSlot>,
     favicon: TextureResources,
     favicon_atlas_size: u32,
+    map_atlas: TextureResources,
     overlay: TextureResources,
     underwater: TextureResources,
 }
@@ -1774,6 +1832,11 @@ impl MenuOverlayPipeline {
             sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
         };
 
+        let map_atlas = TextureResources {
+            texture: util::create_sampled_texture(device, "map_placeholder", &[0; 4], 1, 1),
+            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
+        };
+
         let overlay = TextureResources {
             texture: util::create_sampled_texture(
                 device,
@@ -1806,6 +1869,7 @@ impl MenuOverlayPipeline {
             overlay.slot(),
             underwater.slot(),
             mc_font_color.slot(),
+            map_atlas.slot(),
         ];
         let tex_set = device.create_bind_group(tex_layout, &texture_slot_bindings(&slots));
 
@@ -1840,6 +1904,7 @@ impl MenuOverlayPipeline {
             vertex_slots,
             favicon,
             favicon_atlas_size: 1,
+            map_atlas,
             overlay,
             underwater,
         })
@@ -2279,6 +2344,42 @@ impl MenuOverlayPipeline {
         self.set_texture(device, 5, texture, sampler);
     }
 
+    /// Packs `maps`, each its id and 128x128 RGBA colours, into the map
+    /// atlas (`MapTextureManager`'s textures).
+    pub fn update_map_atlas(&mut self, device: &rhi::backend::Device, maps: &[(i32, Vec<u8>)]) {
+        self.geometry.map_regions.clear();
+        if maps.is_empty() {
+            return;
+        }
+        let size = MAP_SIZE as u32;
+        let cols = (maps.len() as f32).sqrt().ceil() as u32;
+        let rows = (maps.len() as u32).div_ceil(cols);
+        let (atlas_w, atlas_h) = (cols * size, rows * size);
+        let mut pixels = vec![0u8; (atlas_w * atlas_h * 4) as usize];
+        for (i, (id, rgba)) in maps.iter().enumerate() {
+            let (dx, dy) = (i as u32 % cols * size, i as u32 / cols * size);
+            blit_image(&mut pixels, atlas_w, rgba, size, dx, dy, size, size);
+            self.geometry.map_regions.insert(
+                *id,
+                [
+                    dx as f32 / atlas_w as f32,
+                    dy as f32 / atlas_h as f32,
+                    (dx + size) as f32 / atlas_w as f32,
+                    (dy + size) as f32 / atlas_h as f32,
+                ],
+            );
+        }
+
+        device.wait_idle();
+        std::mem::replace(
+            &mut self.map_atlas.texture,
+            util::create_sampled_texture(device, "map_atlas", &pixels, atlas_w, atlas_h),
+        )
+        .destroy(device);
+        let (texture, sampler) = self.map_atlas.slot();
+        self.set_texture(device, 9, texture, sampler);
+    }
+
     pub fn recreate_pipeline(
         &mut self,
         device: &rhi::backend::Device,
@@ -2305,6 +2406,7 @@ impl MenuOverlayPipeline {
             &mut self.sprite,
             &mut self.item_placeholder,
             &mut self.favicon,
+            &mut self.map_atlas,
             &mut self.overlay,
             &mut self.underwater,
             &mut self.mc_font,
@@ -2559,6 +2661,24 @@ pub enum MenuElement {
     },
     /// A player's 8x8 skin face, looked up in the shared face/favicon atlas by
     /// UUID; falls back to `DefaultPlayerSkin.get(uuid)`'s face until it loads.
+    /// A map's colours (`GuiGraphicsExtractor.map`), `size` pixels square.
+    Map {
+        x: f32,
+        y: f32,
+        size: f32,
+        id: i32,
+    },
+    /// A map decoration's sprite over `size` pixels square from `(x, y)`,
+    /// upside down as `GuiGraphicsExtractor.map` blits it, then turned about
+    /// `pivot` (radians, clockwise on screen).
+    MapDecoration {
+        kind: u8,
+        x: f32,
+        y: f32,
+        size: f32,
+        pivot: (f32, f32),
+        rotation: f32,
+    },
     SkinFace {
         x: f32,
         y: f32,
@@ -2726,6 +2846,7 @@ pub enum SpriteId {
     CartographyTableDuplicatedMap,
     CartographyTableMap,
     CartographyTableLocked,
+    CartographyTableError,
     VillagerBackground,
     VillagerOutOfStock,
     VillagerXpBarBackground,
@@ -2943,6 +3064,8 @@ pub enum SpriteId {
     Sign(u8),
     /// `textures/gui/hanging_signs/<wood>.png`.
     HangingSign(u8),
+    /// `MapDecorationTypes`' sprites, by registry id.
+    MapDecoration(u8),
 }
 
 pub const CREATIVE_TAB_SPRITES: [[[SpriteId; 7]; 2]; 2] = [
@@ -3010,6 +3133,9 @@ const INV_TEX_H: u32 = 166;
 /// neighbour; a transparent moat makes that a no-op instead of a smear. Vanilla
 /// bakes the same symmetric one-texel pad at mip 0 (`Stitcher.registerSprite`).
 const SPRITE_PAD: u32 = 1;
+
+/// The shader mode sampling the map atlas.
+const MAP_MODE: f32 = 11.0;
 
 /// Spins already-built vertices about a screen-space pivot. Every quad the
 /// pipeline emits is axis-aligned, so rotation is applied after the fact
@@ -3555,6 +3681,11 @@ fn build_sprite_atlas(
         (
             SpriteId::CartographyTableLocked,
             resource_id!("minecraft:textures/gui/sprites/container/cartography_table/locked.png"),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableError,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/error.png"),
             0.0,
         ),
         (
@@ -4482,11 +4613,23 @@ fn build_sprite_atlas(
                 ),
             ]
         });
+    let map_decoration_sprites = DECORATION_TYPES.iter().enumerate().map(|(i, kind)| {
+        (
+            SpriteId::MapDecoration(i as u8),
+            ResourceId::from_parts(
+                "minecraft",
+                &format!("textures/map/decorations/{}.png", kind.asset),
+            )
+            .expect("valid map decoration resource ID"),
+            0.0,
+        )
+    });
     for (id, asset_key, border) in sprites
         .into_iter()
         .chain(effect_icons)
         .chain(boss_bar_sprites)
         .chain(sign_sprites)
+        .chain(map_decoration_sprites)
     {
         match load_resource_image(resources, &asset_key) {
             Ok(img) => {

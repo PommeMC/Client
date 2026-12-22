@@ -72,6 +72,7 @@ use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::map_data::MapStore;
 use crate::world::tick_rate::TickRateManager;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
@@ -322,6 +323,7 @@ pub struct GameState {
     pub server_enforces_secure_chat: bool,
     /// Locator bar waypoints tracked by the server.
     pub waypoints: crate::world::waypoints::WaypointMap,
+    pub maps: MapStore,
     /// Vanilla `Hud.toolHighlightTimer` / `lastToolHighlight` (see
     /// `tick_tool_highlight`).
     pub tool_highlight_timer: u32,
@@ -693,6 +695,7 @@ impl GameState {
             tab_list: TabList::new(),
             server_enforces_secure_chat: false,
             waypoints: crate::world::waypoints::WaypointMap::default(),
+            maps: MapStore::default(),
             tool_highlight_timer: 0,
             last_tool_highlight: pomme_item::ItemStack::Empty,
             action_bar: None,
@@ -4862,6 +4865,9 @@ pub fn update_game(
                     &mut game.inv_drag,
                     &mut game.inv_last_click,
                     gs,
+                    &game.maps,
+                    game.recipe_book.item_tags(),
+                    &|spans, s| gfx.renderer.menu_spans_width(spans, s),
                 ),
                 ContainerScreen::Merchant => {
                     let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
@@ -6207,6 +6213,7 @@ pub fn update_game(
         game.rebuild_meshes();
     }
     gfx.renderer.set_skin_parts(game.player.skin_parts);
+    gfx.renderer.sync_map_atlas(&elements, &game.maps);
     if let Err(e) = gfx.renderer.render_world(
         game.block_registry.render_view(),
         &gfx.window,

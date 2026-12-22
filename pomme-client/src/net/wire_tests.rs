@@ -2800,6 +2800,87 @@ fn plain(nbt: &[u8]) -> String {
         .plain_text()
 }
 
+/// `map_item_data`'s decoration names transcode; the colour patch after
+/// them is copied.
+#[test]
+fn translate_map_item_data_764() {
+    let mut old = Vec::new();
+    wire::write_varint(
+        &mut old,
+        old_id(764, Direction::Clientbound, "map_item_data"),
+    );
+    old.extend_from_slice(&[7, 2, 1]); // map 7, scale 2, locked
+    old.extend_from_slice(&[1, 2]); // two decorations
+    old.extend_from_slice(&[1, 0xF4, 34, 5, 1]); // a named frame
+    write_json(&mut old, r#"{"text":"Home"}"#);
+    old.extend_from_slice(&[4, 0, 0x80, 15, 0]); // an unnamed target_x
+    old.extend_from_slice(&[2, 1, 1, 2, 2, 0x2D, 0x87]); // a 2x1 patch at (1, 2)
+
+    let packet = translate_and_read(764, old, "map_item_data", pomme_protocol::map::read);
+    let decorations = packet.decorations.expect("decorations");
+    assert_eq!(
+        plain(decorations[0].name.as_deref().expect("a name")),
+        "Home"
+    );
+    assert_eq!(
+        (
+            decorations[1].kind,
+            decorations[1].y,
+            decorations[1].name.as_ref()
+        ),
+        (4, -128, None)
+    );
+    let patch = packet.color_patch.expect("a patch");
+    assert_eq!(
+        (patch.start_x, patch.start_y, &patch.colors[..]),
+        (1, 2, &[0x2D, 0x87][..])
+    );
+}
+
+/// From 1.20.3 `map_item_data` is laid out as 26.3 lays it out.
+#[test]
+fn map_item_data_passes_through_from_765() {
+    for protocol in [765, 767, 774, 776] {
+        let mut old = Vec::new();
+        wire::write_varint(
+            &mut old,
+            old_id(protocol, Direction::Clientbound, "map_item_data"),
+        );
+        old.extend(pomme_protocol::vanilla_fixtures::case(
+            "map_item_data/patch",
+        ));
+        assert_eq!(
+            translate_and_read(protocol, old, "map_item_data", pomme_protocol::map::read),
+            pomme_protocol::vanilla_fixtures::decoded(
+                "map_item_data/patch",
+                pomme_protocol::map::read
+            ),
+            "{protocol}"
+        );
+    }
+}
+
+/// The raw handler turns the packet into a map update.
+#[test]
+fn map_item_data_fixture_lands_as_an_event() {
+    let crate::net::NetworkEvent::MapItemData(update) =
+        fixture_event("map_item_data", "map_item_data/patch")
+    else {
+        panic!("expected a map update");
+    };
+    assert_eq!((update.map_id, update.scale, update.locked), (7, 2, true));
+    let name = update.decorations.expect("decorations")[0]
+        .name
+        .clone()
+        .expect("a name");
+    assert_eq!(
+        name.iter()
+            .map(|span| span.text.as_str())
+            .collect::<String>(),
+        "Home"
+    );
+}
+
 /// `player_combat_kill`'s trailing component.
 #[test]
 fn translate_combat_kill_764() {
