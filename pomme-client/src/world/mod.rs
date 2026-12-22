@@ -4,6 +4,7 @@ pub mod block_entity_anim;
 pub mod border;
 pub mod chunk;
 pub mod clock;
+pub mod conduit;
 pub mod environment;
 pub mod level;
 pub mod light;

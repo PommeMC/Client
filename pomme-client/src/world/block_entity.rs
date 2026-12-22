@@ -14,6 +14,7 @@ use crate::net::registry_holder::RegistryHolder;
 use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::block::{BlockStateData, PropMap};
+use crate::world::conduit::ConduitState;
 use crate::world::spawner::Spawner;
 
 #[derive(Clone)]
@@ -26,6 +27,7 @@ pub struct StoredBlockEntity {
     pub sign: Option<Box<SignTexts>>,
     /// An end gateway's beam timers.
     pub gateway: Option<GatewayBeam>,
+    pub conduit: Option<ConduitState>,
     /// A mob spawner's spin and delay.
     pub spawner: Option<Spawner>,
     /// A decorated pot's last wobble.
@@ -47,6 +49,7 @@ impl StoredBlockEntity {
         let sign = matches!(kind, BlockEntityKind::Sign | BlockEntityKind::HangingSign)
             .then(|| Box::new(SignTexts::from_nbt(&nbt)));
         let gateway = (kind == BlockEntityKind::EndGateway).then(|| GatewayBeam::from_nbt(&nbt));
+        let conduit = (kind == BlockEntityKind::Conduit).then(|| ConduitState::from_nbt(&nbt));
         let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
@@ -55,6 +58,7 @@ impl StoredBlockEntity {
             nbt,
             sign,
             gateway,
+            conduit,
             spawner,
             pot_wobble: None,
             vault,
@@ -67,6 +71,11 @@ impl StoredBlockEntity {
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
+        }
+        if let (Some(conduit), Some(old)) =
+            (&mut self.conduit, old.and_then(|old| old.conduit.as_ref()))
+        {
+            conduit.keep_ticks(old);
         }
         if let (Some(spawner), Some(old)) =
             (&mut self.spawner, old.and_then(|old| old.spawner.as_ref()))
@@ -225,6 +234,7 @@ pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
         "decorated_pot" => Some(BlockEntityKind::DecoratedPot),
         "end_portal" => Some(BlockEntityKind::EndPortal),
         "end_gateway" => Some(BlockEntityKind::EndGateway),
+        "conduit" => Some(BlockEntityKind::Conduit),
         _ => None,
     }
 }
@@ -264,6 +274,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::EnderChest
             | BlockEntityKind::ShulkerBox
             | BlockEntityKind::Banner
+            | BlockEntityKind::Conduit
             | BlockEntityKind::DecoratedPot
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
@@ -341,6 +352,15 @@ impl BlockEntities {
                 vault.tick();
             }
         }
+    }
+
+    pub fn conduit_positions(&self) -> Vec<BlockPos> {
+        self.columns
+            .values()
+            .flatten()
+            .filter(|(_, entity)| entity.conduit.is_some())
+            .map(|(pos, _)| *pos)
+            .collect()
     }
 
     /// `Level.tickBlockEntities` for the mob spawners: each one's

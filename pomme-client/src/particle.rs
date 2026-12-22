@@ -55,6 +55,9 @@ enum Kind {
     /// 8-frame animation by age, opaque layer, drifting up on its negative
     /// gravity.
     Poof,
+    /// `FlyTowardsPositionParticle` (the `nautilus`): no collision, drawn
+    /// along a curve to the point it was given, opaque.
+    FlyTowards,
     /// `FlameParticle` (a `RisingParticle`): no collision, a fixed sprite,
     /// a quad that shrinks over its life and block light that rises with it,
     /// opaque layer.
@@ -110,6 +113,8 @@ pub struct Particle {
     v1: f32,
     color: [f32; 3],
     alpha: f32,
+    /// Vanilla `FlyTowardsPositionParticle.xStart`..: where it flies to.
+    start: DVec3,
 }
 
 impl Particle {
@@ -136,6 +141,7 @@ impl Particle {
             v1: 0.0,
             color: [1.0; 3],
             alpha: 1.0,
+            start: pos,
         }
     }
 
@@ -283,6 +289,30 @@ impl Particle {
         p
     }
 
+    /// Vanilla `NautilusProvider`: starts `vel` away from `pos`, where it
+    /// flies to.
+    fn fly_towards(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::base(Kind::FlyTowards, pos + vel, vel);
+        p.start = pos;
+        p.size = 0.1 * (fastrand::f32() * 0.5 + 0.2);
+        let brightness = fastrand::f32() * 0.6 + 0.4;
+        p.color = [0.9 * brightness, 0.9 * brightness, brightness];
+        p.lifetime = (fastrand::f32() * 10.0) as i32 + 30;
+        p.set_sprite(region);
+        p
+    }
+
+    /// `FlyTowardsPositionParticle.tick`'s position, `age` ticks in.
+    fn fly_towards_pos(&self) -> DVec3 {
+        let remaining = 1.0 - self.age as f32 / self.lifetime as f32;
+        let mut sag = 1.0 - remaining;
+        sag *= sag;
+        sag *= sag;
+        let mut at = self.start + self.vel * f64::from(remaining);
+        at.y -= f64::from(sag * 1.2);
+        at
+    }
+
     /// Vanilla `SpriteSet.get(age, lifetime)`: the frame `age` of `lifetime`
     /// falls on, out of `count`.
     fn sprite_index(&self, count: usize) -> usize {
@@ -307,7 +337,8 @@ impl Particle {
             | Kind::Poof
             | Kind::Bubble
             | Kind::Gust
-            | Kind::SmallGust => self.size,
+            | Kind::SmallGust
+            | Kind::FlyTowards => self.size,
         }
     }
 
@@ -315,7 +346,12 @@ impl Particle {
     fn light(&self, world: &WorldLight) -> LightLevels {
         match self.kind {
             // `Particle.getLightCoords`: sky light alone outside loaded chunks.
-            Kind::Terrain | Kind::Smoke | Kind::Poof | Kind::Flame | Kind::Bubble => {
+            Kind::Terrain
+            | Kind::Smoke
+            | Kind::Poof
+            | Kind::Flame
+            | Kind::Bubble
+            | Kind::FlyTowards => {
                 let at = self.pos.floor().as_ivec3();
                 let loaded = world
                     .chunks
@@ -335,19 +371,18 @@ impl Particle {
         }
     }
 
-    /// `getLightCoords` as the shaders read it: a flame adds block light as
-    /// it ages (`LightCoordsUtil.addSmoothBlockEmission`).
+    /// `getLightCoords` as the shaders read it: a flame and a nautilus add
+    /// block light as they age (`LightCoordsUtil.addSmoothBlockEmission`).
     fn light_lane(&self, world: &WorldLight, partial_tick: f32) -> f32 {
         let levels = self.light(world);
-        match self.kind {
-            Kind::Flame => {
-                let progress = (self.age as f32 + partial_tick) / self.lifetime as f32;
-                let emitted = (progress.clamp(0.0, 1.0) * SMOOTH_LIGHT_MAX).trunc();
-                let block = (f32::from(levels.block()) * 16.0 + emitted).min(SMOOTH_LIGHT_MAX);
-                levels.lane() - f32::from(levels.block()) * 16.0 + block
-            }
-            _ => levels.lane(),
-        }
+        let emission = match self.kind {
+            Kind::Flame => (self.age as f32 + partial_tick) / self.lifetime as f32,
+            Kind::FlyTowards => (self.age as f32 / self.lifetime as f32).powi(4),
+            _ => return levels.lane(),
+        };
+        let emitted = (emission.clamp(0.0, 1.0) * SMOOTH_LIGHT_MAX).trunc();
+        let block = (f32::from(levels.block()) * 16.0 + emitted).min(SMOOTH_LIGHT_MAX);
+        levels.lane() - f32::from(levels.block()) * 16.0 + block
     }
 
     /// Vanilla `SingleQuadParticle.setSprite`.
@@ -403,6 +438,11 @@ impl Particle {
                 self.set_sprite(&sprites.small_gust[self.sprite_index(sprites.small_gust.len())]);
                 return true;
             }
+            Kind::FlyTowards => {
+                self.age += 1;
+                self.pos = self.fly_towards_pos();
+                return true;
+            }
             _ => {}
         }
         self.age += 1;
@@ -417,7 +457,7 @@ impl Particle {
                 self.pos = self.box_pos.take().unwrap_or(self.pos) + self.vel;
             }
             // `HugeExplosionParticle.tick` never moves.
-            Kind::Explosion | Kind::Bubble | Kind::Gust | Kind::SmallGust => {}
+            Kind::Explosion | Kind::Bubble | Kind::Gust | Kind::SmallGust | Kind::FlyTowards => {}
         }
         if self.speed_up_when_y_blocked && self.pos.y == self.prev_pos.y {
             self.vel.x *= 1.1;
@@ -429,7 +469,12 @@ impl Particle {
             self.vel.z *= 0.7;
         }
         match self.kind {
-            Kind::Terrain | Kind::Flame | Kind::Bubble | Kind::Gust | Kind::SmallGust => {}
+            Kind::Terrain
+            | Kind::Flame
+            | Kind::Bubble
+            | Kind::Gust
+            | Kind::SmallGust
+            | Kind::FlyTowards => {}
             // `BaseAshSmokeParticle.tick`: `setSpriteFromAge`.
             Kind::Smoke | Kind::Poof => {
                 self.set_sprite(&sprites.generic[self.sprite_index(sprites.generic.len())])
@@ -567,6 +612,9 @@ pub const EXPLOSION_SPRITES: [&str; 16] = [
     "particle/explosion_15",
 ];
 
+/// `assets/minecraft/particles/nautilus.json`'s only sprite.
+pub const NAUTILUS_SPRITE: &str = "particle/nautilus";
+
 /// `assets/minecraft/particles/flame.json`'s only texture.
 pub const FLAME_SPRITE: &str = "particle/flame";
 
@@ -577,6 +625,7 @@ pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
         END_ROD_SPRITES.as_slice(),
         &GENERIC_SPRITES,
         &EXPLOSION_SPRITES,
+        &[NAUTILUS_SPRITE],
         &[FLAME_SPRITE],
         &[BUBBLE_SPRITE],
         &GUST_SPRITES,
@@ -594,6 +643,7 @@ struct ParticleSprites {
     /// `smoke` and `poof`.
     generic: [AtlasRegion; 8],
     explosion: [AtlasRegion; 16],
+    nautilus: AtlasRegion,
     flame: AtlasRegion,
     bubble: AtlasRegion,
     gust: [AtlasRegion; 12],
@@ -765,6 +815,8 @@ pub enum ServerParticleKind {
     Explosion,
     /// `ParticleTypes.EXPLOSION_EMITTER`.
     ExplosionEmitter,
+    /// `ParticleTypes.NAUTILUS`: its speed is the offset it flies in from.
+    Nautilus,
     /// `ParticleTypes.BUBBLE`.
     Bubble,
     /// `ParticleTypes.GUST`.
@@ -794,6 +846,7 @@ impl ServerParticleKind {
             69 => Some(Self::Poof),
             39 => Some(Self::Flame),
             72 => Some(Self::Smoke),
+            85 => Some(Self::Nautilus),
             _ => None,
         }
     }
@@ -806,7 +859,8 @@ impl ServerParticleKind {
             | Self::LargeSmoke
             | Self::Flame
             | Self::Bubble
-            | Self::SmallGust => false,
+            | Self::SmallGust
+            | Self::Nautilus => false,
             // `ParticleTypes.register("gust", true)`.
             Self::Gust | Self::GustEmitterLarge | Self::GustEmitterSmall => true,
             // `ParticleTypes.register("poof", true)`.
@@ -870,6 +924,7 @@ impl ParticleStore {
             end_rod: END_ROD_SPRITES.map(|k| uv_map.get_region(k)),
             generic: GENERIC_SPRITES.map(|k| uv_map.get_region(k)),
             explosion: EXPLOSION_SPRITES.map(|k| uv_map.get_region(k)),
+            nautilus: uv_map.get_region(NAUTILUS_SPRITE),
             flame: uv_map.get_region(FLAME_SPRITE),
             bubble: uv_map.get_region(BUBBLE_SPRITE),
             gust: GUST_SPRITES.map(|k| uv_map.get_region(k)),
@@ -1237,6 +1292,9 @@ impl ParticleStore {
             ServerParticleKind::Bubble => {
                 self.push(Particle::bubble(pos, vel, &self.sprites.bubble))
             }
+            ServerParticleKind::Nautilus => {
+                self.push(Particle::fly_towards(pos, vel, &self.sprites.nautilus))
+            }
             ServerParticleKind::Explosion => {
                 self.push(Particle::explosion(pos, vel.x, &self.sprites.explosion))
             }
@@ -1507,6 +1565,7 @@ mod tests {
             end_rod: numbered_frames(),
             generic: numbered_frames(),
             explosion: numbered_frames(),
+            nautilus: AtlasRegion::UNIT,
             flame: AtlasRegion::UNIT,
             bubble: AtlasRegion::UNIT,
             gust: numbered_frames(),
@@ -1543,6 +1602,30 @@ mod tests {
         let vel = flame.vel;
         flame.tick(&chunks, BlockStateTable::native(), &sprites);
         assert_eq!(flame.pos, start + vel);
+    }
+
+    #[test]
+    fn a_nautilus_flies_to_its_point_sagging_and_brightening() {
+        let chunks = ChunkStore::new(8);
+        let world = WorldLight {
+            chunks: &chunks,
+            table: BlockStateTable::native(),
+        };
+        let sprites = sprites();
+        let (end, offset) = (DVec3::new(0.5, 64.0, 0.5), DVec3::new(2.0, -1.0, 0.0));
+        let mut nautilus = Particle::fly_towards(end, offset, &sprites.nautilus);
+        assert_eq!(nautilus.pos, end + offset);
+        assert!((30..40).contains(&nautilus.lifetime));
+        assert_eq!(
+            nautilus.light_lane(&world, 0.0),
+            LightLevels::new(15, 0).lane()
+        );
+        while nautilus.tick(&chunks, BlockStateTable::native(), &sprites) {}
+        assert_eq!(nautilus.pos, end - DVec3::Y * f64::from(1.2_f32));
+        assert_eq!(
+            nautilus.light_lane(&world, 0.0),
+            LightLevels::new(15, 0).lane() + SMOOTH_LIGHT_MAX
+        );
     }
 
     /// `HugeExplosionParticle`'s constructor: a lifetime of 6 to 9, a grey

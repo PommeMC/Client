@@ -13,7 +13,8 @@ use super::json_bundle::JsonBundle;
 use super::render_assets::{FaceTextures, LoadProgress, Tint};
 use crate::assets::AssetId;
 use crate::renderer::block_entity_model::{
-    POT_BASE_PARTS, SkullKind, bake_decorated_pot_model, bake_shield_model, bake_skull_model,
+    POT_BASE_PARTS, SkullKind, bake_conduit_models, bake_decorated_pot_model, bake_shield_model,
+    bake_skull_model,
 };
 use crate::renderer::chunk::mesher::Colormap;
 use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
@@ -1171,6 +1172,19 @@ pub fn bake_item_models(
         shield.gui_light,
     );
     register_special("shield", &shield, model);
+
+    // `ConduitSpecialRenderer`, under the item's own translation.
+    let conduit = resolve_model("item/conduit", inputs, &mut model_cache);
+    let [shell, ..] = bake_conduit_models();
+    let model = bake_entity_item_model(
+        &shell,
+        Mat4::from_translation(Vec3::splat(0.5)),
+        "entity/conduit/base",
+        (32, 16),
+        conduit.gui_transform,
+        conduit.gui_light,
+    );
+    register_special("conduit", &conduit, model);
 
     // `DecoratedPotSpecialRenderer` with the blank sides; `pot_item_variant`
     // gives the stacks with sherds theirs.
