@@ -422,7 +422,8 @@ async fn login_sequence(
                     crate::ui::text::strip_formatting(&reason),
                 ));
             }
-            // TODO: vanilla answers from the cookies an earlier transfer stored.
+            // TODO: vanilla answers from the cookies an earlier transfer
+            // stored.
             LoginPacket::CookieRequest(key) => {
                 send_login(
                     conn,
@@ -573,6 +574,14 @@ async fn config_sequence(
                 }
                 forward_tags(event_tx, &tags);
             }
+            ConfigFrame::Config(ConfigPacket::EnabledFeatures(features)) => send_ordered(
+                event_tx,
+                NetworkEvent::EnabledFeatures {
+                    minecart_improvements: features
+                        .iter()
+                        .any(|feature| feature == MINECART_IMPROVEMENTS_FEATURE),
+                },
+            ),
             ConfigFrame::Config(ConfigPacket::SelectKnownPacks(offered)) => {
                 let known = registries.select_packs(protocol, &offered);
                 write_config_frame(conn, ServerboundConfig::SelectKnownPacks(known).encode())
@@ -616,7 +625,8 @@ async fn config_sequence(
                     super::lifecycle_wire::disconnect_reason(&reason),
                 ));
             }
-            // TODO: vanilla answers from the cookies an earlier transfer stored.
+            // TODO: vanilla answers from the cookies an earlier transfer
+            // stored.
             ConfigFrame::Config(ConfigPacket::CookieRequest(key)) => {
                 let response = ServerboundConfig::CookieResponse { key, payload: None };
                 write_config_frame(conn, response.encode()).await?;
@@ -738,6 +748,8 @@ pub(super) fn chat_types_from_registry_holder(
 
 /// The registry the dialog glyphs and holders resolve against.
 const DIALOG_REGISTRY: &str = "minecraft:dialog";
+/// `FeatureFlags.MINECART_IMPROVEMENTS`, which `useExperimentalMovement` reads.
+const MINECART_IMPROVEMENTS_FEATURE: &str = "minecraft:minecart_improvements";
 
 fn dialog_registry_key() -> pomme_registry::identifier::Identifier {
     DIALOG_REGISTRY.into()

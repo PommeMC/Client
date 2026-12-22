@@ -4,8 +4,10 @@ use pomme_registry::builtin::BlockEntityKind;
 
 use crate::position::BlockPos;
 use crate::renderer::camera::CameraUniform;
+use crate::renderer::chunk::atlas::{MAX_MIP_LEVEL, MippedSprite, SpritePlayback};
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::entity_model::{BakedEntityModel, EntityVertex, ModelConvention, PartAnim};
+use crate::renderer::pipelines::block_overlay;
 use crate::renderer::pipelines::entity_renderer::{
     BlendMode, ENTITY_ALPHA_CUTOFF, ModelInput, WHITE_TINT, create_pipeline, fallback_texture,
 };
@@ -32,6 +34,147 @@ pub struct BlockEntityRenderInfo {
     /// `yaw`.
     pub placement: Option<(u32, glam::Mat4)>,
     pub banner: Option<BannerRender>,
+    pub conduit: Option<ConduitRender>,
+    pub pot: Option<PotRender>,
+}
+
+/// `ConduitRenderState`, with the camera the eye faces.
+pub struct ConduitRender {
+    pub is_active: bool,
+    /// `activeRotation`, in radians.
+    pub active_rotation: f32,
+    pub anim_time: f32,
+    pub tick_count: i32,
+    pub is_hunting: bool,
+    pub camera_orientation: glam::Mat3,
+}
+
+/// One draw of the conduit, its matrix block-local.
+struct ConduitPart {
+    model: ConduitModel,
+    texture: ConduitTexture,
+    matrix: glam::Mat4,
+}
+
+/// `ConduitRenderer.submit`'s draws, in order.
+fn conduit_parts(conduit: &ConduitRender) -> Vec<ConduitPart> {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    use crate::physics::movement::mth_sin;
+
+    let part = |model, texture, matrix| ConduitPart {
+        model,
+        texture,
+        matrix,
+    };
+    let center = glam::Vec3::splat(0.5);
+    if !conduit.is_active {
+        let turn = glam::Mat4::from_rotation_y(conduit.active_rotation.to_radians());
+        return vec![part(
+            ConduitModel::Shell,
+            ConduitTexture::Shell,
+            glam::Mat4::from_translation(center) * turn,
+        )];
+    }
+    let mut bob = mth_sin(conduit.anim_time * 0.1) / 2.0 + 0.5;
+    bob = bob * bob + bob;
+    let float_center = glam::Vec3::new(0.5, 0.3 + bob * 0.2, 0.5);
+    let axis = glam::Vec3::new(0.5, 1.0, 0.5).normalize();
+    let (wind_texture, wind_turn) = match conduit.tick_count / 66 % 3 {
+        1 => (
+            ConduitTexture::VerticalWind,
+            glam::Mat4::from_rotation_x(FRAC_PI_2),
+        ),
+        2 => (ConduitTexture::Wind, glam::Mat4::from_rotation_z(FRAC_PI_2)),
+        _ => (ConduitTexture::Wind, glam::Mat4::IDENTITY),
+    };
+    let wind = |matrix| part(ConduitModel::Wind, wind_texture, matrix);
+    let eye_texture = if conduit.is_hunting {
+        ConduitTexture::OpenEye
+    } else {
+        ConduitTexture::ClosedEye
+    };
+    vec![
+        part(
+            ConduitModel::Cage,
+            ConduitTexture::Cage,
+            glam::Mat4::from_translation(float_center)
+                * glam::Mat4::from_axis_angle(axis, conduit.active_rotation),
+        ),
+        wind(glam::Mat4::from_translation(center) * wind_turn),
+        wind(
+            glam::Mat4::from_translation(center)
+                * glam::Mat4::from_scale(glam::Vec3::splat(0.875))
+                * glam::Mat4::from_quat(glam::Quat::from_euler(glam::EulerRot::XYZ, PI, 0.0, PI)),
+        ),
+        part(
+            ConduitModel::Eye,
+            eye_texture,
+            glam::Mat4::from_translation(float_center)
+                * glam::Mat4::from_scale(glam::Vec3::splat(0.5))
+                * glam::Mat4::from_quat(glam::Quat::from_mat3(&conduit.camera_orientation))
+                * glam::Mat4::from_rotation_z(PI)
+                * glam::Mat4::from_rotation_y(PI)
+                * glam::Mat4::from_scale(glam::Vec3::splat(4.0 / 3.0)),
+        ),
+    ]
+}
+
+/// `info`'s block corner, relative to `anchor`.
+fn block_matrix(info: &BlockEntityRenderInfo, anchor: glam::DVec3) -> glam::Mat4 {
+    glam::Mat4::from_translation((info.pos.corner() - anchor).as_vec3())
+}
+
+/// `ConduitRenderer.submit`'s crumbling overlay: the shell, or the cage while
+/// it is active, which are the only parts it passes `breakProgress` to.
+pub fn conduit_crumbling(
+    info: &BlockEntityRenderInfo,
+    anchor: glam::DVec3,
+) -> Vec<block_overlay::OverlayVertex> {
+    let Some(conduit) = &info.conduit else {
+        return Vec::new();
+    };
+    let models = block_entity_model::bake_conduit_models();
+    let origin = (info.pos.corner() - anchor).as_vec3();
+    let mut vertices = Vec::new();
+    for part in conduit_parts(conduit) {
+        if matches!(part.model, ConduitModel::Shell | ConduitModel::Cage) {
+            block_overlay::push_model_triangles(
+                &mut vertices,
+                &models[part.model as usize].vertices,
+                part.matrix,
+                origin.to_array(),
+            );
+        }
+    }
+    vertices
+}
+
+/// Indexes [`CONDUIT_TEXTURES`].
+#[derive(Clone, Copy)]
+enum ConduitTexture {
+    Shell,
+    Cage,
+    Wind,
+    VerticalWind,
+    ClosedEye,
+    OpenEye,
+}
+
+/// Indexes `bake_conduit_models`.
+#[derive(Clone, Copy)]
+enum ConduitModel {
+    Shell,
+    Cage,
+    Wind,
+    Eye,
+}
+
+/// A decorated pot's four sides.
+pub struct PotRender {
+    /// `DecoratedPotRenderer.getSideSprite`'s pattern `asset_id` per side, in
+    /// front, back, left, right; `None` is the blank side.
+    pub sides: [Option<String>; 4],
 }
 
 /// A banner's sway and the layers drawn over its flag.
@@ -67,6 +210,18 @@ impl TextureSlot {
     fn destroy(&mut self, device: &rhi::backend::Device) {
         std::mem::take(&mut self.texture).destroy(device);
         self.set.destroy(device);
+    }
+}
+
+/// A sprite of the block atlas, each of its frames in a texture of its own.
+struct SpriteSlots {
+    frames: Vec<TextureSlot>,
+    playback: SpritePlayback,
+}
+
+impl SpriteSlots {
+    fn shown(&self) -> &TextureSlot {
+        &self.frames[self.playback.slot()]
     }
 }
 
@@ -107,6 +262,16 @@ macro_rules! sign_textures {
     };
 }
 
+/// `ConduitRenderer.MAPPER`'s sprites, in [`ConduitTexture`] order.
+const CONDUIT_TEXTURES: [ResourceId; 6] = [
+    resource_id!("minecraft:textures/entity/conduit/base.png"),
+    resource_id!("minecraft:textures/entity/conduit/cage.png"),
+    resource_id!("minecraft:textures/entity/conduit/wind.png"),
+    resource_id!("minecraft:textures/entity/conduit/wind_vertical.png"),
+    resource_id!("minecraft:textures/entity/conduit/closed_eye.png"),
+    resource_id!("minecraft:textures/entity/conduit/open_eye.png"),
+];
+
 const SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("");
 
 /// `Sheets.BANNER_BASE`: the pole, bar and flag.
@@ -121,6 +286,17 @@ pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
 /// Where the banner pattern textures are, `Sheets.BANNER_MAPPER`'s
 /// `entity/banner` under `textures/`.
 const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
+/// `Sheets.DECORATED_POT_BASE`: the neck and the top and bottom planes.
+const DECORATED_POT_TEXTURES: &[&[ResourceId]] = &[&[resource_id!(
+    "minecraft:textures/entity/decorated_pot/decorated_pot_base.png"
+)]];
+
+/// Where the decorated pot's side textures are, `Sheets.DECORATED_POT_MAPPER`'s
+/// `entity/decorated_pot` under `textures/`.
+const DECORATED_POT_DIR: &str = "textures/entity/decorated_pot";
+
+/// `Sheets.DECORATED_POT_SIDE`: a side with no pattern.
+const POT_SIDE_BLANK: &str = "minecraft:decorated_pot_side";
 const HANGING_SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("hanging/");
 
 /// A texture only the assets from before 26.2 have. From 26.2 a sign is a
@@ -232,11 +408,9 @@ fn model_matrix(
     model: &BakedEntityModel,
     anchor: glam::DVec3,
 ) -> glam::Mat4 {
-    let block_min =
-        glam::DVec3::new(info.pos.x as f64, info.pos.y as f64, info.pos.z as f64) - anchor;
-    let block_center = (block_min + glam::DVec3::new(0.5, 0.0, 0.5)).as_vec3();
+    let block_center = (info.pos.corner() - anchor + glam::DVec3::new(0.5, 0.0, 0.5)).as_vec3();
     match (info.placement, model.convention) {
-        (Some((_, placement)), _) => glam::Mat4::from_translation(block_min.as_vec3()) * placement,
+        (Some((_, placement)), _) => block_matrix(info, anchor) * placement,
         // With the 180 yaw offset and the convention's baked-in flip
         // this reproduces vanilla's block-entity `scale(1,-1,-1)`.
         (None, ModelConvention::EntityYDown) => {
@@ -269,6 +443,16 @@ fn push_part(
     bytes[80..96].copy_from_slice(bytemuck::cast_slice(&no_overlay));
     bytes[96..112].copy_from_slice(bytemuck::cast_slice(&uv_params));
     pass.set_push_constants(rhi::ShaderStages::VERTEX, 0, &bytes);
+}
+
+/// How many of `model`'s parts take the kind's own texture: a decorated pot's
+/// sides are drawn apart, each in its pattern's.
+fn base_part_count(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> usize {
+    if info.pot.is_some() {
+        block_entity_model::POT_BASE_PARTS
+    } else {
+        model.part_ranges.len()
+    }
 }
 
 /// The parts' pose: a chest's or shulker box's lid, or a banner's flag.
@@ -467,10 +651,23 @@ fn base_kind_definitions() -> Vec<KindDef> {
             tex_size: 64,
         },
         KindDef {
+            kind: BlockEntityKind::Conduit,
+            models: block_entity_model::bake_conduit_models().into(),
+            // Drawn from `conduit_sprites`.
+            tex_variants: &[],
+            tex_size: 16,
+        },
+        KindDef {
             kind: BlockEntityKind::Banner,
             models: block_entity_model::bake_banner_models().into(),
             tex_variants: BANNER_TEXTURES,
             tex_size: 64,
+        },
+        KindDef {
+            kind: BlockEntityKind::DecoratedPot,
+            models: vec![block_entity_model::bake_decorated_pot_model()],
+            tex_variants: DECORATED_POT_TEXTURES,
+            tex_size: 32,
         },
     ]
 }
@@ -490,9 +687,15 @@ pub struct BlockEntityPipeline {
     /// binds at set 3.
     pub pack_binding: Option<super::shaderpack::PackBinding>,
     texture_sampler: rhi::backend::Sampler,
+    /// The block atlas's sampler, for `conduit_sprites`.
+    mipped_sampler: rhi::backend::Sampler,
     entries: HashMap<BlockEntityKind, KindEntry>,
+    /// By [`ConduitTexture`].
+    conduit_sprites: [SpriteSlots; 6],
     /// Banner pattern textures by `asset_id`.
     banner_patterns: HashMap<String, TextureSlot>,
+    /// The decorated pot's side textures by `asset_id`.
+    pot_sides: HashMap<String, TextureSlot>,
 }
 
 impl BlockEntityPipeline {
@@ -525,6 +728,10 @@ impl BlockEntityPipeline {
         );
 
         let texture_sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST);
+        let mipped_sampler = rhi::backend::create_sampler(
+            device,
+            &rhi::SamplerDesc::NEAREST.with_mips(MAX_MIP_LEVEL + 1),
+        );
 
         let mut entries = HashMap::new();
         let mut pending_uploads: Vec<util::PendingImageUpload> = Vec::new();
@@ -543,22 +750,38 @@ impl BlockEntityPipeline {
             );
             entries.insert(def.kind, entry);
         }
-        let banner_patterns = banner_pattern_ids(resources)
-            .into_iter()
-            .map(|(asset_id, id)| {
-                let slot = build_texture_slot(
-                    device,
-                    texture_layout,
-                    texture_sampler,
-                    resources,
-                    &[id],
-                    64,
-                    &mut pending_uploads,
-                    &mut staging_to_free,
-                );
-                (asset_id, slot)
-            })
-            .collect();
+        let mut texture_set = |dir| {
+            entity_texture_ids(resources, dir)
+                .into_iter()
+                .map(|(asset_id, id)| {
+                    let slot = build_texture_slot(
+                        device,
+                        texture_layout,
+                        texture_sampler,
+                        resources,
+                        &[id],
+                        64,
+                        &mut pending_uploads,
+                        &mut staging_to_free,
+                    );
+                    (asset_id, slot)
+                })
+                .collect::<HashMap<_, _>>()
+        };
+        let banner_patterns = texture_set(BANNER_PATTERN_DIR);
+        let pot_sides = texture_set(DECORATED_POT_DIR);
+
+        let conduit_sprites = CONDUIT_TEXTURES.map(|id| {
+            build_sprite_slots(
+                device,
+                texture_layout,
+                mipped_sampler,
+                resources,
+                &id,
+                &mut pending_uploads,
+                &mut staging_to_free,
+            )
+        });
 
         util::upload_images_batched(device, &pending_uploads);
 
@@ -575,8 +798,24 @@ impl BlockEntityPipeline {
             lightmap_set: lightmap.group,
             pack_binding: None,
             texture_sampler,
+            mipped_sampler,
             entries,
+            conduit_sprites,
             banner_patterns,
+            pot_sides,
+        }
+    }
+
+    /// The block atlas's `cycleAnimationFrames`, for the sprites drawn here.
+    pub fn tick_animations(&mut self) {
+        for sprite in &mut self.conduit_sprites {
+            sprite.playback.tick();
+        }
+    }
+
+    pub fn hold_animations(&mut self) {
+        for sprite in &mut self.conduit_sprites {
+            sprite.playback.hold();
         }
     }
 
@@ -608,15 +847,19 @@ impl BlockEntityPipeline {
             let Some(entry) = self.entries.get(&info.kind) else {
                 continue;
             };
-            let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
-            let slot = &entry.textures[variant_idx];
-
             let entry_ptr: *const KindEntry = entry;
             if bound_entry != entry_ptr {
                 pass.set_vertex_buffer(0, entry.vertex_buffer.handle());
                 bound_entry = entry_ptr;
                 bound_set = rhi::backend::BindGroup::default();
             }
+            if let Some(conduit) = &info.conduit {
+                self.draw_conduit(pass, frame, anchor, entry, info, conduit);
+                bound_set = rhi::backend::BindGroup::default();
+                continue;
+            }
+            let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
+            let slot = &entry.textures[variant_idx];
             if bound_set != slot.set {
                 self.bind_texture(pass, frame, slot.set);
                 bound_set = slot.set;
@@ -625,14 +868,72 @@ impl BlockEntityPipeline {
             let model = placed_model(entry, info);
             let model_mat = model_matrix(info, model, anchor);
             let part_transforms = model.compute_part_transforms(&part_anim(info, model));
-            for (i, &(start, count)) in model.part_ranges.iter().enumerate() {
+            let drawn = base_part_count(info, model);
+            for (i, &(start, count)) in model.part_ranges.iter().enumerate().take(drawn) {
                 if count > 0 {
                     push_part(pass, model_mat * part_transforms[i], WHITE_TINT, info.light);
                     pass.draw(count, 1, start, 0);
                 }
             }
         }
+        self.draw_pot_sides(pass, frame, anchor, items);
         self.draw_banner_patterns(pass, frame, anchor, items);
+    }
+
+    /// `ConduitRenderer.submit`.
+    fn draw_conduit(
+        &self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        anchor: glam::DVec3,
+        entry: &KindEntry,
+        info: &BlockEntityRenderInfo,
+        conduit: &ConduitRender,
+    ) {
+        let block = block_matrix(info, anchor);
+        for part in conduit_parts(conduit) {
+            let (start, count) = entry.models[part.model as usize].part_ranges[0];
+            let sprite = &self.conduit_sprites[part.texture as usize];
+            self.bind_texture(pass, frame, sprite.shown().set);
+            push_part(pass, block * part.matrix, WHITE_TINT, info.light);
+            pass.draw(count, 1, start, 0);
+        }
+    }
+
+    /// `DecoratedPotRenderer.submit`: each side in its pattern's texture.
+    fn draw_pot_sides(
+        &self,
+        pass: &mut rhi::backend::RenderPassEncoder,
+        frame: usize,
+        anchor: glam::DVec3,
+        items: &[BlockEntityRenderInfo],
+    ) {
+        let Some(entry) = self.entries.get(&BlockEntityKind::DecoratedPot) else {
+            return;
+        };
+        for (info, pot) in items
+            .iter()
+            .filter_map(|info| Some((info, info.pot.as_ref()?)))
+        {
+            let model = placed_model(entry, info);
+            let model_mat = model_matrix(info, model, anchor);
+            let transforms = model.compute_part_transforms(&PartAnim::default());
+            pass.set_vertex_buffer(0, entry.vertex_buffer.handle());
+            for (side, asset_id) in pot.sides.iter().enumerate() {
+                let part = block_entity_model::POT_BASE_PARTS + side;
+                let Some(slot) = self
+                    .pot_sides
+                    .get(asset_id.as_deref().unwrap_or(POT_SIDE_BLANK))
+                    .or_else(|| self.pot_sides.get(POT_SIDE_BLANK))
+                else {
+                    continue;
+                };
+                let (start, count) = model.part_ranges[part];
+                self.bind_texture(pass, frame, slot.set);
+                push_part(pass, model_mat * transforms[part], WHITE_TINT, info.light);
+                pass.draw(count, 1, start, 0);
+            }
+        }
     }
 
     /// `BannerRenderer.submitPatterns`: each layer redraws the flag in its
@@ -710,13 +1011,19 @@ impl BlockEntityPipeline {
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
         util::destroy_buffers(device, &mut self.camera_buffers);
         self.texture_sampler.destroy(device);
+        self.mipped_sampler.destroy(device);
         for entry in self.entries.values_mut() {
             std::mem::take(&mut entry.vertex_buffer).destroy(device);
             for slot in entry.textures.iter_mut() {
                 slot.destroy(device);
             }
         }
-        for slot in self.banner_patterns.values_mut() {
+        for slot in self
+            .banner_patterns
+            .values_mut()
+            .chain(self.pot_sides.values_mut())
+            .chain(self.conduit_sprites.iter_mut().flat_map(|s| &mut s.frames))
+        {
             slot.destroy(device);
         }
 
@@ -739,11 +1046,11 @@ fn create_pipelines(
         .map(|blend| create_pipeline(device, targets, layout, blend, ModelInput::PushConstant))
 }
 
-/// Every pattern texture under [`BANNER_PATTERN_DIR`], by the `asset_id`
-/// that names it (`Sheets.getBannerSprite`).
-fn banner_pattern_ids(resources: &dyn ResourceManager) -> Vec<(String, ResourceId)> {
-    let prefix = format!("{BANNER_PATTERN_DIR}/");
-    match resources.list_resources(BANNER_PATTERN_DIR, &|id| id.path().ends_with(".png")) {
+/// Every texture under `dir`, by the `asset_id` that names it
+/// (`Sheets.getBannerSprite`, `Sheets.DECORATED_POT_MAPPER`).
+fn entity_texture_ids(resources: &dyn ResourceManager, dir: &str) -> Vec<(String, ResourceId)> {
+    let prefix = format!("{dir}/");
+    match resources.list_resources(dir, &|id| id.path().ends_with(".png")) {
         Ok(entries) => entries
             .into_keys()
             .filter_map(|id| {
@@ -752,7 +1059,7 @@ fn banner_pattern_ids(resources: &dyn ResourceManager) -> Vec<(String, ResourceI
             })
             .collect(),
         Err(error) => {
-            tracing::warn!("Failed to list banner pattern textures: {error}");
+            tracing::warn!("Failed to list {dir} textures: {error}");
             Vec::new()
         }
     }
@@ -827,9 +1134,75 @@ fn build_texture_slot(
             fallback_texture(fallback_tex_size)
         });
 
+    upload_texture_slot(
+        device,
+        texture_layout,
+        texture_sampler,
+        (width, height),
+        &[pixels],
+        pending_uploads,
+        staging_to_free,
+    )
+}
+
+/// The sprite `id` as the block atlas has it, or the fallback texture.
+fn build_sprite_slots(
+    device: &rhi::backend::Device,
+    texture_layout: rhi::backend::BindGroupLayout,
+    mipped_sampler: rhi::backend::Sampler,
+    resources: &dyn ResourceManager,
+    id: &ResourceId,
+    pending_uploads: &mut Vec<util::PendingImageUpload>,
+    staging_to_free: &mut Vec<rhi::backend::Buffer>,
+) -> SpriteSlots {
+    let sprite = MippedSprite::load(resources, id).unwrap_or_else(|| {
+        tracing::warn!("Failed to load BE sprite {id}, using fallback");
+        let (pixels, width, height) = fallback_texture(16);
+        MippedSprite {
+            size: (width, height),
+            frames: vec![vec![pixels]],
+            playback: SpritePlayback::still(),
+        }
+    });
+    let frames = sprite
+        .frames
+        .iter()
+        .map(|levels| {
+            upload_texture_slot(
+                device,
+                texture_layout,
+                mipped_sampler,
+                sprite.size,
+                levels,
+                pending_uploads,
+                staging_to_free,
+            )
+        })
+        .collect();
+    SpriteSlots {
+        frames,
+        playback: sprite.playback,
+    }
+}
+
+/// A texture of mip `levels`, level 0 first.
+fn upload_texture_slot(
+    device: &rhi::backend::Device,
+    texture_layout: rhi::backend::BindGroupLayout,
+    sampler: rhi::backend::Sampler,
+    (width, height): (u32, u32),
+    levels: &[Vec<u8>],
+    pending_uploads: &mut Vec<util::PendingImageUpload>,
+    staging_to_free: &mut Vec<rhi::backend::Buffer>,
+) -> TextureSlot {
+    let mip_levels = levels.len() as u32;
+    let pixels = levels.concat();
     let texture = rhi::backend::Texture::new(
         device,
-        &util::sampled_texture_desc("block_entity_texture", width, height),
+        &rhi::TextureDesc {
+            mip_levels,
+            ..util::sampled_texture_desc("block_entity_texture", width, height)
+        },
     );
     let staging = rhi::backend::Buffer::with_data(
         device,
@@ -843,11 +1216,11 @@ fn build_texture_slot(
         image: texture.handle(),
         width,
         height,
-        mip_levels: 1,
+        mip_levels,
     });
     staging_to_free.push(staging);
 
-    let set = util::create_texture_group(device, texture_layout, texture.handle(), texture_sampler);
+    let set = util::create_texture_group(device, texture_layout, texture.handle(), sampler);
 
     TextureSlot { texture, set }
 }

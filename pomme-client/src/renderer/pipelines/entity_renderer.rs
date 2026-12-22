@@ -8,9 +8,10 @@ use serde::Deserialize;
 
 use crate::entity::components::Position;
 use crate::entity::dimensions;
+use crate::entity::minecart::MINECART_KINDS;
 use crate::player::default_skin;
 use crate::renderer::camera::CameraUniform;
-use crate::renderer::chunk::block_lighter::{LightLevels, UNLIT_LANE};
+use crate::renderer::chunk::block_lighter::{LightLevels, NO_CARDINAL_LIGHTING, UNLIT_LANE};
 use crate::renderer::entity_model::{BakedEntityModel, EntityVertex};
 use crate::renderer::pipelines::held_item;
 use crate::renderer::pipelines::lightmap::Lightmap;
@@ -309,6 +310,7 @@ pub struct EntityRenderInfo {
     pub guardian: entity_model::GuardianAnims,
     pub creaking: entity_model::CreakingAnims,
     pub warden: entity_model::WardenAnims,
+    pub breeze: entity_model::BreezeAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
     /// `EndCrystalRenderState.showsBottom`.
@@ -450,6 +452,7 @@ impl Default for EntityRenderInfo {
             guardian: entity_model::GuardianAnims::default(),
             creaking: entity_model::CreakingAnims::default(),
             warden: entity_model::WardenAnims::default(),
+            breeze: entity_model::BreezeAnims::default(),
             arrow_shake: 0.0,
             crystal_shows_bottom: true,
             crystal_beam: None,
@@ -528,6 +531,10 @@ enum OverlayKind {
     /// Additive, full-bright, depth-writing, scrolling UV — charged creeper
     /// swirl.
     SwirlAdditive,
+    /// Translucent, depth-writing, uncolored by the hurt flash, lit without
+    /// per-face shading and never outlined, with a scrolling U: the breeze's
+    /// wind and the wind charge (`RenderTypes.breezeWind`).
+    BreezeWind,
     /// Depth only, no colour: a boat's water patch (`RenderTypes.waterMask`),
     /// which keeps water out of its hull.
     WaterMask,
@@ -745,6 +752,8 @@ const HURT_OVERLAY: [f32; 4] = [1.0, 0.0, 0.0, 178.0 / 255.0];
 pub(crate) const NO_OVERLAY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 pub(super) const ENTITY_ALPHA_CUTOFF: f32 = 0.5;
 pub(crate) const ARMOR_ALPHA_CUTOFF: f32 = 0.1;
+/// `ENTITY_TRANSLUCENT` and `BREEZE_WIND`'s `ALPHA_CUTOUT`.
+const TRANSLUCENT_ALPHA_CUTOFF: f32 = 0.1;
 
 pub const WOOL_COLOR_RGBA: [[f32; 4]; 16] = [
     rgb(0xF0F0F0), // 0 white
@@ -1151,6 +1160,8 @@ enum AnimationType {
     Guardian,
     Creaking,
     Warden,
+    Breeze,
+    WindCharge,
     Witch,
     Wolf,
     /// Cat and ocelot (ocelots only drive the crouch/sprint inputs).
@@ -1612,6 +1623,18 @@ fn mob_definitions() -> Vec<MobDef> {
         }
     }
 
+    // Vanilla `BreezeWindLayer`.
+    fn wind(
+        model: BakedEntityModel,
+        tex_variants: &'static [&'static [ResourceId]],
+        tex_size: u32,
+    ) -> VariantDef {
+        VariantDef {
+            overlay_kind: OverlayKind::BreezeWind,
+            ..opaque(model, tex_variants, tex_size)
+        }
+    }
+
     fn outlined_when_invisible(def: VariantDef) -> VariantDef {
         VariantDef {
             invisible_outline: true,
@@ -1766,7 +1789,8 @@ fn mob_definitions() -> Vec<MobDef> {
             baby_overlays: vec![],
         },
         // Vanilla `HappyGhastRenderer`. Slot 0 is `RopesLayer`; the harness
-        // draws in the equipment pass (`EntityRenderInfo::happy_ghast_harness`).
+        // draws in the equipment pass
+        // (`EntityRenderInfo::happy_ghast_harness`).
         MobDef {
             kind: EntityKind::HappyGhast,
             anim: AnimationType::Ghast,
@@ -1866,9 +1890,10 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![],
             baby_overlays: vec![],
         },
-        // TODO: `BeeStingerLayer` (stingers stuck in players, `BeeStingerModel`).
-        // TODO: `BeeFlyingSoundInstance` / `BeeAggressiveSoundInstance`, the
-        // looping buzz `postAddEntitySoundInstance` starts per bee; its volume
+        // TODO: `BeeStingerLayer` (stingers stuck in players,
+        // `BeeStingerModel`). TODO: `BeeFlyingSoundInstance` /
+        // `BeeAggressiveSoundInstance`, the looping buzz
+        // `postAddEntitySoundInstance` starts per bee; its volume
         // and pitch follow the bee's speed each tick, which the audio engine
         // can't change on a playing sound yet.
         MobDef {
@@ -2163,8 +2188,8 @@ fn mob_definitions() -> Vec<MobDef> {
             anim: AnimationType::Quadruped,
             adult: vec![opaque(entity_model::bake_creeper_model(), CREEPER_TEX, 64)],
             baby: None,
-            // Slot 0: charged-creeper energy swirl (additive, scrolling), shown only
-            // when `powered` (gated via overlay_tints in entity_extras).
+            // Slot 0: charged-creeper energy swirl (additive, scrolling), shown
+            // only when `powered` (gated via overlay_tints in entity_extras).
             adult_overlays: vec![swirl(entity_model::bake_creeper_model(), CREEPER_ARMOR_TEX)],
             baby_overlays: vec![],
         },
@@ -2215,8 +2240,8 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![eyes(entity_model::bake_spider_model(), SPIDER_EYES_TEX, 64)],
             baby_overlays: vec![],
         },
-        // Vanilla `CaveSpiderRenderer`: the spider's renderer with the 0.7-scaled
-        // model, its own texture and the same eyes layer.
+        // Vanilla `CaveSpiderRenderer`: the spider's renderer with the
+        // 0.7-scaled model, its own texture and the same eyes layer.
         MobDef {
             kind: EntityKind::CaveSpider,
             anim: AnimationType::Spider,
@@ -2722,6 +2747,7 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
+    const MINECART_TEX: &[&[ResourceId]] = tex_table!("minecart" => "minecart");
     const SHULKER_BULLET_TEX: &[&[ResourceId]] = tex_table!("shulker" => "spark");
     // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
     const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
@@ -2737,6 +2763,12 @@ fn mob_definitions() -> Vec<MobDef> {
     const PHANTOM_EYES_TEX: &[&[ResourceId]] = tex_table!("phantom" => "phantom_eyes");
     const GUARDIAN_TEX: &[&[ResourceId]] = tex_table!("guardian" => "guardian");
     const CREAKING_TEX: &[&[ResourceId]] = tex_table!("creaking" => "creaking");
+    const BREEZE_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze");
+    const BREEZE_WIND_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze_wind");
+    const BREEZE_EYES_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze_eyes");
+    const WIND_CHARGE_TEX: &[&[ResourceId]] = &[&[resource_id!(
+        "minecraft:textures/entity/projectiles/wind_charge.png"
+    )]];
     const WARDEN_TEX: &[&[ResourceId]] = tex_table!("warden" => "warden");
     const WARDEN_BIOLUMINESCENT_TEX: &[&[ResourceId]] =
         tex_table!("warden" => "warden_bioluminescent_layer");
@@ -2771,7 +2803,8 @@ fn mob_definitions() -> Vec<MobDef> {
         )
     };
     defs.extend([
-        // `TippableArrowRenderer` (variant 1 tipped) and `SpectralArrowRenderer`.
+        // `TippableArrowRenderer` (variant 1 tipped) and
+        // `SpectralArrowRenderer`.
         single(
             EntityKind::Arrow,
             AnimationType::Arrow,
@@ -2861,6 +2894,30 @@ fn mob_definitions() -> Vec<MobDef> {
                 opaque(entity_model::bake_creaking_model(), CREAKING_TEX, 64),
             )
         },
+        // `BreezeRenderer`: the wind and eyes layers draw in the order they
+        // were added.
+        MobDef {
+            adult_overlays: vec![
+                wind(entity_model::bake_breeze_wind_model(), BREEZE_WIND_TEX, 128),
+                eyes(entity_model::bake_breeze_eyes_model(), BREEZE_EYES_TEX, 32),
+            ],
+            ..single(
+                EntityKind::Breeze,
+                AnimationType::Breeze,
+                translucent(entity_model::bake_breeze_model(), BREEZE_TEX, 32),
+            )
+        },
+        // `WindChargeRenderer`, for the player's charge and the breeze's.
+        single(
+            EntityKind::WindCharge,
+            AnimationType::WindCharge,
+            wind(entity_model::bake_wind_charge_model(), WIND_CHARGE_TEX, 64),
+        ),
+        single(
+            EntityKind::BreezeWindCharge,
+            AnimationType::WindCharge,
+            wind(entity_model::bake_wind_charge_model(), WIND_CHARGE_TEX, 64),
+        ),
         // `GuardianRenderer` and `ElderGuardianRenderer`.
         single(
             EntityKind::Guardian,
@@ -2881,7 +2938,8 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
         ),
-        // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent` over it.
+        // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent`
+        // over it.
         MobDef {
             kind: EntityKind::ShulkerBullet,
             anim: AnimationType::Static,
@@ -2923,6 +2981,16 @@ fn mob_definitions() -> Vec<MobDef> {
             )
         },
     ]);
+    // `MinecartRenderer` and `TntMinecartRenderer`: one model, baked once; the
+    // non-living pass draws the contents.
+    let minecart = entity_model::bake_minecart_model();
+    defs.extend(MINECART_KINDS.into_iter().map(|kind| {
+        single(
+            kind,
+            AnimationType::Static,
+            opaque(minecart.clone(), MINECART_TEX, 64),
+        )
+    }));
     defs.extend(BOATS.into_iter().map(|(kind, tex)| {
         let (model, water_patch) = entity_model::bake_boat(kind);
         let tex_size = if crate::entity::is_chest_boat(kind) {
@@ -2989,8 +3057,9 @@ impl EntityRenderer {
         };
         let (camera_sets, camera_buffers) = camera_uniforms("entity_camera_uniform");
         let (gui_camera_sets, gui_camera_buffers) = camera_uniforms("entity_gui_camera_uniform");
-        // Per-instance data is a vertex buffer (bound at binding 1), not an SSBO:
-        // MoltenVK can't translate a storage-buffer read in a vertex shader.
+        // Per-instance data is a vertex buffer (bound at binding 1), not an
+        // SSBO: MoltenVK can't translate a storage-buffer read in a vertex
+        // shader.
         let instances = |label| {
             util::create_per_frame_host_buffers(
                 device,
@@ -3024,7 +3093,7 @@ impl EntityRenderer {
             };
             let adult_variants: Vec<MobVariant> =
                 def.adult.into_iter().flat_map(&mut build).collect();
-            let baby_variants = def.baby.map(&mut build);
+            let baby_variants = def.baby.map(build);
             let mut adult_overlays: Vec<Vec<MobVariant>> =
                 def.adult_overlays.into_iter().map(&mut build).collect();
             let mut baby_overlays: Vec<Vec<MobVariant>> =
@@ -3130,7 +3199,9 @@ impl EntityRenderer {
                     variant.fallback_size,
                 );
                 let sampler = match variant.overlay_kind {
-                    OverlayKind::SwirlAdditive => self.texture_sampler_repeat,
+                    OverlayKind::SwirlAdditive | OverlayKind::BreezeWind => {
+                        self.texture_sampler_repeat
+                    }
                     _ => self.texture_sampler,
                 };
                 variant.texture_set.replace(
@@ -3663,6 +3734,10 @@ impl EntityRenderer {
                 info.age_in_ticks,
                 &info.warden,
             ),
+            AnimationType::Breeze => entity_model::compute_breeze_anim(model, &info.breeze),
+            AnimationType::WindCharge => {
+                entity_model::compute_wind_charge_anim(model, info.age_in_ticks)
+            }
             AnimationType::Creaking => entity_model::compute_creaking_anim(
                 model,
                 info.head_x_rot_deg,
@@ -3889,9 +3964,10 @@ impl EntityRenderer {
         // body_transform sits before the parts (whose root transforms carry
         // the convention's X flip), matching vanilla's setupRotations order.
         let base = info.body_transform.map_or(base, |m| base * m);
-        // AvatarRenderer applies its fixed player scale after setupRotations and
-        // before the model's -1.501 Y translation. Pomme's part transforms own
-        // that rebase, so the scale belongs immediately before the parts here.
+        // AvatarRenderer applies its fixed player scale after setupRotations
+        // and before the model's -1.501 Y translation. Pomme's part transforms
+        // own that rebase, so the scale belongs immediately before the parts
+        // here.
         if info.entity_kind == EntityKind::Player {
             base * glam::Mat4::from_scale(glam::Vec3::splat(PLAYER_MODEL_SCALE))
         } else {
@@ -4095,10 +4171,11 @@ impl EntityRenderer {
 
         // Build the per-frame instance buffer + draw records on the CPU
         // (immutable reads of self.mobs), grouped by variant so each (variant,
-        // part) becomes a single instanced draw. `vis`/`groups` borrow self.mobs
-        // and are dropped at the end of this block, before the buffer write below.
+        // part) becomes a single instanced draw. `vis`/`groups` borrow
+        // self.mobs and are dropped at the end of this block, before the buffer
+        // write below.
         let mut instances = Instances::default();
-        let (opaque, armor, culled, translucent, body, eyes, swirl, water_mask, outline) = {
+        let (opaque, armor, culled, translucent, body, wind, eyes, swirl, water_mask, outline) = {
             let mut vis: Vec<VisEntity> = Vec::new();
             for info in entities {
                 let Some(entry) = self.mobs.get(&info.entity_kind) else {
@@ -4143,6 +4220,8 @@ impl EntityRenderer {
             let mut outline_only = VariantGroups::default();
             // Translucent bodies, drawn after their translucent layers.
             let mut translucent_bodies = Vec::new();
+            // Wind bodies (a wind charge), drawn with the breeze's wind layers.
+            let mut wind_bodies = Vec::new();
             for (vi, v) in vis.iter().enumerate() {
                 let base = v
                     .entry
@@ -4156,6 +4235,10 @@ impl EntityRenderer {
                     }
                     Route::Draw if base.overlay_kind == OverlayKind::BodyTranslucent => {
                         translucent_bodies.push((base, texture_set, member));
+                    }
+                    Route::Draw if base.overlay_kind == OverlayKind::BreezeWind => {
+                        let uv = wind_offset(v.info.entity_kind, v.info.age_in_ticks);
+                        wind_bodies.push((base, texture_set, (vi, member.1, NO_OVERLAY, uv)));
                     }
                     Route::Draw => opaque.add(base, texture_set, member),
                     Route::Translucent => {
@@ -4196,6 +4279,10 @@ impl EntityRenderer {
             for (base, texture_set, member) in translucent_bodies {
                 body.add(base, texture_set, member);
             }
+            let mut wind = collect_overlays(&vis, OverlayKind::BreezeWind, &mut outline_only);
+            for (base, texture_set, member) in wind_bodies {
+                wind.add(base, texture_set, member);
+            }
             let eyes = collect_overlays(&vis, OverlayKind::EyesTranslucent, &mut outline_only);
             let swirl = collect_overlays(&vis, OverlayKind::SwirlAdditive, &mut outline_only);
             let water_mask = collect_overlays(&vis, OverlayKind::WaterMask, &mut outline_only);
@@ -4207,6 +4294,7 @@ impl EntityRenderer {
             let culled = culled.emit(&vis, &mut instances, false);
             let translucent = translucent.emit(&vis, &mut instances, false);
             let body = body.emit(&vis, &mut instances, false);
+            let wind = wind.emit(&vis, &mut instances, false);
             let eyes = eyes.emit(&vis, &mut instances, true);
             let swirl = swirl.emit(&vis, &mut instances, self.pack_binding.is_none());
             let water_mask = water_mask.emit(&vis, &mut instances, false);
@@ -4227,6 +4315,7 @@ impl EntityRenderer {
                 culled,
                 translucent,
                 body,
+                wind,
                 eyes,
                 swirl,
                 water_mask,
@@ -4234,8 +4323,9 @@ impl EntityRenderer {
             )
         };
 
-        // Write the instance buffer (clamped to capacity; the cap is far above any
-        // realistic entity count, so overflow only drops the tail with a warning).
+        // Write the instance buffer (clamped to capacity; the cap is far above
+        // any realistic entity count, so overflow only drops the tail with a
+        // warning).
         let count = instances.len().min(MAX_INSTANCES);
         if instances.len() > MAX_INSTANCES {
             tracing::warn!(
@@ -4283,6 +4373,11 @@ impl EntityRenderer {
                 Some(PackLayer::Translucent),
                 self.body_translucent_pipeline,
                 body,
+            ),
+            (
+                Some(PackLayer::Translucent),
+                self.body_translucent_pipeline,
+                wind,
             ),
             (Some(PackLayer::Eyes), self.eyes_pipeline, eyes),
             (Some(PackLayer::Swirl), self.swirl_pipeline, swirl),
@@ -4642,6 +4737,15 @@ impl<'a> VariantGroups<'a> {
     fn emit(&self, vis: &[VisEntity], instances: &mut Instances, unlit: bool) -> Vec<DrawRecord> {
         let mut records = Vec::new();
         for (variant, texture_set, members) in &self.groups {
+            let cutoff = match variant.overlay_kind {
+                OverlayKind::BreezeWind | OverlayKind::BodyTranslucent => TRANSLUCENT_ALPHA_CUTOFF,
+                _ => ENTITY_ALPHA_CUTOFF,
+            };
+            let lane_flags = if variant.overlay_kind == OverlayKind::BreezeWind {
+                NO_CARDINAL_LIGHTING
+            } else {
+                0.0
+            };
             let own: Option<Vec<Vec<glam::Mat4>>> = variant.own_pivots.then(|| {
                 members
                     .iter()
@@ -4662,7 +4766,7 @@ impl<'a> VariantGroups<'a> {
                     let light = if unlit {
                         UNLIT_LANE
                     } else {
-                        vis[*vi].info.light.lane()
+                        vis[*vi].info.light.lane() + lane_flags
                     };
                     instances.push(
                         *vi,
@@ -4670,7 +4774,7 @@ impl<'a> VariantGroups<'a> {
                             model: model.to_cols_array_2d(),
                             tint: *tint,
                             overlay_color: *overlay,
-                            uv_params: [uv[0], uv[1], ENTITY_ALPHA_CUTOFF, light],
+                            uv_params: [uv[0], uv[1], cutoff, light],
                         },
                     );
                 }
@@ -4711,13 +4815,14 @@ fn body_route(info: &EntityRenderInfo) -> Route {
 }
 
 /// A layer of an invisible mob: most hide (`RenderLayer.
-/// coloredCutoutModelCopyLayerRender`), eyes and the energy swirl ignore it,
+/// coloredCutoutModelCopyLayerRender`), eyes, the energy swirl and the breeze's
+/// wind ignore it,
 /// and sheep wool and the slime shell leave their outline.
 fn layer_route(info: &EntityRenderInfo, kind: OverlayKind, invisible_outline: bool) -> Route {
     if info.visibility == Visibility::Visible
         || matches!(
             kind,
-            OverlayKind::EyesTranslucent | OverlayKind::SwirlAdditive
+            OverlayKind::EyesTranslucent | OverlayKind::SwirlAdditive | OverlayKind::BreezeWind
         )
     {
         Route::Draw
@@ -4751,10 +4856,10 @@ fn collect_overlays<'a>(
 ) -> VariantGroups<'a> {
     let mut groups = VariantGroups::default();
     for (vi, v) in vis.iter().enumerate() {
-        let uv = if kind == OverlayKind::SwirlAdditive {
-            swirl_offset(v.info.entity_kind, v.info.age_in_ticks)
-        } else {
-            [0.0, 0.0]
+        let uv = match kind {
+            OverlayKind::SwirlAdditive => swirl_offset(v.info.entity_kind, v.info.age_in_ticks),
+            OverlayKind::BreezeWind => wind_offset(v.info.entity_kind, v.info.age_in_ticks),
+            _ => [0.0, 0.0],
         };
         // The body layer flashes red with the entity (vanilla passes the hurt
         // overlay coords); the emissive eyes/swirl layers never do.
@@ -4787,6 +4892,16 @@ fn swirl_offset(kind: EntityKind, t: f32) -> [f32; 2] {
         _ => t * 0.01,
     };
     [x % 1.0, t * 0.01 % 1.0]
+}
+
+/// `BreezeWindLayer.xOffset` and `WindChargeRenderer.xOffset`: the wind's U
+/// scroll, `t * 0.02 % 1` and `t * 0.03 % 1`.
+fn wind_offset(kind: EntityKind, t: f32) -> [f32; 2] {
+    let rate = match kind {
+        EntityKind::WindCharge | EntityKind::BreezeWindCharge => 0.03,
+        _ => 0.02,
+    };
+    [t * rate % 1.0, 0.0]
 }
 
 /// `LivingEntityRenderer.getOverlayCoords` read from `OverlayTexture`: the
@@ -4982,9 +5097,9 @@ fn build_variants(
         overlay_kind,
         invisible_outline,
     } = variant;
-    // The scrolling swirl needs REPEAT wrapping; everything else clamps.
+    // The scrolling layers need REPEAT wrapping; everything else clamps.
     let sampler = match overlay_kind {
-        OverlayKind::SwirlAdditive => texture_sampler_repeat,
+        OverlayKind::SwirlAdditive | OverlayKind::BreezeWind => texture_sampler_repeat,
         _ => texture_sampler,
     };
     let vert_bytes = bytemuck::cast_slice::<EntityVertex, u8>(&model.vertices);

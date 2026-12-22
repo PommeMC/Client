@@ -1,23 +1,19 @@
 //! Ravager: `RavagerModel` mesh and `RavagerModel.setupAnim`.
 
+use std::f32::consts::{FRAC_PI_2, PI};
+
 use glam::Vec3;
 
 use super::{
-    BakedEntityModel, PartAnim, bake_model, mirrored, part_index, rotated, triangle_wave, vbox,
-    vpart,
+    BakedEntityModel, ModelPose, PartAnim, bake_model, mirrored, part_index, rotated,
+    triangle_wave, vbox, vpart,
 };
 use crate::physics::movement::{mth_cos, mth_sin};
 
 /// `RavagerModel.setupAnim`'s `attackTime`.
 const ATTACK_DURATION: f32 = 10.0;
-/// The neck's rest pose, which the attack lunge and the stun sway offset.
-const NECK_REST: Vec3 = Vec3::new(0.0, -7.0, 5.5);
-/// The neck's z at the start of a lunge, before its head position is added.
-const NECK_LUNGE_Z: f32 = -6.5;
-/// The neck's tilt while stunned.
 const STUNNED_NECK_X_ROT: f32 = 0.21991149;
 const HORN_X_ROT: f32 = 1.0995574;
-const LEG_SWING: f32 = 0.4;
 
 /// `RavagerRenderState`'s animation fields.
 #[derive(Clone, Copy, Default)]
@@ -29,26 +25,23 @@ pub struct RavagerAnims {
 
 /// Vanilla `RavagerModel.createBodyLayer`, 128x128.
 pub fn bake_ravager_model() -> BakedEntityModel {
-    let horn = |name: &str, x: f32, cube| {
+    let cube = |cube, mirror| if mirror { mirrored(cube) } else { cube };
+    let horn = |name: &str, x: f32, mirror: bool| {
+        let cube = cube(vbox((74, 55), (0.0, -14.0, -2.0), (2.0, 14.0, 4.0)), mirror);
         rotated(
             vpart(name, Some(1), Vec3::new(x, -14.0, -8.0), vec![cube]),
             Vec3::new(HORN_X_ROT, 0.0, 0.0),
         )
     };
     let leg = |name: &str, offset: Vec3, tex: (i32, i32), mirror: bool| {
-        let cube = vbox(tex, (-4.0, 0.0, -4.0), (8.0, 37.0, 8.0));
-        vpart(
-            name,
-            None,
-            offset,
-            vec![if mirror { mirrored(cube) } else { cube }],
-        )
+        let cube = cube(vbox(tex, (-4.0, 0.0, -4.0), (8.0, 37.0, 8.0)), mirror);
+        vpart(name, None, offset, vec![cube])
     };
     let parts = vec![
         vpart(
             "neck",
             None,
-            NECK_REST,
+            Vec3::new(0.0, -7.0, 5.5),
             vec![vbox((68, 73), (-5.0, -1.0, -18.0), (10.0, 10.0, 18.0))],
         ),
         vpart(
@@ -60,16 +53,8 @@ pub fn bake_ravager_model() -> BakedEntityModel {
                 vbox((0, 0), (-2.0, -6.0, -18.0), (4.0, 8.0, 4.0)),
             ],
         ),
-        horn(
-            "right_horn",
-            -10.0,
-            vbox((74, 55), (0.0, -14.0, -2.0), (2.0, 14.0, 4.0)),
-        ),
-        horn(
-            "left_horn",
-            8.0,
-            mirrored(vbox((74, 55), (0.0, -14.0, -2.0), (2.0, 14.0, 4.0))),
-        ),
+        horn("right_horn", -10.0, false),
+        horn("left_horn", 8.0, true),
         vpart(
             "mouth",
             Some(1),
@@ -86,7 +71,7 @@ pub fn bake_ravager_model() -> BakedEntityModel {
                     vbox((0, 91), (-6.0, 6.0, -7.0), (12.0, 13.0, 18.0)),
                 ],
             ),
-            Vec3::new(std::f32::consts::FRAC_PI_2, 0.0, 0.0),
+            Vec3::new(FRAC_PI_2, 0.0, 0.0),
         ),
         leg(
             "right_hind_leg",
@@ -115,53 +100,43 @@ pub fn compute_ravager_anim(
     walk_speed: f32,
     anims: &RavagerAnims,
 ) -> PartAnim {
-    let mut anim = PartAnim::default();
-    let neck = part_index(&model.parts, "neck");
-    let head = part_index(&model.parts, "head");
-    let mouth = part_index(&model.parts, "mouth");
-    let stunned = anims.stunned_ticks > 0.0;
+    let part = |name| part_index(&model.parts, name);
+    let (neck, head, mouth) = (part("neck"), part("head"), part("mouth"));
     let attack = anims.attack_ticks;
+    let mut m = ModelPose::new(model);
 
-    let mut neck_shift = Vec3::ZERO;
-    let mouth_x_rot = if attack > 0.0 {
+    m.rot[mouth].x = if attack > 0.0 {
         let scaled = (1.0 + triangle_wave(attack, ATTACK_DURATION)) * 0.5;
-        let head_pos = scaled * scaled * scaled * 12.0;
-        neck_shift.z = NECK_LUNGE_Z + head_pos - NECK_REST.z;
+        m.pos[neck].z = -6.5 + scaled * scaled * scaled * 12.0;
         if attack > 5.0 {
-            mth_sin((-4.0 + attack) / 4.0) * std::f32::consts::PI * 0.4
+            mth_sin((-4.0 + attack) / 4.0) * PI * 0.4
         } else {
-            std::f32::consts::PI / 20.0 * mth_sin(std::f32::consts::PI * attack / ATTACK_DURATION)
+            PI / 20.0 * mth_sin(PI * attack / ATTACK_DURATION)
         }
-    } else if stunned {
-        neck_shift.x = ((f64::from(anims.stunned_ticks) / 40.0 * 10.0).sin() * 3.0) as f32;
-        anim.rotation_mut(model, neck).x = STUNNED_NECK_X_ROT;
-        std::f32::consts::PI * 0.05
+    } else if anims.stunned_ticks > 0.0 {
+        m.pos[neck].x = ((f64::from(anims.stunned_ticks) / 40.0 * 10.0).sin() * 3.0) as f32;
+        m.rot[neck].x = STUNNED_NECK_X_ROT;
+        PI * 0.05
     } else if anims.roar_animation > 0.0 {
-        std::f32::consts::FRAC_PI_2 * mth_sin(anims.roar_animation * std::f32::consts::PI * 0.25)
+        FRAC_PI_2 * mth_sin(anims.roar_animation * PI * 0.25)
     } else {
-        std::f32::consts::PI * 0.01
+        PI * 0.01
     };
-    if neck_shift != Vec3::ZERO {
-        anim.translation.push((neck, neck_shift));
-    }
-    anim.rotation_mut(model, mouth).x = mouth_x_rot;
 
-    let head_rot = anim.rotation_mut(model, head);
-    head_rot.x = head_x_rot_deg.to_radians();
-    head_rot.y = local_head_y_deg.to_radians();
+    m.rot[head].x = head_x_rot_deg.to_radians();
+    m.rot[head].y = local_head_y_deg.to_radians();
 
-    let swing = LEG_SWING * walk_speed;
-    let right = mth_cos(walk_pos * 0.6662) * swing;
-    let left = mth_cos(walk_pos * 0.6662 + std::f32::consts::PI) * swing;
-    for (name, x_rot) in [
-        ("right_hind_leg", right),
-        ("left_hind_leg", left),
-        ("right_front_leg", left),
-        ("left_front_leg", right),
-    ] {
-        anim.rotation_mut(model, part_index(&model.parts, name)).x = x_rot;
-    }
-    anim
+    let legs = [
+        "right_hind_leg",
+        "left_hind_leg",
+        "right_front_leg",
+        "left_front_leg",
+    ]
+    .map(part);
+    m.swing_legs(legs, |phase| {
+        mth_cos(walk_pos * 0.6662 + phase) * 0.4 * walk_speed
+    });
+    m.emit(model)
 }
 
 #[cfg(test)]
@@ -175,7 +150,7 @@ mod tests {
     }
 
     /// The neck lunges forward over the attack: back at its rest pose when
-    /// the attack starts and ends, and 12 pixels back at the midpoint.
+    /// the attack starts and ends, and 12 pixels forward at the midpoint.
     #[test]
     fn attack_lunges_the_neck() {
         let neck_z = |attack_ticks| {
@@ -200,7 +175,7 @@ mod tests {
         };
         let (model, anim) = anim_with(stunned);
         assert_eq!(anim.rotation_of(&model, "neck").x, STUNNED_NECK_X_ROT);
-        assert!(anim.rotation_of(&model, "mouth").x > std::f32::consts::PI * 0.01);
+        assert!(anim.rotation_of(&model, "mouth").x > PI * 0.01);
         let (model, anim) = anim_with(RavagerAnims {
             attack_ticks: 5.0,
             ..stunned
@@ -208,14 +183,15 @@ mod tests {
         assert_eq!(anim.rotation_of(&model, "neck").x, 0.0);
     }
 
-    /// The roar opens the mouth to a right angle a quarter of the way
-    /// through its animation.
+    /// The roar opens the mouth to `sin(45 degrees)` of a right angle by the
+    /// end of its animation.
     #[test]
     fn roar_opens_the_mouth() {
         let (model, anim) = anim_with(RavagerAnims {
-            roar_animation: 2.0,
+            roar_animation: 1.0,
             ..Default::default()
         });
-        assert!((anim.rotation_of(&model, "mouth").x - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+        let open = FRAC_PI_2 * std::f32::consts::FRAC_1_SQRT_2;
+        assert!((anim.rotation_of(&model, "mouth").x - open).abs() < 1e-4);
     }
 }

@@ -574,7 +574,8 @@ mod tests {
         };
         // `Horse.BABY_DIMENSIONS` scales by 0.7, eye height with it.
         assert_eq!(baby(EntityKind::Horse), scaled(EntityKind::Horse, 0.7));
-        // `Camel.getAgeScale` is 0.6; the rest halve, a bee's set eye height too.
+        // `Camel.getAgeScale` is 0.6; the rest halve, a bee's set eye height
+        // too.
         assert_eq!(baby(EntityKind::Camel), scaled(EntityKind::Camel, 0.6));
         assert_eq!(baby(EntityKind::Bee), scaled(EntityKind::Bee, 0.5));
         // A scaled size with its own eye height.

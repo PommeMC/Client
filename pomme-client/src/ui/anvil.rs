@@ -84,7 +84,7 @@ pub fn update_rename(
         .is_none()
         && name == super::common::item_display_name(data)
     {
-        name = String::new();
+        name.clear();
     }
     if name != state.sent {
         state.sent = name.clone();

@@ -136,8 +136,132 @@ pub fn bake_banner_models() -> [BakedEntityModel; 2] {
     [model(true), model(false)]
 }
 
+/// `ConduitRenderer`'s shell, cage, wind and eye layers.
+pub fn bake_conduit_models() -> [BakedEntityModel; 4] {
+    let part = |name, origin, size, deformation, tex: (u32, u32)| {
+        let mut cube = cube(origin, size, (0, 0));
+        cube.deformation = deformation;
+        let mut model = bake_literal(&[(name, Vec3::ZERO, 0.0, cube)], tex, FACE_ALL);
+        model.parts[0].cubes = vec![cube];
+        model
+    };
+    [
+        part("shell", [-3.0; 3], [6.0; 3], 0.0, (32, 16)),
+        part("shell", [-4.0; 3], [8.0; 3], 0.0, (32, 16)),
+        part("wind", [-8.0; 3], [16.0; 3], 0.0, (64, 32)),
+        part("eye", [-4.0, -4.0, 0.0], [8.0, 8.0, 0.0], 0.01, (16, 16)),
+    ]
+}
+
 /// `BannerFlagModel`'s waving part, the one the pattern layers draw over.
 pub const BANNER_FLAG: &str = "flag";
+
+/// `DecoratedPotRenderer`'s parts drawn in the base texture: the neck, then
+/// the top and bottom planes.
+pub const POT_BASE_PARTS: usize = 3;
+
+/// A pot part's name, pivot, rotation, cubes, drawn faces and texture size.
+type PotPart<'a> = (&'a str, [f32; 3], [f32; 3], &'a [ModelCube], u8, (u32, u32));
+
+/// `DecoratedPotRenderer.createBaseLayer` (32x32) and `createSidesLayer`
+/// (16x16) as one model: [`POT_BASE_PARTS`] parts, then the front, back, left
+/// and right sides.
+pub fn bake_decorated_pot_model() -> BakedEntityModel {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    const NORTH: u8 = 1;
+    let plane = |size: [f32; 3], tex_offset| cube([0.0; 3], size, tex_offset);
+    let neck = [
+        ModelCube {
+            deformation: -0.1,
+            ..cube([4.0, 17.0, 4.0], [8.0, 3.0, 8.0], (0, 0))
+        },
+        ModelCube {
+            deformation: 0.2,
+            ..cube([5.0, 20.0, 5.0], [6.0, 1.0, 6.0], (0, 5))
+        },
+    ];
+    let top_bottom = plane([14.0, 0.0, 14.0], (-14, 13));
+    let side = plane([14.0, 16.0, 0.0], (1, 0));
+    let base = (32, 32);
+    let sides = (16, 16);
+    let layout: [PotPart; 7] = [
+        (
+            "neck",
+            [0.0, 37.0, 16.0],
+            [PI, 0.0, 0.0],
+            &neck,
+            FACE_ALL,
+            base,
+        ),
+        (
+            "top",
+            [1.0, 16.0, 1.0],
+            [0.0; 3],
+            &[top_bottom],
+            FACE_ALL,
+            base,
+        ),
+        (
+            "bottom",
+            [1.0, 0.0, 1.0],
+            [0.0; 3],
+            &[top_bottom],
+            FACE_ALL,
+            base,
+        ),
+        (
+            "front",
+            [1.0, 16.0, 15.0],
+            [PI, 0.0, 0.0],
+            &[side],
+            NORTH,
+            sides,
+        ),
+        (
+            "back",
+            [15.0, 16.0, 1.0],
+            [0.0, 0.0, PI],
+            &[side],
+            NORTH,
+            sides,
+        ),
+        (
+            "left",
+            [1.0, 16.0, 1.0],
+            [0.0, -FRAC_PI_2, PI],
+            &[side],
+            NORTH,
+            sides,
+        ),
+        (
+            "right",
+            [15.0, 16.0, 15.0],
+            [0.0, FRAC_PI_2, PI],
+            &[side],
+            NORTH,
+            sides,
+        ),
+    ];
+    let mut vertices = Vec::new();
+    let mut part_ranges = Vec::new();
+    let mut parts = Vec::new();
+    for (name, offset, rotation, cubes, faces, tex) in layout {
+        let start = vertices.len() as u32;
+        for cube in cubes {
+            generate_cube_vertices(cube, tex.0, tex.1, faces, false, &mut vertices);
+        }
+        part_ranges.push((start, vertices.len() as u32 - start));
+        parts.push(EntityPart {
+            name: name.into(),
+            offset: Vec3::from(offset),
+            default_rotation: Vec3::from(rotation),
+            cubes: Vec::new(),
+            parent: None,
+        });
+    }
+    BakedEntityModel::new(parts, vertices, part_ranges).with_convention(ModelConvention::BlockYUp)
+}
 
 /// `HangingSignRenderer.createHangingSignLayer` as it was before 26.2:
 /// ceiling, ceiling middle, then wall.
@@ -425,4 +549,34 @@ pub fn bake_skull_model(kind: SkullKind) -> BakedEntityModel {
     // `PartPose.scaled(0.75)` on the dragon's head.
     model.part_scales[0] = head_scale;
     model
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_conduit_has_a_part_for_each_of_its_models() {
+        let [shell, cage, wind, eye] = bake_conduit_models();
+        assert_eq!(shell.parts[0].cubes.len(), 1);
+        for model in [&shell, &cage, &wind, &eye] {
+            assert_eq!(model.part_ranges.len(), 1);
+            assert!(model.part_ranges[0].1 > 0);
+        }
+        assert_eq!(shell.part_ranges[0].1, wind.part_ranges[0].1);
+    }
+
+    #[test]
+    fn a_decorated_pot_is_its_base_then_four_one_face_sides() {
+        let model = bake_decorated_pot_model();
+        let names: Vec<_> = model.parts.iter().map(|part| part.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["neck", "top", "bottom", "front", "back", "left", "right"]
+        );
+        let counts: Vec<_> = model.part_ranges.iter().map(|&(_, count)| count).collect();
+        // Two boxes of six faces; each plane's six faces, one split where the
+        // texture wraps; one face for each side.
+        assert_eq!(counts, [72, 42, 42, 6, 6, 6, 6]);
+    }
 }

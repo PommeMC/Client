@@ -13,7 +13,7 @@ pub const EVENT_ROAR: i8 = 69;
 /// `Ravager.STUN_DURATION`.
 const STUN_DURATION: u8 = 40;
 /// The roar countdown a stun hands over to.
-pub const ROAR_DURATION: u8 = 20;
+const ROAR_DURATION: u8 = 20;
 const ROAR_REACH: f64 = 4.0;
 const ROAR_KNOCKBACK: f64 = 4.0;
 const ROAR_LIFT: f64 = 0.2;

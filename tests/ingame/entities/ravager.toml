@@ -1,5 +1,6 @@
 # A ravager from the side, then from above with the player on a barrier
-# over it. The mob is frozen with /tick.
+# over it. The mob is frozen with /tick. Then a roar throws the player back;
+# creative takes no hit, so only the client's own knockback moves them.
 
 [[step]]
 wait_ms = 2000
@@ -58,13 +59,28 @@ chat = "/setblock 0 -54 0 air"
 chat = "/kill @e[type=!player]"
 
 [[step]]
-wait_ms = 1500
-
-[[step]]
-chat = "/kill @e[type=item]"
-
-[[step]]
 chat = "/gamerule advance_time true"
 
 [[step]]
 chat = "/tick unfreeze"
+
+[[step]]
+chat = "/tp @s 0.5 -60 4.5 180 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 4.5] } }
+
+[[step]]
+chat = "/summon ravager 0.5 -60 0.5 {NoAI:1b,Rotation:[0f,0f],RoarTick:30}"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 8.2247] } }
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"

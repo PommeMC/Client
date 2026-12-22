@@ -34,6 +34,11 @@ pub enum LifecyclePacket {
         clocks: Vec<(u32, ClockState)>,
     },
     SimulationDistance(u32),
+    TickingState {
+        tick_rate: f32,
+        frozen: bool,
+    },
+    TickingStep(i32),
 }
 
 /// `ClientboundLoginPacket`.
@@ -131,6 +136,15 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<LifecyclePacket>>
         },
         // ClientboundSetSimulationDistancePacket.java:18
         "set_simulation_distance" => |r| Ok(LifecyclePacket::SimulationDistance(r.varint()?)),
+        // ClientboundTickingStatePacket.java:10
+        "ticking_state" => |r| {
+            Ok(LifecyclePacket::TickingState {
+                tick_rate: r.f32()?,
+                frozen: r.bool()?,
+            })
+        },
+        // ClientboundTickingStepPacket.java:10
+        "ticking_step" => |r| Ok(LifecyclePacket::TickingStep(r.varint()? as i32)),
         _ => return None,
     };
     Some(read(r))
@@ -312,6 +326,17 @@ mod tests {
         assert_eq!(
             vanilla("set_simulation_distance/twelve"),
             LifecyclePacket::SimulationDistance(12)
+        );
+        assert_eq!(
+            vanilla("ticking_state/frozen"),
+            LifecyclePacket::TickingState {
+                tick_rate: 12.5,
+                frozen: true,
+            }
+        );
+        assert_eq!(
+            vanilla("ticking_step/five"),
+            LifecyclePacket::TickingStep(5)
         );
     }
 }

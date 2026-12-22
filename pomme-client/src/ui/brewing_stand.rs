@@ -156,7 +156,7 @@ fn brew_length(data: &[i16], has_totals: bool) -> Option<i32> {
     } else {
         400
     };
-    (ticks > 0 && total > 0).then(|| (28.0 * (1.0 - ticks as f32 / total as f32)) as i32)
+    (ticks > 0 && total > 0).then_some((28.0 * (1.0 - ticks as f32 / total as f32)) as i32)
 }
 
 #[cfg(test)]
