@@ -38,6 +38,7 @@ use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
 use crate::player::{LocalPlayer, is_spectator};
 use crate::position::{BlockPos, ChunkPos};
+use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::buffer::section_bit;
 use crate::renderer::chunk::mesh_columns::MeshColumns;
@@ -3251,6 +3252,22 @@ fn render_death_time(death_time: u32, partial_tick: f32) -> f32 {
     }
 }
 
+/// `SkullBlock.getTicker`: the dragon and piglin heads animate while powered.
+fn tick_skulls(game: &mut GameState) {
+    let store = &mut game.chunk_store;
+    for pos in store.block_entities.positions(BlockEntityKind::Skull) {
+        let state = store.get_block_state(pos.x, pos.y, pos.z);
+        let data = game.block_registry.block_state_data(state);
+        let block = crate::world::block_entity::SkullBlock::of(data.id(), data.properties());
+        let entity = store.block_entities.get_mut(&pos);
+        if let Some(block) = block.filter(|block| block.is_animated())
+            && let Some(skull) = entity.and_then(|entity| entity.skull.as_mut())
+        {
+            skull.tick(block.powered);
+        }
+    }
+}
+
 /// Vanilla `Hud.tick`: the held-item tooltip timer resets to 40 when the
 /// selected item's type or hover name changes, clears when the slot empties,
 /// and otherwise counts down.
@@ -3393,6 +3410,7 @@ fn run_ticks(
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
         game.chunk_store.block_entities.tick_client();
+        tick_skulls(game);
         tick_spawners(game, gfx.renderer.camera_render_position());
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
@@ -3805,7 +3823,7 @@ pub fn update_game(
         .filter_map(pomme_item::ItemStack::as_present)
         .filter_map(crate::ui::common::HeadProfile::of_stack)
     {
-        core.request_head(profile);
+        core.request_head(&profile);
     }
 
     // TODO: Pomme doesn't track the server's reduced debug info yet.
@@ -5861,6 +5879,7 @@ pub fn update_game(
                     .chunk_section_shows_block_entities(column, section)
             })
     };
+    let mut head_owners = Vec::new();
     let (block_entity_renders, camera_block_entities) = if benchmark_running {
         (Vec::new(), 0)
     } else {
@@ -5884,6 +5903,16 @@ pub fn update_game(
                 }
                 let props = block_state_data.properties();
                 let banner = crate::world::block_entity::BannerBlock::of(id, props);
+                let skull = crate::world::block_entity::SkullBlock::of(id, props);
+                let head_skin = skull
+                    .filter(|skull| skull.kind == SkullKind::Player)
+                    .and(be.owner.as_ref())
+                    .and_then(|owner| {
+                        head_owners.push(owner);
+                        owner
+                            .skin_keys()
+                            .find(|key| gfx.renderer.has_block_entity_head_skin(key))
+                    });
                 let banner_render = |banner: crate::world::block_entity::BannerBlock,
                                      be: &crate::world::block_entity::StoredBlockEntity,
                                      pos: BlockPos| {
@@ -5948,6 +5977,9 @@ pub fn update_game(
                                 banner.map(|banner| (banner.model_index(), banner.transformation()))
                             })
                             .or_else(|| {
+                                skull.map(|skull| (skull.kind.index(), skull.transformation()))
+                            })
+                            .or_else(|| {
                                 (be.kind == BlockEntityKind::DecoratedPot)
                                     .then(|| {
                                         decorated_pot_transformation(
@@ -5985,6 +6017,10 @@ pub fn update_game(
                                 sides: [front, back, left, right],
                             }
                         }),
+                        skull_animation: skull
+                            .and(be.skull)
+                            .map(|animation| animation.value(partial_tick)),
+                        head_skin,
                     },
                 ))
             })
@@ -5996,6 +6032,9 @@ pub fn update_game(
             camera_len,
         )
     };
+    for owner in head_owners {
+        core.request_head(owner);
+    }
     if !benchmark_running {
         for (pos, be) in game.chunk_store.block_entities.near(eye, 256.0) {
             let Some(view_distance) = super::end_portal::view_distance(be.kind) else {

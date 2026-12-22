@@ -20,6 +20,13 @@ pub fn java_normalize(v: glam::DVec3) -> glam::DVec3 {
     }
 }
 
+/// `UUIDUtil.uuidFromIntArray`: four ints, most significant first.
+pub fn uuid_from_ints(ints: &[i32]) -> Option<uuid::Uuid> {
+    let [a, b, c, d] = <[i32; 4]>::try_from(ints).ok()?;
+    let bits = |high: i32, low: i32| (u64::from(high as u32) << 32) | u64::from(low as u32);
+    Some(uuid::Uuid::from_u64_pair(bits(a, b), bits(c, d)))
+}
+
 /// Vanilla `Mth.clampedLerp`.
 pub fn clamped_lerp(factor: f32, min: f32, max: f32) -> f32 {
     if factor < 0.0 {

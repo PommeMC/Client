@@ -2075,15 +2075,15 @@ impl AppCore {
                     },
                     &game.tab_list,
                 );
-                self.request_head(profile.clone());
+                self.request_head(&profile);
                 InlineObjectContent::Head { profile, hat: *hat }
             }
         }
     }
 
     /// Starts the one fetch a profile needs; its hat and base glyphs share it.
-    pub(crate) fn request_head(&mut self, profile: HeadProfile) {
-        if let Some(entry) = self.player_heads.get_mut(&profile) {
+    pub(crate) fn request_head(&mut self, profile: &HeadProfile) {
+        if let Some(entry) = self.player_heads.get_mut(profile) {
             entry.last_used = Instant::now();
             return;
         }
@@ -2103,7 +2103,7 @@ impl AppCore {
         };
         let Some(source) = source else {
             self.player_heads.insert(
-                profile,
+                profile.clone(),
                 HeadEntry {
                     state: HeadState::Fallback,
                     last_used: Instant::now(),
@@ -2118,10 +2118,10 @@ impl AppCore {
                 last_used: Instant::now(),
             },
         );
-        let id = profile.id;
+        let profile = profile.clone();
         let tx = self.head_tx.clone();
         self.tokio_rt.spawn(async move {
-            let result = fetch_skin(&source, id).await;
+            let result = fetch_skin(&source, profile.id).await;
             let _ = tx.send(HeadResult { profile, result });
         });
     }

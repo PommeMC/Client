@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use pomme_registry::builtin::BlockEntityKind;
 
 use crate::position::BlockPos;
+use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::{MAX_MIP_LEVEL, MippedSprite, SpritePlayback};
 use crate::renderer::chunk::block_lighter::LightLevels;
@@ -34,6 +35,10 @@ pub struct BlockEntityRenderInfo {
     /// `yaw`.
     pub placement: Option<(u32, glam::Mat4)>,
     pub banner: Option<BannerRender>,
+    /// A skull's `SkullBlockRenderState.animationProgress`.
+    pub skull_animation: Option<f32>,
+    /// The key of the owner's skin a player head draws with.
+    pub head_skin: Option<String>,
     pub conduit: Option<ConduitRender>,
     pub pot: Option<PotRender>,
 }
@@ -125,26 +130,29 @@ fn block_matrix(info: &BlockEntityRenderInfo, anchor: glam::DVec3) -> glam::Mat4
     glam::Mat4::from_translation((info.pos.corner() - anchor).as_vec3())
 }
 
-/// `ConduitRenderer.submit`'s crumbling overlay: the shell, or the cage while
-/// it is active, which are the only parts it passes `breakProgress` to.
-pub fn conduit_crumbling(
+/// The crumbling overlay of the block entities that submit their own.
+// TODO: the other kinds.
+pub fn crumbling(
     info: &BlockEntityRenderInfo,
     anchor: glam::DVec3,
 ) -> Vec<block_overlay::OverlayVertex> {
-    let Some(conduit) = &info.conduit else {
-        return Vec::new();
-    };
-    let models = block_entity_model::bake_conduit_models();
-    let origin = (info.pos.corner() - anchor).as_vec3();
+    let origin = (info.pos.corner() - anchor).as_vec3().to_array();
     let mut vertices = Vec::new();
-    for part in conduit_parts(conduit) {
-        if matches!(part.model, ConduitModel::Shell | ConduitModel::Cage) {
-            block_overlay::push_model_triangles(
-                &mut vertices,
-                &models[part.model as usize].vertices,
-                part.matrix,
-                origin.to_array(),
-            );
+    if let Some(conduit) = &info.conduit {
+        // Only the shell and the cage are passed `breakProgress`.
+        let models = block_entity_model::bake_conduit_models();
+        for part in conduit_parts(conduit) {
+            if matches!(part.model, ConduitModel::Shell | ConduitModel::Cage) {
+                let model = &models[part.model as usize].vertices;
+                block_overlay::push_model_triangles(&mut vertices, model, part.matrix, origin);
+            }
+        }
+    } else if let (Some(_), Some((kind, placement))) = (info.skull_animation, info.placement) {
+        let model = block_entity_model::bake_skull_model(SkullKind::ALL[kind as usize]);
+        let transforms = model.compute_part_transforms(&part_anim(info, &model));
+        for (&(start, count), transform) in model.part_ranges.iter().zip(transforms) {
+            let part = &model.vertices[start as usize..(start + count) as usize];
+            block_overlay::push_model_triangles(&mut vertices, part, placement * transform, origin);
         }
     }
     vertices
@@ -286,6 +294,17 @@ pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
 /// Where the banner pattern textures are, `Sheets.BANNER_MAPPER`'s
 /// `entity/banner` under `textures/`.
 const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
+/// `SkullBlockRenderer.SKIN_BY_TYPE`, in `SkullKind::ALL` order.
+const SKULL_TEXTURES: &[&[ResourceId]] = &[
+    &[SkullKind::Skeleton.texture()],
+    &[SkullKind::WitherSkeleton.texture()],
+    &[SkullKind::Player.texture()],
+    &[SkullKind::Zombie.texture()],
+    &[SkullKind::Creeper.texture()],
+    &[SkullKind::Piglin.texture()],
+    &[SkullKind::Dragon.texture()],
+];
+
 /// `Sheets.DECORATED_POT_BASE`: the neck and the top and bottom planes.
 const DECORATED_POT_TEXTURES: &[&[ResourceId]] = &[&[resource_id!(
     "minecraft:textures/entity/decorated_pot/decorated_pot_base.png"
@@ -455,19 +474,18 @@ fn base_part_count(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> us
     }
 }
 
-/// The parts' pose: a chest's or shulker box's lid, or a banner's flag.
+/// The parts' pose: a chest's or shulker box's lid, a banner's flag, or a
+/// skull's jaw or ears.
 fn part_anim(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> PartAnim {
-    match &info.banner {
-        Some(banner) => flag_anim(model, banner.phase),
-        None => lid_anim(info.kind, info.lid_open),
+    match (&info.banner, info.skull_animation) {
+        (Some(banner), _) => flag_anim(model, banner.phase),
+        (None, Some(animation)) => block_entity_model::skull_pose(model, animation),
+        (None, None) => lid_anim(info.kind, info.lid_open),
     }
 }
 
 fn flag_part(model: &BakedEntityModel) -> Option<usize> {
-    model
-        .parts
-        .iter()
-        .position(|part| part.name == block_entity_model::BANNER_FLAG)
+    block_entity_model::part_named(model, block_entity_model::BANNER_FLAG)
 }
 
 /// `BannerFlagModel.setupAnim`: the flag swings on its top edge.
@@ -543,6 +561,7 @@ pub fn variant_for_block(
             crate::world::block_entity::SignBlock::of(name, props)
                 .map_or(0, |sign| sign.wood as u32)
         }
+        BlockEntityKind::Skull => SkullKind::from_block(name).map_or(0, |(kind, _)| kind.index()),
         _ => 0,
     }
 }
@@ -651,6 +670,14 @@ fn base_kind_definitions() -> Vec<KindDef> {
             tex_size: 64,
         },
         KindDef {
+            kind: BlockEntityKind::Skull,
+            models: SkullKind::ALL
+                .map(block_entity_model::bake_skull_model)
+                .into(),
+            tex_variants: SKULL_TEXTURES,
+            tex_size: 64,
+        },
+        KindDef {
             kind: BlockEntityKind::Conduit,
             models: block_entity_model::bake_conduit_models().into(),
             // Drawn from `conduit_sprites`.
@@ -694,6 +721,8 @@ pub struct BlockEntityPipeline {
     conduit_sprites: [SpriteSlots; 6],
     /// Banner pattern textures by `asset_id`.
     banner_patterns: HashMap<String, TextureSlot>,
+    /// Player heads' skins by head key, drawn in place of the default skin.
+    head_skins: HashMap<String, TextureSlot>,
     /// The decorated pot's side textures by `asset_id`.
     pot_sides: HashMap<String, TextureSlot>,
 }
@@ -802,7 +831,38 @@ impl BlockEntityPipeline {
             entries,
             conduit_sprites,
             banner_patterns,
+            head_skins: HashMap::new(),
             pot_sides,
+        }
+    }
+
+    pub fn has_head_skin(&self, key: &str) -> bool {
+        self.head_skins.contains_key(key)
+    }
+
+    /// Uploads the 64x64 skins of `heads` not held yet and frees the ones no
+    /// longer among them.
+    pub fn sync_head_skins<'a>(
+        &mut self,
+        device: &rhi::backend::Device,
+        heads: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    ) {
+        let dropped = util::sync_keyed(&mut self.head_skins, heads, |pixels| {
+            let texture =
+                util::create_sampled_texture(device, "block_entity_head_skin", pixels, 64, 64);
+            let set = util::create_texture_group(
+                device,
+                self.texture_layout,
+                texture.handle(),
+                self.texture_sampler,
+            );
+            TextureSlot { texture, set }
+        });
+        if !dropped.is_empty() {
+            device.wait_idle();
+        }
+        for mut slot in dropped {
+            slot.destroy(device);
         }
     }
 
@@ -859,7 +919,11 @@ impl BlockEntityPipeline {
                 continue;
             }
             let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
-            let slot = &entry.textures[variant_idx];
+            let slot = info
+                .head_skin
+                .as_ref()
+                .and_then(|key| self.head_skins.get(key))
+                .unwrap_or(&entry.textures[variant_idx]);
             if bound_set != slot.set {
                 self.bind_texture(pass, frame, slot.set);
                 bound_set = slot.set;
@@ -1026,6 +1090,7 @@ impl BlockEntityPipeline {
         {
             slot.destroy(device);
         }
+        self.sync_head_skins(device, []);
 
         self.pipeline.destroy(device);
         self.pattern_pipeline.destroy(device);

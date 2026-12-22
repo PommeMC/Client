@@ -816,7 +816,10 @@ fn forward_tags(event_tx: &Sender<NetworkEvent>, tags: &Tags) {
     send_ordered(event_tx, NetworkEvent::BlockTags { tags });
 }
 
-fn nbt_string_from_compound(compound: &simdnbt::owned::NbtCompound, key: &str) -> Option<String> {
+pub(crate) fn nbt_string_from_compound(
+    compound: &simdnbt::owned::NbtCompound,
+    key: &str,
+) -> Option<String> {
     compound.get(key).and_then(|v| match v {
         simdnbt::owned::NbtTag::String(s) => Some(s.to_string()),
         _ => None,

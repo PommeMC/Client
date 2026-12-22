@@ -1,7 +1,7 @@
 //! Vanilla `ConduitBlockEntity.clientTick`.
 
 use glam::{DVec3, dvec3};
-use pomme_registry::builtin::BlockKind;
+use pomme_registry::builtin::{BlockEntityKind, BlockKind};
 use pomme_registry::tags::blocks::CONDUIT_EFFECT_BLOCK;
 use simdnbt::owned::NbtCompound;
 use uuid::Uuid;
@@ -11,6 +11,7 @@ use crate::particle::{ParticleStore, ServerParticleKind};
 use crate::physics::movement::mth_sin;
 use crate::player::is_water_block;
 use crate::position::BlockPos;
+use crate::util::uuid_from_ints;
 use crate::world::block::BlockStateTable;
 use crate::world::chunk::ChunkStore;
 
@@ -35,12 +36,7 @@ impl ConduitState {
 
     /// `ConduitBlockEntity.loadAdditional`.
     pub fn from_nbt(nbt: &NbtCompound) -> Self {
-        let target = nbt.int_array("Target").and_then(|ints| {
-            let [a, b, c, d] = <[i32; 4]>::try_from(ints).ok()?;
-            let high = (u64::from(a as u32) << 32) | u64::from(b as u32);
-            let low = (u64::from(c as u32) << 32) | u64::from(d as u32);
-            Some(Uuid::from_u64_pair(high, low))
-        });
+        let target = nbt.int_array("Target").and_then(uuid_from_ints);
         Self {
             target,
             ..Self::default()
@@ -170,7 +166,7 @@ pub fn tick_conduits(
     game_time: i64,
     camera: DVec3,
 ) {
-    for pos in chunks.block_entities.conduit_positions() {
+    for pos in chunks.block_entities.positions(BlockEntityKind::Conduit) {
         let shape = (game_time % ConduitState::SHAPE_PERIOD == 0).then(|| {
             let block_state = |at: BlockPos| chunks.get_block_state(at.x, at.y, at.z);
             ConduitState::shape(
