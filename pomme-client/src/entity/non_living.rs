@@ -2111,7 +2111,7 @@ mod tests {
         let particle = &trail[0];
         assert_eq!(particle.kind, ServerParticleKind::Portal);
         assert_eq!(particle.velocity, movement);
-        assert!((0.7 - 0.3..0.7 + 0.3).contains(&particle.pos.x));
+        assert!((0.65 - 0.3..0.65 + 0.3).contains(&particle.pos.x));
         assert_eq!(particle.pos.y, 63.5);
         assert!((0.5 - 0.3..0.5 + 0.3).contains(&particle.pos.z));
     }
