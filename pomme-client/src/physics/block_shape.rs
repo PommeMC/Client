@@ -126,6 +126,16 @@ pub fn collision_shape(
     }
 }
 
+/// The boxes a `ClipContext.Block.COLLIDER` ray clips against: the
+/// collision shape, a full cube resolved.
+pub fn collider_clip_shape(
+    block_state_data: &BlockStateData,
+    pos_y: i32,
+    ctx: &CollisionContext,
+) -> &'static [LocalBox] {
+    collision_shape(block_state_data, pos_y, ctx).unwrap_or(FULL_CUBE_SHAPE)
+}
+
 /// Vanilla `isCollisionShapeFullBlock`: the empty-context collision shape
 /// fills the cell.
 pub fn is_collision_shape_full_block(block_state_data: &BlockStateData) -> bool {

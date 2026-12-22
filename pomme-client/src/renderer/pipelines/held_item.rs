@@ -1,5 +1,6 @@
 use glam::{Mat3, Mat4, Vec3};
 
+use crate::physics::movement::mth_cos;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::chunk::block_lighter::LightLevels;
@@ -55,6 +56,9 @@ pub enum UseAnim {
     Block,
     /// A bow drawn for `time_held` ticks, partial ones included.
     Bow { time_held: f32 },
+    /// A brush partway through a swipe, `applyBrushTransform`'s
+    /// `scaledUsageTime`.
+    Brush { scaled_usage_time: f32 },
 }
 
 /// The inputs to vanilla `applyEatTransform`.
@@ -233,6 +237,9 @@ impl HeldItemPipeline {
                 Some(UseAnim::Bow { time_held }) => {
                     item_arm_matrix(invert) * bow_matrix(time_held, invert)
                 }
+                Some(UseAnim::Brush { scaled_usage_time }) => {
+                    item_arm_matrix(invert) * brush_matrix(scaled_usage_time, hand.right_arm)
+                }
                 None => first_person_item_matrix(hand.swing_progress, invert),
             };
             // Vanilla `submitArmWithItem`'s crossbow branch: a charged one
@@ -306,6 +313,26 @@ impl HeldItemPipeline {
         self.pipeline.destroy(device);
         self.shared.destroy(device);
         self.preview.destroy(device);
+    }
+}
+
+/// Vanilla `applyBrushTransform`: the brush swept to and fro across the
+/// block.
+fn brush_matrix(scaled_usage_time: f32, right_arm: bool) -> Mat4 {
+    let swipe = -15.0 + 75.0 * mth_cos(scaled_usage_time * 2.0 * std::f32::consts::PI);
+    let rot_x = |degrees: f32| Mat4::from_rotation_x(degrees.to_radians());
+    let rot_y = |degrees: f32| Mat4::from_rotation_y(degrees.to_radians());
+    if right_arm {
+        Mat4::from_translation(Vec3::new(-0.25, 0.22, 0.35))
+            * rot_x(-80.0)
+            * rot_y(90.0)
+            * rot_x(swipe)
+    } else {
+        Mat4::from_translation(Vec3::new(0.1, 0.83, 0.35))
+            * rot_x(-80.0)
+            * rot_y(-90.0)
+            * rot_x(swipe)
+            * Mat4::from_translation(Vec3::new(-0.3, 0.22, 0.35))
     }
 }
 
@@ -440,6 +467,14 @@ mod tests {
     fn mirror(m: Mat4) -> Mat4 {
         let flip = Mat4::from_scale(Vec3::new(-1.0, 1.0, 1.0));
         flip * m * flip
+    }
+
+    #[test]
+    fn a_brush_swipes_once_per_animation() {
+        for right_arm in [true, false] {
+            assert!(brush_matrix(0.0, right_arm).abs_diff_eq(brush_matrix(1.0, right_arm), 1e-5));
+            assert!(!brush_matrix(0.0, right_arm).abs_diff_eq(brush_matrix(0.5, right_arm), 1e-2));
+        }
     }
 
     #[test]

@@ -4,6 +4,7 @@ use glam::{Mat4, Vec2, Vec3};
 
 use crate::player::PlayerModelPart;
 use crate::renderer::chunk::mesher::pack_uv;
+use crate::renderer::pipelines::held_item::UseAnim;
 use crate::renderer::rhi;
 use crate::util::clamped_lerp;
 
@@ -4339,22 +4340,24 @@ pub fn bake_witch_model() -> BakedEntityModel {
 
 /// Vanilla `HumanoidModel.ArmPose`, for the poses Pomme draws.
 // TODO: the two-handed and use poses (bow, crossbow, trident, spyglass,
-// horn, brush, spear).
+// horn, spear).
 #[derive(Clone, Copy)]
 pub enum HumanoidArmPose {
     Empty,
     Item,
     Block,
+    Brush,
 }
 
 impl HumanoidArmPose {
     /// Vanilla `AvatarRenderer.getArmPose` for a hand holding an item or
-    /// not, `blocking` while it's used with the `BLOCK` animation.
-    pub fn for_hand(holding: bool, blocking: bool) -> Self {
-        match (holding, blocking) {
+    /// not, in `use_anim` while it's being used.
+    pub fn for_hand(holding: bool, use_anim: Option<UseAnim>) -> Self {
+        match (holding, use_anim) {
             (false, _) => Self::Empty,
-            (true, true) => Self::Block,
-            (true, false) => Self::Item,
+            (true, Some(UseAnim::Block)) => Self::Block,
+            (true, Some(UseAnim::Brush { .. })) => Self::Brush,
+            (true, _) => Self::Item,
         }
     }
 
@@ -4370,6 +4373,7 @@ impl HumanoidArmPose {
                     + head.y.clamp(-FRAC_PI_6, FRAC_PI_6),
                 arm.z,
             ),
+            Self::Brush => Vec3::new(arm.x * 0.5 - std::f32::consts::PI / 5.0, 0.0, arm.z),
         }
     }
 }

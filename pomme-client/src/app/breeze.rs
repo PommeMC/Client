@@ -45,6 +45,7 @@ fn add_block_particles(
     for _ in 0..amount {
         game.particle_store.add_block_particle(
             pos,
+            DVec3::ZERO,
             state,
             game.block_registry.render_view(),
             &game.chunk_store,

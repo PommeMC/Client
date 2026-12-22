@@ -111,6 +111,7 @@ fn emit_digging_particles(
     for _ in 0..30 {
         game.particle_store.add_block_particle(
             center,
+            DVec3::ZERO,
             state,
             game.block_registry.render_view(),
             &game.chunk_store,

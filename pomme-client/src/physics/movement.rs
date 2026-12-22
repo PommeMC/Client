@@ -1499,7 +1499,7 @@ fn world_input_direction(forward: f32, strafe: f32, sin_y_rot: f32, cos_y_rot: f
 }
 
 /// `CollisionContext.of(player)`.
-fn collision_context(player: &LocalPlayer, descending: bool) -> CollisionContext {
+pub(crate) fn collision_context(player: &LocalPlayer, descending: bool) -> CollisionContext {
     CollisionContext::entity(
         player.position.y,
         descending,

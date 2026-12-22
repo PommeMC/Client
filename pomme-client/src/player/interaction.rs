@@ -22,7 +22,8 @@ use crate::mob_effect::{ActiveMobEffects, MINING_FATIGUE};
 use crate::net::sender::PacketSender;
 use crate::particle::ParticleStore;
 use crate::physics::aabb::{self, Aabb, Axis, Face};
-use crate::physics::block_shape::{self, LocalBox};
+use crate::physics::block_shape::{self, CollisionContext, LocalBox};
+use crate::player::brush;
 use crate::player::entity_interact::{self, Clicker, Taken, Target};
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::ItemCooldowns;
@@ -60,6 +61,14 @@ pub struct BreakEffects<'a> {
     pub particles: &'a mut ParticleStore,
     pub registry: BlockRenderView<'a>,
     pub biome_climate: &'a HashMap<u32, crate::renderer::chunk::mesher::BiomeClimate>,
+}
+
+/// What a brush's use tick reads of the world around the player.
+pub struct BrushingWorld<'a> {
+    pub chunks: &'a ChunkStore,
+    pub camera_pos: DVec3,
+    /// `Player.getMainArm` is the right arm.
+    pub main_arm_right: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -245,6 +254,9 @@ struct ConsumeEffects {
 
 pub struct InteractionState {
     pub target: Option<HitResult>,
+    /// `ProjectileUtil.getHitResultOnViewVector` at block reach, which a brush
+    /// aims by; picked only while one is held.
+    view_target: Option<HitResult>,
     /// The level's border, which `MultiPlayerGameMode` keeps breaking and
     /// using blocks inside of.
     pub world_border: crate::world::border::WorldBorder,
@@ -283,6 +295,7 @@ impl InteractionState {
     pub fn new() -> Self {
         Self {
             target: None,
+            view_target: None,
             world_border: Default::default(),
             block_range: 0.0,
             seq: 0,
@@ -504,6 +517,7 @@ impl InteractionState {
         attributes: &AttributeMap,
         creative: bool,
         held_item: Option<&str>,
+        brush_aim: Option<&CollisionContext>,
     ) {
         // Vanilla `LocalPlayer.pick`: raycast blocks out to the larger normal
         // interaction range, then filter the winning hit by its own range.
@@ -527,6 +541,28 @@ impl InteractionState {
             .map(|h| h.hit_point.distance_squared(from))
             .unwrap_or(max_dist * max_dist);
         let to = from + dir.as_dvec3() * block_dist_sq.sqrt();
+
+        self.view_target = brush_aim.and_then(|collision| {
+            let block_hit = collider_raycast(
+                from,
+                dir,
+                block_reach as f32,
+                chunks,
+                block_registry.block_state_table(),
+                collision,
+            );
+            let to = block_hit.map_or(from + dir.as_dvec3() * block_reach, |hit| hit.hit_point);
+            nearest_entity_hit(
+                from,
+                to,
+                entities,
+                non_living,
+                is_spectator,
+                same_root_vehicle,
+            )
+            .map(HitResult::Entity)
+            .or(block_hit.map(HitResult::Block))
+        });
 
         if let Some(hit) = nearest_entity_hit(
             from,
@@ -1150,6 +1186,7 @@ impl InteractionState {
                 world,
                 audio,
                 hit,
+                hand,
                 stack,
                 id,
                 blocking_intent,
@@ -1182,9 +1219,10 @@ impl InteractionState {
     }
 
     /// Vanilla `Item.useOn` for the items whose client-side result is a
-    /// success: a spawn egg, an item frame, a minecart on a rail, a compass on
-    /// a lodestone and a hoe's block transformer, which is predicted. `None`
-    /// leaves the click to the item's use.
+    /// success: a brush, which starts brushing a block it aims at, a spawn egg,
+    /// an item frame, a minecart on a rail, a compass on a lodestone and a
+    /// hoe's block transformer, which is predicted. `None` leaves the click to
+    /// the item's use.
     // TODO: `SpawnEggItem.useOn` fails for an entity type `EntityType.canSpawn`
     // turns down: one the server's feature flags disable, or a monster on
     // Peaceful. Neither the flags nor the difficulty are kept.
@@ -1194,12 +1232,24 @@ impl InteractionState {
         world: &PlaceWorld,
         audio: &AudioEngine,
         hit: BlockHitResult,
+        hand: InteractionHand,
         stack: &ItemStackData,
         target_id: &str,
         blocking_intent: bool,
         player_pos: DVec3,
         dirty_chunks: &mut Vec<BlockPos>,
     ) -> Option<UseResult> {
+        if stack.kind == ItemKind::Brush {
+            if matches!(self.view_target, Some(HitResult::Block(_))) {
+                self.using_item = Some(ActiveUse::new(
+                    hand,
+                    stack,
+                    ItemUseAnimation::Brush,
+                    brush::USE_DURATION,
+                ));
+            }
+            return Some(UseResult::Success { swing: false });
+        }
         let item = item_resource_name(stack.kind);
         let success = Some(UseResult::Success { swing: true });
         if is_spawn_egg_item(&item) {
@@ -1424,6 +1474,7 @@ impl InteractionState {
         eye_pos: DVec3,
         look: LookDirection,
         effects: &mut BreakEffects,
+        brushing: &BrushingWorld,
     ) {
         self.update_using_item(
             hand_stacks,
@@ -1433,6 +1484,7 @@ impl InteractionState {
             eye_pos,
             look,
             effects,
+            brushing,
         );
     }
 
@@ -1467,6 +1519,7 @@ impl InteractionState {
         eye_pos: DVec3,
         look: LookDirection,
         effects: &mut BreakEffects,
+        brushing: &BrushingWorld,
     ) {
         let Some(active) = &self.using_item else {
             return;
@@ -1503,6 +1556,12 @@ impl InteractionState {
         let Some(active) = &self.using_item else {
             return;
         };
+        if active.kind == ItemKind::Brush {
+            self.brush_use_tick(audio, look, effects, brushing);
+        }
+        let Some(active) = &self.using_item else {
+            return;
+        };
         // `Consumable.shouldEmitParticlesAndSounds`.
         let elapsed = active.ticks_using();
         let wait = (active.duration as f32 * CONSUME_EFFECTS_START_FRACTION) as i32;
@@ -1523,6 +1582,58 @@ impl InteractionState {
         if let Some(active) = &mut self.using_item {
             active.remaining -= 1;
         }
+    }
+
+    /// Vanilla `BrushItem.onUseTick`: off its block the brush stops, and at
+    /// the end of each swipe it raises dust and plays its sound. The block's
+    /// `brush` is the server's.
+    fn brush_use_tick(
+        &mut self,
+        audio: &AudioEngine,
+        look: LookDirection,
+        effects: &mut BreakEffects,
+        brushing: &BrushingWorld,
+    ) {
+        let Some(active) = &self.using_item else {
+            return;
+        };
+        let (remaining, hand) = (active.remaining, active.hand);
+        let hit = match self.view_target {
+            Some(HitResult::Block(hit)) if remaining >= 0 => hit,
+            _ => {
+                // `LivingEntity.releaseUsingItem`, which sends nothing.
+                self.using_item = None;
+                return;
+            }
+        };
+        if !brush::is_last_tick_before_backswing(remaining) {
+            return;
+        }
+        let pos = hit.block_pos;
+        let state = brushing.chunks.get_block_state(pos.x, pos.y, pos.z);
+        let data = effects.registry.block_state_table().block_state_data(state);
+        if !data.is_invisible() {
+            let right_arm = (hand == InteractionHand::MainHand) == brushing.main_arm_right;
+            let view = look.as_vec().as_dvec3();
+            for (at, speed) in brush::dust_particles(
+                hit.hit_point,
+                hit.face,
+                view,
+                right_arm,
+                &mut fastrand::Rng::new(),
+            ) {
+                effects.particles.add_block_particle(
+                    at,
+                    speed,
+                    state,
+                    effects.registry,
+                    brushing.chunks,
+                    effects.biome_climate,
+                    brushing.camera_pos,
+                );
+            }
+        }
+        play_block_sound(audio, brush::brush_sound(data.id()), pos, 1.0, 1.0);
     }
 
     /// Vanilla `MultiPlayerGameMode.releaseUsingItem`: an early release just
@@ -1623,6 +1734,11 @@ impl InteractionState {
             ItemUseAnimation::Block => Some(UseAnim::Block),
             ItemUseAnimation::Bow => Some(UseAnim::Bow {
                 time_held: active.duration as f32 - (active.remaining as f32 - partial_tick + 1.0),
+            }),
+            ItemUseAnimation::Brush => Some(UseAnim::Brush {
+                scaled_usage_time: 1.0
+                    - ((active.remaining % brush::ANIMATION_DURATION) as f32 - partial_tick + 1.0)
+                        / brush::ANIMATION_DURATION as f32,
             }),
             _ => None,
         }
@@ -2497,6 +2613,56 @@ pub fn raycast(
     block_state_table: BlockStateTable,
     held_item: Option<&str>,
 ) -> Option<BlockHitResult> {
+    clip_blocks(
+        origin,
+        dir,
+        max_dist,
+        chunks,
+        block_state_table,
+        |data, pos| {
+            (
+                block_shape::outline_shape_holding_data(data, held_item),
+                data.outline_shape_position(pos.x, pos.y, pos.z),
+            )
+        },
+    )
+}
+
+/// `Level.clip` with `ClipContext.Block.COLLIDER`: the ray stops at
+/// collision shapes as `collision` sees them.
+fn collider_raycast(
+    origin: DVec3,
+    dir: Vec3,
+    max_dist: f32,
+    chunks: &ChunkStore,
+    block_state_table: BlockStateTable,
+    collision: &CollisionContext,
+) -> Option<BlockHitResult> {
+    clip_blocks(
+        origin,
+        dir,
+        max_dist,
+        chunks,
+        block_state_table,
+        |data, pos| {
+            (
+                block_shape::collider_clip_shape(data, pos.y, collision),
+                data.collision_shape_position(pos.x, pos.y, pos.z),
+            )
+        },
+    )
+}
+
+/// The first block along the ray whose `shape` (its boxes and their offset)
+/// the ray hits.
+fn clip_blocks(
+    origin: DVec3,
+    dir: Vec3,
+    max_dist: f32,
+    chunks: &ChunkStore,
+    block_state_table: BlockStateTable,
+    shape: impl Fn(&BlockStateData, BlockPos) -> (&'static [LocalBox], DVec3),
+) -> Option<BlockHitResult> {
     let reach_end = origin + dir.as_dvec3() * max_dist as f64;
     crate::physics::collision::traverse_blocks(origin, reach_end, |block_pos| {
         let state = chunks.get_block_state(block_pos.x, block_pos.y, block_pos.z);
@@ -2504,10 +2670,8 @@ pub fn raycast(
         if block_state_data.is_air() {
             return None;
         }
-        let outline = block_shape::outline_shape_holding_data(block_state_data, held_item);
-        let shape_offset =
-            block_state_data.outline_shape_position(block_pos.x, block_pos.y, block_pos.z);
-        let (hit_point, face) = clip_shape(origin, reach_end, shape_offset, outline)?;
+        let (boxes, shape_offset) = shape(block_state_data, block_pos);
+        let (hit_point, face) = clip_shape(origin, reach_end, shape_offset, boxes)?;
         Some(BlockHitResult {
             block_pos,
             face,

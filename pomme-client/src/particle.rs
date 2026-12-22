@@ -944,11 +944,12 @@ impl ParticleStore {
     }
 
     /// Vanilla `ClientLevel.addParticle` of a `minecraft:block` particle
-    /// (`TerrainParticle.Provider`) with zero speed, tinted at the block
-    /// containing `pos`.
+    /// (`TerrainParticle.Provider`), tinted at the block containing `pos`.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_block_particle(
         &mut self,
         pos: DVec3,
+        speed: DVec3,
         state: BlockState,
         registry: BlockRenderView<'_>,
         chunks: &ChunkStore,
@@ -967,7 +968,7 @@ impl ParticleStore {
             chunks,
             biome_climate,
         ) {
-            self.push(Particle::terrain(pos, DVec3::ZERO, region, color));
+            self.push(Particle::terrain(pos, speed, region, color));
         }
     }
 

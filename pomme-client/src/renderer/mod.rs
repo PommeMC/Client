@@ -3328,10 +3328,7 @@ impl Renderer {
                     let arm_hand = |arm: usize| usize::from(*main_hand_right != (arm == 0));
                     let arm_poses = [0, 1].map(|arm| {
                         let hand = arm_hand(arm);
-                        HumanoidArmPose::for_hand(
-                            hands_held[hand],
-                            matches!(use_anim[hand], Some(UseAnim::Block)),
-                        )
+                        HumanoidArmPose::for_hand(hands_held[hand], use_anim[hand])
                     });
                     let preview = self.skin_preview.draw_in_box(
                         &mut pass,

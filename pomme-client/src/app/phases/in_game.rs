@@ -5724,6 +5724,13 @@ pub fn update_game(
             anchor,
             partial_tick,
         ));
+        item_renders.extend(brushable_item_render_infos(
+            game,
+            &world_light,
+            &mut gfx.renderer,
+            eye,
+            anchor,
+        ));
     }
 
     let mut moving_block_renders =
@@ -6803,6 +6810,60 @@ fn vault_item_render_infos(
             block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
             None,
         );
+    }
+    infos
+}
+
+/// Vanilla `BrushableBlockRenderer`: the item a suspicious block holds,
+/// working out of the face being brushed.
+fn brushable_item_render_infos(
+    game: &GameState,
+    world_light: &WorldLight,
+    renderer: &mut Renderer,
+    eye: glam::DVec3,
+    anchor: glam::DVec3,
+) -> Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo> {
+    let mut infos = Vec::new();
+    for (pos, be) in game
+        .chunk_store
+        .block_entities
+        .near(eye, BLOCK_ENTITY_VIEW_DISTANCE)
+    {
+        let Some(brushable) = &be.brushable else {
+            continue;
+        };
+        if pos.center().distance_squared(eye) >= BLOCK_ENTITY_VIEW_DISTANCE.powi(2) {
+            continue;
+        }
+        let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+        let Some(dusted) = game
+            .block_registry
+            .block_state_data(state)
+            .properties()
+            .get("dusted")
+            .and_then(|dusted| dusted.parse().ok())
+        else {
+            continue;
+        };
+        let (Some((pose, direction)), Some(stack)) = (brushable.item_pose(dusted), &brushable.item)
+        else {
+            continue;
+        };
+        let Some((model, tints, fixed)) = renderer.item_context_draw(stack, DisplayContext::Fixed)
+        else {
+            continue;
+        };
+        let lit = pos.relative(direction);
+        infos.push(crate::renderer::pipelines::item_entity::ItemRenderInfo {
+            item_name: model,
+            outline_color: None,
+            tints,
+            model_matrix: glam::Mat4::from_translation((pos.corner() - anchor).as_vec3())
+                * pose
+                * fixed,
+            light: block_lighter::light_coords(world_light, [lit.x, lit.y, lit.z]),
+            overlay: NO_OVERLAY,
+        });
     }
     infos
 }

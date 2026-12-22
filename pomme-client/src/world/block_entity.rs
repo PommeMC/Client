@@ -13,6 +13,7 @@ use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
+use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateData, PropMap};
 use crate::world::spawner::Spawner;
 
@@ -32,6 +33,8 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
+    /// A suspicious block's buried item and the face it's brushed from.
+    pub brushable: Option<BrushableDisplay>,
 }
 
 impl StoredBlockEntity {
@@ -50,6 +53,8 @@ impl StoredBlockEntity {
         let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
+        let brushable = (kind == BlockEntityKind::BrushableBlock)
+            .then(|| BrushableDisplay::from_nbt(&nbt, registries));
         Self {
             kind,
             nbt,
@@ -58,6 +63,7 @@ impl StoredBlockEntity {
             spawner,
             pot_wobble: None,
             vault,
+            brushable,
         }
     }
 
@@ -153,6 +159,66 @@ impl VaultDisplay {
         let delta = crate::entity::wrap_degrees(self.spin - self.prev_spin);
         self.prev_spin + partial_tick * delta
     }
+}
+
+/// Vanilla `BrushableBlockEntity`'s `item` and `hitDirection`, as its
+/// update tag carries them.
+#[derive(Clone, Debug, Default)]
+pub struct BrushableDisplay {
+    pub item: Option<ItemStackData>,
+    pub hit_direction: Option<Direction>,
+}
+
+impl BrushableDisplay {
+    fn from_nbt(nbt: &NbtCompound, registries: &RegistryHolder) -> Self {
+        let item = nbt
+            .compound("item")
+            .and_then(|item| ItemStack::from_nbt(item, &SessionNames(registries)))
+            .and_then(|stack| stack.as_present().cloned());
+        let hit_direction = match nbt.get("hit_direction") {
+            Some(NbtTag::Byte(id)) => Some(i32::from(*id)),
+            Some(NbtTag::Short(id)) => Some(i32::from(*id)),
+            Some(NbtTag::Int(id)) => Some(*id),
+            _ => None,
+        }
+        .map(Direction::from_3d);
+        Self {
+            item,
+            hit_direction,
+        }
+    }
+
+    /// `BrushableBlockRenderer.submit`: the item's pose in the block, its
+    /// corner the origin, at `dusted` (the block's `DUSTED`); `None` when it
+    /// shows nothing.
+    pub fn item_pose(&self, dusted: u8) -> Option<(Mat4, Direction)> {
+        let direction = self.hit_direction?;
+        if dusted == 0 || self.item.is_none() {
+            return None;
+        }
+        let east_west = matches!(direction, Direction::East | Direction::West);
+        let pose = Mat4::from_translation(Vec3::Y * 0.5 + brushed_item_offset(direction, dusted))
+            * Mat4::from_rotation_y(75.0f32.to_radians())
+            * Mat4::from_rotation_y((if east_west { 90.0f32 } else { 0.0 } + 11.0).to_radians())
+            * Mat4::from_scale(Vec3::splat(0.5));
+        Some((pose, direction))
+    }
+}
+
+/// `BrushableBlockRenderer.translations`: the item works out toward the
+/// brushed face as the block is dusted.
+fn brushed_item_offset(direction: Direction, dusted: u8) -> Vec3 {
+    let mut offset = Vec3::new(0.5, 0.0, 0.5);
+    let completion = f32::from(dusted) / 10.0 * 0.75;
+    match direction {
+        Direction::East => offset.x = 0.73 + completion,
+        Direction::West => offset.x = 0.25 - completion,
+        Direction::Up => offset.y = 0.25 + completion,
+        Direction::Down => offset.y = -0.23 - completion,
+        Direction::North => offset.z = 0.25 - completion,
+        Direction::South => offset.z = 0.73 + completion,
+    }
+    offset
 }
 
 /// Vanilla `TheEndGatewayBlockEntity`'s beam timers: `age`, read from its
@@ -1277,6 +1343,37 @@ mod tests {
         assert!(display.item.is_some());
         assert_eq!(display.spin(0.0), 10.0);
         assert_eq!(display.spin(1.0), 20.0);
+    }
+
+    /// A suspicious block shows its item once dusted, working out of the face
+    /// it's brushed from.
+    #[test]
+    fn a_brushed_block_shows_its_item_working_out_of_the_face() {
+        let mut item = NbtCompound::default();
+        item.insert("id", NbtTag::String("minecraft:emerald".into()));
+        let mut nbt = NbtCompound::default();
+        nbt.insert("item", NbtTag::Compound(item));
+        nbt.insert("hit_direction", NbtTag::Byte(4));
+        let brushable = StoredBlockEntity::new(BlockEntityKind::BrushableBlock, nbt)
+            .brushable
+            .unwrap();
+        assert_eq!(brushable.item.as_ref().unwrap().kind, ItemKind::Emerald);
+        assert_eq!(brushable.hit_direction, Some(Direction::West));
+        assert!(brushable.item_pose(0).is_none());
+
+        let center = |dusted| {
+            let (pose, direction) = brushable.item_pose(dusted).unwrap();
+            assert_eq!(direction, Direction::West);
+            pose.transform_point3(Vec3::ZERO)
+        };
+        assert!(center(1).abs_diff_eq(Vec3::new(0.175, 0.5, 0.5), 1e-6));
+        assert!(center(3).abs_diff_eq(Vec3::new(0.025, 0.5, 0.5), 1e-6));
+
+        let unbrushed =
+            StoredBlockEntity::new(BlockEntityKind::BrushableBlock, NbtCompound::default())
+                .brushable
+                .unwrap();
+        assert!(unbrushed.item.is_none() && unbrushed.item_pose(3).is_none());
     }
 
     /// `Mth.rotLerp` takes the short way round the wrap at 180 degrees.
