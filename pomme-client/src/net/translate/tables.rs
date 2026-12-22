@@ -322,6 +322,8 @@ impl GameIds {
                 ]
                 .map(|n| id(Serverbound, n)),
                 client_information_id: id(Serverbound, "client_information"),
+                use_item_on_id: id(Serverbound, "use_item_on"),
+                use_item_on_old_id: required_id(table, Phase::Game, Serverbound, "use_item_on"),
             }),
             v766: (protocol <= 766).then(|| Ids766 {
                 projectile_power_id: id(Clientbound, "projectile_power"),

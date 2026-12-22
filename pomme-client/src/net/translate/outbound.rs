@@ -168,6 +168,9 @@ impl Translation {
             if id == v767.player_input_id {
                 return translate_player_input(v767.player_input_old_id, &frame[pos..]);
             }
+            if id == v767.use_item_on_id {
+                return translate_use_item_on(v767.use_item_on_old_id, &frame[pos..]);
+            }
             if id == v767.client_information_id
                 && let Some(old) = old
             {

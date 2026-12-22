@@ -248,6 +248,8 @@
 //!   quietly
 //! - serverbound `client_information` lacks the trailing `particleStatus` enum
 //!   1.21.2 appended; it is stripped in both phases
+//! - serverbound `use_item_on`'s block hit lacks the `worldBorderHit` bool
+//!   1.21.2 appended after `inside`; it is stripped
 //! - `AbstractArrow` gained `in_ground` at index 10, so an arrow sends its
 //!   effect color at 10 and a trident its loyalty/foil at 10/11, where 26.2
 //!   reads 11 and 11/12. The metadata rewrite lifts them, for the entities
@@ -585,6 +587,8 @@ struct Ids767 {
     /// The four `move_player_*` ids whose flags byte must drop to onGround.
     move_player_ids: [u32; 4],
     client_information_id: u32,
+    use_item_on_id: u32,
+    use_item_on_old_id: u32,
 }
 
 /// Native-space dispatch ids for the frame rewrites protocol 766 needs.
