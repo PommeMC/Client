@@ -8,6 +8,7 @@ use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::bundle::Frac;
+use crate::ui::chat::TooltipContext;
 use crate::ui::text::TextSpan;
 use crate::ui::text_edit::TextFieldRenderInfo;
 use crate::world::block::item_model::ItemHolder;
@@ -188,14 +189,14 @@ fn push_tooltip_for(
 pub fn push_stack_tooltip(
     elements: &mut Vec<MenuElement>,
     stack: &pomme_item::ItemStackData,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    context: TooltipContext,
     advanced: bool,
     cursor: (f32, f32),
     screen_w: f32,
     screen_h: f32,
     gs: f32,
 ) {
-    let lines = super::chat::stack_tooltip_lines(stack, registries, advanced);
+    let lines = super::chat::stack_tooltip_lines(stack, context, advanced);
     if !lines.is_empty() {
         push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
     }

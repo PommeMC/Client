@@ -60,7 +60,7 @@ use crate::renderer::pipelines::shaderpack::PackWorld;
 use crate::renderer::pipelines::sign_text::{SignFace, SignRenderInfo};
 use crate::renderer::{Renderer, SkyState};
 use crate::resources::managers::ResourceManager;
-use crate::ui::chat::{ChatState, ChatUiAction};
+use crate::ui::chat::{ChatState, ChatUiAction, TooltipContext};
 use crate::ui::death::{self, DeathAction};
 use crate::ui::debug_entries::{self, DebugColumns, DebugEntryInput};
 use crate::ui::pause::{self, PauseAction, PauseScreen};
@@ -4838,7 +4838,10 @@ pub fn update_game(
                             .stonecutter
                             .as_mut()
                             .expect("stonecutter screen has state"),
-                        &game.registries,
+                        TooltipContext {
+                            registries: &game.registries,
+                            maps: &game.maps,
+                        },
                         core.menu.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
@@ -4902,7 +4905,10 @@ pub fn update_game(
                         &container.slots,
                         &container.title,
                         merchant,
-                        &game.registries,
+                        TooltipContext {
+                            registries: &game.registries,
+                            maps: &game.maps,
+                        },
                         core.menu.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
@@ -5077,7 +5083,10 @@ pub fn update_game(
             crate::ui::common::push_stack_tooltip(
                 &mut elements,
                 stack,
-                &game.registries,
+                TooltipContext {
+                    registries: &game.registries,
+                    maps: &game.maps,
+                },
                 core.menu.advanced_item_tooltips,
                 core.input.cursor_pos(),
                 sw,
@@ -5147,7 +5156,10 @@ pub fn update_game(
             drop,
             game.player.drop_spam.can_drop(),
             &game.player.inventory,
-            &game.registries,
+            TooltipContext {
+                registries: &game.registries,
+                maps: &game.maps,
+            },
             gs,
             core.menu.advanced_item_tooltips,
             core.input.left_held(),

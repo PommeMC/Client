@@ -180,6 +180,18 @@ wait_ms = 300
 screenshot = "locking"
 
 [[step]]
+cursor = [385, 135]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "locking_tooltip"
+
+[[step]]
+cursor = [20, 20]
+
+[[step]]
 click = { slot = 2, op = "quick_move" }
 
 [[step]]
