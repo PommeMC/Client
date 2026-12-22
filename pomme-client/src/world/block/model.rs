@@ -366,6 +366,29 @@ impl Direction {
         }
     }
 
+    /// Vanilla `Direction.from2DDataValue`: `abs(data % 4)`.
+    pub fn from_2d(data: i32) -> Self {
+        [
+            Direction::South,
+            Direction::West,
+            Direction::North,
+            Direction::East,
+        ][(data % 4).unsigned_abs() as usize]
+    }
+
+    /// Vanilla `Direction.toYRot`: the yaw of a horizontal direction.
+    pub fn to_y_rot(self) -> f32 {
+        (self.data_2d() * 90) as f32
+    }
+
+    /// Vanilla `Direction.getClockWise` about Y; up and down stay.
+    pub fn clockwise(self) -> Self {
+        match self {
+            Direction::Down | Direction::Up => self,
+            horizontal => horizontal.counter_clockwise().opposite(),
+        }
+    }
+
     /// The index of the direction's axis: 0 for X, 1 for Y, 2 for Z.
     pub fn axis(self) -> usize {
         match self {
