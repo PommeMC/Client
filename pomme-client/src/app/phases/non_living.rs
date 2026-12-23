@@ -20,6 +20,7 @@ use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::MeshDispatcher;
 use crate::renderer::chunk::moving_blocks::MovingBlockRender;
+use crate::renderer::entity_model::llama_spit_body_transform;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
@@ -176,6 +177,11 @@ fn push_entity(
         kind if is_arrow(kind) => out
             .entities
             .push(arrow(e, position, partial, outline, light())),
+        // `LlamaSpitRenderer`: an arrow's turns, lifted.
+        EntityKind::LlamaSpit => out.entities.push(EntityRenderInfo {
+            body_transform: Some(llama_spit_body_transform(e.lerped_x_rot(partial))),
+            ..arrow(e, position, partial, outline, light())
+        }),
         // `WindChargeRenderer`: no turn, just the model's own spin.
         kind if is_wind_charge(kind) => out.entities.push(EntityRenderInfo {
             position,
