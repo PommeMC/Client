@@ -1,0 +1,450 @@
+{
+  "modpack_version": "0.13.21",
+  "minecraft_version": "1.20.1",
+  "jars_scanned": 222,
+  "nested_jars_scanned": 35,
+  "skipped_proprietary_jars": [],
+  "mod_ids_discovered": 279,
+  "totals": {
+    "textures": 34075,
+    "animated_textures": 1625,
+    "blocks_total": 15130,
+    "blocks_with_blockstate": 15130,
+    "blocks_from_kubejs_startup": 0,
+    "items_total": 21925,
+    "items_with_model": 21855,
+    "items_from_kubejs_startup": 70,
+    "models_total": 63006,
+    "models_block": 40836,
+    "models_item": 22170,
+    "worldgen_total": 3976
+  },
+  "deduplication": {
+    "unique_texture_hashes": 30297,
+    "duplicate_texture_entries": 3778,
+    "estimated_duplicate_bytes_saved": 8168432,
+    "total_texture_file_bytes": 171771678
+  },
+  "top_namespaces_by_assets": [
+    [
+      "tfc",
+      {
+        "textures": 5229,
+        "blocks": 4228,
+        "items": 5195,
+        "models": 12871,
+        "worldgen": 1393
+      }
+    ],
+    [
+      "railways",
+      {
+        "textures": 3182,
+        "blocks": 1447,
+        "items": 1929,
+        "models": 11034,
+        "worldgen": 0
+      }
+    ],
+    [
+      "gtceu",
+      {
+        "textures": 4182,
+        "blocks": 1614,
+        "items": 3006,
+        "models": 5034,
+        "worldgen": 13
+      }
+    ],
+    [
+      "mcw_tfc_aio",
+      {
+        "textures": 26,
+        "blocks": 1953,
+        "items": 1958,
+        "models": 9473,
+        "worldgen": 0
+      }
+    ],
+    [
+      "tfg",
+      {
+        "textures": 2960,
+        "blocks": 882,
+        "items": 1053,
+        "models": 3427,
+        "worldgen": 1807
+      }
+    ],
+    [
+      "create",
+      {
+        "textures": 1289,
+        "blocks": 643,
+        "items": 775,
+        "models": 2684,
+        "worldgen": 9
+      }
+    ],
+    [
+      "afc",
+      {
+        "textures": 588,
+        "blocks": 918,
+        "items": 753,
+        "models": 2226,
+        "worldgen": 134
+      }
+    ],
+    [
+      "firmalife",
+      {
+        "textures": 1138,
+        "blocks": 436,
+        "items": 637,
+        "models": 1905,
+        "worldgen": 28
+      }
+    ],
+    [
+      "rnr",
+      {
+        "textures": 263,
+        "blocks": 461,
+        "items": 937,
+        "models": 1725,
+        "worldgen": 0
+      }
+    ],
+    [
+      "createdeco",
+      {
+        "textures": 589,
+        "blocks": 397,
+        "items": 412,
+        "models": 1385,
+        "worldgen": 0
+      }
+    ],
+    [
+      "ad_astra",
+      {
+        "textures": 580,
+        "blocks": 333,
+        "items": 413,
+        "models": 1005,
+        "worldgen": 130
+      }
+    ],
+    [
+      "mts",
+      {
+        "textures": 350,
+        "blocks": 29,
+        "items": 1038,
+        "models": 1040,
+        "worldgen": 0
+      }
+    ],
+    [
+      "ae2",
+      {
+        "textures": 752,
+        "blocks": 105,
+        "items": 383,
+        "models": 710,
+        "worldgen": 4
+      }
+    ],
+    [
+      "mtsofficialpack",
+      {
+        "textures": 1799,
+        "blocks": 0,
+        "items": 68,
+        "models": 68,
+        "worldgen": 0
+      }
+    ],
+    [
+      "everycomp",
+      {
+        "textures": 1420,
+        "blocks": 0,
+        "items": 1,
+        "models": 7,
+        "worldgen": 0
+      }
+    ],
+    [
+      "firmaciv",
+      {
+        "textures": 208,
+        "blocks": 85,
+        "items": 134,
+        "models": 923,
+        "worldgen": 0
+      }
+    ],
+    [
+      "belroftmotors",
+      {
+        "textures": 1325,
+        "blocks": 0,
+        "items": 0,
+        "models": 0,
+        "worldgen": 0
+      }
+    ],
+    [
+      "beneath",
+      {
+        "textures": 280,
+        "blocks": 163,
+        "items": 157,
+        "models": 454,
+        "worldgen": 109
+      }
+    ],
+    [
+      "wan_ancient_beasts",
+      {
+        "textures": 444,
+        "blocks": 68,
+        "items": 169,
+        "models": 321,
+        "worldgen": 95
+      }
+    ],
+    [
+      "betterend",
+      {
+        "textures": 364,
+        "blocks": 108,
+        "items": 95,
+        "models": 491,
+        "worldgen": 0
+      }
+    ],
+    [
+      "vintageimprovements",
+      {
+        "textures": 282,
+        "blocks": 16,
+        "items": 250,
+        "models": 310,
+        "worldgen": 0
+      }
+    ],
+    [
+      "domum_ornamentum",
+      {
+        "textures": 57,
+        "blocks": 100,
+        "items": 118,
+        "models": 548,
+        "worldgen": 0
+      }
+    ],
+    [
+      "framedblocks",
+      {
+        "textures": 50,
+        "blocks": 206,
+        "items": 200,
+        "models": 305,
+        "worldgen": 0
+      }
+    ],
+    [
+      "greate",
+      {
+        "textures": 242,
+        "blocks": 86,
+        "items": 75,
+        "models": 299,
+        "worldgen": 0
+      }
+    ],
+    [
+      "create_connected",
+      {
+        "textures": 74,
+        "blocks": 92,
+        "items": 84,
+        "models": 450,
+        "worldgen": 0
+      }
+    ]
+  ],
+  "worldgen_by_kind": {
+    "biome": 195,
+    "biome_modifier": 109,
+    "configured_carver": 10,
+    "configured_feature": 1698,
+    "density_function": 66,
+    "dimension": 12,
+    "dimension_type": 18,
+    "noise": 20,
+    "noise_settings": 12,
+    "placed_feature": 1439,
+    "processor_list": 71,
+    "structure": 98,
+    "structure_set": 47,
+    "template_pool": 180,
+    "world_preset": 1
+  },
+  "noise_settings_samples": [
+    {
+      "id": "ad_astra:glacio",
+      "min_y": -64,
+      "height": 384,
+      "sea_level": 63
+    },
+    {
+      "id": "ad_astra:mars",
+      "min_y": -64,
+      "height": 384,
+      "sea_level": 63
+    },
+    {
+      "id": "ad_astra:mercury",
+      "min_y": -64,
+      "height": 384,
+      "sea_level": 63
+    },
+    {
+      "id": "ad_astra:moon",
+      "min_y": -64,
+      "height": 384,
+      "sea_level": 63
+    },
+    {
+      "id": "ad_astra:orbit",
+      "min_y": 0,
+      "height": 256,
+      "sea_level": 0
+    },
+    {
+      "id": "ad_astra:venus",
+      "min_y": -64,
+      "height": 384,
+      "sea_level": 63
+    },
+    {
+      "id": "minecraft:nether",
+      "min_y": 0,
+      "height": 128,
+      "sea_level": 32
+    },
+    {
+      "id": "tfg:glacio_noise",
+      "min_y": -32,
+      "height": 400,
+      "sea_level": 300
+    },
+    {
+      "id": "tfg:mars_noise",
+      "min_y": -32,
+      "height": 384,
+      "sea_level": 88
+    },
+    {
+      "id": "tfg:moon_noise",
+      "min_y": 0,
+      "height": 384,
+      "sea_level": 0
+    },
+    {
+      "id": "tfg:nether_noise",
+      "min_y": 0,
+      "height": 208,
+      "sea_level": 32
+    },
+    {
+      "id": "tfg:venus_noise",
+      "min_y": -64,
+      "height": 384,
+      "sea_level": 58
+    }
+  ],
+  "license_breakdown": {
+    "All Rights Reserved": 41,
+    "Apache-2.0": 2,
+    "BSD": 5,
+    "CC": 1,
+    "CC BY-NC-SA 3.0": 1,
+    "CC BY-NC-SA 4.0": 1,
+    "ComputerCraft Public License (ht": 1,
+    "Dea's non-commercial v1": 1,
+    "GNU Affero General Public Licens": 1,
+    "GNU General Public License v3": 1,
+    "GNU General Public License v3.0": 2,
+    "GNU Lesser General Public Licens": 3,
+    "GPL": 20,
+    "Insert License Here": 2,
+    "LGPL": 44,
+    "MIT": 93,
+    "MPL": 5,
+    "Minecraft Mod Public License 1.0": 1,
+    "Not specified": 2,
+    "See GitHub repository for detail": 2,
+    "Supplementaries Team License v.1": 1,
+    "TDL-M (https://github.com/fzzyhm": 1,
+    "Terrarium License": 1,
+    "https://github.com/TelepathicGru": 1,
+    "https://github.com/noobanidus/Lo": 1,
+    "https://github.com/noobanidus/To": 1
+  },
+  "unresolved_blockstate_models": 850,
+  "parse_warnings": 3,
+  "extracted_files_written": 120064,
+  "extracted_bytes_written": 239143418,
+  "index_binary_bytes": 9114043,
+  "index_memory_stats": {
+    "strings_bytes": 5253882,
+    "textures_bytes": 1090400,
+    "blocks_bytes": 302600,
+    "block_model_refs_bytes": 156688,
+    "items_bytes": 350800,
+    "models_bytes": 1512144,
+    "model_texture_refs_bytes": 900240,
+    "worldgen_bytes": 63616,
+    "total_heap_bytes": 9630370
+  },
+  "pakku_lock": {
+    "minecraft_versions": [
+      "1.20.1"
+    ],
+    "loaders": {
+      "forge": "47.4.13"
+    },
+    "total_projects": 286,
+    "present_in_mods_dir": 216,
+    "missing_from_mods_dir": 70,
+    "missing_client_only_count": 59,
+    "missing_resource_packs_count": 11,
+    "missing_samples": [
+      "BOTH:aaa_particles-forge-1.20.1-2.2.3.jar",
+      ":tfg-accurate-create-machines.zip",
+      "CLIENT:AmbientSounds_FORGE_v6.3.12_mc1.20.1.jar",
+      "CLIENT:BetterPingDisplay-1.20.1-1.1.jar",
+      "CLIENT:blur-forge-3.1.1.jar",
+      "CLIENT:chat_heads-0.15.7-forge-1.20.jar",
+      "CLIENT:cherishedworlds-forge-6.1.7+1.20.1.jar",
+      "CLIENT:clienttweaks-forge-1.20.1-11.1.12.jar",
+      "CLIENT:colorwheel-forge-1.3.3+mc1.20.1.jar",
+      "CLIENT:ComplementaryUnbound_r5.10.1.zip",
+      "CLIENT:ComputerCraft Greg Refreshed 1.1 - 1.20.1.zip",
+      "CLIENT:Controlling-forge-1.20.1-12.0.2.jar",
+      "CLIENT:cosycritters-0.3.3+1.20.1-forge.jar",
+      "CLIENT:CraftPresence-2.7.1+1.20.1-forge.jar",
+      "CLIENT:CrashAssistant-forge-1.19-1.20.1-1.11.12.jar",
+      "CLIENT:cwb-5.0.0+1.20.0.forge.jar",
+      "CLIENT:CutThrough-v8.0.2-1.20.1-Forge.jar",
+      "CLIENT:defaultoptions-forge-1.20.1-18.0.5.jar",
+      "BOTH:diggerhelmet-1.20.1-1.0.0.28.jar",
+      "CLIENT:drippyloadingscreen_forge_3.2.0_MC_1.20.1.jar"
+    ]
+  }
+}

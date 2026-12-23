@@ -1,0 +1,14 @@
+[package]
+name = "tfg-extract"
+description = "Extracts and indexes all textures, blocks, items, models, and worldgen JSONs from TerraFirmaGreg-Modern JARs and KubeJS overrides."
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+regex = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tfg-data = { path = "../../tfg-data" }
+zip = { workspace = true }

@@ -1,0 +1,114 @@
+name: Android APKs (Multi-ABI)
+
+on:
+  workflow_dispatch:
+    inputs:
+      abis:
+        description: "Comma-separated ABIs to build (arm64-v8a,armeabi-v7a,x86_64)"
+        required: false
+        default: "arm64-v8a,armeabi-v7a,x86_64"
+
+env:
+  CARGO_TERM_COLOR: always
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+jobs:
+  build-native:
+    name: Native lib (${{ matrix.abi }})
+    runs-on: ubuntu-latest
+    # arm64-v8a is the primary supported Android target; 32-bit armeabi-v7a and
+    # x86_64 are compiled on a best-effort basis while upstream Vulkan/32-bit
+    # compatibility is verified in Phase 2+.
+    continue-on-error: ${{ matrix.abi != 'arm64-v8a' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - abi: arm64-v8a
+            rust_target: aarch64-linux-android
+          - abi: armeabi-v7a
+            rust_target: armv7-linux-androideabi
+          - abi: x86_64
+            rust_target: x86_64-linux-android
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          cache-key: android-${{ matrix.abi }}
+
+      - name: Add Android Rust target
+        run: rustup target add ${{ matrix.rust_target }}
+
+      - name: Install cargo-ndk
+        run: cargo install cargo-ndk@4.1.2 --locked
+
+      - name: Setup Android SDK/CMake
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "cmake;3.22.1"
+
+      - name: Build OpenAL Soft (${{ matrix.abi }})
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: python3 tools/build_openal.py android --abi ${{ matrix.abi }} jniLibs/${{ matrix.abi }}
+
+      - name: Build libpomme_android.so (${{ matrix.abi }})
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_NDK_LATEST_HOME }}
+        run: cargo ndk -t ${{ matrix.abi }} -o jniLibs build --release -p pomme-android
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs-${{ matrix.abi }}
+          path: jniLibs/${{ matrix.abi }}/*.so
+
+  assemble-apks:
+    name: Assemble per-ABI and universal APKs
+    needs: build-native
+    if: ${{ !cancelled() && needs.build-native.result != 'failure' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Download built jniLibs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: jniLibs-*
+          path: pomme-android/app/src/main/jniLibs
+          merge-multiple: false
+
+      - name: Flatten jniLibs layout and detect built ABIs
+        id: abis
+        run: |
+          set -euo pipefail
+          found=()
+          for dir in pomme-android/app/src/main/jniLibs/jniLibs-*; do
+            [ -d "$dir" ] || continue
+            abi="${dir##*jniLibs-}"
+            mkdir -p "pomme-android/app/src/main/jniLibs/$abi"
+            mv "$dir"/*.so "pomme-android/app/src/main/jniLibs/$abi/"
+            rmdir "$dir"
+            found+=("$abi")
+          done
+          joined=$(IFS=','; echo "${found[*]}")
+          echo "list=$joined" >> "$GITHUB_OUTPUT"
+          echo "Assembling APKs for ABIs: $joined"
+
+      # APKs intentionally do NOT bundle Mojang client.jar/server.jar or
+      # third-party mod JARs. Users supply their own licensed Minecraft files.
+      - name: Assemble debug APKs (split + universal)
+        working-directory: pomme-android
+        run: ./gradlew assembleDebug -PabiSplits=true -PabiList="${{ steps.abis.outputs.list }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tfg-rust-android-apks
+          path: pomme-android/app/build/outputs/apk/debug/*.apk
