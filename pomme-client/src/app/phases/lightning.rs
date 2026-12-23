@@ -12,8 +12,9 @@ const SEGMENT_COUNT: usize = 8;
 const LAYER_COUNT: i32 = 4;
 const BRANCH_COUNT: i32 = 3;
 const BRANCH_SEGMENT_COUNT: i32 = 3;
-/// `BOLT_RED`, `BOLT_GREEN`, `BOLT_BLUE` and the 0.3 alpha, as bytes.
-const BOLT_COLOR: [u8; 4] = [115, 115, 128, 77];
+/// `BOLT_RED`, `BOLT_GREEN`, `BOLT_BLUE` and the 0.3 alpha, cut to bytes as
+/// `VertexConsumer.setColor` does.
+const BOLT_COLOR: [u8; 4] = [114, 114, 127, 76];
 /// The side corners of a segment's four quads: the right then the left
 /// corner's x and z signs (`quad`'s `rightXPositive` to `leftZPositive`).
 const QUAD_SIGNS: [[bool; 4]; 4] = [
@@ -23,7 +24,7 @@ const QUAD_SIGNS: [[bool; 4]; 4] = [
     [false, true, false, false],
 ];
 
-/// Where a segment ends and starts, in x and z.
+/// `start` and `end` are in x and z.
 struct Segment {
     start: (f32, f32),
     end: (f32, f32),
@@ -49,7 +50,7 @@ impl Segment {
             };
         let (bottom, top) = (self.index * 16, (self.index + 1) * 16);
         CustomQuad {
-            texture: CustomTexture::Untextured,
+            texture: CustomTexture::White,
             render: CustomRender::Lightning,
             corners: [
                 vertex(self.start, bottom, self.bottom_radius, right_x, right_z),
@@ -121,8 +122,6 @@ mod tests {
         quads
     }
 
-    /// Four layers of the trunk's eight segments and two branches of three,
-    /// four quads each.
     #[test]
     fn a_bolt_is_four_layers_of_fourteen_segments() {
         assert_eq!(bolt(1).len(), 4 * (8 + 3 + 3) * 4);

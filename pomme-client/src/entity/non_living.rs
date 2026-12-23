@@ -237,8 +237,6 @@ pub struct NonLivingEntity {
     interaction_resized: bool,
     /// `Cushion.DATA_COLOR`: a `DyeColor` id.
     pub color: u8,
-    /// `Entity.DATA_SILENT`.
-    silent: bool,
     pub lightning: Option<LightningState>,
 }
 
@@ -334,7 +332,6 @@ impl NonLivingEntity {
             interaction_response: false,
             interaction_resized: false,
             color: 0,
-            silent: false,
             lightning: (kind == EntityKind::LightningBolt).then(LightningState::new),
         }
     }
@@ -756,9 +753,9 @@ pub struct NonLivingStore {
     /// The particles entities asked for this tick, until
     /// [`Self::take_particles`] drains them.
     particles: Vec<EntityParticle>,
-    /// Where lightning struck this tick, for its thunder and impact sounds,
-    /// until [`Self::take_strikes`] drains them.
-    strikes: Vec<Position>,
+    /// The bolts that struck this tick and where, for their thunder and impact
+    /// sounds, until [`Self::take_strikes`] drains them.
+    strikes: Vec<(i32, Position)>,
     /// A bolt flashed the sky this tick, until [`Self::take_sky_flash`].
     sky_flash: bool,
     /// `AbstractMinecart.useExperimentalMovement`, from the enabled features.
@@ -835,7 +832,7 @@ impl NonLivingStore {
 
     /// The strikes whose sounds `LightningBolt.tick` plays since the last
     /// call.
-    pub fn take_strikes(&mut self) -> Vec<Position> {
+    pub fn take_strikes(&mut self) -> Vec<(i32, Position)> {
         std::mem::take(&mut self.strikes)
     }
 
@@ -1021,7 +1018,6 @@ impl NonLivingStore {
         };
         match (index, value) {
             (0, MetaValue::Byte(flags)) => e.shared_flags = flags,
-            (4, MetaValue::Bool(silent)) => e.silent = silent,
             (5, MetaValue::Bool(no_gravity)) => e.no_gravity = no_gravity,
             // `HangingEntity.DATA_DIRECTION`.
             (8, MetaValue::Direction(direction)) if e.is_hanging() => {
@@ -1212,7 +1208,7 @@ impl NonLivingStore {
                     e.crystal_time += 1;
                     true
                 }
-                EntityKind::LightningBolt => tick_lightning(e, strikes, sky_flash),
+                EntityKind::LightningBolt => tick_lightning(id, e, strikes, sky_flash),
                 EntityKind::ShulkerBullet => {
                     tick_shulker_bullet(e, particles);
                     true
@@ -1946,15 +1942,16 @@ fn tick_minecart(
 /// pushed to `strikes`, a new `seed` for each flash it has left, and the
 /// sky flashing while it lives. False once its last flash has faded.
 fn tick_lightning(
+    id: i32,
     e: &mut NonLivingEntity,
-    strikes: &mut Vec<Position>,
+    strikes: &mut Vec<(i32, Position)>,
     sky_flash: &mut bool,
 ) -> bool {
     let Some(bolt) = &mut e.lightning else {
         return true;
     };
-    if bolt.life == LIGHTNING_START_LIFE && !e.silent {
-        strikes.push(e.position);
+    if bolt.life == LIGHTNING_START_LIFE {
+        strikes.push((id, e.position));
     }
     bolt.life -= 1;
     if bolt.life < 0 {
@@ -2039,15 +2036,14 @@ fn tick_orb(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
 mod tests {
     use super::*;
 
-    /// The first tick makes the thunder, every tick it lives flashes the sky,
-    /// and it is discarded once its flashes are spent.
     #[test]
     fn lightning_thunders_once_flashes_the_sky_and_fades() {
         let chunks = ChunkStore::with_origin_chunk();
         let world = quiet_world(&chunks);
         let mut store = spawn(EntityKind::LightningBolt, DVec3::new(0.5, 64.0, 0.5), 0);
         assert!(store.tick(&world).is_empty());
-        assert_eq!(store.take_strikes().len(), 1);
+        let strikes = store.take_strikes();
+        assert_eq!(strikes.iter().map(|&(id, _)| id).collect::<Vec<_>>(), [1]);
         assert!(store.take_sky_flash());
         assert!(store.tick(&world).is_empty());
         assert!(store.take_strikes().is_empty());
@@ -2058,17 +2054,6 @@ mod tests {
             ticks += 1;
             assert!(ticks < 200, "the bolt never faded");
         }
-    }
-
-    #[test]
-    fn a_silent_bolt_makes_no_thunder() {
-        let chunks = ChunkStore::with_origin_chunk();
-        let world = quiet_world(&chunks);
-        let mut store = spawn(EntityKind::LightningBolt, DVec3::new(0.5, 64.0, 0.5), 0);
-        store.apply_entity_data(1, 4, MetaValue::Bool(true));
-        store.tick(&world);
-        assert!(store.take_strikes().is_empty());
-        assert!(store.take_sky_flash());
     }
 
     #[test]

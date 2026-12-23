@@ -401,6 +401,7 @@ pub struct GameState {
     /// `ClientLevel.skyFlashTime`: the ticks a lightning bolt keeps the sky
     /// flashing.
     pub sky_flash_time: i32,
+    pub hide_lightning_flashes: bool,
     /// Vanilla `LightmapRenderStateExtractor.blockLightFlicker`.
     pub block_light_flicker: f32,
     /// Set by the test harness's `deterministic` step.
@@ -549,8 +550,13 @@ impl GameState {
             &self.biome_weights,
             sky.rain(),
             sky.thunder(),
-            self.sky_flash_time > 0,
+            self.sky_flashing(),
         )
+    }
+
+    /// `ClientLevel.getSkyFlashTime() > 0`.
+    pub fn sky_flashing(&self) -> bool {
+        self.sky_flash_time > 0 && !self.hide_lightning_flashes
     }
 
     /// Vanilla `EnvironmentAttributeProbe.tick`'s biome sampling around the
@@ -736,6 +742,7 @@ impl GameState {
             environment_probe: Default::default(),
             biome_weights: Default::default(),
             sky_flash_time: 0,
+            hide_lightning_flashes: false,
             block_light_flicker: 0.0,
             deterministic: false,
             hold_packets: false,
@@ -3390,7 +3397,10 @@ fn run_ticks(
             );
         }
         // `LightningBolt.tick`'s sounds and `setSkyFlashTime(2)`.
-        for at in game.non_living_store.take_strikes() {
+        for (id, at) in game.non_living_store.take_strikes() {
+            if game.silent_entities.contains(&id) {
+                continue;
+            }
             for (event, volume, pitch) in [
                 ("entity.lightning_bolt.thunder", 10000.0, 0.8),
                 ("entity.lightning_bolt.impact", 2.0, 0.5),
@@ -3590,6 +3600,7 @@ pub fn update_game(
 
     game.drain_and_upload_meshes(&mut gfx.renderer);
 
+    game.hide_lightning_flashes = core.menu.hide_lightning_flashes;
     // Sky time ticks unconditionally so it keeps flowing in menus.
     core.time_tick_accumulator = (core.time_tick_accumulator + dt).min(1.0);
     while core.time_tick_accumulator >= TICK_RATE {
@@ -3599,8 +3610,9 @@ pub fn update_game(
         game.clocks.tick(game.sky_state.game_time);
         game.sync_day_time();
         game.sample_biomes(gfx.renderer.camera_render_position());
-        game.environment_probe.tick(game.resolve_environment());
+        // `EnvironmentAttributeProbe` reads the level after its tick.
         game.sky_flash_time = (game.sky_flash_time - 1).max(0);
+        game.environment_probe.tick(game.resolve_environment());
         core.time_tick_accumulator -= TICK_RATE;
     }
 
@@ -5784,6 +5796,11 @@ pub fn update_game(
 
     let flames =
         super::flame::Flames::new(gfx.renderer.uv_map(), gfx.renderer.camera_orientation());
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu.render_distance.min(game.server_render_distance)
+    } else {
+        core.menu.render_distance
+    };
     let non_living = if benchmark_running {
         super::non_living::NonLivingRenders::default()
     } else {
@@ -5795,6 +5812,7 @@ pub fn update_game(
             orientation: gfx.renderer.camera_orientation(),
             camera_rot: gfx.renderer.camera_rotation_deg(),
             partial: partial_tick,
+            view_scale: super::non_living::view_scale(effective_rd),
             flames,
             block_render: game.block_registry.render_view(),
             mesh_dispatcher: &game.mesh_dispatcher,
@@ -6123,11 +6141,6 @@ pub fn update_game(
             .extract(partial_tick, gfx.renderer.camera_anchor(), &world_light)
     };
 
-    let effective_rd = if game.server_render_distance > 0 {
-        core.menu.render_distance.min(game.server_render_distance)
-    } else {
-        core.menu.render_distance
-    };
     // `EntityRenderer.extractNameTags` with the living renderers'
     // `shouldShowName`.
     // TODO: an entity carrying passengers hides its name (Pomme doesn't link

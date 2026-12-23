@@ -71,6 +71,8 @@ pub struct Frame<'a> {
     /// `Camera.yRot` and `xRot`.
     pub camera_rot: (f32, f32),
     pub partial: f32,
+    /// `Entity.viewScale`.
+    pub view_scale: f64,
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
     pub mesh_dispatcher: &'a MeshDispatcher,
@@ -344,7 +346,7 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
         }
     }
     let size = (aabb.max - aabb.min).element_sum() / 3.0;
-    let reach = render_reach(e.kind, size);
+    let reach = render_reach(e.kind, size, frame.view_scale);
     if position.distance_squared(frame.camera) >= reach * reach {
         return false;
     }
@@ -366,16 +368,25 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
     in_frustum(frame, aabb.min, aabb.max)
 }
 
+/// `Entity.setViewScale`'s value at an effective render distance.
+/// TODO: the Entity Distance option.
+pub fn view_scale(render_distance: u32) -> f64 {
+    (f64::from(render_distance) / 8.0).clamp(1.0, 2.5)
+}
+
 /// `shouldRenderAtSqrDistance`: how far off an entity of this kind and
 /// average box `size` still draws.
-fn render_reach(kind: EntityKind, size: f64) -> f64 {
+/// TODO: only the bolt scales by `view_scale`; `ItemFrame` and
+/// `Entity.shouldRenderAtSqrDistance`'s default should too.
+fn render_reach(kind: EntityKind, size: f64, view_scale: f64) -> f64 {
     match kind {
         // `ItemFrame`'s fixed size 16, `FireworkRocketEntity`'s 64 blocks,
         // `ShulkerBullet`'s 128.
         kind if is_item_frame(kind) => 16.0 * 64.0,
-        // `LightningBolt.shouldRenderAtSqrDistance`.
-        EntityKind::FireworkRocket | EntityKind::LightningBolt => 64.0,
+        EntityKind::FireworkRocket => 64.0,
         EntityKind::ShulkerBullet => 128.0,
+        // `LightningBolt.shouldRenderAtSqrDistance`.
+        EntityKind::LightningBolt => 64.0 * view_scale,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
         kind if non_living::thrown_item_style(kind).is_some() || is_wind_charge(kind) => {
             size * 4.0 * 64.0
@@ -890,8 +901,17 @@ mod tests {
     /// A shulker bullet draws out to 128 blocks, not the 20 its size gives.
     #[test]
     fn a_shulker_bullet_draws_out_to_128_blocks() {
-        assert_eq!(render_reach(EntityKind::ShulkerBullet, 0.3125), 128.0);
-        assert_eq!(render_reach(EntityKind::EndCrystal, 0.3125), 20.0);
+        assert_eq!(render_reach(EntityKind::ShulkerBullet, 0.3125, 1.0), 128.0);
+        assert_eq!(render_reach(EntityKind::EndCrystal, 0.3125, 1.0), 20.0);
+    }
+
+    #[test]
+    fn a_lightning_bolt_draws_further_at_higher_render_distances() {
+        let reach = |chunks| render_reach(EntityKind::LightningBolt, 0.0, view_scale(chunks));
+        assert_eq!(
+            [4, 8, 12, 20, 32].map(reach),
+            [64.0, 64.0, 96.0, 160.0, 160.0]
+        );
     }
 
     #[test]

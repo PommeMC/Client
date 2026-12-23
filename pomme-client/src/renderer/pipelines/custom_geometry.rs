@@ -39,8 +39,8 @@ pub enum CustomTexture {
     EndCrystalBeam,
     /// `GuardianRenderer.GUARDIAN_BEAM_LOCATION`.
     GuardianBeam,
-    /// Geometry with no texture, drawn with the missing one bound.
-    Untextured,
+    /// A white texel, for geometry with no texture.
+    White,
 }
 
 /// Which render type a quad draws with.
@@ -260,6 +260,8 @@ impl CustomGeometryPipeline {
         let (pixels, size) = crate::ui::object_glyph::missing_tile();
         let missing = util::create_sampled_texture(device, "missing", &pixels, size, size);
         self.insert_texture(device, CustomTexture::Missing, missing);
+        let white = util::create_sampled_texture(device, "white", &[255; 4], 1, 1);
+        self.insert_texture(device, CustomTexture::White, white);
         let repeating = |id| {
             let texture = super::entity_renderer::load_entity_texture(device, resources, &[id], 16);
             self.loaded(device, texture, self.repeat_sampler)
@@ -329,7 +331,6 @@ impl CustomGeometryPipeline {
     fn texture_set(&self, texture: &CustomTexture) -> Option<rhi::backend::BindGroup> {
         match texture {
             CustomTexture::BlockAtlas => Some(self.atlas_set),
-            CustomTexture::Untextured => self.texture_set(&CustomTexture::Missing),
             _ => self.textures.get(texture).map(|loaded| loaded.set),
         }
     }

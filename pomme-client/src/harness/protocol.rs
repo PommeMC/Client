@@ -505,6 +505,7 @@ pub struct PlayerInfo {
     pub effects: Vec<&'static str>,
     pub max_health: Option<f64>,
     pub raining: bool,
+    pub sky_flash: bool,
     /// Whether the first-person hand is drawn.
     pub hand: bool,
     /// The dimension, e.g. `overworld`.
@@ -537,6 +538,7 @@ pub fn player(game: &GameState) -> PlayerInfo {
             .attributes
             .value(crate::attribute::AttributeKind::MaxHealth),
         raining: game.sky_state.rain_level > 0.0,
+        sky_flash: game.sky_flashing(),
         hand: crate::app::phases::in_game::renders_first_person_hand(game),
         dimension: bare(&game.dimension),
         day_time: game.sky_state.day_time,

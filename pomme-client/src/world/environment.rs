@@ -3,7 +3,6 @@
 //! resolved like `EnvironmentAttributeSystem`: the attribute's default, then
 //! the dimension's layer, the biomes around the camera, its timelines' tracks,
 //! and the weather.
-//! TODO: `Options.hideLightningFlash`, whose accessibility row is disabled.
 
 use std::ops::{Add, Mul, Sub};
 
@@ -916,8 +915,6 @@ mod tests {
         assert_eq!(resolve(&env, 8 * 24000, 0.0, 0.0).moon_phase, 0);
     }
 
-    /// A flash lifts the sky light factor to full and the sky colour a bit
-    /// of the way to the flash colour, over any weather.
     #[test]
     fn a_sky_flash_lifts_the_light_and_tints_the_sky() {
         let env = overworld();
