@@ -1,7 +1,7 @@
 name: Rerun unstarted jobs
 
 # Reruns a CI run, up to three times, when all that failed is jobs GitHub never
-# found a runner for, which it cancels after 15 minutes.
+# found a runner for.
 on:
   workflow_run:
     workflows: [CI]
@@ -26,8 +26,7 @@ jobs:
     steps:
       - run: |
           started=$(gh api --paginate "$RUN/attempts/$ATTEMPT/jobs" --jq '.jobs[]
-            | select(.conclusion != "success" and .conclusion != "skipped")
-            | select(.conclusion != "cancelled" or .runner_id != 0)
+            | select(.conclusion != "success" and (.runner_id // 0) != 0)
             | .name')
           if [ -n "$started" ]; then
             echo "Not rerunning, these jobs ran and failed: $started"
