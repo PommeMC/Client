@@ -15,12 +15,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 0.5 -60 0.5 0 0"
 
 [[step]]
@@ -55,10 +49,6 @@ expect = { entity = "item_display" }
 
 [[step]]
 look_at = [0.5, -58.0, 6.0]
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "displays"
@@ -177,5 +167,3 @@ chat = "/gamemode creative"
 [[step]]
 chat = "/kill @e[type=!player]"
 
-[[step]]
-chat = "/gamerule advance_time true"

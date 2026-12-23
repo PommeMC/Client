@@ -129,9 +129,10 @@ impl PackGeometry {
     /// with Sodium's terrain keys).
     fn alpha_test(self) -> AlphaTest {
         match self {
-            // TODO: cutout terrain tests at half alpha (`SODIUM_TERRAIN_CUTOUT`),
-            // once its draws are told apart, and so does the sunrise fan
-            // (`SKY_BASIC_COLOR`, non-zero alpha), which shares the sky's program.
+            // TODO: cutout terrain tests at half alpha
+            // (`SODIUM_TERRAIN_CUTOUT`), once its draws are told apart, and so
+            // does the sunrise fan (`SKY_BASIC_COLOR`, non-zero alpha), which
+            // shares the sky's program.
             Self::ShadowTerrain | Self::Terrain | Self::SkyBasic | Self::SkyTextured => {
                 AlphaTest::OFF
             }
@@ -710,7 +711,8 @@ impl PackRenderer {
             .collect::<Result<Vec<_>, _>>()?;
         let mut targets = match formats.split_first() {
             Some((&first, _)) => rhi::backend::PipelineTargets::new(first, geometry.is_some()),
-            // Iris draws a shadow program that writes no buffers into depth alone.
+            // Iris draws a shadow program that writes no buffers into depth
+            // alone.
             None if shadow => rhi::backend::PipelineTargets::depth_only(),
             None => return Err(format!("{}: writes no buffers", compiled.path)),
         };

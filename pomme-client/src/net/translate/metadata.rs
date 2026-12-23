@@ -11,7 +11,9 @@ use super::*;
 /// always be walked without full component codecs — the remainder is copied
 /// verbatim, which is correct unless a shifted serializer or a lifted index
 /// follows one. `lift` is the index from which the entity's wire numbers its
-/// values one lower than 26.3 (`SessionState::index_lifts`).
+/// values one lower than 26.3 (`SessionState::index_lifts`); `minecart`
+/// the display of a minecart synced in the layout before 1.21.5
+/// ([`translate_legacy_minecart`]).
 /// TODO: an item frame's rotation after an unwalkable stack (1.20.4 and
 /// older) keeps its wire index, where it reads as the frame's item and is
 /// ignored; the item itself still lands.
@@ -27,6 +29,7 @@ pub(super) fn translate_entity_data(
     ids: &GameIds,
     remaps: &RegistryRemaps,
     lift: Option<u8>,
+    mut minecart: Option<&mut LegacyMinecartDisplay>,
 ) -> Option<Vec<u8>> {
     let mut cur = Cursor::new(payload);
     varint_span(&mut cur)?; // entity id
@@ -64,6 +67,11 @@ pub(super) fn translate_entity_data(
             }
             return None;
         };
+        if let Some(cart) = minecart.as_deref_mut()
+            && translate_legacy_minecart(index, new, &mut cur, cart, &mut out)?
+        {
+            continue;
+        }
         out.push(match lift {
             Some(at) if index >= at => index + 1,
             _ => index,
@@ -109,6 +117,38 @@ pub(super) fn translate_entity_data(
     }
     out.extend_from_slice(&payload[cur.position() as usize..]);
     Some(out)
+}
+
+/// A pre-1.21.5 minecart's display entry in 1.21.5's layout: the block's
+/// state id at 11 and its flag at 13 become the optional state at 11, shown
+/// only with the flag set, and the furnace's fuel moves from 14 to 13.
+/// `Some(false)` leaves the entry to the caller.
+fn translate_legacy_minecart(
+    index: u8,
+    serializer: u32,
+    cur: &mut Cursor<&[u8]>,
+    cart: &mut LegacyMinecartDisplay,
+    out: &mut Vec<u8>,
+) -> Option<bool> {
+    let native =
+        pomme_protocol::entity_serializers::SerializerTable::for_protocol(NATIVE.protocol)?;
+    let id_of = |name: &str| native.names().iter().position(|n| n == name);
+    let serializer = Some(serializer as usize);
+    match index {
+        11 if serializer == id_of("int") => cart.block = var_u32(cur)?,
+        13 if serializer == id_of("boolean") => cart.custom = read_u8(cur)? != 0,
+        14 if serializer == id_of("boolean") => {
+            out.push(13);
+            wire::write_varint(out, serializer? as u32);
+            out.push(read_u8(cur)?);
+            return Some(true);
+        }
+        _ => return Some(false),
+    }
+    out.push(11);
+    wire::write_varint(out, id_of("optional_block_state")? as u32);
+    wire::write_varint(out, cart.optional_state());
+    Some(true)
 }
 
 /// Advances past one entity-data value of the given native-version

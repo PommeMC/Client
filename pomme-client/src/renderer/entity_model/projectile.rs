@@ -1,11 +1,11 @@
-//! Arrows and the thrown trident: `ArrowModel` and `TridentModel`. Neither
-//! renderer flips the model (`ArrowRenderer` and `ThrownTridentRenderer`
-//! submit it straight after their two rotations), so both bake in vanilla's
-//! literal y-up space. Evoker fangs (`EvokerFangsModel`) flip it like a mob's.
+//! Arrows and the thrown trident (`ArrowModel`, `TridentModel`) and llama
+//! spit (`LlamaSpitModel`). None of their renderers flips the model (each
+//! submits it straight after its own rotations), so they bake in vanilla's
+//! literal y-up space. Evoker fangs flip like a mob's.
 
 use std::f32::consts::{FRAC_PI_4, PI};
 
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use super::{
     BakedEntityModel, EntityPart, ModelCube, PartAnim, bake_model, bake_model_y_up, find_part,
@@ -106,6 +106,37 @@ pub fn bake_trident_model() -> BakedEntityModel {
     bake_model_y_up(parts, 32, 32)
 }
 
+/// Vanilla `LlamaSpitModel.createBodyLayer`, 64x32: seven 2-texel cubes
+/// round a centre one.
+pub fn bake_llama_spit_model() -> BakedEntityModel {
+    let cube = |x, y, z| vbox((0, 0), (x, y, z), (2.0, 2.0, 2.0));
+    bake_model_y_up(
+        vec![vpart(
+            "main",
+            None,
+            Vec3::ZERO,
+            vec![
+                cube(-4.0, 0.0, 0.0),
+                cube(0.0, -4.0, 0.0),
+                cube(0.0, 0.0, -4.0),
+                cube(0.0, 0.0, 0.0),
+                cube(2.0, 0.0, 0.0),
+                cube(0.0, 2.0, 0.0),
+                cube(0.0, 0.0, 2.0),
+            ],
+        )],
+        64,
+        32,
+    )
+}
+
+/// `LlamaSpitRenderer.submit`: lifted, then turned by the pitch about z
+/// (the yaw is the entity matrix's).
+pub fn llama_spit_body_transform(x_rot_deg: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(0.0, 0.15, 0.0))
+        * Mat4::from_rotation_z(x_rot_deg.to_radians())
+}
+
 /// Vanilla `EvokerFangsModel.createBodyLayer`, 64x32, under a cubeless
 /// root.
 pub fn bake_evoker_fangs_model() -> BakedEntityModel {
@@ -199,6 +230,40 @@ mod tests {
             start.translation_of(&model, "root"),
             Vec3::new(0.0, 4.0, 0.0)
         );
+    }
+
+    #[test]
+    fn llama_spit_cubes_match_the_model() {
+        let model = bake_llama_spit_model();
+        let corners: Vec<_> = model
+            .vertices
+            .chunks(36)
+            .map(|cube| {
+                cube.iter()
+                    .map(|v| Vec3::from(v.position) * 16.0)
+                    .reduce(Vec3::min)
+                    .unwrap()
+                    .to_array()
+            })
+            .collect();
+        assert_eq!(
+            corners,
+            [
+                [-4.0, 0.0, 0.0],
+                [0.0, -4.0, 0.0],
+                [0.0, 0.0, -4.0],
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ]
+        );
+    }
+
+    #[test]
+    fn llama_spit_lifts_then_pitches() {
+        let tip = llama_spit_body_transform(90.0).transform_point3(Vec3::X);
+        assert!(tip.abs_diff_eq(Vec3::new(0.0, 1.15, 0.0), 1e-6), "{tip}");
     }
 
     #[test]

@@ -1671,8 +1671,9 @@ impl ChunkBufferStore {
         }
 
         // Sub-allocate an exact-size vertex + index slice for each non-empty
-        // section. Indices stay section-local and `vertex_offset` rebases the draw,
-        // so no packing or rebasing is needed — just one slice per section.
+        // section. Indices stay section-local and `vertex_offset` rebases the
+        // draw, so no packing or rebasing is needed — just one slice per
+        // section.
         struct Plan<'a> {
             section_index: i32,
             verts: &'a [u8],
@@ -1737,8 +1738,8 @@ impl ChunkBufferStore {
         let mut direct = (0, 0);
         let mut taken = meshes.len();
         for (i, mesh) in meshes.iter().enumerate() {
-            // The covered sections this job is authoritative for: reject any where
-            // a newer upload (higher epoch) already landed. See
+            // The covered sections this job is authoritative for: reject any
+            // where a newer upload (higher epoch) already landed. See
             // `ChunkMeshData::upload_epoch`.
             let accepted: HashSet<i32> = mesh
                 .replaced
@@ -1784,9 +1785,10 @@ impl ChunkBufferStore {
             let unheld = self.waiting.settle(mesh.pos, &accepted);
 
             if self.use_staging && !upload_secs.is_empty() {
-                // Verts and indices share the staging buffer (two halves). A chunk
-                // too large for one half is dropped rather than overflowing the
-                // buffer. This is permanent, so it's not reported for retry.
+                // Verts and indices share the staging buffer (two halves). A
+                // chunk too large for one half is dropped rather than
+                // overflowing the buffer. This is permanent, so it's not
+                // reported for retry.
                 if v_bytes > staging_half || i_bytes > staging_half {
                     tracing::warn!(
                         "Chunk {:?} too large for staging ({} v / {} i bytes), skipping",
@@ -2806,9 +2808,9 @@ impl ChunkBufferStore {
             self.visibility_pending -= 1;
         }
 
-        // This frame slot's GPU work has completed (fence-waited at frame start),
-        // so its readback holds the previous cull's totals: per layer, the
-        // draws per arena then the indices per arena.
+        // This frame slot's GPU work has completed (fence-waited at frame
+        // start), so its readback holds the previous cull's totals: per layer,
+        // the draws per arena then the indices per arena.
         (self.last_draw_count, self.last_index_count) = self.count_readbacks[frame].read(|bytes| {
             let words: &[u32] = bytemuck::cast_slice(bytes);
             let (layers, _) = words.as_chunks::<{ 2 * MAX_ARENAS }>();
