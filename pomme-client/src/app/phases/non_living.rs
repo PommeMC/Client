@@ -8,6 +8,7 @@
 use glam::{DVec3, Mat3, Mat4, Vec3};
 use pomme_registry::builtin::EntityKind;
 
+use super::lightning;
 use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
@@ -70,6 +71,8 @@ pub struct Frame<'a> {
     /// `Camera.yRot` and `xRot`.
     pub camera_rot: (f32, f32),
     pub partial: f32,
+    /// `Entity.viewScale`.
+    pub view_scale: f64,
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
     pub mesh_dispatcher: &'a MeshDispatcher,
@@ -273,6 +276,11 @@ fn push_entity(
             light: light(),
             ..Default::default()
         }),
+        EntityKind::LightningBolt => {
+            if let Some(bolt) = &e.lightning {
+                lightning::push(&mut out.quads, relative, bolt.seed);
+            }
+        }
         EntityKind::EndCrystal => {
             out.entities.push(EntityRenderInfo {
                 outline_color: outline,
@@ -365,9 +373,13 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
         }
     }
     let size = (aabb.max - aabb.min).element_sum() / 3.0;
-    let reach = render_reach(e.kind, size);
+    let reach = render_reach(e.kind, size, frame.view_scale);
     if position.distance_squared(frame.camera) >= reach * reach {
         return false;
+    }
+    // `LightningBoltRenderer.affectedByCulling`.
+    if e.kind == EntityKind::LightningBolt {
+        return true;
     }
     // `FallingBlockRenderer.shouldRender`: not over the same block in place.
     if e.kind == EntityKind::FallingBlock {
@@ -383,9 +395,17 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
     in_frustum(frame.camera, &frame.frustum, aabb.min, aabb.max)
 }
 
+/// `Entity.setViewScale`'s value at an effective render distance.
+/// TODO: the Entity Distance option.
+pub fn view_scale(render_distance: u32) -> f64 {
+    (f64::from(render_distance) / 8.0).clamp(1.0, 2.5)
+}
+
 /// `shouldRenderAtSqrDistance`: how far off an entity of this kind and
 /// average box `size` still draws.
-fn render_reach(kind: EntityKind, size: f64) -> f64 {
+/// TODO: only the bolt scales by `view_scale`; `ItemFrame` and
+/// `Entity.shouldRenderAtSqrDistance`'s default should too.
+fn render_reach(kind: EntityKind, size: f64, view_scale: f64) -> f64 {
     match kind {
         // `ItemFrame`'s fixed size 16, `FireworkRocketEntity`'s 64 blocks,
         // `ShulkerBullet`'s 128.
@@ -394,6 +414,8 @@ fn render_reach(kind: EntityKind, size: f64) -> f64 {
         EntityKind::ShulkerBullet => 128.0,
         // `LeashFenceKnotEntity.shouldRenderAtSqrDistance`.
         EntityKind::LeashKnot => 32.0,
+        // `LightningBolt.shouldRenderAtSqrDistance`.
+        EntityKind::LightningBolt => 64.0 * view_scale,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
         kind if non_living::thrown_item_style(kind).is_some() || is_wind_charge(kind) => {
             size * 4.0 * 64.0
@@ -908,8 +930,17 @@ mod tests {
     /// A shulker bullet draws out to 128 blocks, not the 20 its size gives.
     #[test]
     fn a_shulker_bullet_draws_out_to_128_blocks() {
-        assert_eq!(render_reach(EntityKind::ShulkerBullet, 0.3125), 128.0);
-        assert_eq!(render_reach(EntityKind::EndCrystal, 0.3125), 20.0);
+        assert_eq!(render_reach(EntityKind::ShulkerBullet, 0.3125, 1.0), 128.0);
+        assert_eq!(render_reach(EntityKind::EndCrystal, 0.3125, 1.0), 20.0);
+    }
+
+    #[test]
+    fn a_lightning_bolt_draws_further_at_higher_render_distances() {
+        let reach = |chunks| render_reach(EntityKind::LightningBolt, 0.0, view_scale(chunks));
+        assert_eq!(
+            [4, 8, 12, 20, 32].map(reach),
+            [64.0, 64.0, 96.0, 160.0, 160.0]
+        );
     }
 
     #[test]

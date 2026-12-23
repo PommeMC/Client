@@ -41,7 +41,7 @@ pub enum CustomTexture {
     EndCrystalBeam,
     /// `GuardianRenderer.GUARDIAN_BEAM_LOCATION`.
     GuardianBeam,
-    /// A white texel, for the lead, which `rendertype_leash` draws untextured.
+    /// A white texel, for geometry with no texture.
     White,
 }
 
@@ -65,10 +65,13 @@ pub enum CustomRender {
     /// `RenderTypes.beaconBeam(texture, true)`: the beam's glow, drawn far to
     /// near without writing depth.
     BeamTranslucent,
+    /// `RenderTypes.lightning()`: the vertex colours added over the scene,
+    /// drawn far to near.
+    Lightning,
 }
 
 impl CustomRender {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Solid,
         Self::Cutout,
         Self::CutoutNoCull,
@@ -77,6 +80,7 @@ impl CustomRender {
         Self::BeamOpaque,
         Self::Translucent,
         Self::BeamTranslucent,
+        Self::Lightning,
     ];
 
     fn is_portal(self) -> bool {
@@ -89,7 +93,10 @@ impl CustomRender {
 
     /// `sortOnUpload`.
     fn sorts(self) -> bool {
-        matches!(self, Self::Translucent | Self::BeamTranslucent)
+        matches!(
+            self,
+            Self::Translucent | Self::BeamTranslucent | Self::Lightning
+        )
     }
 }
 
@@ -131,7 +138,7 @@ struct Run {
 
 pub struct CustomGeometryPipeline {
     /// By `CustomRender`.
-    pipelines: [rhi::backend::RenderPipeline; 8],
+    pipelines: [rhi::backend::RenderPipeline; 9],
     pipeline_layout: rhi::backend::PipelineLayout,
     /// The portals': both their textures, and `GameTime` pushed.
     portal_layout: rhi::backend::PipelineLayout,
@@ -494,9 +501,11 @@ fn create_pipelines(
     targets: rhi::backend::PipelineTargets,
     layout: rhi::backend::PipelineLayout,
     portal_layout: rhi::backend::PipelineLayout,
-) -> [rhi::backend::RenderPipeline; 8] {
+) -> [rhi::backend::RenderPipeline; 9] {
     CustomRender::ALL.map(|render| {
-        if render.is_portal() {
+        if render == CustomRender::Lightning {
+            create_lightning_pipeline(device, targets, layout)
+        } else if render.is_portal() {
             create_portal_pipeline(device, targets, portal_layout, render)
         } else if render.is_beam() {
             create_beam_pipeline(device, targets, layout, render)
@@ -504,6 +513,30 @@ fn create_pipelines(
             create_pipeline(device, targets, layout, render)
         }
     })
+}
+
+/// `RenderPipelines.LIGHTNING`.
+fn create_lightning_pipeline(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+) -> rhi::backend::RenderPipeline {
+    rhi::backend::create_render_pipeline(
+        device,
+        targets,
+        layout,
+        &rhi::RenderPipelineDesc {
+            depth: Some(rhi::DepthState::WRITE),
+            blend: Some(rhi::BlendState::LIGHTNING),
+            cull_mode: rhi::CullMode::Back,
+            ..rhi::RenderPipelineDesc::new(
+                "lightning",
+                shader::include_shader!("custom_geometry.vert"),
+                shader::include_shader!("lightning.frag"),
+                &[CustomVertex::BUFFER],
+            )
+        },
+    )
 }
 
 /// `RenderPipelines.BEACON_BEAM_OPAQUE` and `BEACON_BEAM_TRANSLUCENT`: culled,

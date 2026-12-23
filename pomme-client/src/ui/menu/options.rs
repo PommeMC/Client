@@ -212,6 +212,7 @@ fn client_updates_text(channel: Channel) -> (&'static str, &'static str) {
         ),
     }
 }
+const HIDE_SKY_FLASHES: &str = "Hide Sky Flashes:";
 const CHUNK_FADE: &str = "Chunk Fade:";
 const INACTIVITY_FPS_LIMIT: &str = "Reduce fps when:";
 
@@ -1263,6 +1264,7 @@ impl MainMenu {
         let spacing = percent_label(CHAT_LINE_SPACING, o.line_spacing.into());
         let delay = chat_delay_label(o.delay_secs);
         let (blur_label, blur_frac) = self.menu_background_blur_slider();
+        let hide_flashes = format!("{HIDE_SKY_FLASHES} {}", on_off(self.hide_lightning_flashes));
         let rows: Vec<OptRow> = vec![
             OptRow::Pair("Narrator: OFF", self.show_subtitles_label()),
             OptRow::Pair("High Contrast: OFF", &blur_label),
@@ -1272,7 +1274,7 @@ impl MainMenu {
             OptRow::Pair(self.view_bobbing_label(), "Distortion Effects: 100%"),
             OptRow::Pair(&fov_effect_label, "Darkness Pulsing: 100%"),
             OptRow::Pair(&damage_tilt_label, "Glint Speed: 100%"),
-            OptRow::Pair("Glint Strength: 100%", "Hide Lightning Flashes: OFF"),
+            OptRow::Pair("Glint Strength: 100%", &hide_flashes),
             OptRow::Pair("Dark Loading Screen: OFF", "Panorama Scroll Speed: 100%"),
             OptRow::Pair("Hide Splash Texts: OFF", "Narrator Hotkey: ON"),
             OptRow::Pair("Rotate with Minecart: OFF", "High Contrast Outlines: OFF"),
@@ -1296,7 +1298,6 @@ impl MainMenu {
             "Darkness Pulsing:",
             "Glint Speed:",
             "Glint Strength:",
-            "Hide Lightning Flashes:",
             "Dark Loading Screen:",
             "Panorama Scroll Speed:",
             "Hide Splash Texts:",
@@ -1304,6 +1305,11 @@ impl MainMenu {
             "Rotate with Minecart:",
             "High Contrast Outlines:",
         ];
+        let tooltips: &[(&str, &str)] = &[(
+            HIDE_SKY_FLASHES,
+            "Prevents Lightning Bolts or other environmental effects from making the sky flash. \
+             The sources of flashes themselves will still be visible.",
+        )];
         self.build_options_grid(
             sw,
             sh,
@@ -1315,7 +1321,7 @@ impl MainMenu {
             sliders,
             disabled,
             true,
-            &[],
+            tooltips,
             text_width_fn,
             key_bindings,
         )
@@ -1849,6 +1855,10 @@ impl MainMenu {
                     }
                     if label.starts_with("Show Subtitles:") {
                         self.show_subtitles = !self.show_subtitles;
+                        self.save_settings(key_bindings);
+                    }
+                    if label.starts_with(HIDE_SKY_FLASHES) {
+                        self.hide_lightning_flashes = !self.hide_lightning_flashes;
                         self.save_settings(key_bindings);
                     }
                     if label.starts_with(FORCE_UNICODE_FONT) {

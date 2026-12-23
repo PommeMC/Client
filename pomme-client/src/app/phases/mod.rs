@@ -24,6 +24,7 @@ pub mod guardian_beam;
 pub mod in_game;
 pub mod in_menu;
 pub mod leash;
+pub mod lightning;
 pub mod non_living;
 pub mod saving;
 pub mod spawner;

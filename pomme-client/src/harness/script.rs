@@ -246,6 +246,7 @@ struct PlayerFields {
     no_effect: Option<String>,
     max_health: Option<f64>,
     raining: Option<bool>,
+    sky_flash: Option<bool>,
     hand: Option<bool>,
     dimension: Option<String>,
     day_time: Option<u64>,
@@ -1012,6 +1013,7 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                     && !want.no_effect.as_deref().is_some_and(has)
                     && want.max_health.is_none_or(|m| seen.max_health == Some(m))
                     && want.raining.is_none_or(|r| seen.raining == r)
+                    && want.sky_flash.is_none_or(|f| seen.sky_flash == f)
                     && want.hand.is_none_or(|h| seen.hand == h)
                     && want.dimension.as_ref().is_none_or(|d| seen.dimension == *d)
                     && want.day_time.is_none_or(|t| seen.day_time == t)

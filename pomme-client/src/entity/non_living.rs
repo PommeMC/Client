@@ -115,6 +115,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::Interaction
                 | EntityKind::Cushion
                 | EntityKind::LeashKnot
+                | EntityKind::LightningBolt
                 | EntityKind::ShulkerBullet
         )
         || is_minecart(kind)
@@ -130,6 +131,8 @@ const TNT_SMOKE_HEIGHT: f64 = 0.5;
 /// `LeashFenceKnotEntity.OFFSET_Y`: how far above its block's bottom a knot
 /// sits.
 const KNOT_OFFSET_Y: f64 = 0.375;
+/// `LightningBolt.START_LIFE`.
+const LIGHTNING_START_LIFE: i32 = 2;
 /// `AbstractArrow.SHAKE_TIME`.
 const SHAKE_TIME: i32 = 7;
 /// `AbstractArrow.ID_FLAGS`' crit and no-physics bits.
@@ -252,6 +255,25 @@ pub struct NonLivingEntity {
     interaction_resized: bool,
     /// `Cushion.DATA_COLOR`: a `DyeColor` id.
     pub color: u8,
+    pub lightning: Option<LightningState>,
+}
+
+/// What `LightningBolt` keeps on the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LightningState {
+    life: i32,
+    flashes: i32,
+    pub seed: i64,
+}
+
+impl LightningState {
+    fn new() -> Self {
+        Self {
+            life: LIGHTNING_START_LIFE,
+            flashes: fastrand::i32(1..=3),
+            seed: fastrand::i64(..),
+        }
+    }
 }
 
 impl NonLivingEntity {
@@ -329,6 +351,7 @@ impl NonLivingEntity {
             interaction_response: false,
             interaction_resized: false,
             color: 0,
+            lightning: (kind == EntityKind::LightningBolt).then(LightningState::new),
         }
     }
 
@@ -778,6 +801,11 @@ pub struct NonLivingStore {
     /// The particles entities asked for this tick, until
     /// [`Self::take_particles`] drains them.
     particles: Vec<EntityParticle>,
+    /// The bolts whose strike sounds are due and where, until
+    /// [`Self::take_strikes`] drains them.
+    strikes: Vec<(i32, Position)>,
+    /// A bolt flashed the sky this tick, until [`Self::take_sky_flash`].
+    sky_flash: bool,
     /// `AbstractMinecart.useExperimentalMovement`, from the enabled features.
     experimental_minecarts: bool,
 }
@@ -848,6 +876,16 @@ impl NonLivingStore {
     /// The particles entities asked for since the last call.
     pub fn take_particles(&mut self) -> Vec<EntityParticle> {
         std::mem::take(&mut self.particles)
+    }
+
+    /// The bolts that struck since the last call.
+    pub fn take_strikes(&mut self) -> Vec<(i32, Position)> {
+        std::mem::take(&mut self.strikes)
+    }
+
+    /// Whether a bolt's `setSkyFlashTime(2)` ran since the last call.
+    pub fn take_sky_flash(&mut self) -> bool {
+        std::mem::take(&mut self.sky_flash)
     }
 
     /// `AbstractMinecart.animateHurt`, from a hurt animation packet.
@@ -1183,6 +1221,7 @@ impl NonLivingStore {
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
         let particles = &mut self.particles;
+        let (strikes, sky_flash) = (&mut self.strikes, &mut self.sky_flash);
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -1233,6 +1272,7 @@ impl NonLivingStore {
                     e.crystal_time += 1;
                     true
                 }
+                EntityKind::LightningBolt => tick_lightning(id, e, strikes, sky_flash),
                 EntityKind::ShulkerBullet => {
                     tick_shulker_bullet(e, particles);
                     true
@@ -1994,6 +2034,37 @@ fn tick_minecart(
     }
 }
 
+/// `LightningBolt.tick` as the client runs it. False once its last flash has
+/// faded.
+fn tick_lightning(
+    id: i32,
+    e: &mut NonLivingEntity,
+    strikes: &mut Vec<(i32, Position)>,
+    sky_flash: &mut bool,
+) -> bool {
+    let Some(bolt) = &mut e.lightning else {
+        return true;
+    };
+    if bolt.life == LIGHTNING_START_LIFE {
+        strikes.push((id, e.position));
+    }
+    bolt.life -= 1;
+    if bolt.life < 0 {
+        if bolt.flashes == 0 {
+            return false;
+        }
+        if bolt.life < -fastrand::i32(0..10) {
+            bolt.flashes -= 1;
+            bolt.life = 1;
+            bolt.seed = fastrand::i64(..);
+        }
+    }
+    if bolt.life >= 0 {
+        *sky_flash = true;
+    }
+    true
+}
+
 /// `ExperienceOrb.tick` as the client runs it: merging, unsticking and
 /// pickup are server-side.
 fn tick_orb(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
@@ -2059,6 +2130,26 @@ fn tick_orb(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lightning_thunders_once_flashes_the_sky_and_fades() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::LightningBolt, DVec3::new(0.5, 64.0, 0.5), 0);
+        assert!(store.tick(&world).is_empty());
+        let strikes = store.take_strikes();
+        assert_eq!(strikes.iter().map(|&(id, _)| id).collect::<Vec<_>>(), [1]);
+        assert!(store.take_sky_flash());
+        assert!(store.tick(&world).is_empty());
+        assert!(store.take_strikes().is_empty());
+        assert!(store.take_sky_flash());
+        let mut ticks = 2;
+        while store.contains(1) {
+            store.tick(&world);
+            ticks += 1;
+            assert!(ticks < 200, "the bolt never faded");
+        }
+    }
 
     #[test]
     fn a_leash_knot_sits_on_its_block_at_its_offset() {
