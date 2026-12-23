@@ -114,6 +114,7 @@ pub struct Clicker<'a> {
     pub thundering: bool,
     /// `Player.canUseGameMasterBlocks`.
     pub game_master: bool,
+    pub protocol: i32,
 }
 
 impl Clicker<'_> {
@@ -285,9 +286,10 @@ fn boat_interact(target: Target, clicker: Clicker) -> Option<Taken> {
 }
 
 /// `Entity.shearOffAllLeashConnections`: shears cut every lead tied to a
-/// living entity.
+/// living entity, from 1.21.6 on.
 pub fn cuts_leads(target: Target, clicker: Clicker) -> bool {
-    clicker.holds(ItemKind::Shears)
+    clicker.protocol >= 771
+        && clicker.holds(ItemKind::Shears)
         && target.alive()
         && (target.leads.holder.is_some() || target.leads.holds_any)
 }
@@ -665,6 +667,7 @@ fn horse_interact(target: Target, clicker: Clicker) -> Option<Taken> {
 
 #[cfg(test)]
 mod tests {
+    use pomme_protocol::version::NATIVE;
     use pomme_registry::builtin::{EntityKind as E, ItemKind as I};
 
     use super::*;
@@ -712,6 +715,13 @@ mod tests {
         }
     }
 
+    fn held_by(holder: LeadHolder) -> Leads {
+        Leads {
+            holder: Some(holder),
+            holds_any: false,
+        }
+    }
+
     /// A main-hand click holding `held`, standing, at the origin.
     fn clicker<'a>(held: Option<&'a ItemStackData>, item_tags: &'a ItemTags) -> Clicker<'a> {
         Clicker {
@@ -723,6 +733,7 @@ mod tests {
             position: DVec3::ZERO,
             thundering: false,
             game_master: false,
+            protocol: NATIVE.protocol,
         }
     }
 
@@ -932,10 +943,6 @@ mod tests {
             let held = item.map(|item| ItemStackData::new(item, 1));
             interact_on(target(&entity(kind), leads), clicker(held.as_ref(), &tags))
         };
-        let held_by = |holder| Leads {
-            holder: Some(holder),
-            holds_any: false,
-        };
         let holding = Leads {
             holder: None,
             holds_any: true,
@@ -955,6 +962,23 @@ mod tests {
         assert_eq!(click(E::Zombie, holding, None), None);
         assert_eq!(click(E::Player, holding, Some(I::Shears)), SWING);
         assert_eq!(click(E::Player, Leads::default(), Some(I::Shears)), None);
+    }
+
+    #[test]
+    fn shears_cut_leads_from_1_21_6() {
+        let tags = ItemTags::default();
+        let shears = ItemStackData::new(I::Shears, 1);
+        let pig = entity(E::Pig);
+        let led = target(&pig, held_by(LeadHolder::Other));
+        let cuts = |protocol| {
+            let clicker = Clicker {
+                protocol,
+                ..clicker(Some(&shears), &tags)
+            };
+            (cuts_leads(led, clicker), interact_on(led, clicker))
+        };
+        assert_eq!(cuts(770), (false, None));
+        assert_eq!(cuts(771), (true, SWING));
     }
 
     #[test]

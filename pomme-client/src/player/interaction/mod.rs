@@ -985,6 +985,7 @@ impl InteractionState {
                         position: player_pos,
                         thundering: entity_use.entities.thundering,
                         game_master: entity_use.game_master,
+                        protocol: block_registry.protocol(),
                     };
                     let taken = match entity_use.entities.living.get(&hit.entity_id) {
                         None => entity_use.non_living.get(hit.entity_id).and_then(|entity| {

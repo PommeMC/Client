@@ -1,5 +1,5 @@
 # A pig led by the player, in first person, third person and crouching, then let
-# go with a click.
+# go with a click, and led again and cut loose with shears.
 
 [[step]]
 wait_ms = 2000
@@ -128,6 +128,42 @@ wait_ms = 1500
 
 [[step]]
 screenshot = "released"
+
+[[step]]
+chat = "/item replace entity @s hotbar.0 with shears"
+
+[[step]]
+expect = { slot = 36, item = "shears" }
+
+[[step]]
+chat = "/data modify entity @e[tag=led,limit=1] leash.UUID set from entity @s UUID"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "led_again"
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ticks = 1
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { item_entity = "lead", count = 1 }
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "sheared"
 
 [[step]]
 chat = "/kill @e[tag=led]"
