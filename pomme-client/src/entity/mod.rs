@@ -10,6 +10,7 @@ pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
+pub mod leash;
 pub mod light;
 pub mod minecart;
 pub mod minecart_lerp;

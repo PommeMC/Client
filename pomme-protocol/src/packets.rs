@@ -317,6 +317,7 @@ mod tests {
             (Direction::Clientbound, "move_entity_rot", 56),
             (Direction::Clientbound, "remove_entities", 77),
             (Direction::Clientbound, "rotate_head", 83),
+            (Direction::Clientbound, "set_entity_link", 100),
             (Direction::Clientbound, "set_entity_motion", 101),
             (Direction::Clientbound, "set_passengers", 107),
             (Direction::Clientbound, "take_item_entity", 124),

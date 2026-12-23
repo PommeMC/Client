@@ -106,6 +106,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
             kind,
             EntityKind::FireworkRocket
                 | EntityKind::LlamaSpit
+                | EntityKind::EvokerFangs
                 | EntityKind::ExperienceOrb
                 | EntityKind::Painting
                 | EntityKind::Tnt
@@ -113,6 +114,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::EndCrystal
                 | EntityKind::Interaction
                 | EntityKind::Cushion
+                | EntityKind::LeashKnot
                 | EntityKind::LightningBolt
                 | EntityKind::ShulkerBullet
         )
@@ -126,6 +128,9 @@ const WIND_CHARGE_BOX_DROP: f64 = -0.15f32 as f64;
 const FURNACE_SMOKE_HEIGHT: f64 = 0.8;
 /// `MinecartTNT.tick`'s `SMOKE` height.
 const TNT_SMOKE_HEIGHT: f64 = 0.5;
+/// `LeashFenceKnotEntity.OFFSET_Y`: how far above its block's bottom a knot
+/// sits.
+const KNOT_OFFSET_Y: f64 = 0.375;
 /// `LightningBolt.START_LIFE`.
 const LIGHTNING_START_LIFE: i32 = 2;
 /// `AbstractArrow.SHAKE_TIME`.
@@ -135,6 +140,15 @@ const FLAG_CRIT: u8 = 1;
 const FLAG_NO_PHYSICS: u8 = 2;
 /// `LlamaSpit.getDefaultGravity`.
 const LLAMA_SPIT_GRAVITY: f64 = 0.06;
+/// `EvokerFangs.lifeTicks`' start and the `LIFE_OFFSET` its animation
+/// counts down to.
+const FANGS_LIFE_TICKS: i32 = 22;
+const FANGS_LIFE_OFFSET: i32 = 2;
+/// `EvokerFangs.ATTACK_TRIGGER_TICKS`: the life left when it throws crits.
+const FANGS_ATTACK_TRIGGER_TICKS: i32 = 14;
+/// `EvokerFangs.ATTACK_DURATION`.
+const FANGS_ATTACK_DURATION: f32 = 20.0;
+const FANGS_CRITS: usize = 12;
 /// `LinearInterpolationHandler`'s default step count.
 const INTERPOLATION_STEPS: u32 = 3;
 /// `ItemPickupParticle.LIFE_TIME`.
@@ -192,6 +206,10 @@ pub struct NonLivingEntity {
     /// `Arrow.ID_EFFECT_COLOR`.
     pub arrow_color: i32,
     pub trident_loyalty: u8,
+    /// `EvokerFangs.clientSideAttackStarted`.
+    fangs_attacking: bool,
+    /// `EvokerFangs.lifeTicks`.
+    fangs_life_ticks: i32,
     // Fireworks.
     /// `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET`: the entity it boosts.
     pub attached_to: Option<i32>,
@@ -302,6 +320,8 @@ impl NonLivingEntity {
             pierced: Vec::new(),
             arrow_color: -1,
             trident_loyalty: 0,
+            fangs_attacking: false,
+            fangs_life_ticks: FANGS_LIFE_TICKS,
             attached_to: None,
             shot_at_angle: false,
             xp_value: 0,
@@ -382,6 +402,19 @@ impl NonLivingEntity {
         glam::FloatExt::lerp(self.prev_x_rot, self.x_rot, partial)
     }
 
+    /// `EvokerFangs.getAnimationProgress`: 0 until the attack event.
+    pub fn bite_progress(&self, partial: f32) -> f32 {
+        if !self.fangs_attacking {
+            return 0.0;
+        }
+        let remaining = self.fangs_life_ticks - FANGS_LIFE_OFFSET;
+        if remaining <= 0 {
+            1.0
+        } else {
+            1.0 - (remaining as f32 - partial) / FANGS_ATTACK_DURATION
+        }
+    }
+
     /// `ExperienceOrb.getIcon`.
     pub fn xp_icon(&self) -> u32 {
         const STEPS: [i32; 10] = [3, 7, 17, 37, 73, 149, 307, 617, 1237, 2477];
@@ -401,7 +434,10 @@ impl NonLivingEntity {
     /// `HangingEntity.recalculateBoundingBox`: the entity sits at the centre
     /// of the box `calculateBoundingBox` gives for its block and facing.
     fn recalculate_bounding_box(&mut self) {
-        if let Some(aabb) = self.bounding_box() {
+        if self.is_leash_knot() {
+            self.position = Position::from(knot_position(self.block_pos));
+            self.prev_position = self.position;
+        } else if let Some(aabb) = self.bounding_box() {
             let center = aabb.center();
             self.position = Position::from(center);
             self.prev_position = self.position;
@@ -415,6 +451,9 @@ impl NonLivingEntity {
 
     /// `Painting.calculateBoundingBox` and `ItemFrame.createBoundingBox`.
     pub fn bounding_box(&self) -> Option<Aabb> {
+        if self.is_leash_knot() {
+            return Some(EntityDimensions::of(self.kind).make_bounding_box(*self.position));
+        }
         let direction = self.direction;
         let center = self.block_pos.center() - direction.step() * 0.46875;
         let (center, width, height) = match self.kind {
@@ -471,12 +510,22 @@ impl NonLivingEntity {
         self.kind == EntityKind::Painting || is_item_frame(self.kind)
     }
 
+    pub fn is_leash_knot(&self) -> bool {
+        self.kind == EntityKind::LeashKnot
+    }
+
+    /// A `BlockAttachedEntity` whose `setPos` re-derives its position from
+    /// the block the point is in.
+    pub fn is_block_anchored(&self) -> bool {
+        self.is_hanging() || self.is_leash_knot()
+    }
+
     /// `Entity.hurtClient` for a projectile's hit: true for a hanging
     /// `BlockAttachedEntity`, a `VehicleEntity` and a `ShulkerBullet`, so the
     /// projectile is spent.
     // TODO: `EndCrystal` and `Cushion` take a player's projectile too.
     pub fn hurt_client(&self) -> bool {
-        self.is_hanging() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
+        self.is_block_anchored() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
     }
 
     /// `AbstractArrow.setInGround`: the client's own `set`, which fires
@@ -500,7 +549,7 @@ impl NonLivingEntity {
     /// `Interaction`, `PrimedTnt`, `FallingBlockEntity`, `ShulkerBullet`, and
     /// `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
-        self.is_hanging()
+        self.is_block_anchored()
             || self.picks_by_its_box()
             || self.kind == EntityKind::ShulkerBullet
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
@@ -531,7 +580,7 @@ impl NonLivingEntity {
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
     /// 1 for a pickable projectile.
     pub fn pick_box(&self) -> Option<Aabb> {
-        if self.is_hanging() {
+        if self.is_block_anchored() {
             self.bounding_box()
         } else if self.picks_by_its_box() {
             Some(self.dimensions_box(*self.position))
@@ -584,7 +633,7 @@ impl NonLivingEntity {
     /// `may_snap` for a position sync or teleport, which snap a jump over 64
     /// blocks where a move packet always eases.
     fn set_position(&mut self, position: Position, may_snap: bool) {
-        if self.is_hanging() {
+        if self.is_block_anchored() {
             self.block_pos = BlockPos::containing(*position);
             self.recalculate_bounding_box();
         } else if self.snaps_moves()
@@ -897,6 +946,8 @@ impl NonLivingStore {
         if entity.is_hanging() {
             entity.block_pos = BlockPos::containing(*position);
             entity.set_direction(Direction::from_3d(data));
+        } else if entity.is_leash_knot() {
+            entity.set_position(position, false);
         } else if kind == EntityKind::FallingBlock {
             // `FallingBlockEntity.recreateFromPacket`.
             entity.block_state = Some(data as u32);
@@ -914,7 +965,7 @@ impl NonLivingStore {
     /// which the caller passes only if that entity is loaded.
     pub fn set_owner(&mut self, id: i32, owner: i32) {
         if let Some(e) = self.entities.get_mut(&id)
-            && !e.is_hanging()
+            && !e.is_block_anchored()
             && e.kind != EntityKind::ExperienceOrb
         {
             e.owner = Some(owner);
@@ -964,6 +1015,17 @@ impl NonLivingStore {
                 e.x_rot = x_rot;
             }
         }
+    }
+
+    /// `EvokerFangs.handleEntityEvent`'s event 4: the bite starts. Returns
+    /// where it was, for the sound.
+    pub fn start_fangs_attack(&mut self, id: i32) -> Option<Position> {
+        let e = self
+            .entities
+            .get_mut(&id)
+            .filter(|e| e.kind == EntityKind::EvokerFangs)?;
+        e.fangs_attacking = true;
+        Some(e.position)
     }
 
     /// `DATA_POSE`, whose `refreshDimensions` takes an interaction's size
@@ -1200,6 +1262,10 @@ impl NonLivingStore {
                     true
                 }
                 EntityKind::LlamaSpit => tick_llama_spit(e, world),
+                EntityKind::EvokerFangs => {
+                    tick_evoker_fangs(e, particles);
+                    true
+                }
                 EntityKind::ExperienceOrb => {
                     tick_orb(e, world);
                     true
@@ -1714,6 +1780,32 @@ fn touches_no_air(e: &NonLivingEntity, world: &TickWorld<'_>) -> bool {
         .any(|(x, y, z)| is_air(x, y, z))
 }
 
+/// `EvokerFangs.tick` on the client: once the bite started, its life counts
+/// down, throwing crits on the way.
+fn tick_evoker_fangs(e: &mut NonLivingEntity, particles: &mut Vec<EntityParticle>) {
+    if !e.fangs_attacking {
+        return;
+    }
+    e.fangs_life_ticks -= 1;
+    if e.fangs_life_ticks != FANGS_ATTACK_TRIGGER_TICKS {
+        return;
+    }
+    let half_width = f64::from(EntityDimensions::of(e.kind).width) * 0.5;
+    let spread = |by: f64| (fastrand::f64() * 2.0 - 1.0) * by;
+    for _ in 0..FANGS_CRITS {
+        particles.push(EntityParticle {
+            kind: ServerParticleKind::Crit,
+            pos: *e.position
+                + DVec3::new(
+                    spread(half_width),
+                    1.05 + fastrand::f64(),
+                    spread(half_width),
+                ),
+            velocity: DVec3::new(spread(0.3), 0.3 + fastrand::f64() * 0.3, spread(0.3)),
+        });
+    }
+}
+
 /// `ShulkerBullet.tick` on the client: it drifts along its velocity, turns
 /// halfway towards it and leaves an `END_ROD` where it was; homing and hits
 /// are server-side.
@@ -1895,6 +1987,12 @@ fn tick_tnt(
     true
 }
 
+/// `LeashFenceKnotEntity.recalculateBoundingBox`'s position for a knot on
+/// `block`: the middle of it, `KNOT_OFFSET_Y` up.
+fn knot_position(block: BlockPos) -> DVec3 {
+    block.corner() + DVec3::new(0.5, KNOT_OFFSET_Y, 0.5)
+}
+
 /// `AbstractMinecart.tick` and its subclasses' as the client runs it: the
 /// hurt countdowns, a lit furnace's `LARGE_SMOKE` and a primed TNT's `SMOKE`;
 /// the movement is the server's.
@@ -2054,6 +2152,24 @@ mod tests {
             ticks += 1;
             assert!(ticks < 200, "the bolt never faded");
         }
+    }
+
+    #[test]
+    fn a_leash_knot_sits_on_its_block_at_its_offset() {
+        let mut store = spawn(EntityKind::LeashKnot, DVec3::new(3.0, 64.0, -2.0), 0);
+        let knot = store.get(1).unwrap();
+        assert_eq!(*knot.position, DVec3::new(3.5, 64.375, -1.5));
+        let aabb = knot.bounding_box().unwrap();
+        assert_eq!(aabb.min, DVec3::new(3.5 - 0.1875, 64.375, -1.5 - 0.1875));
+        assert_eq!(aabb.max, DVec3::new(3.5 + 0.1875, 64.875, -1.5 + 0.1875));
+        assert!(knot.is_pickable());
+        let pick = knot.pick_box().unwrap();
+        assert_eq!((pick.min, pick.max), (aabb.min, aabb.max));
+        store.teleport(1, Position::from(DVec3::new(5.0, 70.0, 5.0)), None);
+        assert_eq!(
+            *store.get(1).unwrap().position,
+            DVec3::new(5.5, 70.375, 5.5)
+        );
     }
 
     #[test]
@@ -2748,6 +2864,44 @@ mod tests {
         assert_eq!(display.interpolation, None);
         assert_eq!(*display.prev_position, DVec3::X);
         assert_eq!((display.prev_y_rot, display.prev_x_rot), (90.0, 10.0));
+    }
+
+    /// The bite stays at 0 until the event, then follows the life down, with
+    /// the crits thrown on one tick of it.
+    #[test]
+    fn fangs_bite_once_the_event_starts_them() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let start = DVec3::new(0.5, 64.0, 0.5);
+        let mut store = spawn(EntityKind::EvokerFangs, start, 0);
+        store.tick(&world);
+        assert_eq!(store.get(1).unwrap().bite_progress(1.0), 0.0);
+        assert!(store.start_fangs_attack(1).is_some());
+        for tick in 1..=20 {
+            store.tick(&world);
+            let progress = store.get(1).unwrap().bite_progress(0.0);
+            assert!((progress - tick as f32 / 20.0).abs() < 1e-6, "{tick}");
+            let crits = store.take_particles();
+            assert_eq!(
+                crits.len(),
+                if tick == 8 { FANGS_CRITS } else { 0 },
+                "{tick}"
+            );
+            for crit in crits {
+                assert_eq!(crit.kind, ServerParticleKind::Crit);
+                let from = crit.pos - start;
+                assert!(from.x.abs() <= 0.25 && from.z.abs() <= 0.25);
+                assert!((1.05..2.05).contains(&from.y));
+                assert!(crit.velocity.x.abs() <= 0.3 && crit.velocity.z.abs() <= 0.3);
+                assert!((0.3..0.6).contains(&crit.velocity.y));
+            }
+        }
+    }
+
+    #[test]
+    fn only_fangs_take_the_bite_event() {
+        let mut store = spawn(EntityKind::Snowball, DVec3::ZERO, 0);
+        assert!(store.start_fangs_attack(1).is_none());
     }
 
     #[test]

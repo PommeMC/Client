@@ -21,7 +21,7 @@ use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::MeshDispatcher;
 use crate::renderer::chunk::moving_blocks::MovingBlockRender;
-use crate::renderer::entity_model::llama_spit_body_transform;
+use crate::renderer::entity_model::{leash_knot_body_transform, llama_spit_body_transform};
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
@@ -196,6 +196,22 @@ fn push_entity(
             light: light(),
             ..Default::default()
         }),
+        EntityKind::EvokerFangs => {
+            // `EvokerFangsRenderer.submit`: nothing until the bite starts.
+            let bite_progress = e.bite_progress(partial);
+            if bite_progress != 0.0 {
+                out.entities.push(EntityRenderInfo {
+                    position,
+                    entity_kind: e.kind,
+                    // `entity_matrix` turns by 180 - this: `90 - yRot`.
+                    body_y_rot_deg: 90.0 + e.y_rot,
+                    bite_progress,
+                    outline_color: outline,
+                    light: light(),
+                    ..Default::default()
+                });
+            }
+        }
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a
             // flyer.
@@ -245,6 +261,17 @@ fn push_entity(
                 e.lerped_y_rot(partial),
             )),
             variant_index: e.color.into(),
+            outline_color: outline,
+            light: light(),
+            ..Default::default()
+        }),
+        // `LeashKnotRenderer`: no shadow.
+        EntityKind::LeashKnot => out.entities.push(EntityRenderInfo {
+            position: (*position).into(),
+            entity_kind: e.kind,
+            // `entity_matrix` turns by 180 minus this: no turn.
+            body_y_rot_deg: 180.0,
+            body_transform: Some(leash_knot_body_transform()),
             outline_color: outline,
             light: light(),
             ..Default::default()
@@ -365,7 +392,7 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
             return false;
         }
     }
-    in_frustum(frame, aabb.min, aabb.max)
+    in_frustum(frame.camera, &frame.frustum, aabb.min, aabb.max)
 }
 
 /// `Entity.setViewScale`'s value at an effective render distance.
@@ -385,6 +412,8 @@ fn render_reach(kind: EntityKind, size: f64, view_scale: f64) -> f64 {
         kind if is_item_frame(kind) => 16.0 * 64.0,
         EntityKind::FireworkRocket => 64.0,
         EntityKind::ShulkerBullet => 128.0,
+        // `LeashFenceKnotEntity.shouldRenderAtSqrDistance`.
+        EntityKind::LeashKnot => 32.0,
         // `LightningBolt.shouldRenderAtSqrDistance`.
         EntityKind::LightningBolt => 64.0 * view_scale,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
@@ -396,13 +425,13 @@ fn render_reach(kind: EntityKind, size: f64, view_scale: f64) -> f64 {
 }
 
 /// `shouldRender`'s frustum test: the culling box from `min` to `max`,
-/// grown by half a block, in the frame's view.
-pub(super) fn in_frustum(frame: &Frame<'_>, min: DVec3, max: DVec3) -> bool {
-    let corner = |at: DVec3| (at - frame.camera).as_vec3().to_array();
+/// grown by half a block, in view of `camera` and the planes relative to it.
+pub(super) fn in_frustum(camera: DVec3, frustum: &[[f32; 4]; 6], min: DVec3, max: DVec3) -> bool {
+    let corner = |at: DVec3| (at - camera).as_vec3().to_array();
     crate::renderer::chunk::occlusion_graph::aabb_in_frustum(
         &corner(min - 0.5),
         &corner(max + 0.5),
-        &frame.frustum,
+        frustum,
     )
 }
 
