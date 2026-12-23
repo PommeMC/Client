@@ -82,12 +82,14 @@ jobs:
       - name: Clippy
         run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" cargo ndk -t arm64-v8a clippy -p pomme-android -- -D warnings
 
-  # The same for `cfg(target_os = "ios")`.
-  ios:
+  # Lint for macOS and iOS, in one job so a run waits for one Mac. Intel, as
+  # GitHub is short of arm64 Macs and cancels a job that waits 15 minutes.
+  # TODO: back to `macos-latest` once arm64 Macs are easy to get again.
+  apple:
     needs: changes
     if: needs.changes.outputs.apple == 'true'
-    runs-on: macos-latest
-    timeout-minutes: 20
+    runs-on: macos-26-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -95,7 +97,9 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          cache-key: ios
+          cache-key: apple
+
+      - run: just ci-lint
 
       - name: Add the iOS target
         run: rustup target add aarch64-apple-ios
@@ -107,7 +111,7 @@ jobs:
 
       # shaderc is built for the runner against the SDK; the iOS build links
       # MoltenVK as its Vulkan.
-      - name: Clippy
+      - name: Clippy for iOS
         run: SHADERC_LIB_DIR="$VULKAN_SDK/lib" VULKAN_SDK="$(python3 tools/fetch_moltenvk.py ios)" cargo clippy -p pomme-ios --target aarch64-apple-ios -- -D warnings
 
   fmt:
@@ -132,9 +136,7 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
-        exclude:
-          - os: ${{ needs.changes.outputs.apple != 'true' && 'macos-latest' || 'none' }}
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -243,7 +245,7 @@ jobs:
     needs:
       - changes
       - android
-      - ios
+      - apple
       - fmt
       - lint
       - test
