@@ -93,9 +93,6 @@ pub fn bake_trident_model() -> BakedEntityModel {
     bake_model_y_up(parts, 32, 32)
 }
 
-/// `LlamaSpitRenderer.submit`'s lift.
-const LLAMA_SPIT_LIFT: f32 = 0.15;
-
 /// Vanilla `LlamaSpitModel.createBodyLayer`, 64x32: seven 2-texel cubes
 /// round a centre one.
 pub fn bake_llama_spit_model() -> BakedEntityModel {
@@ -123,7 +120,7 @@ pub fn bake_llama_spit_model() -> BakedEntityModel {
 /// `LlamaSpitRenderer.submit`: lifted, then turned by the pitch about z
 /// (the yaw is the entity matrix's).
 pub fn llama_spit_body_transform(x_rot_deg: f32) -> Mat4 {
-    Mat4::from_translation(Vec3::new(0.0, LLAMA_SPIT_LIFT, 0.0))
+    Mat4::from_translation(Vec3::new(0.0, 0.15, 0.0))
         * Mat4::from_rotation_z(x_rot_deg.to_radians())
 }
 
@@ -145,19 +142,37 @@ mod tests {
     }
 
     #[test]
-    fn llama_spit_is_seven_cubes() {
+    fn llama_spit_cubes_match_the_model() {
         let model = bake_llama_spit_model();
-        let (_, count) = model.part_ranges[0];
-        assert!(count > 0 && count % 7 == 0);
+        let corners: Vec<_> = model
+            .vertices
+            .chunks(36)
+            .map(|cube| {
+                cube.iter()
+                    .map(|v| Vec3::from(v.position) * 16.0)
+                    .reduce(Vec3::min)
+                    .unwrap()
+                    .to_array()
+            })
+            .collect();
+        assert_eq!(
+            corners,
+            [
+                [-4.0, 0.0, 0.0],
+                [0.0, -4.0, 0.0],
+                [0.0, 0.0, -4.0],
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [0.0, 2.0, 0.0],
+                [0.0, 0.0, 2.0],
+            ]
+        );
     }
 
     #[test]
     fn llama_spit_lifts_then_pitches() {
-        let m = llama_spit_body_transform(0.0);
-        assert!(
-            m.transform_point3(Vec3::ZERO)
-                .abs_diff_eq(Vec3::new(0.0, 0.15, 0.0), 1e-6)
-        );
+        let tip = llama_spit_body_transform(90.0).transform_point3(Vec3::X);
+        assert!(tip.abs_diff_eq(Vec3::new(0.0, 1.15, 0.0), 1e-6), "{tip}");
     }
 
     #[test]

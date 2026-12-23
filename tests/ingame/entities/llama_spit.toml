@@ -1,4 +1,4 @@
-# Llama spit held still, from the front and above.
+# Llama spit turned 45 degrees and pitched 20, from the front and above.
 
 [[step]]
 wait_ms = 2000
@@ -18,8 +18,9 @@ chat = "/tp @s 0.5 -60 3.5 180 20"
 [[step]]
 expect = { player = { position = [0.5, -60.0, 3.5] } }
 
+# It turns to face its motion, so it needs some to hold an angle.
 [[step]]
-chat = "/summon minecraft:llama_spit 0.5 -60 1.5 {NoGravity:1b,Motion:[0.0,0.0,0.0],Rotation:[45f,20f]}"
+chat = "/summon minecraft:llama_spit 0.5 -60 1.5 {NoGravity:1b,Motion:[0.002,0.001,0.002]}"
 
 [[step]]
 expect = { entity = "llama_spit" }

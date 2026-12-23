@@ -1158,7 +1158,7 @@ impl NonLivingStore {
                     tick_firework(e, world);
                     true
                 }
-                EntityKind::LlamaSpit => tick_llama_spit(e, id, world),
+                EntityKind::LlamaSpit => tick_llama_spit(e, world),
                 EntityKind::ExperienceOrb => {
                     tick_orb(e, world);
                     true
@@ -1640,8 +1640,7 @@ fn tick_thrown(
 /// `LlamaSpit.tick` as the client runs it: false once it touches no air or
 /// water, which it discards; hits are the server's.
 // TODO: its SPIT particles on spawn (`recreateFromPacket`).
-fn tick_llama_spit(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) -> bool {
-    check_left_owner(e, id, world);
+fn tick_llama_spit(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
     update_in_water(e, world, true);
     let movement = e.velocity;
     update_rotation(e);
@@ -2200,6 +2199,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn llama_spit_moves_then_slows_and_falls() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let start = DVec3::new(5.5, 70.0, 5.5);
+        let motion = DVec3::new(0.3, 0.2, 0.0);
+        let mut store = spawn(EntityKind::LlamaSpit, start, 0);
+        store.set_motion(1, motion);
+        assert!(store.tick(&quiet_world(&chunks)).is_empty());
+        let spit = store.get(1).unwrap();
+        assert_eq!(*spit.position, start + motion);
+        let drag = f64::from(0.99f32);
+        assert_eq!(spit.velocity, motion * drag - DVec3::Y * 0.06);
+        assert!((spit.y_rot - 90.0 / 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn llama_spit_is_discarded_in_water_or_out_of_air() {
+        let ticks_on = |chunks: &ChunkStore, x| {
+            let mut store = spawn(EntityKind::LlamaSpit, DVec3::new(x, 64.3, 5.5), 0);
+            store.tick(&quiet_world(chunks)).is_empty()
+        };
+        let (inside, half_in_air) = (5.5, 5.0);
+        let stone = stone_at(5, 64, 5);
+        assert!(!ticks_on(&stone, inside));
+        assert!(ticks_on(&stone, half_in_air));
+        assert!(!ticks_on(&block_at("water", 5, 64, 5), half_in_air));
+    }
+
     /// `ShulkerBullet.tick`: it moves by its velocity, turns halfway towards
     /// it, and asks for an `END_ROD` where it was, a little above.
     #[test]
@@ -2255,12 +2282,16 @@ mod tests {
         }
     }
 
-    /// The origin chunk with one stone block.
-    fn stone_at(x: i32, y: i32, z: i32) -> ChunkStore {
+    /// The origin chunk with one block.
+    fn block_at(name: &str, x: i32, y: i32, z: i32) -> ChunkStore {
         let chunks = ChunkStore::with_origin_chunk();
-        let stone = BlockStateTable::native().find_state("stone", &[]);
-        chunks.set_block_state(x, y, z, stone, BlockStateTable::native());
+        let table = BlockStateTable::native();
+        chunks.set_block_state(x, y, z, table.find_state(name, &[]), table);
         chunks
+    }
+
+    fn stone_at(x: i32, y: i32, z: i32) -> ChunkStore {
+        block_at("stone", x, y, z)
     }
 
     /// A tick world on `chunks` with no players or owners.
