@@ -29,8 +29,12 @@ chat = "/give @s minecraft:stick"
 [[step]]
 expect = { slot = 36, item = "stick" }
 
+# No rotation, so a teleport landing late can't undo the look below.
 [[step]]
-chat = "/tp @s 0.5 -60 0.5 0 0"
+chat = "/tp @s 0.5 -60 0.5"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
 
 [[step]]
 look_at = [0.5, -60.0, 2.5]

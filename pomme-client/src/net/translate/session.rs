@@ -13,6 +13,42 @@ pub(super) struct SessionState {
     /// index from which theirs sit one lower (see
     /// `Translation::record_index_lift`).
     pub(super) index_lifts: std::collections::HashMap<u32, u8>,
+    /// TNT minecarts, whose wire primes them with event 10 where 26.2 sends
+    /// 70.
+    pub(super) tnt_minecarts: std::collections::HashSet<u32>,
+    /// Minecarts whose wire syncs the custom display block as a state id at
+    /// 11 and a flag at 13 (before 1.21.5), by id.
+    pub(super) legacy_minecarts: std::collections::HashMap<u32, LegacyMinecartDisplay>,
+}
+
+/// The two values a pre-1.21.5 minecart shows its custom block with.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LegacyMinecartDisplay {
+    pub(super) block: u32,
+    pub(super) custom: bool,
+}
+
+impl LegacyMinecartDisplay {
+    /// The `OPTIONAL_BLOCK_STATE` id 1.21.5 syncs instead: 0 for none.
+    pub(super) fn optional_state(self) -> u32 {
+        if self.custom { self.block } else { 0 }
+    }
+}
+
+impl SessionState {
+    /// Drops what the session tracks for `entity`.
+    pub(super) fn forget_entity(&mut self, entity: u32) {
+        self.index_lifts.remove(&entity);
+        self.tnt_minecarts.remove(&entity);
+        self.legacy_minecarts.remove(&entity);
+    }
+
+    /// Drops what the session tracks for every entity.
+    pub(super) fn forget_entities(&mut self) {
+        self.index_lifts.clear();
+        self.tnt_minecarts.clear();
+        self.legacy_minecarts.clear();
+    }
 }
 
 /// Connection-owned state paired with shared immutable protocol tables.

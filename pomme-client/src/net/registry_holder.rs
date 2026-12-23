@@ -54,6 +54,12 @@ impl RegistryHolder {
         let (name, _) = self.entry(id, protocol_id)?;
         Some(name)
     }
+
+    /// The protocol id of the entry called `name` in the registry `id`.
+    pub fn protocol_id(&self, id: &Identifier, name: &Identifier) -> Option<u32> {
+        let index = self.get(id)?.map.get_index_of(name)?;
+        u32::try_from(index).ok()
+    }
 }
 
 #[cfg(test)]

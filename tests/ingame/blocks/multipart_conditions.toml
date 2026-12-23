@@ -10,12 +10,6 @@ wait_ms = 2000
 chat = "/gamemode spectator"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/fill 1 -60 2 7 -60 2 minecraft:redstone_wire"
 
 [[step]]
@@ -46,10 +40,6 @@ look_at = [4.0, -60.0, 3.8]
 expect = { terrain = "settled" }
 timeout_ms = 30000
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "scene"
 
@@ -59,5 +49,3 @@ chat = "/fill 1 -60 2 7 -60 5 minecraft:air"
 [[step]]
 chat = "/gamemode survival"
 
-[[step]]
-chat = "/gamerule advance_time true"
