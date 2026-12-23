@@ -20,6 +20,7 @@ use crate::renderer::chunk::mesher::{
     tint_sample_y,
 };
 use crate::renderer::pipelines::particle::MAX_PARTICLE_QUADS as MAX_PARTICLES;
+use crate::util;
 use crate::world::block::render_assets::{BlockRenderView, Tint};
 use crate::world::block::{BlockStateTable, FluidKind};
 use crate::world::chunk::ChunkStore;
@@ -1111,7 +1112,7 @@ impl ParticleStore {
                 -fastrand::f64() * 0.6 - 0.3,
                 0.6,
             );
-            let p = rot_y(rot_x(p, x_rot), y_rot) + eye_pos;
+            let p = util::y_rot(rot_x(p, x_rot), y_rot) + eye_pos;
             self.push(Particle::breaking_item(
                 p,
                 crumb_velocity(x_rot, y_rot),
@@ -1194,13 +1195,13 @@ impl ParticleStore {
                 rand() * 0.1 + 0.1,
                 (rand() - 0.5) * 0.1,
             );
-            let v = rot_y(rot_x(v, x_rot), y_rot);
+            let v = util::y_rot(rot_x(v, x_rot), y_rot);
             let p = dvec3(
                 (rand() - 0.5) * 0.8,
                 -rand() * 0.6 - 0.3,
                 1.0 + (rand() - 0.5) * 0.4,
             );
-            let p = rot_y(p, body_rot) + dvec3(pos.x, eye_y + 1.0, pos.z);
+            let p = util::y_rot(p, body_rot) + dvec3(pos.x, eye_y + 1.0, pos.z);
             if beyond_particle_range(camera_pos, p) {
                 continue;
             }
@@ -1486,19 +1487,13 @@ fn crumb_velocity(x_rot: f64, y_rot: f64) -> DVec3 {
         fastrand::f64() * 0.1 + 0.1,
         0.0,
     );
-    rot_y(rot_x(d, x_rot), y_rot) + dvec3(0.0, 0.05, 0.0)
+    util::y_rot(rot_x(d, x_rot), y_rot) + dvec3(0.0, 0.05, 0.0)
 }
 
 /// Vanilla `Vec3.xRot`: rotation about the X axis.
 fn rot_x(v: DVec3, angle: f64) -> DVec3 {
     let (sin, cos) = angle.sin_cos();
     dvec3(v.x, v.y * cos - v.z * sin, v.y * sin + v.z * cos)
-}
-
-/// Vanilla `Vec3.yRot`: rotation about the Y axis.
-fn rot_y(v: DVec3, angle: f64) -> DVec3 {
-    let (sin, cos) = angle.sin_cos();
-    dvec3(v.x * cos + v.z * sin, v.y, -v.x * sin + v.z * cos)
 }
 
 #[cfg(test)]
