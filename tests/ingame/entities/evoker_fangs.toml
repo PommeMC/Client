@@ -1,4 +1,7 @@
-# Evoker fangs mid-bite, from the front and above.
+# An evoker fangs bite: shut with the crits it throws, which the deterministic
+# step would hold, then still open. It lasts about a second, so each shot
+# summons its own and waits in ticks.
+deterministic = false
 
 [[step]]
 wait_ms = 2000
@@ -18,9 +21,23 @@ chat = "/tp @s 0.5 -60 3.5 180 20"
 [[step]]
 expect = { player = { position = [0.5, -60.0, 3.5] } }
 
-# The fangs live about a second, so they are summoned after the chat has faded.
 [[step]]
-wait_ms = 11000
+chat = "/summon minecraft:evoker_fangs 0.5 -60 1.5 {Warmup:0,Rotation:[30f,0f]}"
+
+[[step]]
+expect = { entity = "evoker_fangs" }
+
+[[step]]
+wait_ticks = 11
+
+[[step]]
+screenshot = "shut"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+deterministic = true
 
 [[step]]
 chat = "/summon minecraft:evoker_fangs 0.5 -60 1.5 {Warmup:0,Rotation:[30f,0f]}"
@@ -29,7 +46,13 @@ chat = "/summon minecraft:evoker_fangs 0.5 -60 1.5 {Warmup:0,Rotation:[30f,0f]}"
 expect = { entity = "evoker_fangs" }
 
 [[step]]
-screenshot = "front"
+wait_ticks = 4
+
+[[step]]
+screenshot = "open"
+
+[[step]]
+wait_ms = 1500
 
 [[step]]
 chat = "/kill @e[type=!player]"

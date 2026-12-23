@@ -137,8 +137,11 @@ const LLAMA_SPIT_GRAVITY: f64 = 0.06;
 /// counts down to.
 const FANGS_LIFE_TICKS: i32 = 22;
 const FANGS_LIFE_OFFSET: i32 = 2;
+/// `EvokerFangs.ATTACK_TRIGGER_TICKS`: the life left when it throws crits.
+const FANGS_ATTACK_TRIGGER_TICKS: i32 = 14;
 /// `EvokerFangs.ATTACK_DURATION`.
 const FANGS_ATTACK_DURATION: f32 = 20.0;
+const FANGS_CRITS: usize = 12;
 /// `LinearInterpolationHandler`'s default step count.
 const INTERPOLATION_STEPS: u32 = 3;
 /// `ItemPickupParticle.LIFE_TIME`.
@@ -1197,7 +1200,7 @@ impl NonLivingStore {
                 }
                 EntityKind::LlamaSpit => tick_llama_spit(e, world),
                 EntityKind::EvokerFangs => {
-                    tick_evoker_fangs(e);
+                    tick_evoker_fangs(e, particles);
                     true
                 }
                 EntityKind::ExperienceOrb => {
@@ -1714,11 +1717,28 @@ fn touches_no_air(e: &NonLivingEntity, world: &TickWorld<'_>) -> bool {
 }
 
 /// `EvokerFangs.tick` on the client: once the bite started, its life counts
-/// down.
-// TODO: the 12 CRIT particles when `lifeTicks` reaches 14.
-fn tick_evoker_fangs(e: &mut NonLivingEntity) {
-    if e.fangs_attacking {
-        e.fangs_life_ticks -= 1;
+/// down, throwing crits on the way.
+fn tick_evoker_fangs(e: &mut NonLivingEntity, particles: &mut Vec<EntityParticle>) {
+    if !e.fangs_attacking {
+        return;
+    }
+    e.fangs_life_ticks -= 1;
+    if e.fangs_life_ticks != FANGS_ATTACK_TRIGGER_TICKS {
+        return;
+    }
+    let half_width = f64::from(EntityDimensions::of(e.kind).width) * 0.5;
+    let spread = |by: f64| (fastrand::f64() * 2.0 - 1.0) * by;
+    for _ in 0..FANGS_CRITS {
+        particles.push(EntityParticle {
+            kind: ServerParticleKind::Crit,
+            pos: *e.position
+                + DVec3::new(
+                    spread(half_width),
+                    1.05 + fastrand::f64(),
+                    spread(half_width),
+                ),
+            velocity: DVec3::new(spread(0.3), 0.3 + fastrand::f64() * 0.3, spread(0.3)),
+        });
     }
 }
 
@@ -2706,19 +2726,36 @@ mod tests {
         assert_eq!((display.prev_y_rot, display.prev_x_rot), (90.0, 10.0));
     }
 
-    /// The fangs' bite stays at 0 until the event, then counts the life
-    /// down to its offset.
+    /// The bite stays at 0 until the event, then follows the life down, with
+    /// the crits thrown on one tick of it.
     #[test]
-    fn fangs_bite_progress_follows_their_life() {
-        let mut store = spawn(EntityKind::EvokerFangs, DVec3::ZERO, 0);
-        assert_eq!(store.get(1).unwrap().bite_progress(0.0), 0.0);
+    fn fangs_bite_once_the_event_starts_them() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let start = DVec3::new(0.5, 64.0, 0.5);
+        let mut store = spawn(EntityKind::EvokerFangs, start, 0);
+        store.tick(&world);
+        assert_eq!(store.get(1).unwrap().bite_progress(1.0), 0.0);
         assert!(store.start_fangs_attack(1).is_some());
-        let fangs = store.entities.get_mut(&1).unwrap();
-        assert_eq!(fangs.bite_progress(0.0), 0.0);
-        fangs.fangs_life_ticks = 12;
-        assert_eq!(fangs.bite_progress(0.0), 0.5);
-        fangs.fangs_life_ticks = FANGS_LIFE_OFFSET;
-        assert_eq!(fangs.bite_progress(0.0), 1.0);
+        for tick in 1..=20 {
+            store.tick(&world);
+            let progress = store.get(1).unwrap().bite_progress(0.0);
+            assert!((progress - tick as f32 / 20.0).abs() < 1e-6, "{tick}");
+            let crits = store.take_particles();
+            assert_eq!(
+                crits.len(),
+                if tick == 8 { FANGS_CRITS } else { 0 },
+                "{tick}"
+            );
+            for crit in crits {
+                assert_eq!(crit.kind, ServerParticleKind::Crit);
+                let from = crit.pos - start;
+                assert!(from.x.abs() <= 0.25 && from.z.abs() <= 0.25);
+                assert!((1.05..2.05).contains(&from.y));
+                assert!(crit.velocity.x.abs() <= 0.3 && crit.velocity.z.abs() <= 0.3);
+                assert!((0.3..0.6).contains(&crit.velocity.y));
+            }
+        }
     }
 
     #[test]

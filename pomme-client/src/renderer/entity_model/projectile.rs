@@ -13,16 +13,16 @@ use super::{
 };
 use crate::physics::movement::mth_sin;
 
-/// `EvokerFangsModel.setupAnim`: how far the jaws close, in turns of half
-/// a circle, and how far the base rises per unit of progress.
-const FANGS_JAW_CLOSE: f32 = 0.35;
+/// `EvokerFangsModel.setupAnim`: how far each jaw starts open, in half
+/// turns, and how far the base rises per unit of progress.
+const FANGS_JAW_OPEN: f32 = 0.35;
 const FANGS_RISE: f32 = 7.2;
 /// The progress past which `EvokerFangsModel.setupAnim` shrinks the fangs.
 const FANGS_SHRINK_FROM: f32 = 0.9;
-/// `EvokerFangsModel`'s root height with no shrink, and how far the shrink
-/// lowers it.
+/// `EvokerFangsModel`'s root y once shrunk away, and how far above that it
+/// sits at full size.
 const FANGS_ROOT_Y: f32 = 24.0;
-const FANGS_ROOT_DROP: f32 = 20.0;
+const FANGS_ROOT_LIFT: f32 = 20.0;
 
 /// `CubeListBuilder.addBox`'s texture scale: `part`'s V divisor scaled by
 /// `v_scale`.
@@ -168,26 +168,21 @@ pub fn bake_evoker_fangs_model() -> BakedEntityModel {
 /// and the whole model shrinks away over the last tenth.
 pub fn compute_evoker_fangs_anim(model: &BakedEntityModel, bite_progress: f32) -> PartAnim {
     let mut anim = PartAnim::default();
-    let open = 1.0 - (bite_progress * 2.0).min(1.0).powi(3);
-    let jaw_close = open * FANGS_JAW_CLOSE * PI;
-    for (name, z) in [("upper_jaw", PI - jaw_close), ("lower_jaw", PI + jaw_close)] {
+    let jaw_open = (1.0 - (bite_progress * 2.0).min(1.0).powi(3)) * FANGS_JAW_OPEN * PI;
+    for (name, z) in [("upper_jaw", PI - jaw_open), ("lower_jaw", PI + jaw_open)] {
         if let Some(i) = find_part(&model.parts, name) {
-            let rest = model.parts[i].default_rotation;
-            anim.rotation.push((i, Vec3::new(rest.x, rest.y, z)));
+            anim.rotation_mut(model, i).z = z;
         }
     }
     if let Some(i) = find_part(&model.parts, "base") {
         let rise = (bite_progress + mth_sin(bite_progress * 2.7)) * FANGS_RISE;
         anim.translation.push((i, Vec3::new(0.0, -rise, 0.0)));
     }
-    let mut pre_scale = 1.0;
-    if bite_progress > FANGS_SHRINK_FROM {
-        pre_scale *= (1.0 - bite_progress) / (1.0 - FANGS_SHRINK_FROM);
-    }
+    let pre_scale = ((1.0 - bite_progress) / (1.0 - FANGS_SHRINK_FROM)).min(1.0);
     if let Some(i) = find_part(&model.parts, "root") {
         anim.translation.push((
             i,
-            Vec3::new(0.0, FANGS_ROOT_Y - FANGS_ROOT_DROP * pre_scale, 0.0),
+            Vec3::new(0.0, FANGS_ROOT_Y - FANGS_ROOT_LIFT * pre_scale, 0.0),
         ));
         anim.scale.push((i, Vec3::splat(pre_scale)));
     }

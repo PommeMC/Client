@@ -2965,7 +2965,6 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_llama_spit_model(), LLAMA_SPIT_TEX, 64),
         ),
-        // `EvokerFangsRenderer`.
         single(
             EntityKind::EvokerFangs,
             AnimationType::EvokerFangs,

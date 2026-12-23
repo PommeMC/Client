@@ -62,6 +62,9 @@ enum Kind {
     /// a quad that shrinks over its life and block light that rises with it,
     /// opaque layer.
     Flame,
+    /// `CritParticle`: no collision, world-lit, a fixed sprite that yellows
+    /// as it ages, opaque layer.
+    Crit,
     /// `BubbleParticle`: a 0.02 box with collision, world-lit, opaque layer,
     /// rising until it leaves water.
     Bubble,
@@ -240,6 +243,32 @@ impl Particle {
         p
     }
 
+    /// Vanilla `CritParticle` as `CritParticle.Provider` makes it: 10% of the
+    /// jittered velocity plus 40% of the spawn one, already a tick old.
+    fn crit(pos: DVec3, velocity: DVec3, region: &AtlasRegion) -> Self {
+        let vel = Self::jittered_velocity(DVec3::ZERO) * f64::from(0.1f32) + velocity * 0.4;
+        let mut p = Self::base(Kind::Crit, pos, vel);
+        p.friction = f64::from(0.7f32);
+        p.gravity = 0.5;
+        let grey = fastrand::f32() * 0.3 + 0.6;
+        p.color = [grey; 3];
+        p.size *= 0.75;
+        p.lifetime = ((6.0 / (f64::from(fastrand::f32()) * 0.8 + 0.6)) as i32).max(1);
+        p.set_sprite(region);
+        p.tick_crit();
+        p
+    }
+
+    /// Vanilla `CritParticle.tick`.
+    fn tick_crit(&mut self) {
+        self.age += 1;
+        self.vel.y -= 0.04 * self.gravity;
+        self.pos += self.vel;
+        self.vel *= self.friction;
+        self.color[1] *= 0.96;
+        self.color[2] *= 0.9;
+    }
+
     /// Vanilla `BubbleParticle`: the spawn velocity at 20% plus up to 0.02 of
     /// jitter an axis, and a lifetime of `8 / (0.2..1.0)`.
     fn bubble(pos: DVec3, velocity: DVec3, region: &AtlasRegion) -> Self {
@@ -322,7 +351,7 @@ impl Particle {
     /// Vanilla `getQuadSize(partialTick)`.
     fn quad_size(&self, partial_tick: f32) -> f32 {
         match self.kind {
-            Kind::Smoke => {
+            Kind::Smoke | Kind::Crit => {
                 self.size
                     * ((self.age as f32 + partial_tick) / self.lifetime as f32 * 32.0)
                         .clamp(0.0, 1.0)
@@ -350,6 +379,7 @@ impl Particle {
             | Kind::Smoke
             | Kind::Poof
             | Kind::Flame
+            | Kind::Crit
             | Kind::Bubble
             | Kind::FlyTowards => {
                 let at = self.pos.floor().as_ivec3();
@@ -427,6 +457,10 @@ impl Particle {
         }
         match self.kind {
             Kind::Bubble => return self.tick_bubble(chunks, block_state_table),
+            Kind::Crit => {
+                self.tick_crit();
+                return true;
+            }
             // `GustParticle.tick`.
             Kind::Gust => {
                 self.age += 1;
@@ -457,7 +491,12 @@ impl Particle {
                 self.pos = self.box_pos.take().unwrap_or(self.pos) + self.vel;
             }
             // `HugeExplosionParticle.tick` never moves.
-            Kind::Explosion | Kind::Bubble | Kind::Gust | Kind::SmallGust | Kind::FlyTowards => {}
+            Kind::Explosion
+            | Kind::Crit
+            | Kind::Bubble
+            | Kind::Gust
+            | Kind::SmallGust
+            | Kind::FlyTowards => {}
         }
         if self.speed_up_when_y_blocked && self.pos.y == self.prev_pos.y {
             self.vel.x *= 1.1;
@@ -471,6 +510,7 @@ impl Particle {
         match self.kind {
             Kind::Terrain
             | Kind::Flame
+            | Kind::Crit
             | Kind::Bubble
             | Kind::Gust
             | Kind::SmallGust
@@ -618,6 +658,9 @@ pub const NAUTILUS_SPRITE: &str = "particle/nautilus";
 /// `assets/minecraft/particles/flame.json`'s only texture.
 pub const FLAME_SPRITE: &str = "particle/flame";
 
+/// `assets/minecraft/particles/crit.json`'s only texture.
+pub const CRIT_SPRITE: &str = "particle/critical_hit";
+
 /// Every sprite a particle animation samples, for the atlas to pack: a set
 /// missing here draws as nothing.
 pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
@@ -627,6 +670,7 @@ pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
         &EXPLOSION_SPRITES,
         &[NAUTILUS_SPRITE],
         &[FLAME_SPRITE],
+        &[CRIT_SPRITE],
         &[BUBBLE_SPRITE],
         &GUST_SPRITES,
         &SMALL_GUST_SPRITES,
@@ -645,6 +689,7 @@ struct ParticleSprites {
     explosion: [AtlasRegion; 16],
     nautilus: AtlasRegion,
     flame: AtlasRegion,
+    crit: AtlasRegion,
     bubble: AtlasRegion,
     gust: [AtlasRegion; 12],
     small_gust: [AtlasRegion; 7],
@@ -811,6 +856,8 @@ pub enum ServerParticleKind {
     LargeSmoke,
     /// `ParticleTypes.FLAME`.
     Flame,
+    /// `ParticleTypes.CRIT`.
+    Crit,
     /// `ParticleTypes.EXPLOSION`: its x speed is the particle's size.
     Explosion,
     /// `ParticleTypes.EXPLOSION_EMITTER`.
@@ -835,6 +882,7 @@ impl ServerParticleKind {
     pub fn from_id(id: u32) -> Option<Self> {
         match id {
             3 => Some(Self::Bubble),
+            13 => Some(Self::Crit),
             27 => Some(Self::EndRod),
             29 => Some(Self::ExplosionEmitter),
             30 => Some(Self::Explosion),
@@ -858,6 +906,7 @@ impl ServerParticleKind {
             | Self::Smoke
             | Self::LargeSmoke
             | Self::Flame
+            | Self::Crit
             | Self::Bubble
             | Self::SmallGust
             | Self::Nautilus => false,
@@ -926,6 +975,7 @@ impl ParticleStore {
             explosion: EXPLOSION_SPRITES.map(|k| uv_map.get_region(k)),
             nautilus: uv_map.get_region(NAUTILUS_SPRITE),
             flame: uv_map.get_region(FLAME_SPRITE),
+            crit: uv_map.get_region(CRIT_SPRITE),
             bubble: uv_map.get_region(BUBBLE_SPRITE),
             gust: GUST_SPRITES.map(|k| uv_map.get_region(k)),
             small_gust: SMALL_GUST_SPRITES.map(|k| uv_map.get_region(k)),
@@ -1279,6 +1329,7 @@ impl ParticleStore {
                 LARGE_SMOKE_SCALE,
             )),
             ServerParticleKind::Flame => self.push(Particle::flame(pos, vel, &self.sprites.flame)),
+            ServerParticleKind::Crit => self.push(Particle::crit(pos, vel, &self.sprites.crit)),
             ServerParticleKind::Gust => self.push(Particle::gust(pos, false, &self.sprites.gust)),
             ServerParticleKind::SmallGust => {
                 self.push(Particle::gust(pos, true, &self.sprites.small_gust))
@@ -1567,6 +1618,7 @@ mod tests {
             explosion: numbered_frames(),
             nautilus: AtlasRegion::UNIT,
             flame: AtlasRegion::UNIT,
+            crit: AtlasRegion::UNIT,
             bubble: AtlasRegion::UNIT,
             gust: numbered_frames(),
             small_gust: numbered_frames(),
@@ -1783,6 +1835,28 @@ mod tests {
         }
     }
 
+    /// `CritParticle`: born a tick old and yellowing, 4 to 10 ticks to live,
+    /// moving at 40% of its spawn velocity.
+    #[test]
+    fn crit_takes_the_crit_constructor_values() {
+        let chunks = ChunkStore::new(8);
+        let sprites = sprites();
+        let start = DVec3::new(0.5, 64.5, 0.5);
+        for _ in 0..64 {
+            let mut p = Particle::crit(start, DVec3::new(1.0, 0.0, 0.0), &sprites.crit);
+            assert_eq!((p.age, p.prev_pos), (1, start));
+            assert!((4..=10).contains(&p.lifetime));
+            assert!((0.4 - 0.018..=0.4 + 0.018).contains(&(p.pos.x - start.x)));
+            assert!((0.075 - 1e-6..=0.15 + 1e-6).contains(&p.size));
+            assert!((0.6..=0.9).contains(&p.color[0]));
+            assert!((p.color[1] / p.color[0] - 0.96).abs() < 1e-6);
+            assert!((p.color[2] / p.color[0] - 0.9).abs() < 1e-6);
+            let (from, vel) = (p.pos, p.vel);
+            assert!(p.tick(&chunks, BlockStateTable::native(), &sprites));
+            assert!((p.pos - (from + vel - DVec3::Y * 0.02)).length() < 1e-9);
+        }
+    }
+
     /// `GustParticle`: 12 to 15 ticks, a quad of 1, or 0.15 for the small one.
     #[test]
     fn gust_takes_the_gust_constructor_values() {
@@ -1837,6 +1911,7 @@ mod tests {
             ("smoke", ServerParticleKind::Smoke),
             ("large_smoke", ServerParticleKind::LargeSmoke),
             ("flame", ServerParticleKind::Flame),
+            ("crit", ServerParticleKind::Crit),
             ("end_rod", ServerParticleKind::EndRod),
             ("poof", ServerParticleKind::Poof),
             ("explosion", ServerParticleKind::Explosion),
