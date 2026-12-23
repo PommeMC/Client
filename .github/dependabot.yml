@@ -10,8 +10,5 @@ updates:
     schedule:
       interval: weekly
     groups:
-      vulkan:
-        patterns:
-          - "ash"
-          - "ash-window"
-          - "gpu-allocator"
+      cargo:
+        patterns: ["*"]
