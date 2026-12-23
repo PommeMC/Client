@@ -23,7 +23,7 @@ use crate::net::sender::PacketSender;
 use crate::particle::ParticleStore;
 use crate::physics::aabb::{self, Aabb, Axis, Face};
 use crate::physics::block_shape::{self, LocalBox};
-use crate::player::entity_interact::{self, Clicker, Taken, Target};
+use crate::player::entity_interact::{self, Clicker, Leads, Taken, Target};
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::ItemCooldowns;
 use crate::position::BlockPos;
@@ -111,6 +111,9 @@ pub struct EntityUse<'a> {
     pub non_living: &'a crate::entity::non_living::NonLivingStore,
     /// Every vehicle's passengers.
     pub passengers: &'a HashMap<i32, Vec<i32>>,
+    /// Each leashed entity's holder.
+    pub leash_holders: &'a HashMap<i32, i32>,
+    pub player_id: i32,
     pub item_tags: &'a ItemTags,
     /// Whether a tab list entry is in spectator mode.
     pub is_spectator: &'a dyn Fn(&crate::entity::LivingEntity) -> bool,
@@ -255,6 +258,7 @@ pub struct InteractionState {
     last_teleport_seq: u32,
     pending_predictions: HashMap<BlockPos, ServerVerifiedState>,
     fuel_clicks: Vec<FuelClick>,
+    leads_cut: Vec<i32>,
     is_destroying: bool,
     destroy_pos: BlockPos,
     /// Held stack captured when the break started, vanilla `destroyingItem`;
@@ -293,6 +297,7 @@ impl InteractionState {
             last_teleport_seq: 0,
             pending_predictions: HashMap::new(),
             fuel_clicks: Vec::new(),
+            leads_cut: Vec::new(),
             is_destroying: false,
             destroy_pos: BlockPos {
                 x: -1,
@@ -992,7 +997,21 @@ impl InteractionState {
                             entity_interact::non_living_interact(entity, passengers, clicker)
                         }),
                         Some(entity) => {
-                            entity_interact::interact_on(Target { entity, passengers }, clicker)
+                            let target = Target {
+                                entity,
+                                passengers,
+                                leads: Leads::of(
+                                    hit.entity_id,
+                                    entity_use.player_id,
+                                    entity_use.leash_holders,
+                                    entity_use.entities,
+                                    entity_use.non_living,
+                                ),
+                            };
+                            if entity_interact::cuts_leads(target, clicker) {
+                                self.leads_cut.push(hit.entity_id);
+                            }
+                            entity_interact::interact_on(target, clicker)
                         }
                     };
                     match taken {
@@ -1179,6 +1198,11 @@ impl InteractionState {
     /// The clicks that fuelled a furnace minecart since the last call.
     pub fn take_fuel_clicks(&mut self) -> Vec<FuelClick> {
         std::mem::take(&mut self.fuel_clicks)
+    }
+
+    /// The entities whose leads were cut since the last call.
+    pub fn take_leads_cut(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.leads_cut)
     }
 
     /// Vanilla `Item.useOn` for the items whose client-side result is a

@@ -364,7 +364,7 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
             return false;
         }
     }
-    in_frustum(frame, aabb.min, aabb.max)
+    in_frustum(frame.camera, &frame.frustum, aabb.min, aabb.max)
 }
 
 /// `shouldRenderAtSqrDistance`: how far off an entity of this kind and
@@ -387,13 +387,13 @@ fn render_reach(kind: EntityKind, size: f64) -> f64 {
 }
 
 /// `shouldRender`'s frustum test: the culling box from `min` to `max`,
-/// grown by half a block, in the frame's view.
-pub(super) fn in_frustum(frame: &Frame<'_>, min: DVec3, max: DVec3) -> bool {
-    let corner = |at: DVec3| (at - frame.camera).as_vec3().to_array();
+/// grown by half a block, in view of `camera` and the planes relative to it.
+pub(super) fn in_frustum(camera: DVec3, frustum: &[[f32; 4]; 6], min: DVec3, max: DVec3) -> bool {
+    let corner = |at: DVec3| (at - camera).as_vec3().to_array();
     crate::renderer::chunk::occlusion_graph::aabb_in_frustum(
         &corner(min - 0.5),
         &corner(max + 0.5),
-        &frame.frustum,
+        frustum,
     )
 }
 

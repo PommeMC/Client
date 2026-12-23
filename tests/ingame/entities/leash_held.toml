@@ -1,0 +1,139 @@
+# A pig led by the player, in first person, third person and crouching, then let
+# go with a click.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/give @s minecraft:ender_pearl 16"
+
+[[step]]
+expect = { slot = 36, item = "ender_pearl", count = 16 }
+
+[[step]]
+chat = "/tp @s 560.5 -60 560.5 0 0"
+
+[[step]]
+expect = { player = { position = [560.5, -60.0, 560.5] } }
+
+[[step]]
+expect = { block = "grass_block", at = [562, -61, 562] }
+
+[[step]]
+chat = "/summon pig 562.5 -60 562.5 {NoAI:1b,Tags:[\"led\"]}"
+
+[[step]]
+expect = { entity = "pig" }
+
+[[step]]
+chat = "/data modify entity @e[tag=led,limit=1] leash.UUID set from entity @s UUID"
+
+[[step]]
+look_at = [562.5, -59.5, 562.5]
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "first_person"
+
+# Side on to the pig; the swing turns the body to face the view.
+[[step]]
+look_at = [560.5, -59.0, 570.5]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ticks = 1
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "third_person"
+
+[[step]]
+key_down = { action = "key.sneak" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "crouching"
+
+[[step]]
+key_up = { action = "key.sneak" }
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+look_at = [562.5, -59.5, 562.5]
+
+[[step]]
+wait_ticks = 5
+
+# The click takes the lead off, and no pearl is thrown.
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ticks = 1
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { slot = 36, item = "ender_pearl", count = 16 }
+
+[[step]]
+expect = { player = { health = 20.0 } }
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "released"
+
+[[step]]
+chat = "/kill @e[tag=led]"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/gamerule advance_time true"

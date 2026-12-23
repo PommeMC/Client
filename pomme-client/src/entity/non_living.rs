@@ -382,7 +382,6 @@ impl NonLivingEntity {
     /// of the box `calculateBoundingBox` gives for its block and facing.
     fn recalculate_bounding_box(&mut self) {
         if self.is_leash_knot() {
-            // `LeashFenceKnotEntity.recalculateBoundingBox`.
             self.position = Position::from(knot_position(self.block_pos));
             self.prev_position = self.position;
         } else if let Some(aabb) = self.bounding_box() {
@@ -879,8 +878,7 @@ impl NonLivingStore {
             entity.block_pos = BlockPos::containing(*position);
             entity.set_direction(Direction::from_3d(data));
         } else if entity.is_leash_knot() {
-            entity.block_pos = BlockPos::containing(*position);
-            entity.recalculate_bounding_box();
+            entity.set_position(position, false);
         } else if kind == EntityKind::FallingBlock {
             // `FallingBlockEntity.recreateFromPacket`.
             entity.block_state = Some(data as u32);

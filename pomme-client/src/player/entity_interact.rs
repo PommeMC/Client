@@ -5,14 +5,14 @@
 //! vanilla client's guess, including where that guess differs from the
 //! server's.
 // TODO: state the store doesn't keep yet, and what stands in for it:
-// - leash links: nothing is leashed, so an entity leashed to the player doesn't
-//   take the click, shears cut no leash, and a lead is always taken;
 // - a pet's owner: every tame animal is the player's;
 // - `AgeableMob.ageLockParticleTimer`, the 40 ticks a baby refuses a second
 //   golden dandelion;
 // - `prevent_armor_change` on a mob's equipment, which stops shears;
 // - a pig's saddle before 1.21.5, which was a synced flag and isn't read, so a
 //   saddled pig there passes an empty hand.
+
+use std::collections::HashMap;
 
 use glam::DVec3;
 use pomme_item::ItemStackData;
@@ -23,8 +23,10 @@ use pomme_registry::tags;
 
 use super::interaction::can_be_equipped_by;
 use crate::entity::minecart::is_minecart;
-use crate::entity::non_living::{NonLivingEntity, is_item_frame};
-use crate::entity::{LivingEntity, is_ageable_mob, is_boat, is_chest_boat, is_equine, is_llama};
+use crate::entity::non_living::{NonLivingEntity, NonLivingStore, is_item_frame};
+use crate::entity::{
+    EntityStore, LivingEntity, is_ageable_mob, is_boat, is_chest_boat, is_equine, is_llama,
+};
 use crate::recipe::ItemTags;
 
 /// A click the entity took.
@@ -47,11 +49,56 @@ fn quiet_if(taken: bool) -> Option<Taken> {
     taken.then_some(Taken::Quiet)
 }
 
-/// The clicked entity and how many ride it.
+/// The clicked entity, how many ride it and its leads.
 #[derive(Clone, Copy)]
 pub struct Target<'a> {
     pub entity: &'a LivingEntity,
     pub passengers: usize,
+    pub leads: Leads,
+}
+
+/// Who holds an entity's lead, as `Entity.interact` tells them apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeadHolder {
+    Clicker,
+    OtherPlayer,
+    Other,
+}
+
+/// The leads tied to an entity.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Leads {
+    /// `Leashable.getLeashHolder`.
+    pub holder: Option<LeadHolder>,
+    /// Whether `Leashable.leashableLeashedTo` finds anything.
+    pub holds_any: bool,
+}
+
+impl Leads {
+    /// The leads of entity `id`, for a click by `player_id`. A holder that
+    /// isn't loaded doesn't count.
+    pub fn of(
+        id: i32,
+        player_id: i32,
+        holders: &HashMap<i32, i32>,
+        entities: &EntityStore,
+        non_living: &NonLivingStore,
+    ) -> Self {
+        let holder = holders.get(&id).and_then(|&holder| {
+            if holder == player_id {
+                return Some(LeadHolder::Clicker);
+            }
+            match entities.living.get(&holder) {
+                Some(e) if e.entity_type == EntityKind::Player => Some(LeadHolder::OtherPlayer),
+                Some(_) => Some(LeadHolder::Other),
+                None => non_living.get(holder).map(|_| LeadHolder::Other),
+            }
+        });
+        Self {
+            holder,
+            holds_any: holders.values().any(|&holder| holder == id),
+        }
+    }
 }
 
 /// The local player, for one hand's click.
@@ -151,7 +198,7 @@ pub fn interact_on(target: Target, clicker: Clicker) -> Option<Taken> {
         return boat_interact(target, clicker);
     }
     let taken = match kind {
-        EntityKind::Player => None,
+        EntityKind::Player => swing_if(cuts_leads(target, clicker)),
         // `ArmorStand.interact`: a marker or a name tag goes to
         // `Entity.interact`, which an armor stand passes; the rest is the
         // server's.
@@ -223,7 +270,10 @@ fn minecart_interact(kind: EntityKind, passengers: usize, clicker: Clicker) -> O
 /// Vanilla `AbstractBoat.interact` and `AbstractChestBoat.interact`.
 fn boat_interact(target: Target, clicker: Clicker) -> Option<Taken> {
     let sim = &target.entity.boat_sim;
-    if let Some(taken) = leashable_interact(clicker) {
+    if cuts_leads(target, clicker) {
+        return SWING;
+    }
+    if let Some(taken) = leashable_interact(target, clicker) {
         return Some(taken);
     }
     if !clicker.sneaking && sim.in_control() {
@@ -234,9 +284,22 @@ fn boat_interact(target: Target, clicker: Clicker) -> Option<Taken> {
     swing_if(is_chest_boat(target.kind()) && (full || clicker.sneaking))
 }
 
-/// Vanilla `Entity.interact`'s lead rule for a `Leashable` that is alive.
-fn leashable_interact(clicker: Clicker) -> Option<Taken> {
-    quiet_if(clicker.holds(ItemKind::Lead))
+/// `Entity.shearOffAllLeashConnections`: shears cut every lead tied to a
+/// living entity.
+pub fn cuts_leads(target: Target, clicker: Clicker) -> bool {
+    clicker.holds(ItemKind::Shears)
+        && target.alive()
+        && (target.leads.holder.is_some() || target.leads.holds_any)
+}
+
+/// Vanilla `Entity.interact`'s lead rule for a `Leashable` that is alive: the
+/// clicker's own lead comes off, and a new one ties unless a player holds it.
+fn leashable_interact(target: Target, clicker: Clicker) -> Option<Taken> {
+    match target.leads.holder {
+        Some(LeadHolder::Clicker) => SWING,
+        Some(LeadHolder::OtherPlayer) => None,
+        Some(LeadHolder::Other) | None => quiet_if(clicker.holds(ItemKind::Lead)),
+    }
 }
 
 /// Vanilla `Mob.interact`.
@@ -256,7 +319,11 @@ fn mob_interact(target: Target, clicker: Clicker) -> Option<Taken> {
     {
         return QUIET;
     }
-    // `Entity.interact`; `Wolf.canShearEquipment` wants its owner.
+    // `Entity.interact`.
+    if cuts_leads(target, clicker) {
+        return SWING;
+    }
+    // `Wolf.canShearEquipment` wants its owner.
     let owned = target.kind() != EntityKind::Wolf || target.entity.is_tame;
     if clicker.holds(ItemKind::Shears)
         && target.passengers == 0
@@ -271,7 +338,7 @@ fn mob_interact(target: Target, clicker: Clicker) -> Option<Taken> {
     {
         return SWING;
     }
-    leashable_interact(clicker).or_else(|| kind_interact(target, clicker))
+    leashable_interact(target, clicker).or_else(|| kind_interact(target, clicker))
 }
 
 /// Vanilla `ItemStack.interactLivingEntity`: `Equippable.equipOnTarget`,
@@ -629,15 +696,20 @@ mod tests {
     ) -> Option<Taken> {
         let held = item.map(|item| ItemStackData::new(item, 1));
         interact_on(
-            Target {
-                entity,
-                passengers: 0,
-            },
+            target(entity, Leads::default()),
             Clicker {
                 sneaking,
                 ..clicker(held.as_ref(), item_tags)
             },
         )
+    }
+
+    fn target(entity: &LivingEntity, leads: Leads) -> Target<'_> {
+        Target {
+            entity,
+            passengers: 0,
+            leads,
+        }
     }
 
     /// A main-hand click holding `held`, standing, at the origin.
@@ -851,6 +923,64 @@ mod tests {
         assert_eq!(click(&bogged, Some(I::Shears)), SWING);
         bogged.is_sheared = true;
         assert_eq!(click(&bogged, Some(I::Shears)), None);
+    }
+
+    #[test]
+    fn a_leashed_entity_answers_by_who_holds_it() {
+        let tags = ItemTags::default();
+        let click = |kind, leads, item: Option<ItemKind>| {
+            let held = item.map(|item| ItemStackData::new(item, 1));
+            interact_on(target(&entity(kind), leads), clicker(held.as_ref(), &tags))
+        };
+        let held_by = |holder| Leads {
+            holder: Some(holder),
+            holds_any: false,
+        };
+        let holding = Leads {
+            holder: None,
+            holds_any: true,
+        };
+        for kind in [E::Zombie, E::OakBoat] {
+            let mine = held_by(LeadHolder::Clicker);
+            assert_eq!(click(kind, mine, None), SWING);
+            assert_eq!(click(kind, mine, Some(I::Lead)), SWING);
+            let knotted = held_by(LeadHolder::Other);
+            assert_eq!(click(kind, knotted, Some(I::Lead)), QUIET);
+            assert_eq!(click(kind, knotted, Some(I::Shears)), SWING);
+        }
+        let theirs = held_by(LeadHolder::OtherPlayer);
+        assert_eq!(click(E::Zombie, theirs, Some(I::Lead)), None);
+        assert_eq!(click(E::Zombie, theirs, Some(I::Shears)), SWING);
+        assert_eq!(click(E::Zombie, holding, Some(I::Shears)), SWING);
+        assert_eq!(click(E::Zombie, holding, None), None);
+        assert_eq!(click(E::Player, holding, Some(I::Shears)), SWING);
+        assert_eq!(click(E::Player, Leads::default(), Some(I::Shears)), None);
+    }
+
+    #[test]
+    fn a_lead_counts_once_its_holder_is_loaded() {
+        const PLAYER: i32 = 1;
+        const PIG: i32 = 2;
+        const OTHER: i32 = 3;
+        let mut entities = EntityStore::new();
+        let non_living = NonLivingStore::default();
+        let leads = |id, holder, entities: &EntityStore| {
+            let holders = HashMap::from([(PIG, holder)]);
+            Leads::of(id, PLAYER, &holders, entities, &non_living)
+        };
+        assert_eq!(
+            leads(PIG, PLAYER, &entities).holder,
+            Some(LeadHolder::Clicker)
+        );
+        assert_eq!(leads(PIG, OTHER, &entities).holder, None);
+        entities.living.insert(OTHER, entity(E::Player));
+        assert_eq!(
+            leads(PIG, OTHER, &entities).holder,
+            Some(LeadHolder::OtherPlayer)
+        );
+        assert!(leads(OTHER, OTHER, &entities).holds_any);
+        entities.living.insert(OTHER, entity(E::HappyGhast));
+        assert_eq!(leads(PIG, OTHER, &entities).holder, Some(LeadHolder::Other));
     }
 
     #[test]

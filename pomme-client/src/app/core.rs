@@ -4947,11 +4947,18 @@ impl AppCore {
                 entities: &game.entity_store,
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
+                leash_holders: &game.leash_holders,
+                player_id: game.player.entity_id,
                 item_tags: game.recipe_book.item_tags(),
                 is_spectator: &|e| game.tab_list.is_spectator(e),
             },
             &mut effects,
         );
+        // `Entity.dropAllLeashConnections`, which the client runs too.
+        for cut in game.interaction.take_leads_cut() {
+            game.leash_holders
+                .retain(|&leashed, &mut holder| leashed != cut && holder != cut);
+        }
         for click in game.interaction.take_fuel_clicks() {
             game.non_living_store.add_fuel(click.entity_id);
             if !creative {

@@ -2958,7 +2958,6 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
         ),
-        // `LeashKnotRenderer`.
         single(
             EntityKind::LeashKnot,
             AnimationType::Static,

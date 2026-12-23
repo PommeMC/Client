@@ -6,20 +6,22 @@ use glam::{DVec3, FloatExt as _, Vec3};
 use pomme_registry::builtin::EntityKind;
 
 use super::in_game::GameState;
-use crate::entity::components::{LookDirection, Position};
+use super::non_living::in_frustum;
+use crate::entity::components::LookDirection;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::leash::{
     LeashBody, PlayerHold, RopeHolder, is_quad_connection, leash_offset, quad_leash_holder_offsets,
-    quad_leash_offsets, y_rot,
+    quad_leash_offsets,
 };
 use crate::entity::light::entity_light;
 use crate::entity::{LivingEntity, lerp_angle, living_entity_dimensions};
+use crate::physics::movement;
 use crate::renderer::chunk::block_lighter::{LightLevels, WorldLight};
-use crate::renderer::chunk::occlusion_graph::aabb_in_frustum;
 use crate::renderer::entity_model::pack_normal;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
+use crate::util::y_rot;
 
 /// `LeashFeatureRenderer.LEASH_RENDER_STEPS`.
 const STEPS: u8 = 24;
@@ -60,6 +62,8 @@ pub struct View<'a> {
     /// Planes relative to `camera`.
     pub frustum: [[f32; 4]; 6],
     pub anchor: DVec3,
+    /// `Options.getEffectiveRenderDistance`, in chunks.
+    pub render_distance: u32,
 }
 
 /// `EntityRenderer.extractRenderState`'s lead of an entity at `start`: one
@@ -248,7 +252,7 @@ fn holder(view: &View, id: i32) -> Option<(End, RopeHolder)> {
         light: entity_light(
             view.world_light,
             EntityKind::LeashKnot,
-            Position::new(eye.x, eye.y, eye.z),
+            eye.into(),
             false,
             0,
         ),
@@ -256,14 +260,16 @@ fn holder(view: &View, id: i32) -> Option<(End, RopeHolder)> {
     Some((end, RopeHolder::Knot { position }))
 }
 
+/// `Entity.getViewVector`.
+fn view_vector(prev: LookDirection, now: LookDirection, partial: f32) -> DVec3 {
+    let yaw = lerp_angle(prev.y_rot_deg(), now.y_rot_deg(), partial);
+    let pitch = prev.x_rot_deg().lerp(now.x_rot_deg(), partial);
+    movement::view_vector(pitch, yaw)
+}
+
 /// `Player.getRopeHoldPosition` of another player.
 fn remote_player_hold(view: &View, e: &LivingEntity, end: &End) -> PlayerHold {
     let partial = view.partial;
-    let head_yaw = lerp_angle(e.prev_head_y_rot_deg, e.head_y_rot_deg, partial);
-    let head_pitch = e
-        .prev_look_dir
-        .x_rot_deg()
-        .lerp(e.look_dir.x_rot_deg(), partial);
     PlayerHold {
         position: end.position,
         right_handed: !e.left_handed,
@@ -275,10 +281,10 @@ fn remote_player_hold(view: &View, e: &LivingEntity, end: &End) -> PlayerHold {
         crouching: e.is_crouching,
         visually_swimming: false,
         gliding: e.is_fall_flying.then(|| {
-            (
-                DVec3::from(LookDirection::new(head_yaw, head_pitch).as_vec()),
-                e.velocity,
-            )
+            let look = |yaw, at: LookDirection| LookDirection::new(yaw, at.x_rot_deg());
+            let prev = look(e.prev_head_y_rot_deg, e.prev_look_dir);
+            let now = look(e.head_y_rot_deg, e.look_dir);
+            (view_vector(prev, now, partial), e.velocity)
         }),
         first_person: None,
     }
@@ -297,15 +303,6 @@ fn local_player_holder(view: &View) -> (End, RopeHolder) {
     let eye = position + DVec3::new(0.0, f64::from(eye_height), 0.0);
     let height = player.height() as f32;
     let body_y_rot_deg = lerp_angle(player.prev_body_y_rot, player.body_y_rot, partial);
-    let head_yaw = lerp_angle(
-        player.prev_look_dir.y_rot_deg(),
-        player.look_dir.y_rot_deg(),
-        partial,
-    );
-    let head_pitch = player
-        .prev_look_dir
-        .x_rot_deg()
-        .lerp(player.look_dir.x_rot_deg(), partial);
     let hold = PlayerHold {
         position,
         right_handed: view.main_hand_right,
@@ -318,7 +315,7 @@ fn local_player_holder(view: &View) -> (End, RopeHolder) {
         visually_swimming: player.swimming_pose,
         gliding: player.fall_flying.then(|| {
             (
-                DVec3::from(LookDirection::new(head_yaw, head_pitch).as_vec()),
+                view_vector(player.prev_look_dir, player.look_dir, partial),
                 *player.velocity,
             )
         }),
@@ -343,7 +340,7 @@ fn local_player_holder(view: &View) -> (End, RopeHolder) {
         light: entity_light(
             view.world_light,
             EntityKind::Player,
-            Position::new(eye.x, eye.y, eye.z),
+            eye.into(),
             player.on_fire,
             0,
         ),
@@ -362,6 +359,10 @@ pub fn push_ropes(quads: &mut Vec<CustomQuad>, view: &View) {
             continue;
         };
         let leashed_end = living_end(view, leashed);
+        let reach = render_reach(&leashed_end.body, view.render_distance);
+        if leashed.position.distance_squared(view.camera) >= reach * reach {
+            continue;
+        }
         for state in states(&leashed_end, &holder_end, &rope) {
             if in_view(view, &state) {
                 push_rope(quads, view.anchor, &state);
@@ -370,12 +371,18 @@ pub fn push_ropes(quads: &mut Vec<CustomQuad>, view: &View) {
     }
 }
 
+/// `Entity.shouldRenderAtSqrDistance`'s reach at the default entity distance,
+/// with `LevelExtractor`'s view scale.
+fn render_reach(body: &LeashBody, render_distance: u32) -> f64 {
+    let size = f64::from(body.width * 2.0 + body.height) / 3.0;
+    size * 64.0 * (f64::from(render_distance) / 8.0).clamp(1.0, 2.5)
+}
+
 /// `EntityRenderer.shouldRender`'s frustum test, over the box a rope spans
 /// instead of its two entities' boxes.
 fn in_view(view: &View, state: &LeashState) -> bool {
-    let corner = |at: DVec3| (at - view.camera).as_vec3().to_array();
     let (min, max) = (state.start.min(state.end), state.start.max(state.end));
-    aabb_in_frustum(&corner(min - 0.5), &corner(max + 0.5), &view.frustum)
+    in_frustum(view.camera, &view.frustum, min, max)
 }
 
 #[cfg(test)]
@@ -446,6 +453,20 @@ mod tests {
             LightLevels::new(0, 15).lane()
         );
         assert_eq!(light(0), LightLevels::new(14, 0).lane());
+    }
+
+    #[test]
+    fn a_rope_reaches_as_far_as_its_mob_draws() {
+        let pig = LeashBody {
+            width: 0.9,
+            height: 0.9,
+            eye_height: 0.8,
+            is_baby: false,
+        };
+        let reach = |render_distance| render_reach(&pig, render_distance);
+        assert!((reach(2) - 57.6).abs() < 1e-4);
+        assert!((reach(12) - 86.4).abs() < 1e-4);
+        assert!((reach(32) - 144.0).abs() < 1e-4);
     }
 
     #[test]

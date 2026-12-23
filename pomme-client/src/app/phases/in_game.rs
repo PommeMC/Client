@@ -5818,6 +5818,11 @@ pub fn update_game(
             );
         }
     }
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu.render_distance.min(game.server_render_distance)
+    } else {
+        core.menu.render_distance
+    };
     if !benchmark_running {
         super::leash::push_ropes(
             &mut custom_quads,
@@ -5830,6 +5835,7 @@ pub fn update_game(
                 camera: gfx.renderer.camera_render_position(),
                 frustum: gfx.renderer.frustum_planes(),
                 anchor,
+                render_distance: effective_rd,
             },
         );
     }
@@ -6118,11 +6124,6 @@ pub fn update_game(
             .extract(partial_tick, gfx.renderer.camera_anchor(), &world_light)
     };
 
-    let effective_rd = if game.server_render_distance > 0 {
-        core.menu.render_distance.min(game.server_render_distance)
-    } else {
-        core.menu.render_distance
-    };
     // `EntityRenderer.extractNameTags` with the living renderers'
     // `shouldShowName`.
     // TODO: an entity carrying passengers hides its name (Pomme doesn't link

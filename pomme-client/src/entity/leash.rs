@@ -2,10 +2,11 @@
 //! entity that holds it (`getLeashOffset`, `getQuadLeashOffsets`,
 //! `Entity.getRopeHoldPosition`).
 
-use glam::DVec3;
+use glam::{DVec3, FloatExt as _};
 use pomme_registry::builtin::EntityKind;
 
 use super::is_boat;
+use crate::util::{java_sign, y_rot};
 
 /// The size of an entity at the moment its lead is drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,20 +17,14 @@ pub struct LeashBody {
     pub is_baby: bool,
 }
 
-/// `Vec3.yRot`.
-pub fn y_rot(v: DVec3, angle: f32) -> DVec3 {
-    let (sin, cos) = f64::from(angle).sin_cos();
-    DVec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
-}
-
 /// `Vec3.xRot`.
-pub fn x_rot(v: DVec3, angle: f32) -> DVec3 {
+fn x_rot(v: DVec3, angle: f32) -> DVec3 {
     let (sin, cos) = f64::from(angle).sin_cos();
     DVec3::new(v.x, v.y * cos + v.z * sin, v.z * cos - v.y * sin)
 }
 
 /// `Vec3.zRot`.
-pub fn z_rot(v: DVec3, angle: f32) -> DVec3 {
+fn z_rot(v: DVec3, angle: f32) -> DVec3 {
     let (sin, cos) = f64::from(angle).sin_cos();
     DVec3::new(v.x * cos + v.y * sin, v.y * cos - v.x * sin, v.z)
 }
@@ -197,16 +192,17 @@ pub struct PlayerHold {
     pub first_person: Option<(DVec3, f32, f32)>,
 }
 
-fn lerp(t: f32, a: f32, b: f32) -> f32 {
-    a + t * (b - a)
-}
-
 impl PlayerHold {
     fn rope_hold_position(&self) -> DVec3 {
         let hand = if self.right_handed { -1.0 } else { 1.0 };
-        let pitch = lerp(self.partial * 0.5, self.x_rot_deg, self.prev_x_rot_deg).to_radians();
+        let pitch = self
+            .x_rot_deg
+            .lerp(self.prev_x_rot_deg, self.partial * 0.5)
+            .to_radians();
         if let Some((eye, y_rot_deg, prev_y_rot_deg)) = self.first_person {
-            let yaw = lerp(self.partial * 0.5, y_rot_deg, prev_y_rot_deg).to_radians();
+            let yaw = y_rot_deg
+                .lerp(prev_y_rot_deg, self.partial * 0.5)
+                .to_radians();
             let held = DVec3::new(0.39 * hand, -0.6, 0.3);
             return y_rot(x_rot(held, -pitch), -yaw) + eye;
         }
@@ -218,7 +214,7 @@ impl PlayerHold {
             let roll = if speed > 0.0 && facing > 0.0 {
                 let dot = (movement.x * look.x + movement.z * look.z) / (speed * facing).sqrt();
                 let sign = movement.x * look.z - movement.z * look.x;
-                (sign.signum() * dot.acos()) as f32
+                (java_sign(sign) * dot.acos()) as f32
             } else {
                 0.0
             };

@@ -3,11 +3,11 @@
 //! `entitySolidZOffsetForward` on the paintings atlas), experience orbs
 //! (`ExperienceOrbRenderer`, `entityTranslucent`), a burning entity's
 //! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas),
-//! the end portal's and gateway's faces (`AbstractEndPortalRenderer`) and the
+//! the end portal's and gateway's faces (`AbstractEndPortalRenderer`), the
 //! gateway's beam (`BeaconRenderer.submitBeaconBeam`) and a lead
 //! (`LeashFeatureRenderer`, which takes no diffuse light: its quads have no
-//! normal). The end portal shader
-//! also fills the win screen (`WinScreen.extractBackground`).
+//! normal). The end portal shader also fills the win screen
+//! (`WinScreen.extractBackground`).
 //! Each vertex carries its own light, since a painting samples one per block
 //! it covers.
 
