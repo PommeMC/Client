@@ -25,9 +25,9 @@ float mix_light(vec2 light) {
 // 2 an entity in a GUI box, posed in its view space, which looks down -z).
 // As with vanilla's PER_FACE_LIGHTING, a face seen from behind takes the
 // flipped normal; vanilla's EMISSIVE layers (a negative light lane, see
-// `light_lane_color`) take none.
+// `light_lane_color`) take none, nor do its NO_CARDINAL_LIGHTING ones.
 float entity_diffuse(float lane, mat4 model, vec3 normal, vec3 rel, int light_mode) {
-    if (lane < 0.0) return 1.0;
+    if (lane < 0.0 || lane >= NO_CARDINAL_LIGHTING) return 1.0;
     vec3 world_normal = normalize(transpose(inverse(mat3(model))) * normal);
     bool in_ui = light_mode == 2;
     vec2 light = in_ui

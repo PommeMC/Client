@@ -23,6 +23,9 @@ just ingame-test --version 1.21.1         # against another version (repeatable)
 just ingame-test --versions all world     # every tested version, one folder
 ```
 
+`INGAME_TEST_NOBUILD=1` skips building the client and runs the `target/debug`
+one as it is, such as a binary built on another machine.
+
 `--versions all` is one version per joinable protocol, its newest patch
 (`pomme_protocol::version::tested_versions`, 26.3 down to 1.20.1). A full
 sweep takes a while: each version downloads its server jar once, and the client
@@ -44,7 +47,7 @@ The runner (`tools/ingame-test`):
    else `JAVA_HOME`, else `java` on `PATH`. A newer Java runs older servers.
 3. Runs a debug client per script, joining as that version, then resets the
    player for the next one, and the world to noon in clear weather with time
-   ticking.
+   frozen, random ticks off and no mob loot.
 
 With `--jobs N`, N workers per version each start their own server and world
 under `target/ingame/workers/<version>/<n>/` and take scripts from a shared
@@ -71,6 +74,16 @@ of a client bug stays a failure.
 A script about a Pomme extension, which vanilla has no screen or option for,
 sets `pomme_only = true` the same way. The vanilla harness prints `SKIP` for
 it instead of failing.
+
+A script that needs other server settings sets `server_properties`, a table of
+`server.properties` keys (`server_properties = { hardcore = true }`). It runs on a
+server of its own, like a resource pack's, and `just ingame-server <script>` starts
+the server with them for the vanilla comparison.
+
+A script that needs a singleplayer save names one of `fixtures/saves` in
+`save = "<name>"`. The runner copies it into the client's saves folder for that
+script alone and removes it afterwards, since any save turns the Singleplayer
+button from Create New World into the world list.
 
 A script that needs a server resource pack names one of `fixtures/resourcepacks`
 in `server_resource_pack = "<name>"`. The runner zips and serves that pack over
@@ -119,6 +132,11 @@ Scripts start under the `deterministic` step, so both clients' shots hold
 still and compare alike. A script about that noise itself (animated textures,
 particles) sets `deterministic = false` above its first step, and can turn it
 on later with the step.
+
+Each script starts with no chunk fade-in; a script about it sets one with
+`option`. Like `option`, that saves the client's options, so a script run by
+hand takes a scratch `--game-dir`. A script that needs time, random ticks or mob loot sets
+the game rule itself.
 
 Each step has exactly one action:
 
@@ -208,7 +226,8 @@ option = { main_hand = "left" }               # sets client options, as the
 deterministic = true                          # holds flicker, particles,
                                               # animated textures, clouds, view
                                               # bobbing and the autosave
-                                              # indicator still for the rest of
+                                              # indicator still, and the vignette
+                                              # at its target, for the rest of
                                               # a script that started without
 [[step]]
 hold_packets = true                           # incoming packets wait unhandled
@@ -274,7 +293,7 @@ An `expect` is retried every frame until it holds or times out. It can check:
 | Settled terrain | `terrain = "settled"`: every loaded column meshed and uploaded (none waiting for pool space nearer than the eviction frontier, or while another arena fits), and no two of the chunk arenas' ranges overlapping; `terrain = "compacted"` also waits for no chunk arena left to drain or free, and `terrain = "evicted"` for far columns waiting for room with the eye's own column drawn |
 | The glyph atlas | `font_atlas = { at_least = N }`: the grayscale glyph atlas holds at least N pages (Pomme-only) |
 | Distant terrain | `distant_terrain = { at = [x, z] }`: the finest distant terrain section holding that block column is meshed and uploaded; `gone = true` for not (Pomme-only) |
-| The local player | `player = { ... }` with any of `health`, `food`, `air` (the air supply in ticks, 300 when full), `level`, `game_mode`, `effect`, `no_effect`, `max_health`, `raining`, `hand`, `dimension`, `day_time`, `position` (within 0.01), `y_rot` (within 0.01), `spectating` (the kind of entity the camera follows, empty for none), `post_effect` (the spectator view effect drawn: `creeper`, `spider`, `invert`, or empty) `using_item` (an item held in use, such as a raised shield) and `fall_flying` (gliding on an elytra) |
+| The local player | `player = { ... }` with any of `health`, `food`, `air` (the air supply in ticks, 300 when full), `level`, `game_mode`, `effect`, `no_effect`, `max_health`, `raining`, `hand`, `dimension`, `day_time`, `position` (within 0.01), `y_rot` (within 0.01), `spectating` (the kind of entity the camera follows, empty for none), `post_effect` (the spectator view effect drawn: `creeper`, `spider`, `invert`, or empty) `using_item` (an item held in use, such as a raised shield) `fall_flying` (gliding on an elytra) and `swinging` (the arm's swing is under way, which lasts six ticks, so check it right after the click) |
 | The screen outside a world | `screen` (`title`, `server_list`, `direct_connect`, `world_list`, `create_world`), optional `address` (the Direct Connection field) |
 | A drawn button | `button` (its label), in a world or not |
 | The open menu | `menu` (a container's menu type, e.g. `generic_9x3`, or `inventory`, `creative`, `pause`, `sign` (the sign editor), `win` (the credits after leaving the End), `none`), optional `title`; on the creative screen also `tab` (its vanilla id, e.g. `building_blocks`), `row` (the first catalog row shown) and `search` |

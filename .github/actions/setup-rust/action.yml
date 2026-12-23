@@ -11,14 +11,16 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: dtolnay/rust-toolchain@nightly
-      with:
-        components: clippy, rustfmt
+    - name: Install the pinned toolchain
+      shell: bash
+      run: rustup toolchain install --no-self-update
 
     - uses: Swatinem/rust-cache@v2
       with:
         shared-key: ${{ inputs.cache-key }}
         cache-on-failure: true
+        # A pull request's own cache would push master's out of the quota.
+        save-if: ${{ github.ref == 'refs/heads/master' }}
 
     # The checks themselves are `just` recipes, which `just client-pre-pr`
     # runs locally too.

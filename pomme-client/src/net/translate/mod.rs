@@ -53,6 +53,9 @@
 //!   which has no older form and is not sent
 //! - `sign_update` moved the text side from a boolean before the four lines to
 //!   a `SignTextSlot` (0 back, 1 front) after them
+//! - TODO: a decorated pot's block entity NBT keeps `sherds` as 26.2's list of
+//!   item ids, where 26.3 saves a compound with a stack per side; it isn't
+//!   rewritten, so older servers' pots draw plain
 //!
 //! 26.1 -> 26.2 wire changes:
 //! - login `login_finished` gained a trailing session-id UUID
@@ -65,6 +68,9 @@
 //!   `spectator_action`); pomme sends neither
 //! - the `color` argument type was renamed `team_color` at the same id;
 //!   `commands` remaps every parser id by name, so the rename is bridged
+//! - `MinecartTNT` primed on entity event 10, renumbered 70; the event is
+//!   rewritten for the TNT minecarts `add_entity` named
+//!   (`SessionState::tnt_minecarts`)
 //! - 26.1 alone: item and component layouts are 26.2's, but item ids shift and
 //!   components past `sulfur_cube_content` sit one lower, so its stacks go
 //!   through 26.2's item grammar, which builds its game translation although
@@ -184,6 +190,11 @@
 //!   (`ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC`); the prefixes are stripped
 //!   on the way out. A version without an item grammar keeps a creative stack's
 //!   components only when it numbers every one of them as 26.2 does
+//! - `AbstractMinecart` synced its shown block as a state id at 11 and a
+//!   `custom display` flag at 13, where 1.21.5 syncs one optional state at 11,
+//!   so `MinecartFurnace`'s fuel sat at 14, not 13. The metadata rewrite joins
+//!   the two into the optional state, for the minecarts `add_entity` named
+//!   (`SessionState::legacy_minecarts`)
 //!
 //! 1.21.3 -> 26.2 wire changes (all of 1.21.4's plus):
 //! - `level_particles` lacks the `alwaysShow` bool 1.21.4 inserted after
@@ -282,9 +293,13 @@
 //!   `update_mob_effect` has a byte amplifier plus trailing factor NBT
 //! - TODO: sign messages in block entity NBT are JSON strings, where 1.20.5
 //!   stores components; they aren't rewritten, so 765 signs show the JSON
-//! - TODO: item stacks in block entity NBT (a vault's display item) keep their
-//!   old form, `Count` and `tag`; nor are 1.21.4's enchantment `levels` and dye
-//!   `rgb` maps rewritten, so such items draw plain
+//! - TODO: item stacks in block entity NBT (a vault's display item, a spawner's
+//!   spawn data) keep their old form, `Count` and `tag`, and 1.21.4's
+//!   enchantment `levels` and dye `rgb` maps aren't rewritten. The client reads
+//!   only 26.3's layout, which rejects such a stack whole, so the vault shows
+//!   no item. Nor are spawn data's `ArmorItems` / `HandItems` lists (before
+//!   1.21.5) or the phantom's `Size` rewritten, so a spawner's mob shows
+//!   without its equipment and at its smallest size
 //! - `level_particles` leads with the particle type id; `chat_command` is
 //!   always the signed form (empty signatures appended), so
 //!   `chat_command_signed` goes out as it, checksum stripped
@@ -524,6 +539,10 @@ struct GameIds {
 struct Ids775 {
     game_login_id: u32,
     set_player_team_id: u32,
+    entity_event_id: u32,
+    /// The spawns and removals the session tracks entities by.
+    add_entity_id: u32,
+    remove_entities_id: u32,
 }
 
 /// Dispatch ids for the frame rewrites protocols at or below 774 need: 26.1
@@ -680,7 +699,6 @@ struct Ids773 {
 /// pre-1.21.9 entity-data serializer set and `profile` component layout.
 struct Ids772 {
     add_entity_id: u32,
-    remove_entities_id: u32,
     set_entity_motion_id: u32,
     player_rotation_id: u32,
     set_default_spawn_id: u32,
@@ -929,5 +947,5 @@ mod dispatch_tests;
 pub use shared::{active, native_id, prewarm};
 
 mod session;
-use session::SessionState;
 pub use session::TranslationSession;
+use session::{LegacyMinecartDisplay, SessionState};

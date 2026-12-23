@@ -12,6 +12,7 @@ const fn v(name: &'static str, protocol: i32) -> ProtocolVersion {
 /// All versions the client can be launched as, newest first. Snapshot
 /// protocol numbers encode as `(1 << 30) | snapshot_counter`.
 pub const VERSIONS: &[ProtocolVersion] = &[
+    v("26.4", 778),
     NATIVE,
     v("26.2", 776),
     v("26.1.2", 775),
@@ -61,6 +62,13 @@ pub(crate) struct EmbeddedVersion {
 }
 
 pub(crate) const EMBEDDED: &[EmbeddedVersion] = &[
+    EmbeddedVersion {
+        version: v("26.4", 778),
+        packets: include_str!("data/protocol-26.4.json"),
+        registries: include_str!("data/registries-26.4.json"),
+        entity_serializers: include_str!("data/entity-serializers-26.4.json"),
+        known_packs: Some(include_str!("data/known-packs-26.4.json")),
+    },
     EmbeddedVersion {
         version: NATIVE,
         packets: include_str!("data/protocol-26.3.json"),
@@ -248,6 +256,9 @@ mod tests {
         assert_eq!(ProtocolVersion::from_name(NATIVE.name), Some(NATIVE));
         assert_eq!(ProtocolVersion::from_name("26.3").unwrap().protocol, 777);
         assert_eq!(ProtocolVersion::from_protocol(777).unwrap().name, "26.3");
+        assert_eq!(ProtocolVersion::from_name("26.4").unwrap().protocol, 778);
+        assert_eq!(ProtocolVersion::from_protocol(778).unwrap().name, "26.4");
+        assert!(!joinable(778));
         assert_eq!(ProtocolVersion::from_name("26.2").unwrap().protocol, 776);
         assert_eq!(ProtocolVersion::from_name("26.1.2").unwrap().protocol, 775);
         assert_eq!(ProtocolVersion::from_protocol(775).unwrap().name, "26.1.2");

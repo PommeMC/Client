@@ -142,10 +142,11 @@ impl UnihexGlyph {
         u32::from(self.right - self.left + 1)
     }
 
-    /// Vanilla `UnihexProvider.Glyph.info`: half-size pixels.
+    /// Vanilla `UnihexProvider.Glyph.info`: half-size pixels, the advance's
+    /// half rounded down.
     fn metrics(&self) -> GlyphMetrics {
         GlyphMetrics {
-            advance: self.pixel_width() as f32 / 2.0 + 1.0,
+            advance: (self.pixel_width() / 2 + 1) as f32,
             bold_offset: 0.5,
         }
     }
@@ -2108,6 +2109,19 @@ mod tests {
         assert_eq!(info.advance, 5.0);
         assert_eq!(info.bold_offset, 0.5);
         assert_eq!(info.shadow_offset, 0.5);
+    }
+
+    /// An odd-width glyph's advance stays whole, so obfuscation's same-width
+    /// swap never moves the pen.
+    #[test]
+    fn unihex_advance_rounds_an_odd_width_down() {
+        let glyph = UnihexGlyph {
+            ch: 'a',
+            rows: [0; 16],
+            left: 0,
+            right: 6,
+        };
+        assert_eq!(glyph.metrics().advance, 4.0);
     }
 
     #[test]
