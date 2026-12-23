@@ -515,8 +515,7 @@ fn create_pipelines(
     })
 }
 
-/// `RenderPipelines.LIGHTNING`: `BlendFunction.LIGHTNING`, a source-alpha
-/// add, over the depth `DepthStencilState.DEFAULT` writes.
+/// `RenderPipelines.LIGHTNING`.
 fn create_lightning_pipeline(
     device: &rhi::backend::Device,
     targets: rhi::backend::PipelineTargets,

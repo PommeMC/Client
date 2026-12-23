@@ -402,8 +402,7 @@ pub struct GameState {
     pub environment_probe: crate::world::environment::EnvironmentProbe,
     /// The biomes around the camera, as of the latest tick.
     pub biome_weights: crate::world::environment::BiomeWeights,
-    /// `ClientLevel.skyFlashTime`: the ticks a lightning bolt keeps the sky
-    /// flashing.
+    /// `ClientLevel.skyFlashTime`, in ticks.
     pub sky_flash_time: i32,
     pub hide_lightning_flashes: bool,
     /// Vanilla `LightmapRenderStateExtractor.blockLightFlicker`.

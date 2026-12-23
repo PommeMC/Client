@@ -12,6 +12,8 @@ const SEGMENT_COUNT: usize = 8;
 const LAYER_COUNT: i32 = 4;
 const BRANCH_COUNT: i32 = 3;
 const BRANCH_SEGMENT_COUNT: i32 = 3;
+const TRUNK_STEP: i32 = 5;
+const BRANCH_STEP: i32 = 15;
 /// `BOLT_RED`, `BOLT_GREEN`, `BOLT_BLUE` and the 0.3 alpha, cut to bytes as
 /// `VertexConsumer.setColor` does.
 const BOLT_COLOR: [u8; 4] = [114, 114, 127, 76];
@@ -62,7 +64,11 @@ impl Segment {
     }
 }
 
-/// Pushes the bolt standing at `origin`, shaped by `seed`.
+/// A sideways step of up to `reach` whole blocks either way.
+fn step(random: &mut JavaRandom, reach: i32) -> f32 {
+    (random.next_int(reach * 2 + 1) - reach) as f32
+}
+
 pub fn push(quads: &mut Vec<CustomQuad>, origin: Vec3, seed: i64) {
     let mut x_offsets = [0.0f32; SEGMENT_COUNT];
     let mut z_offsets = [0.0f32; SEGMENT_COUNT];
@@ -71,8 +77,8 @@ pub fn push(quads: &mut Vec<CustomQuad>, origin: Vec3, seed: i64) {
     for segment in (0..SEGMENT_COUNT).rev() {
         x_offsets[segment] = x_offset;
         z_offsets[segment] = z_offset;
-        x_offset += (random.next_int(11) - 5) as f32;
-        z_offset += (random.next_int(11) - 5) as f32;
+        x_offset += step(&mut random, TRUNK_STEP);
+        z_offset += step(&mut random, TRUNK_STEP);
     }
     for layer in 0..LAYER_COUNT {
         let mut random = JavaRandom::new(seed);
@@ -90,9 +96,9 @@ pub fn push(quads: &mut Vec<CustomQuad>, origin: Vec3, seed: i64) {
             );
             for index in (branch_end..=branch_start).rev() {
                 let end = start;
-                let (bound, centre) = if is_trunk { (11, 5) } else { (31, 15) };
-                start.0 += (random.next_int(bound) - centre) as f32;
-                start.1 += (random.next_int(bound) - centre) as f32;
+                let reach = if is_trunk { TRUNK_STEP } else { BRANCH_STEP };
+                start.0 += step(&mut random, reach);
+                start.1 += step(&mut random, reach);
                 let mut top_radius = 0.1 + layer as f32 * 0.2;
                 let mut bottom_radius = top_radius;
                 if is_trunk {

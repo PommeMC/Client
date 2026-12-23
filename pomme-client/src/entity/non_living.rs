@@ -258,8 +258,7 @@ pub struct NonLivingEntity {
     pub lightning: Option<LightningState>,
 }
 
-/// What `LightningBolt` keeps on the client: its `life`, the `flashes` it
-/// has left and the `seed` its shape is drawn from.
+/// What `LightningBolt` keeps on the client.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LightningState {
     life: i32,
@@ -802,8 +801,8 @@ pub struct NonLivingStore {
     /// The particles entities asked for this tick, until
     /// [`Self::take_particles`] drains them.
     particles: Vec<EntityParticle>,
-    /// The bolts that struck this tick and where, for their thunder and impact
-    /// sounds, until [`Self::take_strikes`] drains them.
+    /// The bolts whose strike sounds are due and where, until
+    /// [`Self::take_strikes`] drains them.
     strikes: Vec<(i32, Position)>,
     /// A bolt flashed the sky this tick, until [`Self::take_sky_flash`].
     sky_flash: bool,
@@ -879,8 +878,7 @@ impl NonLivingStore {
         std::mem::take(&mut self.particles)
     }
 
-    /// The strikes whose sounds `LightningBolt.tick` plays since the last
-    /// call.
+    /// The bolts that struck since the last call.
     pub fn take_strikes(&mut self) -> Vec<(i32, Position)> {
         std::mem::take(&mut self.strikes)
     }
@@ -2036,9 +2034,8 @@ fn tick_minecart(
     }
 }
 
-/// `LightningBolt.tick` as the client runs it: the sounds of the first tick
-/// pushed to `strikes`, a new `seed` for each flash it has left, and the
-/// sky flashing while it lives. False once its last flash has faded.
+/// `LightningBolt.tick` as the client runs it. False once its last flash has
+/// faded.
 fn tick_lightning(
     id: i32,
     e: &mut NonLivingEntity,

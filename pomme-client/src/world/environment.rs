@@ -576,8 +576,7 @@ fn wrap_degrees(angle: f32) -> f32 {
     wrapped
 }
 
-/// `ClientLevel.addEnvironmentAttributeLayers`' `flashColor`, which the sky
-/// colour moves `SKY_FLASH_ALPHA` of the way to while the sky flashes.
+/// `ClientLevel.addEnvironmentAttributeLayers`' sky flash.
 const SKY_FLASH_COLOR: Vec3 = Vec3::new(0.8, 0.8, 1.0);
 const SKY_FLASH_ALPHA: f32 = 0.22;
 
