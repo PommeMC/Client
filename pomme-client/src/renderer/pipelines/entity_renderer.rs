@@ -311,6 +311,7 @@ pub struct EntityRenderInfo {
     pub creaking: entity_model::CreakingAnims,
     pub warden: entity_model::WardenAnims,
     pub breeze: entity_model::BreezeAnims,
+    pub shulker: entity_model::ShulkerAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
     /// `EndCrystalRenderState.showsBottom`.
@@ -453,6 +454,7 @@ impl Default for EntityRenderInfo {
             creaking: entity_model::CreakingAnims::default(),
             warden: entity_model::WardenAnims::default(),
             breeze: entity_model::BreezeAnims::default(),
+            shulker: entity_model::ShulkerAnims::default(),
             arrow_shake: 0.0,
             crystal_shows_bottom: true,
             crystal_beam: None,
@@ -1162,6 +1164,7 @@ enum AnimationType {
     Creaking,
     Warden,
     Breeze,
+    Shulker,
     WindCharge,
     Witch,
     Wolf,
@@ -2782,6 +2785,13 @@ fn mob_definitions() -> Vec<MobDef> {
     const BREEZE_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze");
     const BREEZE_WIND_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze_wind");
     const BREEZE_EYES_TEX: &[&[ResourceId]] = tex_table!("breeze" => "breeze_eyes");
+    // `ShulkerRenderer.getTextureLocation`: undyed, then by dye id.
+    const SHULKER_TEX: &[&[ResourceId]] = tex_table!("shulker" =>
+        "shulker", "shulker_white", "shulker_orange", "shulker_magenta",
+        "shulker_light_blue", "shulker_yellow", "shulker_lime", "shulker_pink",
+        "shulker_gray", "shulker_light_gray", "shulker_cyan", "shulker_purple",
+        "shulker_blue", "shulker_brown", "shulker_green", "shulker_red",
+        "shulker_black");
     const WIND_CHARGE_TEX: &[&[ResourceId]] = &[&[resource_id!(
         "minecraft:textures/entity/projectiles/wind_charge.png"
     )]];
@@ -2923,6 +2933,11 @@ fn mob_definitions() -> Vec<MobDef> {
                 translucent(entity_model::bake_breeze_model(), BREEZE_TEX, 32),
             )
         },
+        single(
+            EntityKind::Shulker,
+            AnimationType::Shulker,
+            opaque(entity_model::bake_shulker_model(), SHULKER_TEX, 64),
+        ),
         // `WindChargeRenderer`, for the player's charge and the breeze's.
         single(
             EntityKind::WindCharge,
@@ -3759,6 +3774,12 @@ impl EntityRenderer {
                 &info.warden,
             ),
             AnimationType::Breeze => entity_model::compute_breeze_anim(model, &info.breeze),
+            AnimationType::Shulker => entity_model::compute_shulker_anim(
+                model,
+                &info.shulker,
+                info.head_x_rot_deg,
+                info.age_in_ticks,
+            ),
             AnimationType::WindCharge => {
                 entity_model::compute_wind_charge_anim(model, info.age_in_ticks)
             }

@@ -296,20 +296,8 @@ fn push_face(
 fn project_crack_uv(world: Vec3, dir: Direction) -> [f32; 2] {
     let mut p = Quat::from_rotation_y(PI) * world;
     p = Quat::from_rotation_x(-FRAC_PI_2) * p;
-    p = face_rotation(dir) * p;
+    p = dir.rotation() * p;
     [-p.x, -p.y]
-}
-
-/// `Direction.getRotation()` (Direction.java:157).
-fn face_rotation(dir: Direction) -> Quat {
-    match dir {
-        Direction::Down => Quat::from_rotation_x(PI),
-        Direction::Up => Quat::IDENTITY,
-        Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
-        Direction::South => Quat::from_rotation_x(FRAC_PI_2),
-        Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
-        Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
-    }
 }
 
 fn load_destroy_atlas(

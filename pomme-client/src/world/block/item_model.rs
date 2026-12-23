@@ -17,6 +17,7 @@ use super::model::{
     MISSING_ITEM, MISSING_MODEL, ModelPart, node_property, node_type, parse_item_transformation,
     strip_mc_prefix,
 };
+use crate::util::mth_clamp;
 
 /// The most leaf combinations one definition bakes; a tree reaching more
 /// draws its default for the rest.
@@ -647,17 +648,6 @@ fn range_branch<'a>(entries: &'a [(f32, Node)], fallback: &'a Node, value: f32) 
         .map_or(fallback, |(_, node)| node)
 }
 
-/// Vanilla `Mth.clamp(float)`, which never panics.
-fn clamp(value: f32, min: f32, max: f32) -> f32 {
-    if value < min {
-        min
-    } else if value > max {
-        max
-    } else {
-        value
-    }
-}
-
 /// `SpecialModelRenderers`' types.
 const SPECIAL_MODELS: &[&str] = &[
     "bell",
@@ -920,9 +910,9 @@ impl Range {
         };
         let scaled = |value: f32, max: f32, normalize: bool| {
             if normalize {
-                clamp(value / max, 0.0, 1.0)
+                mth_clamp(value / max, 0.0, 1.0)
             } else {
-                clamp(value, 0.0, max)
+                mth_clamp(value, 0.0, max)
             }
         };
         match self {
