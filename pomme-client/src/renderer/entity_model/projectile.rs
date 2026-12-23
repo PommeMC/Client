@@ -1,7 +1,7 @@
-//! Arrows and the thrown trident (`ArrowModel`, `TridentModel`) and llama
-//! spit (`LlamaSpitModel`). None of their renderers flips the model (each
-//! submits it straight after its own rotations), so they bake in vanilla's
-//! literal y-up space. Evoker fangs flip like a mob's.
+//! Arrows and the thrown trident (`ArrowModel`, `TridentModel`), llama spit
+//! (`LlamaSpitModel`) and wither skulls (`SkullModel`). None of their renderers
+//! flips the model (each submits it straight after its own rotations), so they
+//! bake in vanilla's literal y-up space. Evoker fangs flip like a mob's.
 
 use std::f32::consts::{FRAC_PI_4, PI};
 
@@ -189,6 +189,27 @@ pub fn compute_evoker_fangs_anim(model: &BakedEntityModel, bite_progress: f32) -
     anim
 }
 
+/// Vanilla `WitherSkullRenderer.createSkullLayer`, 64x64.
+pub fn bake_wither_skull_model() -> BakedEntityModel {
+    bake_model_y_up(
+        vec![vpart(
+            "head",
+            None,
+            Vec3::ZERO,
+            vec![vbox((0, 35), (-4.0, -8.0, -4.0), (8.0, 8.0, 8.0))],
+        )],
+        64,
+        64,
+    )
+}
+
+/// `WitherSkullRenderer.submit`'s flip and `SkullModel.setupAnim`'s head turn.
+pub fn wither_skull_body_transform(y_rot_deg: f32, x_rot_deg: f32) -> Mat4 {
+    Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
+        * Mat4::from_rotation_y(y_rot_deg.to_radians())
+        * Mat4::from_rotation_x(x_rot_deg.to_radians())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +280,18 @@ mod tests {
     fn llama_spit_lifts_then_pitches() {
         let tip = llama_spit_body_transform(90.0).transform_point3(Vec3::X);
         assert!(tip.abs_diff_eq(Vec3::new(0.0, 1.15, 0.0), 1e-6), "{tip}");
+    }
+
+    #[test]
+    fn a_skull_flips_and_turns_with_the_entity() {
+        let flip = wither_skull_body_transform(0.0, 0.0);
+        assert!(flip.transform_vector3(Vec3::Y).abs_diff_eq(-Vec3::Y, 1e-6));
+        let turned = wither_skull_body_transform(90.0, 0.0);
+        assert!(
+            turned
+                .transform_vector3(Vec3::Z)
+                .abs_diff_eq(-Vec3::X, 1e-6)
+        );
     }
 
     #[test]

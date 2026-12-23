@@ -80,6 +80,14 @@ fn default_item(kind: EntityKind) -> Option<ItemKind> {
     })
 }
 
+/// `AbstractHurtingProjectile`'s subclasses this store tracks.
+pub fn is_hurting_projectile(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Fireball | EntityKind::SmallFireball | EntityKind::WitherSkull
+    ) || is_wind_charge(kind)
+}
+
 pub fn is_arrow(kind: EntityKind) -> bool {
     matches!(
         kind,
@@ -99,8 +107,8 @@ pub fn is_item_frame(kind: EntityKind) -> bool {
 /// Whether this store tracks `kind`.
 pub fn is_non_living(kind: EntityKind) -> bool {
     is_arrow(kind)
-        || is_wind_charge(kind)
         || thrown_item_style(kind).is_some()
+        || is_hurting_projectile(kind)
         || is_item_frame(kind)
         || matches!(
             kind,
@@ -210,6 +218,8 @@ pub struct NonLivingEntity {
     fangs_attacking: bool,
     /// `EvokerFangs.lifeTicks`.
     fangs_life_ticks: i32,
+    /// `WitherSkull.DATA_DANGEROUS`.
+    pub dangerous: bool,
     // Fireworks.
     /// `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET`: the entity it boosts.
     pub attached_to: Option<i32>,
@@ -321,6 +331,7 @@ impl NonLivingEntity {
             trident_loyalty: 0,
             fangs_attacking: false,
             fangs_life_ticks: FANGS_LIFE_TICKS,
+            dangerous: false,
             attached_to: None,
             shot_at_angle: false,
             xp_value: 0,
@@ -1097,6 +1108,9 @@ impl NonLivingStore {
             (11, MetaValue::Byte(loyalty)) if e.kind == EntityKind::Trident => {
                 e.trident_loyalty = loyalty;
             }
+            (8, MetaValue::Bool(dangerous)) if e.kind == EntityKind::WitherSkull => {
+                e.dangerous = dangerous;
+            }
             // `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET` and
             // `DATA_SHOT_AT_ANGLE`.
             (9, MetaValue::OptionalUnsignedInt(attached))
@@ -1251,7 +1265,7 @@ impl NonLivingStore {
                     true
                 }
                 EntityKind::FallingBlock => tick_falling_block(e, world),
-                kind if thrown_item_style(kind).is_some() || is_wind_charge(kind) => {
+                kind if thrown_item_style(kind).is_some() || is_hurting_projectile(kind) => {
                     tick_thrown(e, id, world, particles);
                     true
                 }
@@ -1701,12 +1715,20 @@ fn tick_thrown(
     match e.kind {
         // `EyeOfEnder.tick` runs `baseTick` before it moves.
         EntityKind::EyeOfEnder => update_in_water(e, world, true),
-        // No `accelerationPower` and an inertia of 1: it flies on unchanged.
-        EntityKind::WindCharge | EntityKind::BreezeWindCharge => {}
-        EntityKind::Fireball | EntityKind::SmallFireball => {
-            // `accelerationPower` stays its default on the client.
-            let inertia = f64::from(if in_water { 0.8f32 } else { 0.95 });
-            e.velocity = (e.velocity + crate::util::java_normalize(e.velocity) * 0.1) * inertia;
+        kind if is_hurting_projectile(kind) => {
+            // A wind charge has no `accelerationPower` and an inertia of 1.
+            if !is_wind_charge(kind) {
+                // `accelerationPower` stays its default on the client.
+                let inertia = f64::from(if in_water {
+                    0.8f32
+                } else if e.dangerous {
+                    0.73
+                } else {
+                    0.95
+                });
+                e.velocity = (e.velocity + crate::util::java_normalize(e.velocity) * 0.1) * inertia;
+            }
+            rotate_towards_movement(e, 0.2);
         }
         kind => {
             let gravity = match kind {
@@ -1734,7 +1756,7 @@ fn tick_thrown(
     check_left_owner(e, id, world);
     update_in_water(e, world, true);
     // `AbstractHurtingProjectile.createParticleTrail`: smoke half a block up.
-    if matches!(e.kind, EntityKind::Fireball | EntityKind::SmallFireball) {
+    if is_hurting_projectile(e.kind) && !is_wind_charge(e.kind) {
         particles.push(EntityParticle::above(
             ServerParticleKind::Smoke,
             *e.position,
@@ -2899,6 +2921,20 @@ mod tests {
     fn only_fangs_take_the_bite_event() {
         let mut store = spawn(EntityKind::Snowball, DVec3::ZERO, 0);
         assert!(store.start_fangs_attack(1).is_none());
+    }
+
+    /// `WitherSkull.getInertia`; either turns a fifth of the way to its flight.
+    #[test]
+    fn a_dangerous_wither_skull_flies_slower() {
+        let chunks = ChunkStore::with_origin_chunk();
+        for (dangerous, inertia) in [(false, 0.95f32), (true, 0.73)] {
+            let mut store = flying(EntityKind::WitherSkull, 1);
+            store.apply_entity_data(1, 8, MetaValue::Bool(dangerous));
+            store.tick(&quiet_world(&chunks));
+            let skull = store.get(1).unwrap();
+            assert_eq!(skull.velocity.x, 2.1 * f64::from(inertia));
+            assert!((skull.y_rot - 18.0).abs() < 1e-3, "{}", skull.y_rot);
+        }
     }
 
     #[test]

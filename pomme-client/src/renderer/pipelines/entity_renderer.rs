@@ -3001,6 +3001,12 @@ fn mob_definitions() -> Vec<MobDef> {
             )],
             baby_overlays: vec![],
         },
+        // `SkullModelBase`: `entityTranslucent`.
+        single(
+            EntityKind::WitherSkull,
+            AnimationType::Static,
+            translucent(entity_model::bake_wither_skull_model(), WITHER_TEX, 64),
+        ),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
