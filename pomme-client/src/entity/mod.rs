@@ -1335,14 +1335,18 @@ pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
 
 /// Per-kind `pushEntities` / `doPush` overrides. Team rules, spectators and
 /// shared vehicles are the caller's `pusher_allowed` filter.
-// TODO: once these kinds are modeled: Vex ticks with noPhysics (no push),
-// and Warden / Creaking gate the reciprocal impulse in isPushable.
+// TODO: Warden / Creaking gate the reciprocal impulse in isPushable.
 fn pushes_local_player(entity: &LivingEntity) -> bool {
     // `Parrot.doPush` skips players; `ArmorStand.isPushable` keeps stands out
-    // of the player's `getPushableEntities`; the dragon has `noPhysics`.
+    // of the player's `getPushableEntities`; the dragon and the vex have
+    // `noPhysics`.
     !matches!(
         entity.entity_type,
-        EntityKind::Bat | EntityKind::Parrot | EntityKind::ArmorStand | EntityKind::EnderDragon
+        EntityKind::Bat
+            | EntityKind::Parrot
+            | EntityKind::ArmorStand
+            | EntityKind::EnderDragon
+            | EntityKind::Vex
     )
 }
 
@@ -2878,7 +2882,7 @@ impl EntityStore {
             }
             (EntityKind::Wither, 19, Int(t)) => entity.wither.invulnerable_ticks = t,
             (EntityKind::Ghast, 16, Bool(b)) => entity.is_charging = b,
-            (EntityKind::Blaze, 16, Byte(f)) => entity.is_charging = f & 1 != 0,
+            (EntityKind::Blaze | EntityKind::Vex, 16, Byte(f)) => entity.is_charging = f & 1 != 0,
             (EntityKind::Piglin, 17, Bool(b)) => entity.is_baby = b,
             (EntityKind::Piglin, 18, Bool(b)) => entity.is_charging_crossbow = b,
             (EntityKind::Piglin, 19, Bool(b)) => entity.is_dancing = b,
@@ -3559,6 +3563,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Ravager
                 | EntityKind::Endermite
                 | EntityKind::Tadpole
+                | EntityKind::Vex
                 | EntityKind::Villager
                 | EntityKind::Enderman
                 | EntityKind::Slime
@@ -4345,6 +4350,17 @@ mod tests {
         assert!(store.living[&1].age_locked);
     }
 
+    /// `Vex.DATA_FLAGS_ID` (16): bit 1 is `isCharging`.
+    #[test]
+    fn a_vex_charges_with_flag_one() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Vex, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::Byte(0x01));
+        assert!(store.living[&1].is_charging);
+        store.apply_entity_data(1, 16, MetaValue::Byte(0x00));
+        assert!(!store.living[&1].is_charging);
+    }
+
     /// `Blaze.DATA_FLAGS_ID` (16): bit 1 is `isCharged`, which `Blaze.isOnFire`
     /// reads in place of the shared fire flag, fire immune as it is.
     #[test]
@@ -4646,6 +4662,7 @@ mod tests {
             (5, EntityKind::Zombie),
             (6, EntityKind::Parrot),
             (7, EntityKind::EnderDragon),
+            (8, EntityKind::Vex),
         ] {
             spawn(&mut store, id, kind, Position::new(0.25, 64.0, 0.0));
         }
@@ -4667,13 +4684,14 @@ mod tests {
 
         // A normal mob, a remote player, and a dying mob all push the local
         // player. Bat and Parrot override the vanilla push path and don't, and
-        // the dragon has `noPhysics`.
+        // the dragon and the vex have `noPhysics`.
         assert_eq!(impulse, DVec3::new(-expected * 3.0, 0.0, 0.0));
         assert_eq!(store.living[&1].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&2].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&3].velocity, DVec3::ZERO);
         assert_eq!(store.living[&6].velocity, DVec3::ZERO);
         assert_eq!(store.living[&7].velocity, DVec3::ZERO);
+        assert_eq!(store.living[&8].velocity, DVec3::ZERO);
         // Dead LivingEntity::isPushable is false, so it does not receive the
         // reciprocal impulse even though its tick still pushes the local
         // player.
