@@ -6,9 +6,6 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/gamemode spectator"
 
 [[step]]

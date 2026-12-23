@@ -8,12 +8,6 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode creative"
 
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
 # Pillars to look out from: ahead of the dragon, and beside it.
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
@@ -35,10 +29,6 @@ expect = { entity = "ender_dragon" }
 
 [[step]]
 look_at = [0.5, -53.0, 12.0]
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "front"
@@ -63,7 +53,7 @@ screenshot = "side"
 chat = "/kill @e[type=ender_dragon]"
 
 [[step]]
-wait_ms = 11000
+wait_ticks = 200
 
 [[step]]
 chat = "/kill @e[type=!player]"
@@ -74,5 +64,3 @@ chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
 [[step]]
 chat = "/fill 24 -60 20 24 -58 20 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"
