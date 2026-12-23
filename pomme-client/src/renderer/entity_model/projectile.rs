@@ -203,9 +203,7 @@ pub fn bake_wither_skull_model() -> BakedEntityModel {
     )
 }
 
-/// `WitherSkullRenderer.submit`'s `scale(-1, -1, 1)` and
-/// `SkullModel.setupAnim`'s head turn, from the entity's yaw and pitch in
-/// degrees.
+/// `WitherSkullRenderer.submit`'s flip and `SkullModel.setupAnim`'s head turn.
 pub fn wither_skull_body_transform(y_rot_deg: f32, x_rot_deg: f32) -> Mat4 {
     Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
         * Mat4::from_rotation_y(y_rot_deg.to_radians())
@@ -284,8 +282,6 @@ mod tests {
         assert!(tip.abs_diff_eq(Vec3::new(0.0, 1.15, 0.0), 1e-6), "{tip}");
     }
 
-    /// A skull faces along the entity's yaw: with none its head is turned
-    /// upside down by the flip alone.
     #[test]
     fn a_skull_flips_and_turns_with_the_entity() {
         let flip = wither_skull_body_transform(0.0, 0.0);

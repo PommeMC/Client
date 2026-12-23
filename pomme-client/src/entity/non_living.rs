@@ -157,8 +157,6 @@ const FANGS_ATTACK_TRIGGER_TICKS: i32 = 14;
 /// `EvokerFangs.ATTACK_DURATION`.
 const FANGS_ATTACK_DURATION: f32 = 20.0;
 const FANGS_CRITS: usize = 12;
-/// `ProjectileUtil.rotateTowardsMovement`'s rotation speed.
-const HURTING_ROTATION_SPEED: f32 = 0.2;
 /// `LinearInterpolationHandler`'s default step count.
 const INTERPOLATION_STEPS: u32 = 3;
 /// `ItemPickupParticle.LIFE_TIME`.
@@ -1717,19 +1715,20 @@ fn tick_thrown(
     match e.kind {
         // `EyeOfEnder.tick` runs `baseTick` before it moves.
         EntityKind::EyeOfEnder => update_in_water(e, world, true),
-        // No `accelerationPower` and an inertia of 1: it flies on unchanged.
-        kind if is_wind_charge(kind) => rotate_towards_movement(e, HURTING_ROTATION_SPEED),
         kind if is_hurting_projectile(kind) => {
-            // `accelerationPower` stays its default on the client.
-            let inertia = f64::from(if in_water {
-                0.8f32
-            } else if e.dangerous {
-                0.73
-            } else {
-                0.95
-            });
-            e.velocity = (e.velocity + crate::util::java_normalize(e.velocity) * 0.1) * inertia;
-            rotate_towards_movement(e, HURTING_ROTATION_SPEED);
+            // A wind charge has no `accelerationPower` and an inertia of 1.
+            if !is_wind_charge(kind) {
+                // `accelerationPower` stays its default on the client.
+                let inertia = f64::from(if in_water {
+                    0.8f32
+                } else if e.dangerous {
+                    0.73
+                } else {
+                    0.95
+                });
+                e.velocity = (e.velocity + crate::util::java_normalize(e.velocity) * 0.1) * inertia;
+            }
+            rotate_towards_movement(e, 0.2);
         }
         kind => {
             let gravity = match kind {
@@ -2924,12 +2923,18 @@ mod tests {
         assert!(store.start_fangs_attack(1).is_none());
     }
 
+    /// `WitherSkull.getInertia`; either turns a fifth of the way to its flight.
     #[test]
-    fn a_wither_skull_takes_its_danger() {
-        let mut store = spawn(EntityKind::WitherSkull, DVec3::ZERO, 0);
-        assert!(!store.get(1).unwrap().dangerous);
-        store.apply_entity_data(1, 8, MetaValue::Bool(true));
-        assert!(store.get(1).unwrap().dangerous);
+    fn a_dangerous_wither_skull_flies_slower() {
+        let chunks = ChunkStore::with_origin_chunk();
+        for (dangerous, inertia) in [(false, 0.95f32), (true, 0.73)] {
+            let mut store = flying(EntityKind::WitherSkull, 1);
+            store.apply_entity_data(1, 8, MetaValue::Bool(dangerous));
+            store.tick(&quiet_world(&chunks));
+            let skull = store.get(1).unwrap();
+            assert_eq!(skull.velocity.x, 2.1 * f64::from(inertia));
+            assert!((skull.y_rot - 18.0).abs() < 1e-3, "{}", skull.y_rot);
+        }
     }
 
     #[test]

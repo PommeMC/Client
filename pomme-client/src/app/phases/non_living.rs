@@ -190,14 +190,8 @@ fn push_entity(
         }),
         // `WindChargeRenderer`: no turn, just the model's own spin.
         kind if is_wind_charge(kind) => out.entities.push(EntityRenderInfo {
-            position,
-            entity_kind: kind,
-            // `entity_matrix` turns by 180 minus this: no turn.
-            body_y_rot_deg: 180.0,
             age_in_ticks: e.tick_count as f32 + partial,
-            outline_color: outline,
-            light: light(),
-            ..Default::default()
+            ..unturned(e, position, outline, light())
         }),
         EntityKind::EvokerFangs => {
             // `EvokerFangsRenderer.submit`: nothing until the bite starts.
@@ -215,10 +209,14 @@ fn push_entity(
                 });
             }
         }
-        EntityKind::WitherSkull => {
-            out.entities
-                .push(wither_skull(e, position, partial, outline, light()))
-        }
+        EntityKind::WitherSkull => out.entities.push(EntityRenderInfo {
+            body_transform: Some(wither_skull_body_transform(
+                e.lerped_y_rot(partial),
+                e.lerped_x_rot(partial),
+            )),
+            variant_index: e.dangerous.into(),
+            ..unturned(e, position, outline, light())
+        }),
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a
             // flyer.
@@ -260,28 +258,16 @@ fn push_entity(
         }
         // `CushionRenderer`: no shadow.
         EntityKind::Cushion => out.entities.push(EntityRenderInfo {
-            position: (*position).into(),
-            entity_kind: e.kind,
-            // `entity_matrix` turns by 180 minus this: no turn.
-            body_y_rot_deg: 180.0,
             body_transform: Some(crate::renderer::entity_model::cushion_body_transform(
                 e.lerped_y_rot(partial),
             )),
             variant_index: e.color.into(),
-            outline_color: outline,
-            light: light(),
-            ..Default::default()
+            ..unturned(e, position, outline, light())
         }),
         // `LeashKnotRenderer`: no shadow.
         EntityKind::LeashKnot => out.entities.push(EntityRenderInfo {
-            position: (*position).into(),
-            entity_kind: e.kind,
-            // `entity_matrix` turns by 180 minus this: no turn.
-            body_y_rot_deg: 180.0,
             body_transform: Some(leash_knot_body_transform()),
-            outline_color: outline,
-            light: light(),
-            ..Default::default()
+            ..unturned(e, position, outline, light())
         }),
         EntityKind::LightningBolt => {
             if let Some(bolt) = &e.lightning {
@@ -302,10 +288,6 @@ fn push_entity(
             // `ShulkerBulletRenderer`'s glow colour, 0x26FFFFFF.
             overlay_tints[0] = Some([1.0, 1.0, 1.0, f32::from(0x26u8) / 255.0]);
             out.entities.push(EntityRenderInfo {
-                position: (*position).into(),
-                entity_kind: e.kind,
-                // `entity_matrix` turns by 180 minus this: no turn.
-                body_y_rot_deg: 180.0,
                 body_transform: Some(
                     crate::renderer::entity_model::shulker_bullet_body_transform(
                         age_in_ticks,
@@ -315,9 +297,7 @@ fn push_entity(
                 ),
                 age_in_ticks,
                 overlay_tints,
-                outline_color: outline,
-                light: light(),
-                ..Default::default()
+                ..unturned(e, position, outline, light())
             });
         }
         EntityKind::ExperienceOrb => {
@@ -471,25 +451,18 @@ fn arrow(
     }
 }
 
-/// `WitherSkullRenderer`: the skull model, `dangerous` picking the
-/// invulnerable texture.
-fn wither_skull(
+/// A model whose renderer doesn't turn it by the entity's yaw.
+fn unturned(
     e: &NonLivingEntity,
     position: Position,
-    partial: f32,
     outline_color: Option<u32>,
     light: LightLevels,
 ) -> EntityRenderInfo {
     EntityRenderInfo {
         position,
         entity_kind: e.kind,
-        // `entity_matrix` turns by 180 - this: no turn.
+        // `entity_matrix` turns by 180 minus this.
         body_y_rot_deg: 180.0,
-        body_transform: Some(wither_skull_body_transform(
-            e.lerped_y_rot(partial),
-            e.lerped_x_rot(partial),
-        )),
-        variant_index: u32::from(e.dangerous),
         outline_color,
         light,
         ..Default::default()
@@ -607,13 +580,8 @@ fn minecart(
     pose *= Mat4::from_rotation_x(e.minecart.hurt.wobble_degrees(partial).to_radians());
     let relative = (*position - frame.anchor).as_vec3();
     out.entities.push(EntityRenderInfo {
-        position,
-        entity_kind: e.kind,
-        body_y_rot_deg: 180.0,
         body_transform: Some(crate::renderer::entity_model::minecart_body_transform(pose)),
-        outline_color,
-        light,
-        ..Default::default()
+        ..unturned(e, position, outline_color, light)
     });
     let Some(state) = e.minecart.display_state(e.kind, table) else {
         return;

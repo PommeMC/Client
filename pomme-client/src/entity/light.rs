@@ -138,6 +138,7 @@ mod tests {
             light(EntityKind::Ghast, 1.5, true, 0),
             LightLevels::new(12, 3)
         );
+        assert!(!is_on_fire(EntityKind::WitherSkull, true));
     }
 
     #[test]
