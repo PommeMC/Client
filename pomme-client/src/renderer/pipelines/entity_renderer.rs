@@ -2312,7 +2312,6 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![],
             baby_overlays: vec![],
         },
-        // Vanilla `VexRenderer`: `entityTranslucent` body, `ItemInHandLayer`.
         MobDef {
             kind: EntityKind::Vex,
             anim: AnimationType::Vex,

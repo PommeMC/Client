@@ -10,7 +10,6 @@ use super::{
 };
 use crate::physics::movement::mth_cos;
 
-const DEGREES: f32 = PI / 180.0;
 const ARM_CHARGING_X: f32 = -1.2217305;
 const ARM_ITEM_X: f32 = PI * 7.0 / 6.0;
 const ARM_CHARGING_Y: f32 = PI / 12.0;
@@ -18,10 +17,8 @@ const ARM_CHARGING_Z: f32 = 0.47123888;
 const ARM_Z: f32 = PI / 5.0;
 const BODY_X: f32 = PI / 20.0;
 const WING_Y: f32 = 1.0995574;
-const WING_X: f32 = 0.47123888;
-const WING_Z: f32 = -0.47123888;
+const WING_TILT: f32 = 0.47123888;
 
-/// `VexModel`'s `ArmedModel.translateToHand` scale and per-arm offset.
 const HAND_SCALE: f32 = 0.55;
 const HAND_OFFSET: Vec3 = Vec3::new(0.046875, -0.15625, 0.078125);
 
@@ -82,24 +79,20 @@ pub fn bake_vex_model() -> BakedEntityModel {
 
 /// Vanilla `VexModel.setupAnim` and `setArmsCharging`.
 pub fn compute_vex_anim(model: &BakedEntityModel, state: &VexState) -> PartAnim {
-    let bob = mth_cos(state.age_in_ticks * 5.5 * DEGREES) * 0.1;
-    let mut right_arm = Vec3::new(0.0, 0.0, ARM_Z + bob);
-    let mut left_arm = Vec3::new(0.0, 0.0, -(ARM_Z + bob));
-    let body_x = if state.is_charging {
-        let any_item = state.item_in_right_hand || state.item_in_left_hand;
-        if !any_item || state.item_in_right_hand {
+    let bob = mth_cos((state.age_in_ticks * 5.5).to_radians()) * 0.1;
+    let any_item = state.item_in_right_hand || state.item_in_left_hand;
+    let arm = |side: f32, holds_item: bool| {
+        let right = if state.is_charging && (holds_item || !any_item) {
             let x = if any_item { ARM_ITEM_X } else { ARM_CHARGING_X };
-            right_arm = Vec3::new(x, ARM_CHARGING_Y, -ARM_CHARGING_Z - bob);
-        }
-        if !any_item || state.item_in_left_hand {
-            let x = if any_item { ARM_ITEM_X } else { ARM_CHARGING_X };
-            left_arm = Vec3::new(x, -ARM_CHARGING_Y, ARM_CHARGING_Z + bob);
-        }
-        0.0
-    } else {
-        BODY_X
+            Vec3::new(x, ARM_CHARGING_Y, -ARM_CHARGING_Z - bob)
+        } else {
+            Vec3::new(0.0, 0.0, ARM_Z + bob)
+        };
+        right * Vec3::new(1.0, side, side)
     };
-    let left_wing_y = WING_Y + mth_cos(state.age_in_ticks * 45.836624 * DEGREES) * DEGREES * 16.2;
+    let body_x = if state.is_charging { 0.0 } else { BODY_X };
+    let left_wing_y =
+        WING_Y + mth_cos((state.age_in_ticks * 45.836624).to_radians()) * 16.2f32.to_radians();
     let mut anim = PartAnim::default();
     for (name, rotation) in [
         (
@@ -107,10 +100,10 @@ pub fn compute_vex_anim(model: &BakedEntityModel, state: &VexState) -> PartAnim 
             head_rotation(state.head_x_rot_deg, state.local_head_y_rot_deg),
         ),
         ("body", Vec3::new(body_x, 0.0, 0.0)),
-        ("right_arm", right_arm),
-        ("left_arm", left_arm),
-        ("left_wing", Vec3::new(WING_X, left_wing_y, WING_Z)),
-        ("right_wing", Vec3::new(WING_X, -left_wing_y, -WING_Z)),
+        ("right_arm", arm(1.0, state.item_in_right_hand)),
+        ("left_arm", arm(-1.0, state.item_in_left_hand)),
+        ("left_wing", Vec3::new(WING_TILT, left_wing_y, -WING_TILT)),
+        ("right_wing", Vec3::new(WING_TILT, -left_wing_y, WING_TILT)),
     ] {
         if let Some(part) = find_part(&model.parts, name) {
             anim.rotation.push((part, rotation));
@@ -119,8 +112,7 @@ pub fn compute_vex_anim(model: &BakedEntityModel, state: &VexState) -> PartAnim 
     anim
 }
 
-/// `VexModel.translateToHand` after the arm's own transform: the scale and
-/// the per-arm offset.
+/// `VexModel.translateToHand` after the arm's own transform.
 pub fn vex_hand_transform(right_arm: bool) -> Mat4 {
     let side = if right_arm { 1.0 } else { -1.0 };
     Mat4::from_scale(Vec3::splat(HAND_SCALE))
@@ -131,15 +123,10 @@ pub fn vex_hand_transform(right_arm: bool) -> Mat4 {
 mod tests {
     use super::*;
 
-    fn state() -> VexState {
-        VexState::default()
-    }
-
-    /// Resting, the arms hang out at `PI / 5` and the body leans forward.
     #[test]
     fn a_resting_vex_leans_with_its_arms_out() {
         let model = bake_vex_model();
-        let anim = compute_vex_anim(&model, &state());
+        let anim = compute_vex_anim(&model, &VexState::default());
         assert!((anim.rotation_of(&model, "body").x - PI / 20.0).abs() < 1e-6);
         let right = anim.rotation_of(&model, "right_arm");
         let left = anim.rotation_of(&model, "left_arm");
@@ -148,7 +135,6 @@ mod tests {
         assert_eq!((right.x, right.y), (0.0, 0.0));
     }
 
-    /// `setArmsCharging` without items: both arms raised and crossed in.
     #[test]
     fn a_charging_vex_raises_empty_arms() {
         let model = bake_vex_model();
@@ -156,7 +142,7 @@ mod tests {
             &model,
             &VexState {
                 is_charging: true,
-                ..state()
+                ..Default::default()
             },
         );
         assert_eq!(anim.rotation_of(&model, "body").x, 0.0);
@@ -170,7 +156,6 @@ mod tests {
         assert!((left.z - (ARM_CHARGING_Z + 0.1)).abs() < 1e-6);
     }
 
-    /// With an item in one hand only that arm raises, to the item pose.
     #[test]
     fn a_charging_vex_raises_only_the_arm_holding_an_item() {
         let model = bake_vex_model();
@@ -179,7 +164,7 @@ mod tests {
             &VexState {
                 is_charging: true,
                 item_in_right_hand: true,
-                ..state()
+                ..Default::default()
             },
         );
         assert_eq!(anim.rotation_of(&model, "right_arm").x, ARM_ITEM_X);
@@ -188,20 +173,18 @@ mod tests {
         assert!(left.z < 0.0);
     }
 
-    /// The wings mirror each other and flap around `1.0995574`.
     #[test]
     fn the_wings_flap_in_opposite_directions() {
         let model = bake_vex_model();
-        let anim = compute_vex_anim(&model, &state());
+        let anim = compute_vex_anim(&model, &VexState::default());
         let left = anim.rotation_of(&model, "left_wing");
         let right = anim.rotation_of(&model, "right_wing");
-        assert!((left.y - (WING_Y + 16.2 * DEGREES)).abs() < 1e-5);
+        assert!((left.y - (WING_Y + 16.2f32.to_radians())).abs() < 1e-5);
         assert_eq!(right.y, -left.y);
-        assert_eq!((left.x, left.z), (WING_X, WING_Z));
-        assert_eq!((right.x, right.z), (WING_X, -WING_Z));
+        assert_eq!((left.x, left.z), (WING_TILT, -WING_TILT));
+        assert_eq!((right.x, right.z), (WING_TILT, WING_TILT));
     }
 
-    /// `translateToHand` mirrors only the x offset between the arms.
     #[test]
     fn the_hand_offset_mirrors_in_x() {
         let origin = |right| vex_hand_transform(right).transform_point3(Vec3::ZERO);

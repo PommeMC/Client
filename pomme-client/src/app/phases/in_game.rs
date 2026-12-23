@@ -7419,7 +7419,7 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::Wither => wither_extras(e, alpha),
-        // `GhastRenderer.getTextureLocation` and `VexRenderer.getTextureLocation`.
+        // `GhastRenderer` and `VexRenderer.getTextureLocation`.
         EntityKind::Ghast | EntityKind::Vex => EntityExtras {
             variant_index: e.is_charging as u32,
             ..Default::default()
