@@ -575,7 +575,8 @@ fn gen_state(dump_path: &str, blocks_path: &str, out_path: &str) -> Result<(), E
         }
     }
 
-    // Dedupe collision + outline shapes into one dictionary keyed on exact bits.
+    // Dedupe collision + outline shapes into one dictionary keyed on exact
+    // bits.
     let mut shape_dict: Vec<Vec<f64>> = Vec::new();
     let mut shape_dict_index: std::collections::HashMap<Vec<u64>, u32> =
         std::collections::HashMap::new();

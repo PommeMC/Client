@@ -38,7 +38,8 @@ impl MainMenu {
         let btn = BTN * gs;
 
         // Cap height so the panel stays a dialog (not a tall strip) on big
-        // windows with a fixed GUI scale. 220 = content width; 280 keeps it ~1.27:1.
+        // windows with a fixed GUI scale. 220 = content width; 280 keeps it
+        // ~1.27:1.
         let content_h = (screen_h - 80.0 * gs).clamp(60.0 * gs, 280.0 * gs);
         let content_x = common::gui_centered(screen_w, content_w / gs, gs);
         let content_y = common::gui_centered(screen_h, content_h / gs, gs);
@@ -128,7 +129,8 @@ impl MainMenu {
         for (tx, tab, label) in &tabs {
             let active = self.friend_tab == *tab;
             let hovered = !popup_open && common::hit_test(cursor, [*tx, tab_y, tab_w, tab_h]);
-            // Vanilla FriendsOverlayTabButton sprite + its .mcmeta nine-slice border.
+            // Vanilla FriendsOverlayTabButton sprite + its .mcmeta nine-slice
+            // border.
             let (sprite, tab_border) = if active {
                 (SpriteId::FriendsTab, 3.0)
             } else if hovered {
@@ -154,8 +156,8 @@ impl MainMenu {
                 centered: true,
             });
             if active {
-                // Vanilla renderFocusUnderline: 1px tall, label width (capped at
-                // tab_w-4), centered, 2px above the tab bottom.
+                // Vanilla renderFocusUnderline: 1px tall, label width (capped
+                // at tab_w-4), centered, 2px above the tab bottom.
                 let uw = text_width_fn(label, fs).min(tab_w - 4.0 * gs);
                 elements.push(MenuElement::Rect {
                     x: tx + (tab_w - uw) / 2.0,
@@ -245,7 +247,8 @@ impl MainMenu {
                 &format!("Remove {name}?"),
                 WHITE,
             );
-            // Vanilla FriendsListConfirmScreen has a message body under the title.
+            // Vanilla FriendsListConfirmScreen has a message body under the
+            // title.
             push_centered(
                 &mut elements,
                 common::gui_half_width(screen_w, gs),
@@ -370,7 +373,8 @@ impl MainMenu {
             }
         }
 
-        // Profile row (input 3+20 + 6px margin) then separator (+ profile 9 + 4).
+        // Profile row (input 3+20 + 6px margin) then separator (+ profile 9 +
+        // 4).
         let label = "My profile name: ";
         let profile_y = content_y + 29.0 * gs;
         elements.push(MenuElement::Text {
@@ -431,7 +435,8 @@ impl MainMenu {
         let list_h = content_y + content_h - list_top;
 
         if lists.friends.is_empty() {
-            // Vanilla showEmpty: 128x48 illustration above the text, 8px gap, centered.
+            // Vanilla showEmpty: 128x48 illustration above the text, 8px gap,
+            // centered.
             let illo_w = 128.0 * gs;
             let illo_h = 48.0 * gs;
             let gap = 8.0 * gs;
@@ -805,7 +810,8 @@ fn push_face_name(
     let text_x = content_x + face + 4.0 * gs;
     match status {
         Some(s) => {
-            // Vanilla: name at row_h/3 (centered on the glyph), status below it.
+            // Vanilla: name at row_h/3 (centered on the glyph), status below
+            // it.
             let name_y = ey + row_h / 3.0 - fs / 2.0;
             elements.push(MenuElement::Text {
                 x: text_x,

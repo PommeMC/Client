@@ -1,0 +1,221 @@
+# A lightning bolt at midnight, tall enough for its top to fade out in the fog,
+# with the sky flashing; then one with Hide Sky Flashes on, which only the bolt
+# lights. It lives a few ticks at random, so each shot summons its own.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 18000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 8.5 180 -35"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 8.5], day_time = 18000 } }
+
+[[step]]
+chat = "/summon lightning_bolt 0.5 -60 -30"
+
+[[step]]
+expect = { player = { sky_flash = true } }
+
+# The flash fades in over a tick and is full for the next; Pomme's sky ticks up
+# to a tick after its entities.
+[[step]]
+wait_ms = 65
+
+[[step]]
+screenshot = "strike"
+
+[[step]]
+expect = { sound = "entity.lightning_bolt.thunder" }
+
+[[step]]
+expect = { gone = "lightning_bolt" }
+
+[[step]]
+press = { action = "key.menu" }
+
+[[step]]
+expect = { menu = "pause" }
+
+[[step]]
+cursor_to_button = "Options..."
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+cursor_to_button = "Accessibility Settings..."
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+scroll = -40
+
+[[step]]
+expect = { list = "end" }
+
+[[step]]
+cursor_to_button = "Hide Sky Flashes: OFF"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+expect = { button = "Hide Sky Flashes: ON" }
+
+[[step]]
+cursor_to_button = "Done"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+cursor_to_button = "Done"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+press = { action = "key.menu" }
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+chat = "/summon lightning_bolt 0.5 -60 -30"
+
+[[step]]
+expect = { entity = "lightning_bolt" }
+
+[[step]]
+expect = { player = { sky_flash = false } }
+
+[[step]]
+screenshot = "hidden"
+
+[[step]]
+expect = { gone = "lightning_bolt" }
+
+[[step]]
+press = { action = "key.menu" }
+
+[[step]]
+expect = { menu = "pause" }
+
+[[step]]
+cursor_to_button = "Options..."
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+cursor_to_button = "Accessibility Settings..."
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+scroll = -40
+
+[[step]]
+expect = { list = "end" }
+
+[[step]]
+cursor_to_button = "Hide Sky Flashes: ON"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+cursor_to_button = "Done"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+cursor_to_button = "Done"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+press = { action = "key.menu" }
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+chat = "/gamerule advance_time true"
