@@ -483,7 +483,8 @@ mod tests {
             .is_err()
         );
 
-        // 9 bits for the 66 biomes still reads 7-bit storage: 9 per long, 8 longs.
+        // 9 bits for the 66 biomes still reads 7-bit storage: 9 per long, 8
+        // longs.
         let bytes = container_bytes(9, &[], &[0; 8]);
         let mut r = Reader::new(&bytes);
         let container = PalettedContainer::read(Strategy::Biomes, &mut r, biomes()).unwrap();

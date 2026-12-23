@@ -341,7 +341,8 @@ impl TextFieldState {
                 true
             }
             _ => {
-                // Clipboard shortcuts require the edit modifier and no shift/alt.
+                // Clipboard shortcuts require the edit modifier and no
+                // shift/alt.
                 let clean = mods.edit_shortcut() && !mods.shift && !mods.alt;
                 if clean && code == KeyCode::KeyA {
                     self.move_cursor_to_end(false, inner_w, width_fn);
@@ -1408,7 +1409,8 @@ mod tests {
         key(&mut f, KeyCode::Home, shift());
         assert_eq!(f.get_highlighted(), "he");
         assert_eq!(f.cursor_pos, 0);
-        // The anchor stays at the original cursor (2), so shift+End selects [2,5).
+        // The anchor stays at the original cursor (2), so shift+End selects
+        // [2,5).
         key(&mut f, KeyCode::End, shift());
         assert_eq!(f.get_highlighted(), "llo");
         assert_eq!(f.cursor_pos, 5);

@@ -20,9 +20,6 @@ mouse_down = "left"
 mouse_up = "left"
 
 [[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/fill 40 -61 0 46 -61 8 minecraft:stone"
 
 [[step]]

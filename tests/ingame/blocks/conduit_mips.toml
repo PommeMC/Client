@@ -1,0 +1,41 @@
+# An inactive conduit far away, so its shell samples a coarse mip level.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set noon"
+
+[[step]]
+chat = "/tp @s 1549.5 -58 40.5 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1549, -61, 36] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 1549 -59 40 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1549 -58 20 minecraft:conduit[waterlogged=false]"
+
+[[step]]
+chat = "/tp @s 1549.5 -58 40.5 180 0"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+screenshot = "far"
+
+[[step]]
+chat = "/setblock 1549 -58 20 minecraft:air"
+
+[[step]]
+chat = "/setblock 1549 -59 40 minecraft:air"

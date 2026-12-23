@@ -13,34 +13,56 @@ env:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # What a pull request touches, so it skips the checks it can't affect: a
   # docs-only change builds nothing. Pushes and manual runs check everything.
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       pull-requests: read
     outputs:
-      code: ${{ github.event_name != 'pull_request' || steps.code.outputs.code == 'true' }}
+      code: ${{ github.event_name != 'pull_request' || steps.filter.outputs.code == 'true' }}
+      apple: ${{ github.event_name != 'pull_request' || steps.filter.outputs.apple == 'true' }}
     steps:
       - uses: dorny/paths-filter@v4
         if: github.event_name == 'pull_request'
-        id: code
+        id: filter
         with:
-          predicate-quantifier: every
+          predicate-quantifier: some-with-excludes
+          # `apple` needs a macOS runner to check. Add a file when it gains a
+          # `#[cfg]` for macOS or iOS, or a break only shows up on master.
           filters: |
             code:
               - '**'
               - '!**/*.md'
               - '!LICENSE*'
+            apple:
+              - 'pomme-ios/**'
+              - 'pomme-client/build.rs'
+              - 'pomme-client/src/app/install.rs'
+              - 'pomme-client/src/app/mod.rs'
+              - 'pomme-client/src/lib.rs'
+              - 'pomme-client/src/renderer/rhi/vulkan/context.rs'
+              - 'pomme-client/src/ui/common.rs'
+              - 'pomme-client/src/util.rs'
+              - 'pomme-client/Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - 'tools/fetch_moltenvk.py'
+              - '.github/actions/setup-rust/**'
+              - '.github/workflows/ci.yml'
+              - '!**/*.md'
 
   # Desktop clippy never compiles the `cfg(target_os = "android")` code.
   android:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
@@ -63,8 +85,9 @@ jobs:
   # The same for `cfg(target_os = "ios")`.
   ios:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.apple == 'true'
     runs-on: macos-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
@@ -91,15 +114,12 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # Submodules too: `cargo fmt --all` resolves SteelMC's path dependencies.
       - uses: actions/checkout@v7
         with:
           submodules: true
-
-      - uses: dtolnay/rust-toolchain@nightly
-        with:
-          components: rustfmt
 
       - uses: taiki-e/install-action@v2
         with:
@@ -113,7 +133,10 @@ jobs:
     strategy:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
+        exclude:
+          - os: ${{ needs.changes.outputs.apple != 'true' && 'macos-latest' || 'none' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
@@ -129,6 +152,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
         with:
@@ -146,6 +170,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
         with:
@@ -177,6 +202,7 @@ jobs:
 
   pr-template:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
 
@@ -224,6 +250,7 @@ jobs:
       - singleplayer
       - pr-template
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
         run: exit 1

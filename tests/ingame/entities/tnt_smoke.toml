@@ -13,16 +13,10 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
 chat = "/gamerule tnt_explodes false"
 
 [[step]]
 chat = "/gamerule send_command_feedback false"
-
-[[step]]
-chat = "/time set 6000"
 
 [[step]]
 chat = "/tp @s 0.5 -60 5.5 180 20"
@@ -55,5 +49,3 @@ chat = "/gamerule send_command_feedback true"
 [[step]]
 chat = "/gamerule tnt_explodes true"
 
-[[step]]
-chat = "/gamerule advance_time true"

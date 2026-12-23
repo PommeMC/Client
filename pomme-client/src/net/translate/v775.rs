@@ -88,3 +88,23 @@ pub(super) fn read_scope(cur: &mut Cursor<&[u8]>, string_scopes: bool) -> Option
         },
     )
 }
+
+/// `MinecartTNT.handleEntityEvent`: a TNT minecart's wire primes it with
+/// event 10, which 26.2 renumbered 70. Every other entity's events pass.
+pub(super) fn translate_entity_event_775(
+    id: u32,
+    payload: &[u8],
+    state: &SessionState,
+) -> Option<Vec<u8>> {
+    const OLD_PRIME_FUSE: u8 = 10;
+    const PRIME_FUSE: u8 = 70;
+    let entity = u32::from_be_bytes(payload.get(..4)?.try_into().ok()?);
+    let mut out = Vec::with_capacity(payload.len() + 1);
+    wire::write_varint(&mut out, id);
+    out.extend_from_slice(payload);
+    let event = out.last_mut()?;
+    if *event == OLD_PRIME_FUSE && state.tnt_minecarts.contains(&entity) {
+        *event = PRIME_FUSE;
+    }
+    Some(out)
+}

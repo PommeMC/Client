@@ -50,6 +50,7 @@ use pomme_block::BlockState;
 use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::builtin::{BlockEntityKind, EntityKind};
 use simdnbt::owned::NbtCompound;
 
@@ -500,6 +501,22 @@ pub enum NetworkEvent {
     ServerSimulationDistance {
         distance: u32,
     },
+    TickingState {
+        tick_rate: f32,
+        frozen: bool,
+    },
+    /// `ClientboundUpdateEnabledFeaturesPacket`, as far as the client reads
+    /// it.
+    EnabledFeatures {
+        minecart_improvements: bool,
+    },
+    MinecartSteps {
+        id: i32,
+        steps: Vec<pomme_protocol::entity::MinecartStep>,
+    },
+    TickingStep {
+        ticks: i32,
+    },
     EntitySpawned {
         id: i32,
         uuid: uuid::Uuid,
@@ -695,8 +712,12 @@ pub enum NetworkEvent {
     GolemPunch {
         id: i32,
     },
-    /// Entity events 61 and 62 (the warden's tendrils and sonic boom) and 66
-    /// (the creaking's shudder).
+    /// Entity event 69: a ravager's roar.
+    RavagerRoar {
+        id: i32,
+    },
+    /// Entity events 61 and 62 (the warden's tendrils and sonic boom), 66
+    /// (the creaking's shudder) and 39 (a ravager's stun).
     MobEvent {
         id: i32,
         event: i8,
@@ -719,6 +740,7 @@ pub enum NetworkEvent {
     },
     EntitySwing {
         id: i32,
+        hand: InteractionHand,
     },
     EntityDamaged {
         id: i32,
