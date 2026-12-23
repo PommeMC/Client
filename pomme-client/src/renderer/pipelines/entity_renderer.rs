@@ -313,6 +313,8 @@ pub struct EntityRenderInfo {
     pub breeze: entity_model::BreezeAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
+    /// `EvokerFangsRenderState.biteProgress`.
+    pub bite_progress: f32,
     /// `EndCrystalRenderState.showsBottom`.
     pub crystal_shows_bottom: bool,
     /// The end crystal beam it draws
@@ -454,6 +456,7 @@ impl Default for EntityRenderInfo {
             warden: entity_model::WardenAnims::default(),
             breeze: entity_model::BreezeAnims::default(),
             arrow_shake: 0.0,
+            bite_progress: 0.0,
             crystal_shows_bottom: true,
             crystal_beam: None,
             armor_stand: Default::default(),
@@ -1206,6 +1209,8 @@ enum AnimationType {
     Boat,
     /// The landing quiver (`ArrowModel.setupAnim`).
     Arrow,
+    /// The jaws, rise and shrink (`EvokerFangsModel.setupAnim`).
+    EvokerFangs,
     /// The synced poses (`ArmorStandModel.setupAnim`).
     ArmorStand,
     /// Slices spread by the squish (`MagmaCubeModel.setupAnim`).
@@ -2764,6 +2769,7 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/llama/spit.png"),
     ]];
     const MINECART_TEX: &[&[ResourceId]] = tex_table!("minecart" => "minecart");
+    const EVOKER_FANGS_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker_fangs");
     const SHULKER_BULLET_TEX: &[&[ResourceId]] = tex_table!("shulker" => "spark");
     // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
     const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
@@ -2967,6 +2973,15 @@ fn mob_definitions() -> Vec<MobDef> {
             EntityKind::LlamaSpit,
             AnimationType::Static,
             opaque(entity_model::bake_llama_spit_model(), LLAMA_SPIT_TEX, 64),
+        ),
+        single(
+            EntityKind::EvokerFangs,
+            AnimationType::EvokerFangs,
+            opaque(
+                entity_model::bake_evoker_fangs_model(),
+                EVOKER_FANGS_TEX,
+                64,
+            ),
         ),
         // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent`
         // over it.
@@ -3931,6 +3946,9 @@ impl EntityRenderer {
                 info.rowing_time_right,
             ),
             AnimationType::Arrow => entity_model::compute_arrow_anim(model, info.arrow_shake),
+            AnimationType::EvokerFangs => {
+                entity_model::compute_evoker_fangs_anim(model, info.bite_progress)
+            }
             AnimationType::ArmorStand => {
                 entity_model::compute_armor_stand_anim(model, &info.armor_stand)
             }

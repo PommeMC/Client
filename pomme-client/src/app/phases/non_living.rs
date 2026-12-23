@@ -193,6 +193,22 @@ fn push_entity(
             light: light(),
             ..Default::default()
         }),
+        EntityKind::EvokerFangs => {
+            // `EvokerFangsRenderer.submit`: nothing until the bite starts.
+            let bite_progress = e.bite_progress(partial);
+            if bite_progress != 0.0 {
+                out.entities.push(EntityRenderInfo {
+                    position,
+                    entity_kind: e.kind,
+                    // `entity_matrix` turns by 180 - this: `90 - yRot`.
+                    body_y_rot_deg: 90.0 + e.y_rot,
+                    bite_progress,
+                    outline_color: outline,
+                    light: light(),
+                    ..Default::default()
+                });
+            }
+        }
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a
             // flyer.
