@@ -1577,6 +1577,10 @@ impl Renderer {
         self.camera.mode = self.camera.mode.cycle();
     }
 
+    pub fn hud_fov_radians(&self) -> f32 {
+        self.camera.hud_fov_radians()
+    }
+
     pub fn is_first_person(&self) -> bool {
         self.camera.mode == camera::CameraMode::FirstPerson
     }
