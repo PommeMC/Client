@@ -236,7 +236,8 @@ impl Context {
         } else {
             &[]
         };
-        // Its struct chains on `vkGetPhysicalDeviceMemoryProperties2`, core in 1.1.
+        // Its struct chains on `vkGetPhysicalDeviceMemoryProperties2`, core in
+        // 1.1.
         let memory_budget = physical_device.get_properties().api_version >= vk::API_VERSION_1_1
             && supports_extensions(&physical_device, &[pyronyx::ext::memory_budget::NAME]);
         tracing::info!("VK_EXT_memory_budget: {memory_budget}");
@@ -264,7 +265,8 @@ impl Context {
             enabled_features: &enabled_features,
             ..Default::default()
         };
-        // Only a 1.2 device takes the struct, so it's chained only with the count.
+        // Only a 1.2 device takes the struct, so it's chained only with the
+        // count.
         if indirect_draw.count {
             device_info = device_info.next(&mut vk12_features);
         }

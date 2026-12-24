@@ -271,6 +271,18 @@ pub enum InteractionHand {
     OffHand,
 }
 
+impl InteractionHand {
+    /// The hand of an id off the wire: `InteractionHand.STREAM_CODEC`'s
+    /// `ByIdMap.continuous` with `OutOfBoundsStrategy.ZERO`, so an unknown id
+    /// is the main hand.
+    pub fn from_ordinal(ordinal: u32) -> Self {
+        match ordinal {
+            1 => Self::OffHand,
+            _ => Self::MainHand,
+        }
+    }
+}
+
 /// `BlockHitResult` as `FriendlyByteBuf.writeBlockHitResult` sends it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockHit {
@@ -592,6 +604,13 @@ mod tests {
 
     const UUID: u128 = 0x0123_4567_89ab_cdef_fedc_ba98_7654_3210;
     const POS: (i32, i32, i32) = (-12, 70, 345);
+
+    #[test]
+    fn an_unknown_hand_id_is_the_main_hand() {
+        assert_eq!(InteractionHand::from_ordinal(0), InteractionHand::MainHand);
+        assert_eq!(InteractionHand::from_ordinal(1), InteractionHand::OffHand);
+        assert_eq!(InteractionHand::from_ordinal(2), InteractionHand::MainHand);
+    }
 
     /// One of every packet with a fixture, carrying what `CodecOracle`'s
     /// `serverbound` encoded.

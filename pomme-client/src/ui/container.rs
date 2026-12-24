@@ -636,8 +636,8 @@ pub fn resolve_gesture(
         return (ops, false);
     };
 
-    // Timing-based like vanilla; the server only gathers if it has a cursor item
-    // (avoids depending on the round-trip-lagged local carried state).
+    // Timing-based like vanilla; the server only gathers if it has a cursor
+    // item (avoids depending on the round-trip-lagged local carried state).
     let double =
         input.left_pressed && double_click(last_click, slot) && kind.can_take_for_pick_all(slot);
 

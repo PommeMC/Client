@@ -1,0 +1,221 @@
+# Right clicks that swing the hand on the client: a door and a trapdoor (which
+# also open at once), a hoe on grass, a compass on a lodestone. A bed and a sign
+# swing from the server's own swing packet.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/tp @s 520.5 -60 520.5 0 0"
+
+[[step]]
+expect = { player = { position = [520.5, -60.0, 520.5] } }
+
+[[step]]
+expect = { block = "grass_block", at = [520, -61, 523] }
+
+[[step]]
+chat = "/gamerule random_tick_speed 0"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/setblock 518 -60 523 minecraft:oak_door[half=lower,facing=south]"
+
+[[step]]
+expect = { block = "oak_door", at = [518, -60, 523] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 518 -59 523 minecraft:oak_door[half=upper,facing=south]"
+
+[[step]]
+look_at = [518.5, -59.5, 523.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { block = "oak_door", at = [518, -60, 523] }
+
+[[step]]
+chat = "/setblock 520 -60 523 minecraft:oak_trapdoor[facing=south,half=bottom]"
+
+[[step]]
+expect = { block = "oak_trapdoor", at = [520, -60, 523] }
+timeout_ms = 30000
+
+[[step]]
+look_at = [520.5, -59.7, 523.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/give @s minecraft:iron_hoe"
+
+[[step]]
+expect = { slot = 36, item = "iron_hoe" }
+
+[[step]]
+look_at = [521.5, -60.01, 521.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { block = "farmland", at = [521, -61, 521] }
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/give @s minecraft:compass"
+
+[[step]]
+expect = { slot = 36, item = "compass" }
+
+[[step]]
+chat = "/setblock 522 -60 523 minecraft:lodestone"
+
+[[step]]
+expect = { block = "lodestone", at = [522, -60, 523] }
+timeout_ms = 30000
+
+[[step]]
+look_at = [522.5, -59.5, 523.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/setblock 519 -60 522 minecraft:red_bed[part=foot,facing=south]"
+
+[[step]]
+expect = { block = "red_bed", at = [519, -60, 522] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 519 -60 523 minecraft:red_bed[part=head,facing=south]"
+
+[[step]]
+look_at = [519.5, -59.7, 522.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = "/setblock 521 -60 523 minecraft:oak_sign[rotation=0]"
+
+[[step]]
+expect = { block = "oak_sign", at = [521, -60, 523] }
+timeout_ms = 30000
+
+[[step]]
+look_at = [521.5, -59.6, 523.5]
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+timeout_ms = 2000
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { menu = "sign" }
+
+[[step]]
+close_menu = true
+
+[[step]]
+chat = "/fill 518 -60 522 522 -59 523 minecraft:air"
+
+[[step]]
+chat = "/setblock 521 -61 521 minecraft:grass_block"
+
+[[step]]
+chat = "/gamerule random_tick_speed 3"

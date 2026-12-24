@@ -3,9 +3,11 @@
 //! `entitySolidZOffsetForward` on the paintings atlas), experience orbs
 //! (`ExperienceOrbRenderer`, `entityTranslucent`), a burning entity's
 //! flames (`FlameFeatureRenderer`, `entityCutoutCull` on the blocks atlas),
-//! the end portal's and gateway's faces (`AbstractEndPortalRenderer`) and the
-//! gateway's beam (`BeaconRenderer.submitBeaconBeam`). The end portal shader
-//! also fills the win screen (`WinScreen.extractBackground`).
+//! the end portal's and gateway's faces (`AbstractEndPortalRenderer`), the
+//! gateway's beam (`BeaconRenderer.submitBeaconBeam`) and a lead
+//! (`LeashFeatureRenderer`, which takes no diffuse light: its quads have no
+//! normal). The end portal shader also fills the win screen
+//! (`WinScreen.extractBackground`).
 //! Each vertex carries its own light, since a painting samples one per block
 //! it covers.
 
@@ -26,6 +28,8 @@ pub enum CustomTexture {
     PaintingBack,
     /// `ExperienceOrbRenderer.EXPERIENCE_ORB_LOCATION`.
     ExperienceOrb,
+    /// `DragonFireballRenderer.TEXTURE_LOCATION`.
+    DragonFireball,
     /// The paintings atlas's missing sprite, for a variant with no texture.
     Missing,
     /// The blocks atlas, animated in place.
@@ -39,6 +43,8 @@ pub enum CustomTexture {
     EndCrystalBeam,
     /// `GuardianRenderer.GUARDIAN_BEAM_LOCATION`.
     GuardianBeam,
+    /// A white texel, for geometry with no texture.
+    White,
 }
 
 /// Which render type a quad draws with.
@@ -61,10 +67,13 @@ pub enum CustomRender {
     /// `RenderTypes.beaconBeam(texture, true)`: the beam's glow, drawn far to
     /// near without writing depth.
     BeamTranslucent,
+    /// `RenderTypes.lightning()`: the vertex colours added over the scene,
+    /// drawn far to near.
+    Lightning,
 }
 
 impl CustomRender {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Solid,
         Self::Cutout,
         Self::CutoutNoCull,
@@ -73,6 +82,7 @@ impl CustomRender {
         Self::BeamOpaque,
         Self::Translucent,
         Self::BeamTranslucent,
+        Self::Lightning,
     ];
 
     fn is_portal(self) -> bool {
@@ -85,7 +95,10 @@ impl CustomRender {
 
     /// `sortOnUpload`.
     fn sorts(self) -> bool {
-        matches!(self, Self::Translucent | Self::BeamTranslucent)
+        matches!(
+            self,
+            Self::Translucent | Self::BeamTranslucent | Self::Lightning
+        )
     }
 }
 
@@ -96,6 +109,7 @@ pub struct CustomVertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
     pub color: [u8; 4],
+    /// A set w lights both faces as the front, without PER_FACE_LIGHTING.
     pub normal: [i8; 4],
     /// The light lane (`LightLevels::lane`).
     pub light: f32,
@@ -127,7 +141,7 @@ struct Run {
 
 pub struct CustomGeometryPipeline {
     /// By `CustomRender`.
-    pipelines: [rhi::backend::RenderPipeline; 8],
+    pipelines: [rhi::backend::RenderPipeline; 9],
     pipeline_layout: rhi::backend::PipelineLayout,
     /// The portals': both their textures, and `GameTime` pushed.
     portal_layout: rhi::backend::PipelineLayout,
@@ -214,7 +228,7 @@ impl CustomGeometryPipeline {
     }
 
     /// The paintings atlas's sources (`atlases/paintings.json`: the
-    /// `painting` directory) and the orb texture.
+    /// `painting` directory) and the orb and dragon fireball textures.
     pub fn reload_textures(
         &mut self,
         device: &rhi::backend::Device,
@@ -222,13 +236,21 @@ impl CustomGeometryPipeline {
     ) {
         self.destroy_textures(device);
         // The orb's texture moved into `experience/` after 1.21.11.
-        let mut sources = vec![(
-            CustomTexture::ExperienceOrb,
-            vec![
-                resource_id!("minecraft:textures/entity/experience/experience_orb.png"),
-                resource_id!("minecraft:textures/entity/experience_orb.png"),
-            ],
-        )];
+        let mut sources = vec![
+            (
+                CustomTexture::ExperienceOrb,
+                vec![
+                    resource_id!("minecraft:textures/entity/experience/experience_orb.png"),
+                    resource_id!("minecraft:textures/entity/experience_orb.png"),
+                ],
+            ),
+            (
+                CustomTexture::DragonFireball,
+                vec![resource_id!(
+                    "minecraft:textures/entity/enderdragon/dragon_fireball.png"
+                )],
+            ),
+        ];
         match resources.list_resources("textures/painting", &|id| id.path().ends_with(".png")) {
             Ok(entries) => sources.extend(entries.into_keys().filter_map(|id| {
                 let name = id
@@ -251,6 +273,8 @@ impl CustomGeometryPipeline {
         let (pixels, size) = crate::ui::object_glyph::missing_tile();
         let missing = util::create_sampled_texture(device, "missing", &pixels, size, size);
         self.insert_texture(device, CustomTexture::Missing, missing);
+        let white = util::create_sampled_texture(device, "white", &[255; 4], 1, 1);
+        self.insert_texture(device, CustomTexture::White, white);
         let repeating = |id| {
             let texture = super::entity_renderer::load_entity_texture(device, resources, &[id], 16);
             self.loaded(device, texture, self.repeat_sampler)
@@ -488,9 +512,11 @@ fn create_pipelines(
     targets: rhi::backend::PipelineTargets,
     layout: rhi::backend::PipelineLayout,
     portal_layout: rhi::backend::PipelineLayout,
-) -> [rhi::backend::RenderPipeline; 8] {
+) -> [rhi::backend::RenderPipeline; 9] {
     CustomRender::ALL.map(|render| {
-        if render.is_portal() {
+        if render == CustomRender::Lightning {
+            create_lightning_pipeline(device, targets, layout)
+        } else if render.is_portal() {
             create_portal_pipeline(device, targets, portal_layout, render)
         } else if render.is_beam() {
             create_beam_pipeline(device, targets, layout, render)
@@ -498,6 +524,30 @@ fn create_pipelines(
             create_pipeline(device, targets, layout, render)
         }
     })
+}
+
+/// `RenderPipelines.LIGHTNING`.
+fn create_lightning_pipeline(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+) -> rhi::backend::RenderPipeline {
+    rhi::backend::create_render_pipeline(
+        device,
+        targets,
+        layout,
+        &rhi::RenderPipelineDesc {
+            depth: Some(rhi::DepthState::WRITE),
+            blend: Some(rhi::BlendState::LIGHTNING),
+            cull_mode: rhi::CullMode::Back,
+            ..rhi::RenderPipelineDesc::new(
+                "lightning",
+                shader::include_shader!("custom_geometry.vert"),
+                shader::include_shader!("lightning.frag"),
+                &[CustomVertex::BUFFER],
+            )
+        },
+    )
 }
 
 /// `RenderPipelines.BEACON_BEAM_OPAQUE` and `BEACON_BEAM_TRANSLUCENT`: culled,

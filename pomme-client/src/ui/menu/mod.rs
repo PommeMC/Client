@@ -82,6 +82,8 @@ struct Settings {
     #[serde(default)]
     show_subtitles: bool,
     #[serde(default)]
+    hide_lightning_flashes: bool,
+    #[serde(default)]
     advanced_item_tooltips: bool,
     #[serde(default = "default_true")]
     vignette: bool,
@@ -338,6 +340,7 @@ impl Default for Settings {
             menu_background_blurriness: default_menu_background_blurriness(),
             chunk_fade: default_chunk_fade(),
             show_subtitles: false,
+            hide_lightning_flashes: false,
             advanced_item_tooltips: false,
             show_autosave_indicator: true,
             vignette: true,
@@ -989,6 +992,8 @@ pub struct MainMenu {
     /// How long a section fades in, in twentieths of a second.
     chunk_fade: u8,
     pub show_subtitles: bool,
+    /// Vanilla `Options.hideLightningFlash`.
+    pub hide_lightning_flashes: bool,
     /// Vanilla `Options.advancedItemTooltips`.
     pub advanced_item_tooltips: bool,
     pub show_autosave_indicator: bool,
@@ -1083,7 +1088,8 @@ impl MainMenu {
     ) -> Self {
         let server_list = ServerList::load(game_dir);
         let saves_dir = crate::ui::world_list::saves_dir(game_dir);
-        // Servers ping lazily as their rows draw (build_server_list), not at boot.
+        // Servers ping lazily as their rows draw (build_server_list), not at
+        // boot.
         let ping_results: PingResults = Default::default();
         let settings = load_settings(game_dir);
         *key_bindings = settings.key_bindings;
@@ -1169,6 +1175,7 @@ impl MainMenu {
                 .min(MAX_MENU_BACKGROUND_BLURRINESS),
             chunk_fade: settings.chunk_fade.min(MAX_CHUNK_FADE),
             show_subtitles: settings.show_subtitles,
+            hide_lightning_flashes: settings.hide_lightning_flashes,
             advanced_item_tooltips: settings.advanced_item_tooltips,
             show_autosave_indicator: settings.show_autosave_indicator,
             vignette: settings.vignette,
@@ -1433,6 +1440,7 @@ impl MainMenu {
                 menu_background_blurriness: self.menu_background_blurriness,
                 chunk_fade: self.chunk_fade,
                 show_subtitles: self.show_subtitles,
+                hide_lightning_flashes: self.hide_lightning_flashes,
                 advanced_item_tooltips: self.advanced_item_tooltips,
                 show_autosave_indicator: self.show_autosave_indicator,
                 vignette: self.vignette,
@@ -1984,7 +1992,8 @@ impl MainMenu {
 
     fn refresh_servers(&self) {
         // Bump first so pings still in flight discard their stale results, then
-        // clear so visible rows re-ping on the next draw (matches vanilla refresh).
+        // clear so visible rows re-ping on the next draw (matches vanilla
+        // refresh).
         self.ping_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.ping_results.write().clear();

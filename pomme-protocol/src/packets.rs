@@ -317,6 +317,7 @@ mod tests {
             (Direction::Clientbound, "move_entity_rot", 56),
             (Direction::Clientbound, "remove_entities", 77),
             (Direction::Clientbound, "rotate_head", 83),
+            (Direction::Clientbound, "set_entity_link", 100),
             (Direction::Clientbound, "set_entity_motion", 101),
             (Direction::Clientbound, "set_passengers", 107),
             (Direction::Clientbound, "take_item_entity", 124),
@@ -660,6 +661,60 @@ mod tests {
                     ),
                     (Phase::Configuration, Direction::Clientbound) => {
                         (|id| Some(id + u32::from(id >= 10)), 1)
+                    }
+                    _ => (Some, 0),
+                };
+                let end = assert_shifted(older, t, phase, dir, shift) + net_added;
+                assert_eq!(t.name_of(phase, dir, end), None, "{phase:?} {dir:?}");
+            }
+        }
+    }
+
+    /// Registration-order anchors for 26.4, spot-checked by hand against
+    /// `reference/26.4/decompiled/.../{Login,Configuration,Game}Protocols.java`
+    /// and cross-checked in full against Mojang's
+    /// `generated/reports/packets.json`. 26.4 renamed clientbound login `hello`
+    /// and `login_compression` to `key` and `setup_compression` in place,
+    /// appended login `apply_options` / `options_applied` and configuration
+    /// `commands`, and inserted game `add_entity_motion` (2); every other id
+    /// moves by the insertion before it.
+    #[test]
+    fn anchors_26_4() {
+        let t = PacketTable::for_protocol(778).unwrap();
+        let older = PacketTable::for_protocol(777).unwrap();
+        assert_eq!(t.version().protocol, 778);
+        assert_eq!(t.version().name, "26.4");
+        let login_cb = |name| t.id(Phase::Login, Direction::Clientbound, name);
+        assert_eq!(login_cb("key"), Some(1));
+        assert_eq!(login_cb("setup_compression"), Some(3));
+        assert_eq!(login_cb("apply_options"), Some(6));
+        assert_eq!(
+            t.id(Phase::Login, Direction::Serverbound, "options_applied"),
+            Some(5)
+        );
+        assert_eq!(
+            t.id(Phase::Configuration, Direction::Clientbound, "commands"),
+            Some(21)
+        );
+        assert_eq!(
+            t.id(Phase::Game, Direction::Clientbound, "add_entity_motion"),
+            Some(2)
+        );
+
+        for phase in PHASES {
+            for dir in DIRECTIONS {
+                let (shift, net_added): (fn(u32) -> Option<u32>, u32) = match (phase, dir) {
+                    (Phase::Login, Direction::Clientbound) => (
+                        |id| match id {
+                            1 | 3 => None,
+                            _ => Some(id),
+                        },
+                        1,
+                    ),
+                    (Phase::Login, Direction::Serverbound)
+                    | (Phase::Configuration, Direction::Clientbound) => (Some, 1),
+                    (Phase::Game, Direction::Clientbound) => {
+                        (|id| Some(id + u32::from(id >= 2)), 1)
                     }
                     _ => (Some, 0),
                 };

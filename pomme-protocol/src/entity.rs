@@ -86,8 +86,23 @@ impl Relative {
     }
 }
 
+/// `NewMinecartBehavior.MinecartStep`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MinecartStep {
+    pub position: DVec3,
+    pub movement: DVec3,
+    pub y_rot: f32,
+    pub x_rot: f32,
+    pub weight: f32,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum EntityPacket {
+    /// `ClientboundMoveMinecartPacket`.
+    MoveMinecart {
+        id: i32,
+        steps: Vec<MinecartStep>,
+    },
     Add {
         id: i32,
         uuid: u128,
@@ -167,6 +182,12 @@ pub enum EntityPacket {
         vehicle: i32,
         passengers: Vec<i32>,
     },
+    /// `ClientboundSetEntityLinkPacket`: `holder` is 0 when `source` is let
+    /// go.
+    Link {
+        source: i32,
+        holder: i32,
+    },
 }
 
 /// Decodes packet `name`, or `None` if it isn't an entity packet.
@@ -208,6 +229,21 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<EntityPacket>> {
                 change: position_move_rotation(r)?,
                 relative: Relative::from_bits(r.i32()?),
                 on_ground: r.bool()?,
+            })
+        },
+        // ClientboundMoveMinecartPacket.java:24, NewMinecartBehavior.java:504
+        "move_minecart_along_track" => |r| {
+            Ok(EntityPacket::MoveMinecart {
+                id: r.var_i32()?,
+                steps: r.list(usize::MAX, |r| {
+                    Ok(MinecartStep {
+                        position: r.vec3()?,
+                        movement: r.vec3()?,
+                        y_rot: angle(r)?,
+                        x_rot: angle(r)?,
+                        weight: r.f32()?,
+                    })
+                })?,
             })
         },
         // ClientboundSetEntityMotionPacket.java:21
@@ -277,6 +313,13 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<EntityPacket>> {
             Ok(EntityPacket::Passengers {
                 vehicle: r.var_i32()?,
                 passengers: ids(r)?,
+            })
+        },
+        // ClientboundSetEntityLinkPacket.java:20-21: plain ints.
+        "set_entity_link" => |r| {
+            Ok(EntityPacket::Link {
+                source: r.i32()?,
+                holder: r.i32()?,
             })
         },
         _ => return None,
@@ -578,6 +621,13 @@ mod tests {
             }
         );
         assert_eq!(
+            decode("set_entity_link", &[0, 0, 1, 0, 0, 0, 0, 0]),
+            EntityPacket::Link {
+                source: 256,
+                holder: 0
+            }
+        );
+        assert_eq!(
             decode("take_item_entity", &[9, 1, 3]),
             EntityPacket::TakeItem {
                 item: 9,
@@ -664,6 +714,21 @@ mod tests {
             panic!("set_entity_motion");
         };
         assert!(close(velocity, DVec3::new(6.0, -1.0, 0.0)), "{velocity}");
+
+        let step = |x: f64, x_rot: f32| MinecartStep {
+            position: DVec3::new(x, 64.0625, -2.5),
+            movement: DVec3::new(0.25, 0.0, 0.0),
+            y_rot: 90.0,
+            x_rot,
+            weight: 0.25,
+        };
+        assert_eq!(
+            vanilla("move_minecart_along_track/two_steps"),
+            EntityPacket::MoveMinecart {
+                id: 7,
+                steps: vec![step(1.5, -45.0), step(1.75, 0.0)],
+            }
+        );
 
         let delta = Some(MoveDelta::Linear(DVec3::new(1.0, -0.5, 1.0 / 4096.0)));
         let rotation = Some((90.0, -45.0));
@@ -779,6 +844,13 @@ mod tests {
                 EntityPacket::Passengers {
                     vehicle: 7,
                     passengers: vec![8, 9],
+                },
+            ),
+            (
+                "set_entity_link/leashed",
+                EntityPacket::Link {
+                    source: 7,
+                    holder: 9,
                 },
             ),
             (
