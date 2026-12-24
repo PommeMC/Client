@@ -11,7 +11,7 @@ pomme-protocol = { path = "../pomme-protocol" }
 pomme-registry = { path = "../pomme-registry" }
 pomme-text = { path = "../pomme-text" }
 serde_json = { workspace = true }
-simdnbt = "0.10"
+simdnbt = "0.11"
 
 [dev-dependencies]
 pomme-protocol = { path = "../pomme-protocol", features = ["vanilla-fixtures"] }
