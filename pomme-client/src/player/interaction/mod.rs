@@ -375,7 +375,12 @@ impl InteractionState {
         );
         mark_dirty(&pos, dirty_chunks);
         let table = block_registry.block_state_table();
-        play_break_sound_for_id(audio, table, table.block_state_data(state).id(), pos);
+        let id = table.block_state_data(state).id();
+        // `BaseFireBlock.spawnDestroyByEntityParticles` does nothing.
+        if matches!(id, "fire" | "soul_fire") {
+            return;
+        }
+        play_break_sound_for_id(audio, table, id, pos);
         effects.particles.add_destroy_block_effect(
             pos,
             state,
@@ -2391,6 +2396,18 @@ pub(crate) fn play_break_sound_for_id(
 ) {
     let sounds = block_sounds_for_id(table, id);
     play_placed_or_broken(audio, &sounds.break_event, sounds, pos);
+}
+
+/// Vanilla `LevelEventHandler` event 1009: a block's fire put out (`data` 0),
+/// or a burning entity's frost, which only older servers send (`data` 1).
+pub(crate) fn play_fire_extinguish_sound(audio: &AudioEngine, pos: BlockPos, data: u32) {
+    let (event, volume, pitch, spread) = match data {
+        0 => ("block.fire.extinguish", 0.5, 2.6, 0.8),
+        1 => ("entity.generic.extinguish_fire", 0.7, 1.6, 0.4),
+        _ => return,
+    };
+    let pitch = pitch + (fastrand::f32() - fastrand::f32()) * spread;
+    play_block_sound(audio, event, pos, volume, pitch);
 }
 
 /// A block's place or break `event`, which vanilla plays at volume

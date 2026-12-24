@@ -544,6 +544,8 @@ pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut
     });
 }
 
+/// `LevelEvent.SOUND_EXTINGUISH_FIRE`.
+const EXTINGUISH_FIRE_EVENT: u32 = 1009;
 /// `LevelEventHandler` case 2004, a spawner's spawn.
 const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
 const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
@@ -3863,6 +3865,13 @@ impl AppCore {
                             game.particle_store
                                 .add_spawner_particles(at, renderer.camera_render_position());
                         }
+                    }
+                    if event_type == EXTINGUISH_FIRE_EVENT {
+                        crate::player::interaction::play_fire_extinguish_sound(
+                            &self.audio,
+                            pos,
+                            data,
+                        );
                     }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)
