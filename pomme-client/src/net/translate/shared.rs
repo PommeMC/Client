@@ -291,8 +291,9 @@ pub(super) fn write_old_item(out: &mut Vec<u8>, stack: Option<(u32, u32)>) {
 
 /// A serverbound packet whose newer layout appended one byte: the last-seen
 /// checksum 1.21.5 added to `chat` and `chat_command_signed` (1.20.4's
-/// `chat_command` has the signed layout), or the `particleStatus` 1.21.2
-/// added to `client_information`.
+/// `chat_command` has the signed layout), the `particleStatus` 1.21.2
+/// added to `client_information`, or the onGround bool 1.21.4 added to
+/// `move_vehicle`.
 pub(super) fn strip_last_byte(old_id: u32, payload: &[u8]) -> Vec<Vec<u8>> {
     let Some((_, body)) = payload.split_last() else {
         return Vec::new();

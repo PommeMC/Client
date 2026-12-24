@@ -1964,6 +1964,62 @@ fn translate_use_item_766() {
     );
 }
 
+/// Outbound `use_item_on` drops the `worldBorderHit` bool 1.21.2 added
+/// after `inside`; 1.21.2 keeps it.
+#[test]
+fn translate_use_item_on_767() {
+    let native = pomme_protocol::vanilla_fixtures::case("serverbound/use_item_on");
+    // Hand, block pos, direction, cursor floats, inside.
+    let border_at = 1 + 8 + 1 + 12 + 1;
+    assert_eq!(native[border_at], 0);
+    let old_payload = [&native[..border_at], &native[border_at + 1..]].concat();
+    for protocol in 763..=767 {
+        let frames = translation_for(protocol).translate_outbound_game_frame(game_frame(
+            Direction::Serverbound,
+            "use_item_on",
+            "serverbound/use_item_on",
+        ));
+        let mut expected = Vec::new();
+        wire::write_varint(
+            &mut expected,
+            old_id(protocol, Direction::Serverbound, "use_item_on"),
+        );
+        expected.extend_from_slice(&old_payload);
+        assert_eq!(frames, [expected], "protocol {protocol}");
+    }
+    let frames = translation_for(768).translate_outbound_game_frame(game_frame(
+        Direction::Serverbound,
+        "use_item_on",
+        "serverbound/use_item_on",
+    ));
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].ends_with(&native));
+}
+
+/// Outbound `move_vehicle` drops the onGround bool 1.21.4 appended; 1.21.4
+/// keeps it.
+#[test]
+fn translate_move_vehicle_768() {
+    let native = pomme_protocol::vanilla_fixtures::case("move_vehicle");
+    let frame = || game_frame(Direction::Serverbound, "move_vehicle", "move_vehicle");
+    for protocol in 763..=768 {
+        let mut expected = Vec::new();
+        wire::write_varint(
+            &mut expected,
+            old_id(protocol, Direction::Serverbound, "move_vehicle"),
+        );
+        expected.extend_from_slice(&native[..native.len() - 1]);
+        assert_eq!(
+            translation_for(protocol).translate_outbound_game_frame(frame()),
+            [expected],
+            "protocol {protocol}"
+        );
+    }
+    let frames = translation_for(769).translate_outbound_game_frame(frame());
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].ends_with(&native));
+}
+
 /// A 1.20.4 optional item (`bool + item + i8 count + NBT`) translates bare
 /// through `container_set_content` (whose trailing carried stack survives);
 /// the NBT drops.
