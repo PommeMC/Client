@@ -23,8 +23,7 @@ layout(location = 5) out vec2 v_diffuse;
 
 // `entity.vsh` for geometry already in world space: the positions are
 // anchor-relative and the normals world-space. The fragment stage picks the
-// front or back factor by winding, as PER_FACE_LIGHTING does, since a
-// billboard's normal is not its face normal.
+// front or back factor by winding, as PER_FACE_LIGHTING does.
 void main() {
     vec3 rel = position - camera_pos.xyz;
     gl_Position = view_proj * vec4(rel, 1.0);
@@ -33,8 +32,9 @@ void main() {
     v_light = light_lane_color(light);
     bool has_normal = dot(normal.xyz, normal.xyz) > 0.0;
     v_diffuse = has_normal
-        ? entity_face_diffuse(light, mat4(1.0), normal.xyz, camera_block.w)
+        ? face_diffuse(normalize(normal.xyz), camera_block.w)
         : vec2(1.0);
+    if (normal.w > 0.0) v_diffuse.y = v_diffuse.x;
     v_fog = total_fog_value(rel, fog_env, camera_pos.w, fog_color.w);
     v_fog_color = fog_color.rgb;
 }
