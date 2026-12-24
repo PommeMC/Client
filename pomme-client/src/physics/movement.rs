@@ -494,7 +494,7 @@ fn update_fly_state(
     let mut toggled = false;
     if player.may_fly {
         if player.game_mode == 3 {
-            // Spectator flight is forced on. TODO: spectator noclip
+            // Spectator flight is forced on.
             if !player.flying {
                 player.flying = true;
                 player.abilities_dirty = true;
@@ -876,6 +876,17 @@ fn apply_collision(
     sin_y_rot: f32,
     cos_y_rot: f32,
 ) {
+    if is_spectator(player.game_mode) {
+        player.position += *player.velocity;
+        player.on_ground = false;
+        player.on_ground_no_blocks = false;
+        player.main_supporting_block_pos = None;
+        player.horizontal_collision = false;
+        player.minor_horizontal_collision = false;
+        player.fall_distance = 0.0;
+        player.auto_jump_time = 0;
+        return;
+    }
     let aabb = player.bounding_box();
     let shift_down = input.performing_action(input::Action::Sneak);
     let ctx = collision_context(player, shift_down);
@@ -3030,6 +3041,28 @@ mod tests {
             (sin, cos),
         );
         player.auto_jump_time == 1
+    }
+
+    #[test]
+    fn only_spectators_fly_through_a_wall_and_floor() {
+        for mode in [1, 3] {
+            let (chunks, mut player, _) = auto_jump_scene();
+            place(&chunks, "stone", (8, 64, 9));
+            place(&chunks, "stone", (8, 65, 9));
+            player.game_mode = mode;
+            player.may_fly = true;
+            player.flying = true;
+            player.velocity = Velocity::new(0.0, -0.5, 1.0);
+            tick_in(&mut player, &chunks, &BlockTags::default(), false);
+            if mode == 3 {
+                assert_eq!(*player.position, dvec3(8.5, 63.5, 9.5));
+                assert!(!player.on_ground && !player.horizontal_collision);
+                assert!(player.main_supporting_block_pos.is_none());
+            } else {
+                assert_eq!(player.position.y, 64.0);
+                assert!(player.position.z < 9.0);
+            }
+        }
     }
 
     #[test]
