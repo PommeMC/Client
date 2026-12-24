@@ -544,6 +544,8 @@ pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut
     });
 }
 
+/// `LevelEvent.SOUND_EXTINGUISH_FIRE`.
+const EXTINGUISH_FIRE_EVENT: u32 = 1009;
 /// `LevelEventHandler` case 2004, a spawner's spawn.
 const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
 const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
@@ -3845,8 +3847,8 @@ impl AppCore {
                     pos,
                     data,
                 } => {
-                    // Vanilla `LevelEventHandler` case 2001 (block break) and 1009
-                    // (fire extinguished). The server excludes the breaking player from the
+                    // Vanilla `LevelEventHandler` case 2001 (block break).
+                    // The server excludes the breaking player from the
                     // broadcast; the local break's effects come from
                     // `predict_destroy`. TODO: the other level events.
                     // 1010/1011 (jukebox start/stop) only notify nearby
@@ -3864,7 +3866,7 @@ impl AppCore {
                                 .add_spawner_particles(at, renderer.camera_render_position());
                         }
                     }
-                    if event_type == 1009 {
+                    if event_type == EXTINGUISH_FIRE_EVENT {
                         crate::player::interaction::play_fire_extinguish_sound(
                             &self.audio,
                             pos,

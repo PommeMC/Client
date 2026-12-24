@@ -190,11 +190,13 @@ struct PlayerExpect {
     player: PlayerFields,
 }
 
-/// A sound event the client played recently, e.g. `block.note_block.harp`.
+/// A sound event the client played recently, e.g. `block.note_block.harp`, or
+/// with `played = false` one it didn't.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SoundExpect {
     sound: String,
+    played: Option<bool>,
 }
 
 /// The HUD text; each field is checked when given.
@@ -1039,10 +1041,11 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                 || format!("player is {seen:?}"),
             )
         }
-        Expect::Sound(SoundExpect { sound }) => {
+        Expect::Sound(SoundExpect { sound, played }) => {
             let recent = core.audio.recent_sounds();
-            ensure(recent.contains(sound), || {
-                format!("{sound} not played; recent: {recent:?}")
+            let played = played.unwrap_or(true);
+            ensure(recent.contains(sound) == played, || {
+                format!("expected {sound} played = {played}; recent: {recent:?}")
             })
         }
         Expect::Hud(HudExpect { hud: want }) => {
