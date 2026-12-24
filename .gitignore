@@ -4,3 +4,9 @@
 /logs
 /tools/stategen/out
 __pycache__/
+/tfg-source
+/tfg-extracted
+/jars
+*.jar
+*.mrpack
+!pomme-android/gradle/wrapper/gradle-wrapper.jar

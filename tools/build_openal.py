@@ -72,7 +72,7 @@ def fetch_source(tag, expected_sha256):
     return source
 
 
-def android_build():
+def android_build(abi):
     """CMake and its flags."""
     cmake_bin = env_path("ANDROID_HOME") / "cmake" / ANDROID_CMAKE_VERSION / "bin"
     toolchain = env_path("ANDROID_NDK_HOME") / "build" / "cmake" / "android.toolchain.cmake"
@@ -80,7 +80,7 @@ def android_build():
         "-G", "Ninja",
         f"-DCMAKE_MAKE_PROGRAM={cmake_bin / 'ninja'}",
         f"-DCMAKE_TOOLCHAIN_FILE={toolchain}",
-        "-DANDROID_ABI=arm64-v8a",
+        f"-DANDROID_ABI={abi}",
         f"-DANDROID_PLATFORM={ANDROID_PLATFORM}",
         # One self-contained library rather than a libc++_shared.so beside it.
         "-DANDROID_STL=c++_static",
@@ -99,11 +99,14 @@ def ios_build(sdk):
     return "cmake", flags
 
 
-def build(source, tag, platform):
-    cmake, flags = (
-        android_build() if platform == "android" else ios_build(IOS_SDKS[platform])
-    )
-    build_dir = WORK_DIR / f"build-{tag}-{platform}"
+def build(source, tag, platform, abi=None):
+    if platform == "android":
+        cmake, flags = android_build(abi or "arm64-v8a")
+        build_suffix = f"android-{abi or 'arm64-v8a'}"
+    else:
+        cmake, flags = ios_build(IOS_SDKS[platform])
+        build_suffix = platform
+    build_dir = WORK_DIR / f"build-{tag}-{build_suffix}"
     subprocess.run(
         [
             cmake,
@@ -128,6 +131,7 @@ def build(source, tag, platform):
     return built
 
 
+ANDROID_ABIS = ("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
 IOS_SDKS = {"ios": "iphoneos", "ios-simulator": "iphonesimulator"}
 PRODUCTS = {
     "android": "libopenal.so",
@@ -140,6 +144,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("platform", choices=PRODUCTS)
     parser.add_argument("out_dir", metavar="out-dir")
+    parser.add_argument(
+        "--abi",
+        choices=ANDROID_ABIS,
+        default="arm64-v8a",
+        help="Android ABI to compile (default: arm64-v8a; ignored on iOS)",
+    )
     args = parser.parse_args()
 
     _, _, source = read_manifest()
@@ -148,14 +158,15 @@ def main():
     tag, expected_sha256 = source
 
     out = Path(args.out_dir) / PRODUCTS[args.platform]
+    stamp_key = f"android-{args.abi}" if args.platform == "android" else args.platform
     # Kept out of the output directory, which gets packed into the app.
-    stamp = WORK_DIR / f"staged-{args.platform}"
+    stamp = WORK_DIR / f"staged-{stamp_key}"
     staged = f"{tag} {out.resolve()}"
     if out.exists() and stamp.is_file() and stamp.read_text() == staged:
         print(f"{out} is already OpenAL Soft {tag}")
         return
 
-    built = build(fetch_source(tag, expected_sha256), tag, args.platform)
+    built = build(fetch_source(tag, expected_sha256), tag, args.platform, abi=args.abi)
     out.parent.mkdir(parents=True, exist_ok=True)
     if built.is_dir():
         shutil.rmtree(out, ignore_errors=True)
