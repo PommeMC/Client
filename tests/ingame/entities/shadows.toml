@@ -9,12 +9,6 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode creative"
 
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
 # A pillar to look down from.
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
@@ -56,22 +50,20 @@ expect = { item_entity = "diamond", count = 16 }
 [[step]]
 look_at = [0.5, -60.0, 5.0]
 
-# Chat fades after 10 seconds.
 [[step]]
-wait_ms = 11000
+wait_ticks = 40
 
 [[step]]
 screenshot = "day"
 
 [[step]]
 chat = "/time set 18000"
-
-[[step]]
-wait_ms = 11000
-
 # Monsters that spawned in the dark, out of the shot.
 [[step]]
 chat = "/kill @e[type=!player,type=!pig,type=!item]"
+
+[[step]]
+wait_ticks = 60
 
 [[step]]
 screenshot = "night"
@@ -82,8 +74,3 @@ chat = "/kill @e[type=!player]"
 [[step]]
 chat = "/fill -3 -60 0 3 -58 7 minecraft:air"
 
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
-chat = "/gamerule advance_time true"

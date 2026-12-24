@@ -144,7 +144,7 @@ pub struct Click {
 }
 
 /// Client options to change; fields left out keep their value.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OptionSet {
     pub main_hand: Option<Hand>,
@@ -505,6 +505,7 @@ pub struct PlayerInfo {
     pub effects: Vec<&'static str>,
     pub max_health: Option<f64>,
     pub raining: bool,
+    pub sky_flash: bool,
     /// Whether the first-person hand is drawn.
     pub hand: bool,
     /// The dimension, e.g. `overworld`.
@@ -520,6 +521,8 @@ pub struct PlayerInfo {
     pub using_item: bool,
     /// Gliding on an elytra.
     pub fall_flying: bool,
+    /// The arm's swing is under way.
+    pub swinging: bool,
 }
 
 pub fn player(game: &GameState) -> PlayerInfo {
@@ -535,6 +538,7 @@ pub fn player(game: &GameState) -> PlayerInfo {
             .attributes
             .value(crate::attribute::AttributeKind::MaxHealth),
         raining: game.sky_state.rain_level > 0.0,
+        sky_flash: game.sky_flashing(),
         hand: crate::app::phases::in_game::renders_first_person_hand(game),
         dimension: bare(&game.dimension),
         day_time: game.sky_state.day_time,
@@ -548,6 +552,7 @@ pub fn player(game: &GameState) -> PlayerInfo {
             .map_or("", |effect| effect.id()),
         using_item: game.interaction.is_using_item(),
         fall_flying: player.fall_flying,
+        swinging: game.interaction.arm_swinging(),
     }
 }
 

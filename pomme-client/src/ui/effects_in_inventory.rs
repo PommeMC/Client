@@ -32,6 +32,7 @@ pub fn push(
     screen_w: f32,
     cursor: (f32, f32),
     effects: &ActiveMobEffects,
+    tick_rate: f32,
     spans_width_fn: SpansWidthFn<'_>,
 ) -> Option<Vec<TooltipLine>> {
     let available = available_width(panel, screen_w);
@@ -56,7 +57,7 @@ pub fn push(
     let mut tooltip = None;
     for effect in &sorted {
         let name = vec![TextSpan::new(effect_name(effect), WHITE)];
-        let duration_text = format_duration(effect);
+        let duration_text = format_duration(effect, tick_rate);
         let duration = vec![TextSpan::new(duration_text.clone(), rgb(0x80_8080))];
 
         let name_width = width(&name);
@@ -136,14 +137,13 @@ fn effect_name(effect: &MobEffectInstance) -> String {
     name
 }
 
-/// Vanilla `MobEffectUtil.formatDuration` at scale 1.
-// TODO: vanilla divides by the server's tick rate (`TickRateManager`), which
-// isn't tracked yet; this assumes the default 20.
-fn format_duration(effect: &MobEffectInstance) -> String {
+/// Vanilla `MobEffectUtil.formatDuration` at scale 1, in seconds of the
+/// server's `tick_rate`.
+fn format_duration(effect: &MobEffectInstance, tick_rate: f32) -> String {
     if effect.duration == crate::mob_effect::INFINITE_DURATION {
         return translated("effect.duration.infinite");
     }
-    format_tick_duration(effect.duration, 20.0)
+    format_tick_duration(effect.duration, tick_rate)
 }
 
 /// Vanilla `StringUtil.formatTickDuration`.

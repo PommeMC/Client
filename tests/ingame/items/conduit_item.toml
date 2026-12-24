@@ -1,0 +1,34 @@
+# A conduit in the hotbar, in hand and dropped draws its shell.
+
+[[step]]
+chat = "/clear"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+chat = "/give @s minecraft:conduit"
+
+[[step]]
+expect = { slot = 36, item = "conduit" }
+
+[[step]]
+chat = "/summon minecraft:item 0.5 -60 3.5 {Item:{id:\"minecraft:conduit\",count:1},NoGravity:1b,Motion:[0.0,0.0,0.0]}"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+screenshot = "item"
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/clear"

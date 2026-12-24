@@ -181,7 +181,8 @@ fn encode_and_write(
     dir: &Path,
     target: Option<PathBuf>,
 ) -> Result<String, String> {
-    // Vanilla screenshots are opaque RGB; drop alpha and reorder BGRA if needed.
+    // Vanilla screenshots are opaque RGB; drop alpha and reorder BGRA if
+    // needed.
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
     for px in pixels.as_chunks::<4>().0 {
         if bgra {

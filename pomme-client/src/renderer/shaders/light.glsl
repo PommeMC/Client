@@ -24,9 +24,9 @@ float mix_light(vec2 light) {
 // camera's `light_mode` (`camera_block.w`: 1 the nether, 2 an entity in a GUI
 // box, posed in its view space, which looks down -z): x is the front face's
 // factor, y the back face's. Vanilla's EMISSIVE layers (a negative light lane,
-// see `light_lane_color`) take none.
+// see `light_lane_color`) take none, nor do its NO_CARDINAL_LIGHTING ones.
 vec2 entity_face_diffuse(float lane, mat4 model, vec3 normal, int light_mode) {
-    if (lane < 0.0) return vec2(1.0);
+    if (lane < 0.0 || lane >= NO_CARDINAL_LIGHTING) return vec2(1.0);
     vec3 world_normal = normalize(transpose(inverse(mat3(model))) * normal);
     vec2 light = light_mode == 2
         ? entity_in_ui_light(world_normal)

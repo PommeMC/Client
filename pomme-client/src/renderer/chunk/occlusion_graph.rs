@@ -325,8 +325,8 @@ pub fn compute_visible_mask(
             if cone & face.opposite().bit() != 0 {
                 continue;
             }
-            // A sightline must cross this section from an entered face to `face`.
-            // The start node (no source) may exit any direction.
+            // A sightline must cross this section from an entered face to
+            // `face`. The start node (no source) may exit any direction.
             if source != 0
                 && !Face::ALL
                     .into_iter()
@@ -334,9 +334,9 @@ pub fn compute_visible_mask(
             {
                 continue;
             }
-            // Distant sections also get a coarse ray-march back to the camera: if a
-            // step lands in a section the walk never reached, the line of sight is
-            // blocked, so don't propagate.
+            // Distant sections also get a coarse ray-march back to the camera:
+            // if a step lands in a section the walk never reached, the line of
+            // sight is blocked, so don't propagate.
             if distant
                 && ray_occluded(
                     &grid,
@@ -547,7 +547,8 @@ impl Walk {
         for &pos in columns {
             let near = column_is_near(pos, self.eye);
             // Near columns always draw fully; otherwise a column draws only the
-            // sections the graph proved occlusion-visible (none => fully hidden).
+            // sections the graph proved occlusion-visible (none => fully
+            // hidden).
             let mask = if near {
                 full
             } else {
@@ -709,10 +710,10 @@ mod tests {
 
     #[test]
     fn open_grid_reaches_every_section() {
-        // No visibility data => every section is see-through; the walk must reach
-        // every section within render distance (monotonic paths cover the box).
-        // rd > the advanced-culling distance so the ray-march runs too — in open
-        // space it must never false-cull.
+        // No visibility data => every section is see-through; the walk must
+        // reach every section within render distance (monotonic paths cover the
+        // box). rd > the advanced-culling distance so the ray-march runs too —
+        // in open space it must never false-cull.
         let section_vis = HashMap::new();
         let sc = 8;
         let rd = 6;
@@ -732,8 +733,8 @@ mod tests {
 
     #[test]
     fn solid_wall_hides_sections_behind_it() {
-        // A solid section directly north of the camera should block the sections
-        // beyond it (same row) from being reached.
+        // A solid section directly north of the camera should block the
+        // sections beyond it (same row) from being reached.
         let mut section_vis = HashMap::new();
         section_vis.insert((ChunkPos::new(0, -1), 4), VisibilitySet::none());
         let eye = DVec3::new(8.0, 72.0, 8.0);

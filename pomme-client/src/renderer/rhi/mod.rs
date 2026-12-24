@@ -764,6 +764,10 @@ impl BlendComponent {
         src: BlendFactor::SrcAlpha,
         dst: BlendFactor::OneMinusSrcAlpha,
     };
+    const ADDITIVE: Self = Self {
+        src: BlendFactor::SrcAlpha,
+        dst: BlendFactor::One,
+    };
     const PREMULTIPLIED_OVER: Self = Self {
         src: BlendFactor::One,
         dst: BlendFactor::OneMinusSrcAlpha,
@@ -786,11 +790,12 @@ impl BlendState {
         color: BlendComponent::PREMULTIPLIED_OVER,
         alpha: BlendComponent::PREMULTIPLIED_OVER,
     };
+    pub const LIGHTNING: Self = Self {
+        color: BlendComponent::ADDITIVE,
+        alpha: BlendComponent::ADDITIVE,
+    };
     pub const OVERLAY: Self = Self {
-        color: BlendComponent {
-            src: BlendFactor::SrcAlpha,
-            dst: BlendFactor::One,
-        },
+        color: BlendComponent::ADDITIVE,
         alpha: BlendComponent::REPLACE,
     };
     pub const INVERT: Self = Self {

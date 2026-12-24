@@ -1,4 +1,5 @@
 # A plain and a dangerous wither skull held still, from the front and above.
+# The plain one is set alight, which never shows on a skull.
 
 [[step]]
 wait_ms = 2000
@@ -19,7 +20,7 @@ chat = "/tp @s 0.5 -60 3.5 180 20"
 expect = { player = { position = [0.5, -60.0, 3.5] } }
 
 [[step]]
-chat = "/summon minecraft:wither_skull -0.5 -60 1.5 {NoGravity:1b,Motion:[0.0,0.0,0.0],Rotation:[20f,10f]}"
+chat = "/summon minecraft:wither_skull -0.5 -60 1.5 {NoGravity:1b,HasVisualFire:1b,Motion:[0.0,0.0,0.0],Rotation:[20f,10f]}"
 
 [[step]]
 expect = { entity = "wither_skull" }
@@ -27,12 +28,14 @@ expect = { entity = "wither_skull" }
 [[step]]
 chat = "/summon minecraft:wither_skull 1.5 -60 1.5 {NoGravity:1b,dangerous:1b,Motion:[0.0,0.0,0.0],Rotation:[20f,10f]}"
 
-# Chat fades after 10 seconds.
 [[step]]
-wait_ms = 11000
+wait_ms = 1000
 
 [[step]]
 screenshot = "front"
+
+[[step]]
+chat = "/setblock 0 -58 1 barrier"
 
 [[step]]
 chat = "/tp @s 0.5 -57 1.5 0 90"
@@ -47,10 +50,13 @@ wait_ms = 500
 screenshot = "above"
 
 [[step]]
+chat = "/setblock 0 -58 1 air"
+
+[[step]]
 chat = "/kill @e[type=!player]"
 
 [[step]]
-wait_ms = 1500
+expect = { gone = "wither_skull" }
 
 [[step]]
 chat = "/gamerule advance_time true"

@@ -9,12 +9,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 1000.5 -60 -2.5 0 40"
 
 # The chunks are loaded once the client has them.
@@ -225,5 +219,3 @@ chat = "/fill 1000 -60 0 1000 -58 0 minecraft:air"
 [[step]]
 chat = "/fill 996 -45 7 1004 -45 8 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"
