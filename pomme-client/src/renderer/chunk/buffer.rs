@@ -1234,6 +1234,14 @@ impl Arena {
     }
 }
 
+/// The `frame_seq` at which a slice retired at `frame_seq` can be reused. That
+/// frame may draw it, and the next one still records the copy into it when it
+/// was uploaded and replaced between the two, so it's the next one that has to
+/// be off the GPU.
+fn reclaim_at(frame_seq: u64) -> u64 {
+    frame_seq + 1 + MAX_FRAMES_IN_FLIGHT as u64
+}
+
 /// The arena that can be drawn from and allocated in: neither destroyed nor
 /// doomed.
 fn live(slot: &Option<Arena>) -> Option<&Arena> {
@@ -1462,8 +1470,7 @@ pub struct ChunkBufferStore {
     /// `begin_frame`.
     frame_seq: u64,
     /// Slices freed by a re-mesh, unload, eviction or compaction, each tagged
-    /// with the `frame_seq` at which it's safe to reclaim
-    /// (`MAX_FRAMES_IN_FLIGHT` out, so no in-flight frame still draws it).
+    /// with the `frame_seq` at which it's safe to reclaim ([`reclaim_at`]).
     /// Drained in `begin_frame`.
     pending_free: VecDeque<(u64, Slice)>,
 }
@@ -1717,6 +1724,10 @@ impl ChunkBufferStore {
         const PENDING_FREE_DRAIN_THRESHOLD: usize = 8192;
         if self.pending_free.len() > PENDING_FREE_DRAIN_THRESHOLD {
             device.wait_idle();
+            // Copies still waiting for a frame may write the slices.
+            if self.has_pending() {
+                self.flush_now(device);
+            }
             while let Some((_, slice)) = self.pending_free.pop_front() {
                 self.reclaim(slice);
             }
@@ -2303,11 +2314,11 @@ impl ChunkBufferStore {
         dropped.iter().map(|s| s.section_index).collect()
     }
 
-    /// Defer returning slices to the arenas until `MAX_FRAMES_IN_FLIGHT`
-    /// frames have passed, so the GPU can't still be reading them from an
-    /// in-flight frame. Use for slices that were potentially drawn.
+    /// Defer returning slices to the arenas until [`reclaim_at`], so the GPU
+    /// can't still be reading or filling them in an in-flight frame. Use for
+    /// slices that were potentially drawn or uploaded to.
     fn retire_slices(&mut self, slices: impl IntoIterator<Item = Slice>) {
-        let retire_at = self.frame_seq + MAX_FRAMES_IN_FLIGHT as u64;
+        let retire_at = reclaim_at(self.frame_seq);
         for slice in slices {
             self.pending_free.push_back((retire_at, slice));
         }
@@ -3380,6 +3391,18 @@ mod tests {
         // A hitch counts as the longest gap.
         assert_eq!(upload_budget(ms(100)), ms(25));
         assert_eq!(upload_budget(ms(2_000)), ms(25));
+    }
+
+    #[test]
+    fn a_retired_slice_outlives_the_frame_that_copies_into_it() {
+        let retired = 10;
+        // `upload_batch` runs between frames: the next one records its copies.
+        let copied = retired + 1;
+        // `begin_frame` has waited for the frame `MAX_FRAMES_IN_FLIGHT` ago.
+        let done = |frame_seq: u64| frame_seq - MAX_FRAMES_IN_FLIGHT as u64;
+        assert!(done(reclaim_at(retired)) >= copied);
+        // And no longer than that.
+        assert!(done(reclaim_at(retired) - 1) < copied);
     }
 
     /// Every section's `meta_index` finds its own meta.
