@@ -66,6 +66,12 @@ var_int_component!(
     amount,
     1..=i32::MAX
 );
+var_int_component!(
+    /// Vanilla `DataComponents.MAP_ID`: the map a filled map shows.
+    MapId,
+    id,
+    i32::MIN..=i32::MAX
+);
 
 /// Vanilla `DataComponents.UNBREAKABLE`: a unit, the item never takes damage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

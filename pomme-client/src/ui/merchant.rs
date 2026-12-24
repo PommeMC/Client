@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use pomme_item::ItemStack;
 
+use super::chat::TooltipContext;
 use super::common::{
     FONT_SIZE, SLOT_SIZE, hit_test, push_button, push_item_count, push_item_decorations,
     push_item_glyph, push_item_icon_with_owner, push_stack_tooltip, push_tooltip,
@@ -282,7 +283,7 @@ pub fn build_merchant(
     slots: &[ItemStack],
     title: &str,
     state: &mut MerchantState,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext,
     advanced_tooltips: bool,
     cursor_item: &ItemStack,
     drag: &mut Option<DragState>,
@@ -428,7 +429,7 @@ pub fn build_merchant(
                 elements,
                 offer,
                 gx.floor() - BUTTON_X,
-                registries,
+                tooltip,
                 advanced_tooltips,
                 cursor,
                 (screen_w, screen_h),
@@ -704,7 +705,7 @@ fn button_tooltip(
     elements: &mut Vec<MenuElement>,
     offer: &Offer,
     x: f32,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext,
     advanced: bool,
     cursor: (f32, f32),
     screen: (f32, f32),
@@ -721,7 +722,7 @@ fn button_tooltip(
     };
     if let ItemStack::Present(data) = &stack {
         push_stack_tooltip(
-            elements, data, registries, advanced, cursor, screen.0, screen.1, gs,
+            elements, data, tooltip, advanced, cursor, screen.0, screen.1, gs,
         );
     }
 }

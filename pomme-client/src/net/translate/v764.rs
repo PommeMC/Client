@@ -37,6 +37,7 @@ impl Ids764 {
                 .and_then(|()| transcode_chat_type(&mut cur, &mut out)),
             i if i == self.player_info_id => transcode_player_info(&mut cur, &mut out),
             i if i == self.command_suggestions_id => transcode_suggestions(&mut cur, &mut out),
+            i if i == self.map_item_data_id => transcode_map_item_data(&mut cur, &mut out),
             _ => return None,
         };
         Some(walked.map(|()| {
@@ -44,6 +45,21 @@ impl Ids764 {
             out
         }))
     }
+}
+
+/// The 1.20.2 `map_item_data` up to its colour patch, which is unchanged:
+/// each decoration's optional name transcodes.
+fn transcode_map_item_data(cur: &mut Cursor<&[u8]>, out: &mut Vec<u8>) -> Option<()> {
+    copy_varint(cur, out)?; // map id
+    copy_bytes(cur, out, 2)?; // scale, locked
+    copy_optional(cur, out, |cur, out| {
+        for _ in 0..copy_varint(cur, out)? {
+            copy_varint(cur, out)?; // type
+            copy_bytes(cur, out, 3)?; // x, y, rot
+            copy_optional(cur, out, transcode_component)?;
+        }
+        Some(())
+    })
 }
 
 /// Rewrites the 1.20.2 `set_score`: the method byte is gone (a REMOVE

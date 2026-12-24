@@ -25,6 +25,7 @@ mod hud_wire;
 pub mod item_codec;
 pub mod known_packs;
 mod lifecycle_wire;
+mod map_wire;
 mod player_info_wire;
 mod player_wire;
 mod recipe_wire;
@@ -59,6 +60,7 @@ use crate::entity::components::Position;
 use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::chunk::HeightmapKind;
+use crate::world::map_data::MapUpdate;
 
 /// A packet's per-column light payload (chunk load or standalone update):
 /// present sections listed in `*_updates`, selected by `*_y_mask`, with
@@ -236,6 +238,7 @@ pub enum NetworkEvent {
         entity_id: i32,
         slots: Vec<(EquipmentSlot, ItemStack)>,
     },
+    MapItemData(MapUpdate),
     Waypoint {
         operation: pomme_protocol::waypoint::WaypointOperation,
         waypoint: pomme_protocol::waypoint::TrackedWaypoint,

@@ -7,6 +7,7 @@ use pomme_item::defaults::ItemKindExt;
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::{DataComponentKind, ItemKind};
 
+use super::chat::TooltipContext;
 use super::common::{
     self, FONT_SIZE, SLOT_LABEL_COLOR, SLOT_SIZE, SLOT_STRIDE, WHITE, hit_test, push_slot, rgb,
 };
@@ -516,7 +517,7 @@ pub fn build_creative_inventory(
     drop: Option<bool>,
     can_drop: bool,
     inventory: &Inventory,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext,
     gs: f32,
     advanced_tooltips: bool,
     left_held: bool,
@@ -592,7 +593,7 @@ pub fn build_creative_inventory(
 
     let size = SLOT_SIZE * scale;
     let tt = TooltipCtx {
-        registries,
+        tooltip,
         cursor,
         screen_w,
         screen_h,
@@ -1104,7 +1105,7 @@ fn item_or_empty(slots: &[ItemStack], idx: usize) -> ItemStack {
 }
 
 struct TooltipCtx<'a> {
-    registries: &'a crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext<'a>,
     cursor: (f32, f32),
     screen_w: f32,
     screen_h: f32,
@@ -1166,12 +1167,12 @@ fn tabs_containing(kind: ItemKind, operator_tab: bool) -> &'static [&'static str
 // TODO: the search tab's matching item tags, which follow the name there.
 fn build_item_tooltip_lines(
     data: &ItemStackData,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext,
     advanced: bool,
     tab_names: bool,
     operator_tab: bool,
 ) -> Vec<TooltipLine> {
-    let mut lines = super::chat::stack_tooltip_lines(data, registries, advanced);
+    let mut lines = super::chat::stack_tooltip_lines(data, tooltip, advanced);
     if tab_names && !lines.is_empty() {
         lines.splice(1..1, tab_name_lines(data, operator_tab));
     }
@@ -1205,7 +1206,7 @@ fn push_item_tooltip(
             y: tt.cursor.1,
             lines: build_item_tooltip_lines(
                 data,
-                tt.registries,
+                tt.tooltip,
                 tt.advanced,
                 tab_names,
                 tt.operator_tab,
@@ -2008,7 +2009,10 @@ mod tests {
             frame.drop,
             !frame.throttled,
             inventory,
-            &Default::default(),
+            TooltipContext {
+                registries: &Default::default(),
+                maps: &Default::default(),
+            },
             2.0,
             false,
             false,
