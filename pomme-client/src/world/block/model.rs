@@ -923,13 +923,14 @@ fn parse_item_tint_sources(
         .collect()
 }
 
-/// The key `blockstates/(glow_)item_frame.json`'s model for `map=false`
-/// bakes under: its path behind a `#`, which no item definition's id holds.
-pub fn item_frame_model_key(glow: bool) -> &'static str {
-    if glow {
-        "#block/glow_item_frame"
-    } else {
-        "#block/item_frame"
+/// The key `blockstates/(glow_)item_frame.json`'s model for `map` bakes
+/// under: its path behind a `#`, which no item definition's id holds.
+pub fn item_frame_model_key(glow: bool, map: bool) -> &'static str {
+    match (glow, map) {
+        (false, false) => "#block/item_frame",
+        (false, true) => "#block/item_frame_map",
+        (true, false) => "#block/glow_item_frame",
+        (true, true) => "#block/glow_item_frame_map",
     }
 }
 
@@ -1203,8 +1204,8 @@ pub fn bake_item_models(
 
     // `BlockStateDefinitions.getItemFrameFakeState`'s models, which
     // `ItemFrameRenderer` draws the frame with.
-    for glow in [false, true] {
-        let key = item_frame_model_key(glow);
+    for (glow, map) in [(false, false), (false, true), (true, false), (true, true)] {
+        let key = item_frame_model_key(glow, map);
         let resolved = resolve_model(key.trim_start_matches('#'), inputs, &mut model_cache);
         if let Some(baked) = bake_resolved_model(&resolved, 0, 0, false, Tint::None) {
             item_models.insert(key.to_string(), baked);

@@ -1,0 +1,165 @@
+# A filled map held in first person: in both hands at two pitches, in one
+# hand beside an offhand item, in the offhand, one with no data, and dropped.
+
+[[step]]
+option = { gui_scale = 3 }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [0, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/fill 2 -61 -6 8 -61 6 minecraft:water"
+
+[[step]]
+chat = "/fill -8 -61 -6 -2 -61 6 minecraft:sand"
+
+[[step]]
+chat = "/setblock 1 -60 1 minecraft:white_banner{CustomName:\"Home\"}"
+
+[[step]]
+expect = { block = "white_banner", at = [1, -60, 1] }
+
+[[step]]
+chat = "/give @s minecraft:map"
+
+[[step]]
+expect = { slot = 36, item = "map" }
+
+[[step]]
+look_at = [0.5, -40.0, 0.6]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { slot = 36, item = "filled_map", components = ["map_id"] }
+timeout_ms = 5000
+
+# One press: a held use repeats, and a second use takes the marker off.
+[[step]]
+look_at = [1.5, -59.5, 1.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 50
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 60"
+
+# The vignette eases toward the light level by 1% a frame.
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "two_handed_down"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "two_handed_level"
+
+[[step]]
+chat = "/item replace entity @s weapon.offhand with minecraft:stick"
+
+[[step]]
+expect = { slot = 45, item = "stick" }
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 30"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "one_handed"
+
+[[step]]
+chat = "/item replace entity @s weapon.offhand from entity @s hotbar.0"
+
+[[step]]
+chat = "/item replace entity @s hotbar.0 with minecraft:air"
+
+[[step]]
+expect = { slot = 45, item = "filled_map" }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "offhand"
+
+[[step]]
+chat = "/item replace entity @s weapon.offhand with minecraft:air"
+
+[[step]]
+chat = "/item replace entity @s hotbar.0 with minecraft:filled_map[map_id=999]"
+
+[[step]]
+expect = { slot = 36, item = "filled_map" }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "no_data"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/summon item 0.5 -60.9 2.5 {Item:{id:\"minecraft:filled_map\",count:1},Age:-32768,PickupDelay:32767,NoGravity:1b}"
+
+[[step]]
+chat = "/tp @s 0.5 -59.5 0.5 0 50"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "dropped"
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/setblock 1 -60 1 minecraft:air"
+
+[[step]]
+chat = "/fill -8 -61 -6 8 -61 6 minecraft:grass_block"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+option = { gui_scale = 0 }

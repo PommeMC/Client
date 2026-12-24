@@ -17,6 +17,7 @@ pub mod held_item;
 pub mod item_display;
 pub mod item_entity;
 pub mod lightmap;
+pub mod map;
 pub mod menu_overlay;
 pub mod nameplate;
 pub mod panorama;

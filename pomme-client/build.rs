@@ -207,6 +207,7 @@ fn main() {
         ("world_text.vert", shaderc::ShaderKind::Vertex),
         ("world_text_see_through.vert", shaderc::ShaderKind::Vertex),
         ("world_text.frag", shaderc::ShaderKind::Fragment),
+        ("map.frag", shaderc::ShaderKind::Fragment),
         ("world_border.vert", shaderc::ShaderKind::Vertex),
         ("world_border.frag", shaderc::ShaderKind::Fragment),
     ];

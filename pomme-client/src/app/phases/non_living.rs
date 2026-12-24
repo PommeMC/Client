@@ -6,6 +6,7 @@
 //! orbs as custom geometry.
 
 use glam::{DVec3, Mat3, Mat4, Vec3};
+use pomme_item::components::MapId;
 use pomme_registry::builtin::EntityKind;
 
 use super::lightning;
@@ -33,8 +34,10 @@ use crate::renderer::pipelines::entity_renderer::{
 };
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
+use crate::renderer::pipelines::map::{self, FramedMap};
 use crate::world::block::item_model::DisplayContext;
 use crate::world::block::render_assets::BlockRenderView;
+use crate::world::map_data::MapStore;
 
 /// The draws one frame's non-living entities add.
 #[derive(Default)]
@@ -45,8 +48,12 @@ pub struct NonLivingRenders {
     pub moving_blocks: Vec<MovingBlockRender>,
     pub shadows: Vec<ShadowCaster>,
     pub text_displays: Vec<crate::renderer::pipelines::text_display::TextDisplayRenderInfo>,
+    pub framed_maps: Vec<FramedMap>,
 }
 
+/// `ItemFrameRenderer.BRIGHT_MAP_LIGHT_ADJUSTMENT`: a glow frame's map is
+/// lit this far below full bright.
+const BRIGHT_MAP_LIGHT_ADJUSTMENT: f32 = 30.0;
 /// `ExperienceOrbRenderer`'s `shadowRadius` and `shadowStrength`.
 const ORB_SHADOW: (f32, f32) = (0.15, 0.75);
 /// `TntRenderer`'s, `FallingBlockRenderer`'s and `EndCrystalRenderer`'s
@@ -79,6 +86,7 @@ pub struct Frame<'a> {
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
     pub mesh_dispatcher: &'a MeshDispatcher,
+    pub maps: &'a MapStore,
     /// The glowing outline's colour for an entity, by its glowing flag and
     /// UUID.
     pub outline: &'a dyn Fn(bool, uuid::Uuid) -> Option<u32>,
@@ -235,7 +243,9 @@ fn push_entity(
             }
             push_ground_item(out, renderer, e, pose, light(), outline);
         }
-        kind if is_item_frame(kind) => item_frame(out, renderer, e, relative, light(), outline),
+        kind if is_item_frame(kind) => {
+            item_frame(out, renderer, frame, e, relative, light(), outline);
+        }
         _ if e.display.is_some() => {
             super::display::push(out, renderer, frame, e, position, partial, light(), outline);
         }
@@ -762,12 +772,11 @@ fn tnt_overlay(fuse: f32) -> [f32; 4] {
 }
 
 /// `ItemFrameRenderer.submit`: the frame model against the wall, then the
-/// item (a map draws as its item too: pomme keeps no map data).
-// TODO: maps in frames (`MapRenderer`, the `map=true` frame model and the
-// 1x1 box) once the client keeps `MapItemSavedData`.
+/// map, if the client has its data, or else the item.
 fn item_frame(
     out: &mut NonLivingRenders,
     renderer: &mut Renderer,
+    frame: &Frame<'_>,
     e: &NonLivingEntity,
     relative: Vec3,
     light: LightLevels,
@@ -779,16 +788,38 @@ fn item_frame(
     let pose = Mat4::from_translation(relative + e.direction.step().as_vec3() * 0.46875)
         * Mat4::from_rotation_x(e.x_rot.to_radians())
         * Mat4::from_rotation_y((180.0 - e.y_rot).to_radians());
+    let map_id = e
+        .item
+        .as_ref()
+        .and_then(|stack| stack.component::<MapId>())
+        .map(|MapId { id }| id)
+        .filter(|&id| frame.maps.get(id).is_some());
     if !e.is_invisible() {
-        let frame = renderer.item_frame_model(glow);
+        let model = renderer.item_frame_model(glow, map_id.is_some());
         let corner = Mat4::from_translation(Vec3::splat(-0.5));
         out.items
-            .push(frame.submit(pose * corner, light, NO_OVERLAY, outline_color));
+            .push(model.submit(pose * corner, light, NO_OVERLAY, outline_color));
     }
     let Some(stack) = &e.item else {
         return;
     };
     let depth = if e.is_invisible() { 0.5 } else { 0.4375 };
+    let pose = pose * Mat4::from_translation(Vec3::new(0.0, 0.0, depth));
+    if let Some(id) = map_id {
+        let pose = map::framed_map_matrix(pose, e.frame_rotation);
+        if map::faces(pose, (frame.camera - frame.anchor).as_vec3()) {
+            out.framed_maps.push(FramedMap {
+                id,
+                pose,
+                light: if glow {
+                    LightLevels::FULL_BRIGHT.lane() - BRIGHT_MAP_LIGHT_ADJUSTMENT
+                } else {
+                    light.lane()
+                },
+            });
+        }
+        return;
+    }
     let Some((model, tints, fixed)) = renderer.item_context_draw(stack, DisplayContext::Fixed)
     else {
         return;
@@ -798,7 +829,6 @@ fn item_frame(
         outline_color,
         tints,
         model_matrix: pose
-            * Mat4::from_translation(Vec3::new(0.0, 0.0, depth))
             * Mat4::from_rotation_z((e.frame_rotation as f32 * 45.0).to_radians())
             * Mat4::from_scale(Vec3::splat(0.5))
             * fixed,
