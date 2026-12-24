@@ -3574,6 +3574,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::ZombieVillager
                 | EntityKind::Stray
                 | EntityKind::Bogged
+                | EntityKind::Parched
                 | EntityKind::WitherSkeleton
                 | EntityKind::Wolf
                 | EntityKind::Cat

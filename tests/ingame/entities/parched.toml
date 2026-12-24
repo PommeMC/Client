@@ -1,0 +1,56 @@
+# Parched next to a skeleton for scale: one bare with a bow, one in iron armour
+# with a stone sword, seen from the front and from behind.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+chat = '/summon minecraft:skeleton -1.5 -60 5.5 {NoAI:1b,Rotation:[160f,0f],equipment:{head:{id:"minecraft:leather_helmet",count:1},mainhand:{id:"minecraft:bow",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:parched 0.5 -60 5.5 {NoAI:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:bow",count:1}}}'
+
+[[step]]
+chat = '/summon minecraft:parched 2.5 -60 5.5 {NoAI:1b,Rotation:[200f,0f],equipment:{head:{id:"minecraft:iron_helmet",count:1},chest:{id:"minecraft:iron_chestplate",count:1},legs:{id:"minecraft:iron_leggings",count:1},feet:{id:"minecraft:iron_boots",count:1},mainhand:{id:"minecraft:stone_sword",count:1}}}'
+
+[[step]]
+expect = { entity = "skeleton" }
+
+[[step]]
+expect = { entity = "parched" }
+
+[[step]]
+look_at = [0.5, -59.0, 5.5]
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/tp @s 0.5 -60 10.5 180 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 10.5] } }
+
+[[step]]
+look_at = [0.5, -59.0, 5.5]
+
+[[step]]
+screenshot = "back"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+chat = "/kill @e[type=item]"
