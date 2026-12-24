@@ -13,10 +13,10 @@ chat = "/gamemode creative"
 chat = "/fill -3 -61 7 3 -61 7 minecraft:obsidian"
 
 [[step]]
-chat = "/tp @s 0.5 -59 0.5 0 10"
+chat = "/tp @s 0.5 -60 0.5 0 10"
 
 [[step]]
-expect = { player = { position = [0.5, -59.0, 0.5] } }
+expect = { player = { position = [0.5, -60.0, 0.5] } }
 
 [[step]]
 chat = "/summon minecraft:end_crystal -2.5 -60 7.5"

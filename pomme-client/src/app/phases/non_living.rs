@@ -23,7 +23,7 @@ use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::MeshDispatcher;
 use crate::renderer::chunk::moving_blocks::MovingBlockRender;
 use crate::renderer::entity_model::{
-    leash_knot_body_transform, llama_spit_body_transform, wither_skull_body_transform,
+    leash_knot_body_transform, llama_spit_body_transform, pack_normal, wither_skull_body_transform,
 };
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
@@ -163,8 +163,8 @@ fn push_entity(
             );
         }
     };
-    // TODO: a glowing painting's or orb's outline; the custom geometry has no
-    // outline pass.
+    // TODO: a glowing painting's, orb's or dragon fireball's outline; the
+    // custom geometry has no outline pass.
     if let Some(style) = non_living::thrown_item_style(e.kind) {
         // `ThrowableProjectile.shouldRenderAtSqrDistance`'s first two ticks,
         // and `Fireball`'s and `EyeOfEnder`'s copies of it, from the current
@@ -217,6 +217,10 @@ fn push_entity(
             variant_index: e.dangerous.into(),
             ..unturned(e, position, outline, light())
         }),
+        EntityKind::DragonFireball => {
+            out.quads
+                .push(dragon_fireball(relative, frame.orientation, light()));
+        }
         EntityKind::FireworkRocket => {
             // `FireworkRocketEntity.shouldRender`: never while boosting a
             // flyer.
@@ -467,6 +471,49 @@ fn unturned(
         light,
         ..Default::default()
     }
+}
+
+/// `DragonFireballRenderer.submit`.
+fn dragon_fireball(relative: Vec3, orientation: Mat3, light: LightLevels) -> CustomQuad {
+    CustomQuad {
+        texture: CustomTexture::DragonFireball,
+        render: CustomRender::CutoutNoCull,
+        corners: billboard(
+            relative,
+            orientation,
+            2.0,
+            [0.0, 0.0, 1.0, 1.0],
+            [255; 4],
+            light,
+        ),
+    }
+}
+
+/// A camera-facing square `size` wide, its bottom a quarter of that below
+/// `origin`, showing `[u0, v0, u1, v1]`. As in vanilla its normal is the
+/// camera's up, not its face normal.
+fn billboard(
+    origin: Vec3,
+    orientation: Mat3,
+    size: f32,
+    [u0, v0, u1, v1]: [f32; 4],
+    color: [u8; 4],
+    light: LightLevels,
+) -> [CustomVertex; 4] {
+    let normal = pack_normal(orientation * Vec3::Y);
+    [
+        (-0.5, -0.25, u0, v1),
+        (0.5, -0.25, u1, v1),
+        (0.5, 0.75, u1, v0),
+        (-0.5, 0.75, u0, v0),
+    ]
+    .map(|(x, y, u, v)| CustomVertex {
+        position: (origin + orientation * Vec3::new(x, y, 0.0) * size).into(),
+        uv: [u, v],
+        color,
+        normal,
+        light: light.lane(),
+    })
 }
 
 /// An item submitted under `ItemDisplayContext.GROUND` after `pose`.
@@ -782,26 +829,17 @@ fn orb(
     let rr = age / 2.0;
     let red = (((rr.sin() + 1.0) * 0.5) * 255.0) as u8;
     let blue = (((rr + 4.188_790_3).sin() + 1.0) * 0.1 * 255.0) as u8;
-    let pose = Mat4::from_translation(relative + Vec3::new(0.0, 0.1, 0.0))
-        * Mat4::from_mat3(orientation)
-        * Mat4::from_scale(Vec3::splat(0.3));
-    let normal = crate::renderer::entity_model::pack_normal(orientation * Vec3::Y);
-    let vertex = |x: f32, y: f32, u: f32, v: f32| CustomVertex {
-        position: pose.transform_point3(Vec3::new(x, y, 0.0)).into(),
-        uv: [u, v],
-        color: [red, 255, blue, 128],
-        normal,
-        light: light.lane(),
-    };
     CustomQuad {
         texture: CustomTexture::ExperienceOrb,
         render: CustomRender::Translucent,
-        corners: [
-            vertex(-0.5, -0.25, u0, v1),
-            vertex(0.5, -0.25, u1, v1),
-            vertex(0.5, 0.75, u1, v0),
-            vertex(-0.5, 0.75, u0, v0),
-        ],
+        corners: billboard(
+            relative + Vec3::Y * 0.1,
+            orientation,
+            0.3,
+            [u0, v0, u1, v1],
+            [red, 255, blue, 128],
+            light,
+        ),
     }
 }
 
@@ -845,7 +883,7 @@ fn painting(
                 position: pose.transform_point3(Vec3::new(x, y, z)).into(),
                 uv: [u, v],
                 color: [255; 4],
-                normal: crate::renderer::entity_model::pack_normal(rotation * normal),
+                normal: pack_normal(rotation * normal),
                 light,
             };
             let quad = |texture: &CustomTexture, corners| CustomQuad {
@@ -958,6 +996,19 @@ mod tests {
             .collect();
         assert_eq!(lit, [true, true, false, false, true, true]);
         assert!(!tnt_is_lit(-0.5));
+    }
+
+    #[test]
+    fn a_dragon_fireball_spans_two_blocks_from_half_a_block_down() {
+        let quad = dragon_fireball(
+            Vec3::new(1.0, 2.0, 3.0),
+            Mat3::IDENTITY,
+            LightLevels::FULL_BRIGHT,
+        );
+        assert_eq!(quad.corners[0].position, [0.0, 1.5, 3.0]);
+        assert_eq!(quad.corners[2].position, [2.0, 3.5, 3.0]);
+        assert_eq!(quad.corners[0].uv, [0.0, 1.0]);
+        assert_eq!(quad.corners[2].uv, [1.0, 0.0]);
     }
 
     /// The orb's sheet cells: column `icon % 4`, row `icon / 4`.

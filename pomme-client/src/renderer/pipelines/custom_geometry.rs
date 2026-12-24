@@ -28,6 +28,8 @@ pub enum CustomTexture {
     PaintingBack,
     /// `ExperienceOrbRenderer.EXPERIENCE_ORB_LOCATION`.
     ExperienceOrb,
+    /// `DragonFireballRenderer.TEXTURE_LOCATION`.
+    DragonFireball,
     /// The paintings atlas's missing sprite, for a variant with no texture.
     Missing,
     /// The blocks atlas, animated in place.
@@ -107,6 +109,7 @@ pub struct CustomVertex {
     pub position: [f32; 3],
     pub uv: [f32; 2],
     pub color: [u8; 4],
+    /// A set w lights both faces as the front, without PER_FACE_LIGHTING.
     pub normal: [i8; 4],
     /// The light lane (`LightLevels::lane`).
     pub light: f32,
@@ -225,7 +228,7 @@ impl CustomGeometryPipeline {
     }
 
     /// The paintings atlas's sources (`atlases/paintings.json`: the
-    /// `painting` directory) and the orb texture.
+    /// `painting` directory) and the orb and dragon fireball textures.
     pub fn reload_textures(
         &mut self,
         device: &rhi::backend::Device,
@@ -233,13 +236,21 @@ impl CustomGeometryPipeline {
     ) {
         self.destroy_textures(device);
         // The orb's texture moved into `experience/` after 1.21.11.
-        let mut sources = vec![(
-            CustomTexture::ExperienceOrb,
-            vec![
-                resource_id!("minecraft:textures/entity/experience/experience_orb.png"),
-                resource_id!("minecraft:textures/entity/experience_orb.png"),
-            ],
-        )];
+        let mut sources = vec![
+            (
+                CustomTexture::ExperienceOrb,
+                vec![
+                    resource_id!("minecraft:textures/entity/experience/experience_orb.png"),
+                    resource_id!("minecraft:textures/entity/experience_orb.png"),
+                ],
+            ),
+            (
+                CustomTexture::DragonFireball,
+                vec![resource_id!(
+                    "minecraft:textures/entity/enderdragon/dragon_fireball.png"
+                )],
+            ),
+        ];
         match resources.list_resources("textures/painting", &|id| id.path().ends_with(".png")) {
             Ok(entries) => sources.extend(entries.into_keys().filter_map(|id| {
                 let name = id

@@ -410,8 +410,7 @@ pub(crate) fn handle_raw_for_test(
 /// The tail of a `ClientboundExplodePacket`: what `handleExplosion` plays
 /// and spawns at the center.
 struct ExplosionEffects {
-    /// A `particle_type` registry id.
-    particle: u32,
+    particle: Option<ServerParticleKind>,
     sound: pomme_protocol::sound::SoundEvent,
     block_particles: Vec<ExplosionBlockParticle>,
     play_sound: bool,
@@ -421,14 +420,14 @@ struct ExplosionEffects {
 /// explosion particle, the sound, the weighted block particles and whether
 /// to play the sound.
 fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
-    let particle = particle_id(r)?;
+    let particle = particle_kind(r)?;
     let sound = pomme_protocol::sound::sound_event(r)?;
     // `WeightedList.streamCodec` over `ExplosionParticleInfo`: the particle,
     // its scaling and speed, then the weight.
     let mut block_particles = Vec::new();
     for _ in 0..r.varint()? {
         block_particles.push(ExplosionBlockParticle {
-            kind: ServerParticleKind::from_id(particle_id(r)?),
+            kind: particle_kind(r)?,
             scaling: r.f32()?,
             speed: r.f32()?,
             weight: r.varint()? as i32,
@@ -468,7 +467,7 @@ fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> Decode
                 },
             );
         }
-        if let Some(kind) = ServerParticleKind::from_id(effects.particle) {
+        if let Some(kind) = effects.particle {
             send_ordered(
                 event_tx,
                 NetworkEvent::LevelParticles {
@@ -514,11 +513,17 @@ fn explode_packet_id() -> u32 {
     })
 }
 
-/// A `ParticleTypes.STREAM_CODEC` value's type id, its options skipped.
-fn particle_id(r: &mut Reader) -> DecodeResult<u32> {
+/// A `ParticleTypes.STREAM_CODEC` value, `None` for one pomme doesn't draw.
+fn particle_kind(r: &mut Reader) -> DecodeResult<Option<ServerParticleKind>> {
     let at = r.pos();
     pomme_protocol::item::ItemCodec::native().skip(r, &pomme_protocol::item::PARTICLE)?;
-    Reader::new(r.since(at)).varint()
+    let mut value = Reader::new(r.since(at));
+    Ok(match ServerParticleKind::from_id(value.varint()?) {
+        Some(ServerParticleKind::DragonBreath(_)) => {
+            Some(ServerParticleKind::DragonBreath(value.f32()?))
+        }
+        kind => kind,
+    })
 }
 
 /// `ClientboundLevelParticlesPacket.STREAM_CODEC` (:24): the particle with
@@ -527,7 +532,7 @@ fn particle_id(r: &mut Reader) -> DecodeResult<u32> {
 // TODO: only the x speed is used and the randomization type is read past;
 // 26.3 gives each axis its own speed and has two other randomizations.
 fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
-    let type_id = particle_id(r)?;
+    let kind = particle_kind(r)?;
     let override_limiter = r.bool()?;
     let _always_show = r.bool()?;
     let pos = r.vec3()?;
@@ -539,7 +544,7 @@ fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
     let _z_max_speed = r.f32()?;
     let count = r.varint()?;
     let _randomization = r.varint()?;
-    let Some(kind) = ServerParticleKind::from_id(type_id) else {
+    let Some(kind) = kind else {
         return Ok(None);
     };
     Ok(Some(NetworkEvent::LevelParticles {

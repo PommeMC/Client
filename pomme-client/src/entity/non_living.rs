@@ -84,7 +84,10 @@ fn default_item(kind: EntityKind) -> Option<ItemKind> {
 pub fn is_hurting_projectile(kind: EntityKind) -> bool {
     matches!(
         kind,
-        EntityKind::Fireball | EntityKind::SmallFireball | EntityKind::WitherSkull
+        EntityKind::Fireball
+            | EntityKind::SmallFireball
+            | EntityKind::WitherSkull
+            | EntityKind::DragonFireball
     ) || is_wind_charge(kind)
 }
 
@@ -389,8 +392,11 @@ impl NonLivingEntity {
         super::shared_flags_glowing(self.shared_flags)
     }
 
+    /// `Entity.isOnFire`: the synced flag, or a fireball's own
+    /// `AbstractHurtingProjectile.shouldBurn`, which lights it every tick.
     pub fn is_on_fire(&self) -> bool {
-        super::shared_flags_on_fire(self.shared_flags)
+        let burns = matches!(self.kind, EntityKind::Fireball | EntityKind::SmallFireball);
+        super::shared_flags_on_fire(self.shared_flags) || burns && self.tick_count > 0
     }
 
     /// `AbstractArrow.isNoPhysics` on the client: the synced flag.
@@ -1755,13 +1761,20 @@ fn tick_thrown(
     // `super.tick()`: `Projectile.checkLeftOwner`, then `baseTick`.
     check_left_owner(e, id, world);
     update_in_water(e, world, true);
-    // `AbstractHurtingProjectile.createParticleTrail`: smoke half a block up.
-    if is_hurting_projectile(e.kind) && !is_wind_charge(e.kind) {
-        particles.push(EntityParticle::above(
-            ServerParticleKind::Smoke,
-            *e.position,
-            0.5,
-        ));
+    // `AbstractHurtingProjectile.createParticleTrail`, half a block up.
+    if let Some(trail) = trail_particle(e.kind) {
+        particles.push(EntityParticle::above(trail, *e.position, 0.5));
+    }
+}
+
+/// `AbstractHurtingProjectile.getTrailParticle`; a wind charge has none.
+fn trail_particle(kind: EntityKind) -> Option<ServerParticleKind> {
+    match kind {
+        EntityKind::Fireball | EntityKind::SmallFireball | EntityKind::WitherSkull => {
+            Some(ServerParticleKind::Smoke)
+        }
+        EntityKind::DragonFireball => Some(ServerParticleKind::DragonBreath(1.0)),
+        _ => None,
     }
 }
 
@@ -2268,22 +2281,47 @@ mod tests {
         assert!(store.take_particles().is_empty());
     }
 
-    /// `createParticleTrail`: a fireball's smoke half a block above where it
-    /// flew to, and a wind charge's none.
+    /// `createParticleTrail`: a fireball's smoke and a dragon fireball's breath
+    /// half a block above where it flew to, and a wind charge's none.
     #[test]
-    fn a_fireball_trails_smoke_and_a_wind_charge_none() {
+    fn hurting_projectiles_trail_their_particle_and_a_wind_charge_none() {
         let chunks = ChunkStore::with_origin_chunk();
         let world = quiet_world(&chunks);
-        let mut store = spawn(EntityKind::Fireball, DVec3::new(0.5, 70.0, 0.5), 0);
-        store.tick(&world);
-        let at = store.get(1).unwrap().position;
-        assert_eq!(
-            store.take_particles(),
-            [EntityParticle::above(ServerParticleKind::Smoke, *at, 0.5)]
-        );
+        for (kind, trail) in [
+            (EntityKind::Fireball, ServerParticleKind::Smoke),
+            (
+                EntityKind::DragonFireball,
+                ServerParticleKind::DragonBreath(1.0),
+            ),
+        ] {
+            let mut store = spawn(kind, DVec3::new(0.5, 70.0, 0.5), 0);
+            store.tick(&world);
+            let at = store.get(1).unwrap().position;
+            assert_eq!(
+                store.take_particles(),
+                [EntityParticle::above(trail, *at, 0.5)]
+            );
+        }
         let mut store = spawn(EntityKind::WindCharge, DVec3::new(0.5, 70.0, 0.5), 0);
         store.tick(&world);
         assert!(store.take_particles().is_empty());
+    }
+
+    /// `AbstractHurtingProjectile.tick`: a fireball burns from its first tick
+    /// without the server's flag; a dragon fireball never does.
+    #[test]
+    fn a_fireball_lights_itself_and_a_dragon_fireball_does_not() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        for (kind, burns) in [
+            (EntityKind::SmallFireball, true),
+            (EntityKind::DragonFireball, false),
+        ] {
+            let mut store = spawn(kind, DVec3::new(0.5, 70.0, 0.5), 0);
+            assert!(!store.get(1).unwrap().is_on_fire());
+            store.tick(&world);
+            assert_eq!(store.get(1).unwrap().is_on_fire(), burns);
+        }
     }
 
     /// `applyInertia`: four bubbles a tick from the second one in water,
