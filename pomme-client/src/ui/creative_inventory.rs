@@ -15,7 +15,7 @@ use super::creative_tab_data::{
     FUNCTIONAL_BLOCKS_ITEMS, INGREDIENTS_ITEMS, NATURAL_BLOCKS_ITEMS, OP_BLOCKS_ITEMS,
     REDSTONE_BLOCKS_ITEMS, SPAWN_EGGS_ITEMS, TOOLS_AND_UTILITIES_ITEMS,
 };
-use crate::player::click::{ClickOperation, PickupClick};
+use crate::player::click::{ClickOperation, PickupClick, QuickMoveClick};
 use crate::player::inventory::{Inventory, item_resource_name};
 use crate::player::menu_click::{self, BundleClick, ContainerKind};
 use crate::renderer::PlayerPreview;
@@ -702,10 +702,13 @@ pub fn build_creative_inventory(
                                     && carried.is_same_item_and_components(clicked)
                                 {
                                     // Left-click the same item: grow the
-                                    // carried stack up to its max. A different
-                                    // item or empty cell discards it (stays
-                                    // empty).
-                                    if carried.count < carried.kind.max_stack_size() {
+                                    // carried stack by one, or to its max with
+                                    // Shift. A different item or empty cell
+                                    // discards it (stays empty).
+                                    let max = carried.kind.max_stack_size();
+                                    if shift {
+                                        carried.count = max;
+                                    } else if carried.count < max {
                                         carried.count += 1;
                                     }
                                     state.cursor_item = ItemStack::Present(carried);
@@ -713,7 +716,12 @@ pub fn build_creative_inventory(
                             }
                             ItemStack::Empty => {
                                 if let ItemStack::Present(data) = &item {
-                                    state.cursor_item = ItemStack::Present(data.clone());
+                                    let count = if shift {
+                                        data.kind.max_stack_size()
+                                    } else {
+                                        data.count
+                                    };
+                                    state.cursor_item = stack_with_count(data, count);
                                 }
                             }
                         }
@@ -751,15 +759,15 @@ pub fn build_creative_inventory(
                 // `quickCraftToSlots`), and one over none clicks the slot under
                 // the cursor (vanilla `mouseReleased`).
                 let button = drag.button;
-                let target = drag
-                    .slots
-                    .first()
-                    .copied()
-                    .or(real_hit.as_ref().map(|hit| hit.slot));
+                let covered = drag.slots.first().copied();
+                let quick = covered.is_none() && shift;
+                let target = covered.or(real_hit.as_ref().map(|hit| hit.slot));
                 state.drag = None;
                 match target {
-                    Some(SLOT_TRASH) => state.cursor_item = ItemStack::Empty,
-                    Some(slot) => action = click_slot(state, inventory, slot, button, bundle),
+                    Some(SLOT_TRASH) => action = trash_click(state, quick),
+                    Some(slot) => {
+                        action = click_slot(state, inventory, slot, button, quick, bundle);
+                    }
                     None => {}
                 }
             } else {
@@ -783,16 +791,8 @@ pub fn build_creative_inventory(
     {
         let double = matches!(kind, ClickKind::Left)
             && super::container::double_click(&mut state.last_left_click, hit.slot);
-        if hit.slot == SLOT_TRASH && shift {
-            // Vanilla `slotClicked`: a quick-move on the destroy slot empties
-            // every `inventoryMenu` slot and keeps the carried stack.
-            action = CreativeAction::SetSlots(
-                (0..INVENTORY_MENU_SLOTS)
-                    .map(|slot| (slot, ItemStack::Empty))
-                    .collect(),
-            );
-        } else if hit.slot == SLOT_TRASH {
-            state.cursor_item = ItemStack::Empty;
+        if hit.slot == SLOT_TRASH {
+            action = trash_click(state, shift);
         } else if double && state.cursor_item.is_present() {
             let items = double_click_gather(state, inventory);
             if !items.is_empty() {
@@ -816,7 +816,7 @@ pub fn build_creative_inventory(
             );
             state.drag = Some(started);
         } else {
-            action = click_slot(state, inventory, hit.slot, kind, bundle);
+            action = click_slot(state, inventory, hit.slot, kind, shift, bundle);
         }
     }
 
@@ -1291,18 +1291,48 @@ fn slot_with_tooltip(
 
 /// Vanilla `slotClicked` on a real slot: `inventoryMenu.clicked` with a
 /// pickup, bundles and all, whose changed slots `broadcastChanges` sends.
+/// Vanilla `slotClicked` on the destroy slot: a quick-move empties every
+/// `inventoryMenu` slot and keeps the carried stack, a click drops the carried
+/// stack.
+fn trash_click(state: &mut CreativeState, quick: bool) -> CreativeAction {
+    if quick {
+        CreativeAction::SetSlots(
+            (0..INVENTORY_MENU_SLOTS)
+                .map(|slot| (slot, ItemStack::Empty))
+                .collect(),
+        )
+    } else {
+        state.cursor_item = ItemStack::Empty;
+        CreativeAction::None
+    }
+}
+
+/// A click on a real slot. A quick-move on the inventory tab goes through the
+/// `inventoryMenu`; on an item tab only the hotbar is real, and
+/// `ItemPickerMenu.quickMoveStack` empties the clicked slot.
 fn click_slot(
     state: &mut CreativeState,
     inventory: &Inventory,
     slot: u16,
     kind: ClickKind,
+    quick: bool,
     bundle: &mut BundleClick,
 ) -> CreativeAction {
-    let slot = Some(slot);
-    let op = ClickOperation::Pickup(match kind {
-        ClickKind::Left => PickupClick::Left { slot },
-        ClickKind::Right => PickupClick::Right { slot },
-    });
+    if quick && !state.tab.is_inventory_tab() {
+        return if inventory.slot(slot as usize).is_present() {
+            CreativeAction::SetSlot(slot, ItemStack::Empty)
+        } else {
+            CreativeAction::None
+        };
+    }
+    let op = match (quick, kind) {
+        (true, ClickKind::Left) => ClickOperation::QuickMove(QuickMoveClick::Left { slot }),
+        (true, ClickKind::Right) => ClickOperation::QuickMove(QuickMoveClick::Right { slot }),
+        (false, ClickKind::Left) => ClickOperation::Pickup(PickupClick::Left { slot: Some(slot) }),
+        (false, ClickKind::Right) => {
+            ClickOperation::Pickup(PickupClick::Right { slot: Some(slot) })
+        }
+    };
     let changed = menu_click::apply_click(
         ContainerKind::Player,
         inventory.slots(),
@@ -1947,7 +1977,7 @@ mod tests {
     }
 
     /// Inputs one creative frame can carry for the drop tests.
-    #[derive(Default)]
+    #[derive(Clone, Copy, Default)]
     struct Frame {
         cursor: (f32, f32),
         clicked: bool,
@@ -2040,6 +2070,97 @@ mod tests {
             }
             _ => panic!("expected a drop"),
         }
+    }
+
+    fn shift_click(state: &CreativeState, target: HoverTarget) -> Frame {
+        Frame {
+            cursor: slot_center(state, target, [0.0; 2], SCREEN.0, SCREEN.1, 2.0).unwrap(),
+            clicked: true,
+            shift: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn shift_clicking_the_inventory_tab_quick_moves_the_stack() {
+        let mut inventory = Inventory::new();
+        inventory.set_slot(36, ItemStack::new(ItemKind::Dirt, 5));
+        let mut state = CreativeState::new();
+        state.select_tab(CreativeTab::SurvivalInventory);
+        let frame = shift_click(&state, HoverTarget::Hotbar(36));
+        let CreativeAction::SetSlots(mut slots) = run(&mut state, &inventory, frame) else {
+            panic!("expected SetSlots");
+        };
+        slots.sort_by_key(|(slot, _)| *slot);
+        assert_eq!(
+            slots,
+            [
+                (9, ItemStack::new(ItemKind::Dirt, 5)),
+                (36, ItemStack::Empty)
+            ]
+        );
+        assert!(state.cursor_item.is_empty());
+
+        // Carrying, the press starts a drag and the quick-move goes out on a
+        // Shift release.
+        state.cursor_item = ItemStack::new(ItemKind::Stone, 3);
+        state.last_left_click = None;
+        let cursor = frame.cursor;
+        assert!(matches!(
+            run(&mut state, &inventory, frame),
+            CreativeAction::None
+        ));
+        let release = Frame {
+            cursor,
+            shift: true,
+            ..Default::default()
+        };
+        assert!(matches!(
+            run(&mut state, &inventory, release),
+            CreativeAction::SetSlots(_)
+        ));
+        assert_eq!(state.cursor_item.count(), 3);
+    }
+
+    #[test]
+    fn shift_clicking_the_hotbar_on_an_item_tab_empties_the_slot() {
+        let mut inventory = Inventory::new();
+        inventory.set_slot(36, ItemStack::new(ItemKind::Dirt, 5));
+        let mut state = CreativeState::new();
+        let frame = shift_click(&state, HoverTarget::Hotbar(36));
+        assert!(matches!(
+            run(&mut state, &inventory, frame),
+            CreativeAction::SetSlot(36, ItemStack::Empty)
+        ));
+        assert!(state.cursor_item.is_empty());
+        assert!(matches!(
+            run(&mut state, &Inventory::new(), frame),
+            CreativeAction::None
+        ));
+    }
+
+    #[test]
+    fn shift_clicking_a_catalog_item_carries_a_full_stack() {
+        let mut state = CreativeState::new();
+        let frame = shift_click(&state, HoverTarget::Catalog(0));
+        run(&mut state, &Inventory::new(), frame);
+        let ItemStack::Present(carried) = state.cursor_item.clone() else {
+            panic!("expected a carried stack");
+        };
+        let max = carried.kind.max_stack_size();
+        assert_eq!(carried.count, max);
+
+        state.cursor_item = stack_with_count(&carried, 1);
+        run(&mut state, &Inventory::new(), frame);
+        assert_eq!(state.cursor_item.count(), max);
+
+        state.cursor_item = ItemStack::Empty;
+        let plain = Frame {
+            shift: false,
+            ..frame
+        };
+        run(&mut state, &Inventory::new(), plain);
+        assert_eq!(state.cursor_item.count(), 1);
     }
 
     #[test]

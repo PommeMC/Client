@@ -1,0 +1,146 @@
+# Shift-clicking quick-moves a stack: the survival inventory, the creative
+# inventory tab, and a creative item tab's hotbar, which it empties.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/item replace entity @s hotbar.0 with minecraft:stone 5"
+
+[[step]]
+expect = { slot = 36, item = "stone" }
+
+[[step]]
+option = { gui_scale = 2 }
+
+[[step]]
+open_inventory = true
+
+[[step]]
+cursor = [248, 237]
+
+[[step]]
+key_down = { key = "key.keyboard.left.shift" }
+
+[[step]]
+modifiers = { shift = true }
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+modifiers = {}
+
+[[step]]
+key_up = { key = "key.keyboard.left.shift" }
+
+[[step]]
+expect = { slot = 9, item = "stone" }
+
+[[step]]
+expect = { slot = 36, item = "air" }
+
+[[step]]
+close_menu = true
+
+[[step]]
+option = { gui_scale = 0 }
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/item replace entity @s hotbar.0 with minecraft:stone 5"
+
+[[step]]
+expect = { slot = 36, item = "stone" }
+
+[[step]]
+open_inventory = true
+
+[[step]]
+hover = { tab = "inventory" }
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { menu = "creative", tab = "inventory" }
+
+[[step]]
+hover = { slot = 36 }
+
+[[step]]
+modifiers = { shift = true }
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+modifiers = {}
+
+[[step]]
+expect = { slot = 9, item = "stone" }
+
+[[step]]
+expect = { slot = 36, item = "air" }
+
+[[step]]
+chat = "/item replace entity @s hotbar.0 with minecraft:stone 5"
+
+[[step]]
+expect = { slot = 36, item = "stone" }
+
+[[step]]
+hover = { tab = "building_blocks" }
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+hover = { slot = 36 }
+
+[[step]]
+modifiers = { shift = true }
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+modifiers = {}
+
+[[step]]
+expect = { slot = 36, item = "air" }
+
+[[step]]
+close_menu = true
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/clear @s"
