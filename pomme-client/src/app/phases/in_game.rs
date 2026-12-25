@@ -3441,7 +3441,9 @@ fn run_ticks(
             game.level_runtime.animate_tick(
                 &game.block_registry,
                 &game.chunk_store,
+                &mut game.particle_store,
                 *game.player.position,
+                camera_pos,
             );
         }
         game.particle_store

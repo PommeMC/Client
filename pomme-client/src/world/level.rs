@@ -5,22 +5,48 @@ use glam::DVec3;
 use pomme_block::BlockState;
 
 use super::block::block_registry::BlockRegistry;
+use super::block::{BlockStateData, BlockStateTable};
 use super::chunk::ChunkStore;
+use crate::particle::ParticleStore;
 use crate::position::BlockPos;
 
 /// World services for a block callback; never retains a chunk snapshot.
 pub struct LevelContext<'a> {
     chunks: &'a ChunkStore,
+    block_state_table: BlockStateTable,
+    particle_store: &'a mut ParticleStore,
+    camera_pos: DVec3,
 }
 
 impl<'a> LevelContext<'a> {
-    pub(crate) fn new(chunks: &'a ChunkStore) -> Self {
-        Self { chunks }
+    pub(crate) fn new(
+        chunks: &'a ChunkStore,
+        block_state_table: BlockStateTable,
+        particle_store: &'a mut ParticleStore,
+        camera_pos: DVec3,
+    ) -> Self {
+        Self {
+            chunks,
+            block_state_table,
+            particle_store,
+            camera_pos,
+        }
     }
 
     /// Missing chunks and positions outside the dimension height read as air.
     pub fn get_block_state(&self, pos: BlockPos) -> BlockState {
         self.chunks.get_block_state(pos.x, pos.y, pos.z)
+    }
+
+    /// State metadata for a state read from this level.
+    pub(crate) fn get_block_state_data(&self, state: BlockState) -> &'static BlockStateData {
+        self.block_state_table.block_state_data(state)
+    }
+
+    /// Vanilla `Level.addParticle` of a `minecraft:dust` particle.
+    pub(crate) fn add_dust_particle(&mut self, pos: DVec3, color_rgb: u32, scale: f32) {
+        self.particle_store
+            .add_dust_particle(pos, color_rgb, scale, self.camera_pos);
     }
 }
 
@@ -45,13 +71,21 @@ impl LevelRuntime {
         &mut self,
         block_registry: &BlockRegistry,
         chunks: &ChunkStore,
+        particle_store: &mut ParticleStore,
         player_pos: DVec3,
+        camera_pos: DVec3,
     ) {
+        let mut level = LevelContext::new(
+            chunks,
+            block_registry.block_state_table(),
+            particle_store,
+            camera_pos,
+        );
         animate_tick_with_draw(
             block_registry,
             player_pos,
             |radius| self.animation_rng.i32(0..radius),
-            &mut LevelContext::new(chunks),
+            &mut level,
             fastrand::Rng::new(),
         );
     }

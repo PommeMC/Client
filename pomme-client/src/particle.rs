@@ -76,6 +76,10 @@ enum Kind {
     /// (7 for the small one), opaque layer.
     Gust,
     SmallGust,
+    /// `DustParticle` over `DustParticleBase` (a `SingleQuadParticle`):
+    /// collision physics, world-lit, an 8-frame animation by age, opaque
+    /// layer, and a quad that grows over its first 1/32 of life.
+    Dust,
 }
 
 impl Kind {
@@ -366,6 +370,30 @@ impl Particle {
         p
     }
 
+    /// Vanilla `DustParticle` as `DustParticle.Provider` makes it:
+    /// `DustParticleBase` over the 7-argument `Particle` constructor, its
+    /// velocity scaled to 10%, a scaled quad size and lifetime, and its
+    /// colour randomized once from the RGB24 input.
+    fn dust(pos: DVec3, color_rgb: u32, scale: f32, frames: &[AtlasRegion; 8]) -> Self {
+        let scale = scale.clamp(0.01, 4.0);
+        let mut p = Self::base(Kind::Dust, pos, Self::jittered_velocity(DVec3::ZERO) * 0.1);
+        p.friction = f64::from(0.96f32);
+        p.speed_up_when_y_blocked = true;
+        p.size *= 0.75 * scale;
+        let base_lifetime = (8.0 / (fastrand::f64() * 0.8 + 0.2)) as i32;
+        p.lifetime = (base_lifetime as f32 * scale).max(1.0) as i32;
+        p.set_sprite(&frames[p.sprite_index(frames.len())]);
+        let factor = fastrand::f32() * 0.4 + 0.6;
+        let channel = |shift: u32| ((color_rgb >> shift) & 0xFF) as f32 / 255.0;
+        let randomize = |value: f32| (fastrand::f32() * 0.2 + 0.8) * value * factor;
+        p.color = [
+            randomize(channel(16)),
+            randomize(channel(8)),
+            randomize(channel(0)),
+        ];
+        p
+    }
+
     /// `DragonBreathParticle.tick`. Its ground branches never run: without
     /// physics nothing sets `onGround`.
     fn tick_dragon_breath(&mut self, frames: &[AtlasRegion; 3]) {
@@ -394,7 +422,7 @@ impl Particle {
     /// Vanilla `getQuadSize(partialTick)`.
     fn quad_size(&self, partial_tick: f32) -> f32 {
         match self.kind {
-            Kind::Smoke | Kind::Crit | Kind::DragonBreath => {
+            Kind::Smoke | Kind::Crit | Kind::DragonBreath | Kind::Dust => {
                 self.size
                     * ((self.age as f32 + partial_tick) / self.lifetime as f32 * 32.0)
                         .clamp(0.0, 1.0)
@@ -425,7 +453,8 @@ impl Particle {
             | Kind::Crit
             | Kind::Bubble
             | Kind::DragonBreath
-            | Kind::FlyTowards => {
+            | Kind::FlyTowards
+            | Kind::Dust => {
                 let at = self.pos.floor().as_ivec3();
                 let loaded = world
                     .chunks
@@ -530,7 +559,7 @@ impl Particle {
         self.age += 1;
         self.vel.y -= 0.04 * self.gravity;
         match self.kind {
-            Kind::Terrain | Kind::Smoke | Kind::Poof => {
+            Kind::Terrain | Kind::Smoke | Kind::Poof | Kind::Dust => {
                 self.move_with_collision(chunks, block_state_table)
             }
             // EndRodParticle.move() and FlameParticle.move() skip collision
@@ -564,8 +593,9 @@ impl Particle {
             | Kind::Gust
             | Kind::SmallGust
             | Kind::FlyTowards => {}
-            // `BaseAshSmokeParticle.tick`: `setSpriteFromAge`.
-            Kind::Smoke | Kind::Poof => {
+            // `BaseAshSmokeParticle.tick`, `DustParticleBase.tick`:
+            // `setSpriteFromAge`.
+            Kind::Smoke | Kind::Poof | Kind::Dust => {
                 self.set_sprite(&sprites.generic[self.sprite_index(sprites.generic.len())])
             }
             Kind::Explosion => {
@@ -1111,6 +1141,15 @@ impl ParticleStore {
         }
     }
 
+    /// Vanilla `ClientLevel.addParticle` of a `minecraft:dust` particle
+    /// (`DustParticle.Provider`), culled past 32 blocks from the camera.
+    pub fn add_dust_particle(&mut self, pos: DVec3, color_rgb: u32, scale: f32, camera_pos: DVec3) {
+        if beyond_particle_range(camera_pos, pos) {
+            return;
+        }
+        self.push(Particle::dust(pos, color_rgb, scale, &self.sprites.generic));
+    }
+
     /// Vanilla `ClientLevel.addParticle` of a `minecraft:block` particle
     /// (`TerrainParticle.Provider`) with zero speed, tinted at the block
     /// containing `pos`.
@@ -1577,6 +1616,44 @@ impl ParticleStore {
                 }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+impl ParticleStore {
+    /// A store with fallback sprites and colormaps, for animation tests.
+    pub(crate) fn for_tests() -> Self {
+        let colormap = || Arc::new(Colormap::fallback());
+        Self::new(
+            AtlasUVMap::empty_for_tests(),
+            colormap(),
+            colormap(),
+            colormap(),
+        )
+    }
+
+    /// Particles spawned this tick and not yet moved into the live list.
+    pub(crate) fn pending_for_tests(&self) -> &[Particle] {
+        &self.pending
+    }
+}
+
+#[cfg(test)]
+impl Particle {
+    pub(crate) fn is_dust_for_tests(&self) -> bool {
+        matches!(self.kind, Kind::Dust)
+    }
+
+    pub(crate) fn pos_for_tests(&self) -> DVec3 {
+        self.pos
+    }
+
+    pub(crate) fn size_for_tests(&self) -> f32 {
+        self.size
+    }
+
+    pub(crate) fn color_for_tests(&self) -> [f32; 3] {
+        self.color
     }
 }
 
@@ -2128,5 +2205,95 @@ mod tests {
         let blocked = rise(&chunks);
         assert_eq!(blocked.pos.y, 64.8);
         assert!((blocked.vel.x - 0.01 * 1.1 * f64::from(0.96f32)).abs() < 1e-12);
+    }
+
+    /// `DustParticleBase`/`DustParticle`: scaled quad and lifetime, jittered
+    /// velocity at 10%, 0.96 friction, collision physics, and one random
+    /// colour multiplier per RGB channel.
+    #[test]
+    fn dust_takes_the_redstone_dust_constructor_values() {
+        let frames = numbered_frames();
+        for _ in 0..200 {
+            let p = Particle::dust(DVec3::ZERO, 0x00FF_0000, 1.0, &frames);
+            assert!(matches!(p.kind, Kind::Dust) && !p.kind.translucent());
+            assert_eq!(p.friction, f64::from(0.96f32));
+            assert!(p.speed_up_when_y_blocked);
+            assert!((8..=40).contains(&p.lifetime), "{}", p.lifetime);
+            assert!(p.size >= 0.1 * 0.5 * 2.0 * 0.75 && p.size <= 0.1 * 2.0 * 0.75);
+            assert!(
+                (0.48 - 1e-6..=1.0 + 1e-6).contains(&p.color[0]),
+                "{:?}",
+                p.color
+            );
+            assert_eq!((p.color[1], p.color[2]), (0.0, 0.0));
+            let reach = 0.45 * 0.4 * 0.1;
+            assert!(p.vel.x.abs() <= reach && p.vel.z.abs() <= reach);
+            assert!((p.vel.y - 0.01).abs() <= reach);
+            assert_eq!(p.u0, frames[0].u_min);
+        }
+
+        // `ScalableParticleOptionsBase` clamps the scale to 0.01..=4.0.
+        let tiny = Particle::dust(DVec3::ZERO, 0x00FF_0000, 0.0, &frames);
+        assert_eq!(tiny.lifetime, 1);
+        assert!(tiny.size <= 0.1 * 2.0 * 0.75 * 0.01);
+        let huge = Particle::dust(DVec3::ZERO, 0x00FF_0000, 100.0, &frames);
+        assert!(huge.lifetime >= 32, "{}", huge.lifetime);
+        assert!(huge.size <= 0.1 * 2.0 * 0.75 * 4.0);
+    }
+
+    #[test]
+    fn dust_walks_its_frames_grows_in_and_slows_on_the_ground() {
+        let chunks = ChunkStore::new(8);
+        let table = BlockStateTable::native();
+        let sprites = sprites();
+        let mut p = Particle::dust(DVec3::ZERO, 0x00FF_0000, 1.0, &sprites.generic);
+        p.lifetime = 16;
+        for age in 1..=16 {
+            assert!(p.tick(&chunks, table, &sprites));
+            assert_eq!(p.u0, (age as usize * 7 / 16) as f32, "age {age}");
+        }
+        assert!(!p.tick(&chunks, table, &sprites));
+
+        let mut growth = Particle::dust(DVec3::ZERO, 0x00FF_0000, 1.0, &sprites.generic);
+        (growth.size, growth.lifetime, growth.age) = (0.2, 32, 0);
+        assert_eq!(growth.quad_size(0.0), 0.0);
+        assert_eq!(growth.quad_size(0.5), 0.1);
+        assert_eq!(growth.quad_size(1.0), 0.2);
+
+        let mut moving = Particle::dust(dvec3(0.5, 64.0, 0.5), 0x00FF_0000, 1.0, &sprites.generic);
+        moving.lifetime = 100;
+        moving.vel = dvec3(0.01, 0.0, 0.0);
+        assert!(moving.tick(&chunks, table, &sprites));
+        assert!((moving.vel.x - 0.01 * 1.1 * f64::from(0.96f32)).abs() < 1e-12);
+        assert_eq!(moving.pos, dvec3(0.51, 64.0, 0.5));
+    }
+
+    #[test]
+    fn dust_sprites_are_lighted() {
+        let chunks = ChunkStore::new(8);
+        let world = WorldLight {
+            chunks: &chunks,
+            table: BlockStateTable::native(),
+        };
+        let dust = Particle::dust(
+            DVec3::new(0.5, 64.0, 0.5),
+            0x00FF_0000,
+            1.0,
+            &numbered_frames(),
+        );
+        assert_eq!(dust.light(&world), LightLevels::new(15, 0));
+    }
+
+    #[test]
+    fn dust_store_culls_past_thirty_two_blocks() {
+        let mut store = ParticleStore::for_tests();
+        let pos = dvec3(0.5, 64.0, 0.5);
+        let far = pos + dvec3(33.0, 0.0, 0.0);
+        let near = pos + dvec3(0.1, 0.0, 0.0);
+        store.add_dust_particle(pos, 0x00FF_0000, 1.0, far);
+        assert!(store.pending_for_tests().is_empty());
+        store.add_dust_particle(pos, 0x00FF_0000, 1.0, near);
+        assert_eq!(store.pending_for_tests().len(), 1);
+        assert!(store.pending_for_tests()[0].is_dust_for_tests());
     }
 }

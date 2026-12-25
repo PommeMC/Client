@@ -161,7 +161,7 @@ pub(super) fn light_coords_of(
 
 /// Vanilla `isSolidRender`: an occluding state whose shape fills the cell.
 pub(super) fn is_solid_render(data: &BlockStateData) -> bool {
-    data.light_props().can_occlude && data.outline_boxes().is_none()
+    data.is_solid_render()
 }
 
 /// Vanilla `isLightPermeable`.

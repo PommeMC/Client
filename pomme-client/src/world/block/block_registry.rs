@@ -5,6 +5,10 @@ use std::sync::Arc;
 
 use pomme_block::BlockState;
 
+use super::block_animations::{
+    LeverBlock, RedstoneOreBlock, RedstoneTorchBlock, RedstoneWallTorchBlock, RedstoneWireBlock,
+    RepeaterBlock,
+};
 use super::render_assets::{BlockRenderAssets, BlockRenderView, OwnedBlockRenderView};
 use super::{
     BlockStateData, BlockStateTable, BlockTags, load_behaviors, registry_names, resolve_block_tags,
@@ -45,13 +49,23 @@ impl super::Block for DefaultBlock {
 }
 
 /// Selects and constructs block implementations, without owning definitions
-/// or protocol bindings. Add name-specific selections here as rules land;
-/// currently every name uses the default no-op animation behavior.
+/// or protocol bindings. Names without a specific rule use the default
+/// no-op animation behavior.
 pub(crate) struct BlockFactory;
 
 impl BlockFactory {
-    pub(crate) fn create(&self, _name: &str, block_data: BlockData) -> Box<dyn Block> {
-        Box::new(DefaultBlock { block_data })
+    pub(crate) fn create(&self, name: &str, block_data: BlockData) -> Box<dyn Block> {
+        match name {
+            "redstone_wire" => Box::new(RedstoneWireBlock::new(block_data)),
+            "redstone_torch" => Box::new(RedstoneTorchBlock::new(block_data)),
+            "redstone_wall_torch" => Box::new(RedstoneWallTorchBlock::new(block_data)),
+            "repeater" => Box::new(RepeaterBlock::new(block_data)),
+            "lever" => Box::new(LeverBlock::new(block_data)),
+            "redstone_ore" | "deepslate_redstone_ore" => {
+                Box::new(RedstoneOreBlock::new(block_data))
+            }
+            _ => Box::new(DefaultBlock { block_data }),
+        }
     }
 }
 

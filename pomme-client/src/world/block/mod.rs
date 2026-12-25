@@ -10,6 +10,7 @@
 //! current world queries and a per-pass RNG, independent of coordinate
 //! sampling.
 
+mod block_animations;
 pub(crate) mod block_registry;
 mod block_state_table;
 mod condition;
@@ -377,6 +378,12 @@ impl BlockStateData {
     /// `None` is a full cube; an empty slice is not targetable.
     pub(crate) fn outline_boxes(&self) -> Option<&'static [LocalBox]> {
         self.outline.or(self.shape)
+    }
+
+    /// Vanilla `BlockState.isSolidRender`: an occluding state whose outline
+    /// shape fills the cell.
+    pub(crate) fn is_solid_render(&self) -> bool {
+        self.light.can_occlude && self.outline_boxes().is_none()
     }
 
     pub(crate) fn outline_shape_position(&self, x: i32, y: i32, z: i32) -> DVec3 {

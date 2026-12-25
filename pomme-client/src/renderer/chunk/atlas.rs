@@ -112,6 +112,19 @@ impl AtlasUVMap {
         self.regions.contains_key(name)
     }
 
+    /// An atlas with every name missing; particle tests need only region
+    /// forwarding, not packed sprites.
+    #[cfg(test)]
+    pub(crate) fn empty_for_tests() -> Self {
+        Self::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            AtlasRegion::UNIT,
+        )
+    }
+
     pub fn missing_region(&self) -> AtlasRegion {
         self.missing
     }
