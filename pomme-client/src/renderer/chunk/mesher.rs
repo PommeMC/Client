@@ -404,6 +404,7 @@ pub enum GrassColorModifier {
 
 #[derive(Clone, Copy, Debug)]
 pub struct BiomeClimate {
+    pub has_precipitation: bool,
     pub temperature: f32,
     pub downfall: f32,
     pub grass_color_override: Option<[f32; 3]>,
@@ -416,6 +417,7 @@ pub struct BiomeClimate {
 impl Default for BiomeClimate {
     fn default() -> Self {
         Self {
+            has_precipitation: true,
             temperature: 0.8,
             downfall: 0.4,
             grass_color_override: None,

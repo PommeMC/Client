@@ -1,0 +1,94 @@
+# Rain is drawn from the first of its ramp, and stays behind in the Overworld
+# when the player goes to the End. A biome without precipitation stays dry.
+
+# The tick command arrived in 1.20.3.
+min_version = "1.20.3"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/execute in minecraft:the_end run forceload add 40 40"
+
+[[step]]
+chat = "/execute in minecraft:the_end run fill 32 99 32 47 99 47 minecraft:end_stone"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 180 0"
+
+# The rain level climbs 0.01 a tick.
+[[step]]
+chat = "/tick freeze"
+
+[[step]]
+chat = "/weather rain"
+
+[[step]]
+chat = "/tick step 12"
+
+[[step]]
+expect = { player = { raining = true } }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+screenshot = "rain_starting"
+
+[[step]]
+chat = "/tick unfreeze"
+
+[[step]]
+wait_ms = 6000
+
+[[step]]
+screenshot = "rain"
+
+[[step]]
+chat = "/fillbiome -16 -64 -16 15 -33 15 minecraft:the_void"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "void_biome"
+
+[[step]]
+chat = "/fillbiome -16 -64 -16 15 -33 15 minecraft:plains"
+
+[[step]]
+chat = "/execute in minecraft:the_end run tp @s 40.5 100 40.5 180 0"
+
+[[step]]
+expect = { player = { dimension = "the_end" } }
+
+[[step]]
+wait_ms = 4000
+
+[[step]]
+screenshot = "end"
+
+[[step]]
+expect = { player = { raining = false } }
+
+[[step]]
+chat = "/execute in minecraft:overworld run tp @s 0.5 -60 0.5 180 0"
+
+[[step]]
+expect = { player = { dimension = "overworld", raining = true } }
+
+[[step]]
+chat = "/weather clear"
+
+[[step]]
+chat = "/execute in minecraft:the_end run fill 32 99 32 47 99 47 minecraft:air"
+
+[[step]]
+chat = "/execute in minecraft:the_end run forceload remove 40 40"
+
+[[step]]
+expect = { player = { raining = false } }
+timeout_ms = 10000

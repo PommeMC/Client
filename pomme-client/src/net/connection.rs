@@ -662,6 +662,7 @@ fn extract_biome_climate(
     let mut result = std::collections::HashMap::new();
     if let Some(registry) = biome_registry(holder) {
         for (id, (_, nbt)) in registry.map.iter().enumerate() {
+            let has_precipitation = nbt.byte("has_precipitation").is_none_or(|b| b != 0);
             let temp = nbt_float(nbt, "temperature").unwrap_or(0.8);
             let downfall = nbt_float(nbt, "downfall").unwrap_or(0.4);
 
@@ -699,6 +700,7 @@ fn extract_biome_climate(
             result.insert(
                 id as u32,
                 BiomeClimate {
+                    has_precipitation,
                     temperature: temp,
                     downfall,
                     grass_color_override,
@@ -1257,15 +1259,21 @@ mod tests {
 
         let holder = crate::net::known_packs::filled_holder(NATIVE.protocol, "worldgen/biome")
             .expect("biomes fill");
-        let plains_id = biome_registry(&holder)
-            .expect("biomes")
-            .map
-            .get_index_of(&Identifier::new("minecraft:plains"))
-            .expect("plains biome") as u32;
+        let climates = extract_biome_climate(&holder);
+        let climate = |name| {
+            let id = biome_registry(&holder)
+                .expect("biomes")
+                .map
+                .get_index_of(&Identifier::new(name))
+                .expect("a biome") as u32;
+            climates[&id]
+        };
 
-        let plains = &extract_biome_climate(&holder)[&plains_id];
+        let plains = climate("minecraft:plains");
         assert_eq!(plains.temperature, 0.8);
         assert_eq!(plains.downfall, 0.4);
+        assert!(plains.has_precipitation);
+        assert!(!climate("minecraft:the_end").has_precipitation);
     }
 
     #[test]

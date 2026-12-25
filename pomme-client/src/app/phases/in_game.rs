@@ -6151,7 +6151,7 @@ pub fn update_game(
             &world_light,
             &game.biome_climate,
             gfx.renderer.camera_render_position(),
-            sky.is_raining(game.environment.has_weather),
+            sky.rain(),
         )
     };
 
@@ -6506,17 +6506,17 @@ fn stack_render_count(count: i32) -> usize {
 
 /// Builds the rain/snow columns in a square around the camera (vanilla
 /// WeatherEffectRenderer.extractRenderState). Returns empty when it is not
-/// raining (`Level.isRaining`) or when no precipitation biomes are nearby.
+/// raining or when no precipitation biomes are nearby.
 fn build_weather_columns(
     world_light: &WorldLight,
     biome_climate: &HashMap<u32, BiomeClimate>,
     cam: glam::DVec3,
-    raining: bool,
+    rain: f32,
 ) -> Vec<crate::renderer::WeatherColumn> {
     use crate::renderer::WeatherColumn;
     use crate::renderer::pipelines::weather::{Precip, WEATHER_RADIUS, precipitation_for};
 
-    if !raining {
+    if rain <= 0.0 {
         return Vec::new();
     }
 
