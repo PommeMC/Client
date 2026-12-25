@@ -29,6 +29,9 @@ impl Translation {
             v775: (protocol <= 775).then(|| Ids775 {
                 game_login_id: id(Phase::Game, "login"),
                 set_player_team_id: id(Phase::Game, "set_player_team"),
+                entity_event_id: id(Phase::Game, "entity_event"),
+                add_entity_id: id(Phase::Game, "add_entity"),
+                remove_entities_id: id(Phase::Game, "remove_entities"),
             }),
             update_attributes_id: id(Phase::Game, "update_attributes"),
             recipe_book_add_id: id(Phase::Game, "recipe_book_add"),
@@ -74,6 +77,9 @@ impl Translation {
             }
             if v775.is_some_and(|v| id == v.set_player_team_id) {
                 slot.get_or_insert(Rewrite::Context(Self::rewrite_team_775));
+            }
+            if v775.is_some_and(|v| id == v.entity_event_id) {
+                slot.get_or_insert(Rewrite::SessionFrame(translate_entity_event_775));
             }
             if self.recipe_layout.is_some() && self.recipe_translator(id).is_some() {
                 slot.get_or_insert(Rewrite::Recipe(self.recipe_translator(id).unwrap()));
@@ -241,7 +247,6 @@ impl GameIds {
             }),
             v772: (protocol <= 772).then(|| Ids772 {
                 add_entity_id: id(Clientbound, "add_entity"),
-                remove_entities_id: id(Clientbound, "remove_entities"),
                 set_entity_motion_id: id(Clientbound, "set_entity_motion"),
                 player_rotation_id: id(Clientbound, "player_rotation"),
                 set_default_spawn_id: id(Clientbound, "set_default_spawn_position"),

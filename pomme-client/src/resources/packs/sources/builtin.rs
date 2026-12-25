@@ -350,10 +350,12 @@ fn vanilla_metadata(format: Option<PackFormat>) -> Map<String, Value> {
         if format.major() < 15 {
             // Modern transition ranges require pack_format >= 15. Standalone
             // legacy declarations encode only minor 0, as read from the legacy
-            // version.json resource field; nonzero minors are not representable.
+            // version.json resource field; nonzero minors are not
+            // representable.
             pack.insert("pack_format".to_owned(), json!(format.major()));
         } else {
-            // Vanilla PackFormat.minorRange: [this, (major, Integer.MAX_VALUE)].
+            // Vanilla PackFormat.minorRange: [this, (major,
+            // Integer.MAX_VALUE)].
             pack.insert(
                 "min_format".to_owned(),
                 json!([format.major(), format.minor()]),
@@ -369,7 +371,8 @@ fn vanilla_metadata(format: Option<PackFormat>) -> Map<String, Value> {
         }
     }
     // Unknown installation: description-only fallback, no invented format.
-    // The strict factory still validates present external metadata and overlays.
+    // The strict factory still validates present external metadata and
+    // overlays.
     Map::from_iter([(PACK_SECTION.to_owned(), Value::Object(pack))])
 }
 

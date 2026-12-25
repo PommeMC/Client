@@ -332,8 +332,9 @@ impl InputState {
                         game.close_sign_editor(&connection.packet_tx);
                         should_apply_cursor_grab = true;
                     } else if game.chunk_load_bench.is_some() {
-                        // Cancel a running benchmark instead of opening the menu;
-                        // update_game restores the render distance next frame.
+                        // Cancel a running benchmark instead of opening the
+                        // menu; update_game restores the render distance next
+                        // frame.
                         game.chunk_load_abort = true;
                         should_apply_cursor_grab = true;
                     } else if let Some(win) = &mut game.win_screen {
@@ -349,8 +350,8 @@ impl InputState {
                                 game.close_menu();
                             }
                         } else if game.paused {
-                            // Step back through the benchmark sub-screens; close
-                            // the menu from the main screen.
+                            // Step back through the benchmark sub-screens;
+                            // close the menu from the main screen.
                             match game.pause_screen {
                                 PauseScreen::ChunkLoader => {
                                     game.pause_screen = PauseScreen::Benchmark
@@ -402,7 +403,8 @@ impl InputState {
                         &game.recipe_book,
                         game.recipe_book_screen_active(),
                     ) {
-                        // Vanilla `keyChat` focuses an open recipe book's search.
+                        // Vanilla `keyChat` focuses an open recipe book's
+                        // search.
                         self.text_capture = true;
                     } else if !game.paused
                         && !game.full_screen_open()
@@ -413,8 +415,9 @@ impl InputState {
                             crate::ui::chat::ChatMethod::Message,
                             game.command_tree.as_deref(),
                         );
-                        // The frame flag is written at end of update; set it now
-                        // so keys later in this same event batch already type.
+                        // The frame flag is written at end of update; set it
+                        // now so keys later in this same event batch already
+                        // type.
                         self.text_capture = true;
                         should_apply_cursor_grab = true;
                     }
@@ -488,11 +491,12 @@ impl InputState {
             self.binding_gamepad_buttons_down
                 .remove(&(event.id, button));
         } else if self.binding_capture {
-            // DualSense triggers can emit an unmapped digital ButtonPressed(Unknown)
-            // before the mapped analog trigger crosses gilrs's press threshold and
-            // emits ButtonPressed(RightTrigger2). Capture accepts the first press,
-            // so ignore Unknown rather than letting the duplicate signal win.
-            // Unknown also cannot distinguish different unmapped physical buttons.
+            // DualSense triggers can emit an unmapped digital
+            // ButtonPressed(Unknown) before the mapped analog trigger crosses
+            // gilrs's press threshold and emits ButtonPressed(RightTrigger2).
+            // Capture accepts the first press, so ignore Unknown rather than
+            // letting the duplicate signal win. Unknown also cannot distinguish
+            // different unmapped physical buttons.
             if let gilrs::EventType::ButtonPressed(button, _) = event.event
                 && button != Button::Unknown
                 && self.binding_gamepad_buttons_down.insert((event.id, button))
@@ -584,11 +588,12 @@ impl InputState {
             Action::ToggleInventory => {
                 self.action_just_pressed(action) || self.bound_gamepad_button_down(action)
             }
-            // Controller-only; keyboard Escape closes via OpenMenu and the chat path.
+            // Controller-only; keyboard Escape closes via OpenMenu and the chat
+            // path.
             Action::Close => self.bound_gamepad_button_down(action),
             _ if self.controls.toggles(action) => self.toggle_keys.is_down(action),
-            // DropItem and SwapOffhand are click-count driven (`consume_click`);
-            // this is their held state only.
+            // DropItem and SwapOffhand are click-count driven
+            // (`consume_click`); this is their held state only.
             Action::Sneak
             | Action::Sprint
             | Action::Destroy

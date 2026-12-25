@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::exec::{self, Outcome};
-use super::protocol::{self, Click, Command, CreativeSetSlot, Mouse};
+use super::protocol::{self, Click, Command, CreativeSetSlot, Mouse, OptionSet};
 use crate::app::core::AppCore;
 use crate::app::phases::AppPhase;
 
@@ -46,6 +46,14 @@ struct ScriptFile {
     /// a table; `tools/ingame-test` reads it.
     #[serde(default, rename = "server_resource_pack")]
     _server_resource_pack: Option<toml::Value>,
+    /// The `server.properties` keys the script's own server sets;
+    /// `tools/ingame-test` reads them.
+    #[serde(default, rename = "server_properties")]
+    _server_properties: Option<toml::Value>,
+    /// The singleplayer save the script opens; `tools/ingame-test` copies it
+    /// in.
+    #[serde(default, rename = "save")]
+    _save: Option<String>,
 }
 
 /// One `[[step]]` table: exactly one action, plus an optional timeout.
@@ -182,11 +190,13 @@ struct PlayerExpect {
     player: PlayerFields,
 }
 
-/// A sound event the client played recently, e.g. `block.note_block.harp`.
+/// A sound event the client played recently, e.g. `block.note_block.harp`, or
+/// with `played = false` one it didn't.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SoundExpect {
     sound: String,
+    played: Option<bool>,
 }
 
 /// The HUD text; each field is checked when given.
@@ -238,6 +248,7 @@ struct PlayerFields {
     no_effect: Option<String>,
     max_health: Option<f64>,
     raining: Option<bool>,
+    sky_flash: Option<bool>,
     hand: Option<bool>,
     dimension: Option<String>,
     day_time: Option<u64>,
@@ -249,6 +260,7 @@ struct PlayerFields {
     post_effect: Option<String>,
     using_item: Option<bool>,
     fall_flying: Option<bool>,
+    swinging: Option<bool>,
 }
 
 /// The block state name the client holds at `at`, e.g. `air`.
@@ -534,6 +546,19 @@ fn parse(source: &str) -> Result<Parsed, String> {
     })
 }
 
+/// What a script runs on its first frame in game: no chunk fade-in (a script
+/// about it sets one), then `deterministic` unless the script turns it off.
+fn start_commands(deterministic: bool) -> Vec<Command> {
+    let mut start = vec![Command::Option(OptionSet {
+        chunk_fade: Some(0.0),
+        ..OptionSet::default()
+    })];
+    if deterministic {
+        start.push(Command::Deterministic);
+    }
+    start
+}
+
 #[derive(Serialize)]
 struct StepReport {
     step: usize,
@@ -616,9 +641,8 @@ struct Report<'a> {
 pub struct Script {
     name: String,
     steps: Vec<Step>,
-    /// Holds the frame's noise still from the first frame in game, as the
-    /// `deterministic` step does, until applied.
-    deterministic: bool,
+    /// [`start_commands`], run on the first frame in game.
+    start: Vec<Command>,
     starts_connecting: bool,
     out_dir: PathBuf,
     started: Instant,
@@ -650,7 +674,7 @@ impl Script {
         Ok(Self {
             name,
             steps,
-            deterministic,
+            start: start_commands(deterministic),
             starts_connecting,
             out_dir,
             started: Instant::now(),
@@ -713,8 +737,10 @@ impl Script {
                 return None;
             }
         }
-        if matches!(phase, AppPhase::InGame { .. }) && std::mem::take(&mut self.deterministic) {
-            exec::run(&Command::Deterministic, core, phase);
+        if matches!(phase, AppPhase::InGame { .. }) {
+            for command in std::mem::take(&mut self.start) {
+                exec::run(&command, core, phase);
+            }
         }
         let Some(step) = self.steps.get(self.next) else {
             return Some(self.finish(true));
@@ -989,6 +1015,7 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                     && !want.no_effect.as_deref().is_some_and(has)
                     && want.max_health.is_none_or(|m| seen.max_health == Some(m))
                     && want.raining.is_none_or(|r| seen.raining == r)
+                    && want.sky_flash.is_none_or(|f| seen.sky_flash == f)
                     && want.hand.is_none_or(|h| seen.hand == h)
                     && want.dimension.as_ref().is_none_or(|d| seen.dimension == *d)
                     && want.day_time.is_none_or(|t| seen.day_time == t)
@@ -1009,14 +1036,16 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                         .as_ref()
                         .is_none_or(|e| seen.post_effect == e)
                     && want.using_item.is_none_or(|u| seen.using_item == u)
-                    && want.fall_flying.is_none_or(|f| seen.fall_flying == f),
+                    && want.fall_flying.is_none_or(|f| seen.fall_flying == f)
+                    && want.swinging.is_none_or(|s| seen.swinging == s),
                 || format!("player is {seen:?}"),
             )
         }
-        Expect::Sound(SoundExpect { sound }) => {
+        Expect::Sound(SoundExpect { sound, played }) => {
             let recent = core.audio.recent_sounds();
-            ensure(recent.contains(sound), || {
-                format!("{sound} not played; recent: {recent:?}")
+            let played = played.unwrap_or(true);
+            ensure(recent.contains(sound) == played, || {
+                format!("expected {sound} played = {played}; recent: {recent:?}")
             })
         }
         Expect::Hud(HudExpect { hud: want }) => {
@@ -1385,6 +1414,21 @@ wait_ms = 1"
                 .unwrap()
                 .deterministic
         );
+    }
+
+    #[test]
+    fn scripts_start_without_chunk_fade() {
+        assert!(matches!(
+            start_commands(true).as_slice(),
+            [
+                Command::Option(OptionSet {
+                    chunk_fade: Some(0.0),
+                    ..
+                }),
+                Command::Deterministic
+            ]
+        ));
+        assert_eq!(start_commands(false).len(), 1);
     }
 
     #[test]

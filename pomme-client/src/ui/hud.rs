@@ -682,6 +682,7 @@ pub fn build_hud(
     health: f32,
     absorption: f32,
     max_health: f32,
+    hardcore: bool,
     food: u32,
     armor: u32,
     // Gated to survival by the caller.
@@ -901,6 +902,7 @@ pub fn build_hud(
             &layout,
             health,
             absorption_halves,
+            hardcore,
             &mut hud_rng,
             gs,
         );
@@ -1539,6 +1541,43 @@ fn heart_layout(max_health: f32, health: f32, absorption_halves: i32) -> HeartLa
 /// `y_row_bottom` is the BOTTOM of the bottom row; vanilla's `yLineBase` is
 /// its top, so `y_row_bottom - icon_size` ≡ `yLineBase * gs` and vanilla's
 /// downward-growing y offsets map unchanged.
+/// `Hud.HeartType`, without the blinking sprites.
+// TODO: the blinking sprites, and the poisoned, withered and frozen types.
+#[derive(Clone, Copy)]
+enum HeartType {
+    Container,
+    Normal,
+    Absorbing,
+}
+
+impl HeartType {
+    /// `getSprite`, with `blink` false.
+    fn sprite(self, hardcore: bool, half: bool) -> SpriteId {
+        use SpriteId::*;
+        let [full, half_sprite, hardcore_full, hardcore_half] = match self {
+            Self::Container => [
+                HeartContainer,
+                HeartContainer,
+                HeartContainerHardcore,
+                HeartContainerHardcore,
+            ],
+            Self::Normal => [HeartFull, HeartHalf, HeartHardcoreFull, HeartHardcoreHalf],
+            Self::Absorbing => [
+                HeartAbsorbingFull,
+                HeartAbsorbingHalf,
+                HeartAbsorbingHardcoreFull,
+                HeartAbsorbingHardcoreHalf,
+            ],
+        };
+        match (hardcore, half) {
+            (false, false) => full,
+            (false, true) => half_sprite,
+            (true, false) => hardcore_full,
+            (true, true) => hardcore_half,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_hearts(
     elements: &mut Vec<MenuElement>,
@@ -1547,6 +1586,7 @@ fn build_hearts(
     layout: &HeartLayout,
     health: f32,
     absorption_halves: i32,
+    hardcore: bool,
     rng: &mut crate::util::JavaRandom,
     gs: f32,
 ) {
@@ -1572,28 +1612,18 @@ fn build_hearts(
                 tint: WHITE,
             });
         };
-        // TODO: blinking container / hardcore variants.
-        push(SpriteId::HeartContainer);
+        push(HeartType::Container.sprite(hardcore, false));
         let halves = i * 2;
         if i >= layout.health_containers {
             // TODO: WITHERED replaces ABSORBING under the wither effect.
             let ah = halves - max_health_halves;
             if ah < absorption_halves {
-                push(if ah + 1 == absorption_halves {
-                    SpriteId::HeartAbsorbingHalf
-                } else {
-                    SpriteId::HeartAbsorbingFull
-                });
+                push(HeartType::Absorbing.sprite(hardcore, ah + 1 == absorption_halves));
             }
         }
-        // TODO: blinking old-health overlay; poisoned/withered/frozen/hardcore
-        // heart types.
+        // TODO: blinking old-health overlay.
         if halves < current_health {
-            push(if halves + 1 == current_health {
-                SpriteId::HeartHalf
-            } else {
-                SpriteId::HeartFull
-            });
+            push(HeartType::Normal.sprite(hardcore, halves + 1 == current_health));
         }
     }
 }
@@ -1816,6 +1846,48 @@ fn facing(y_rot_deg: f32) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn heart_sprites(hardcore: bool, health: f32, absorption_halves: i32) -> Vec<SpriteId> {
+        let layout = heart_layout(20.0, health, absorption_halves);
+        let mut elements = Vec::new();
+        let mut rng = crate::util::JavaRandom::new(0);
+        build_hearts(
+            &mut elements,
+            0.0,
+            0.0,
+            &layout,
+            health,
+            absorption_halves,
+            hardcore,
+            &mut rng,
+            1.0,
+        );
+        elements
+            .into_iter()
+            .filter_map(|e| match e {
+                MenuElement::Image { sprite, .. } => Some(sprite),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hardcore_hearts_use_hardcore_sprites() {
+        let sprites = heart_sprites(true, 19.0, 2);
+        for expected in [
+            SpriteId::HeartContainerHardcore,
+            SpriteId::HeartHardcoreFull,
+            SpriteId::HeartHardcoreHalf,
+            SpriteId::HeartAbsorbingHardcoreFull,
+        ] {
+            assert!(sprites.contains(&expected), "{expected:?}");
+        }
+        assert!(!sprites.contains(&SpriteId::HeartContainer));
+        assert!(!sprites.contains(&SpriteId::HeartFull));
+        let normal = heart_sprites(false, 19.0, 2);
+        assert!(normal.contains(&SpriteId::HeartContainer));
+        assert!(!normal.contains(&SpriteId::HeartContainerHardcore));
+    }
 
     #[test]
     fn facing_angles_wrap_like_vanilla() {

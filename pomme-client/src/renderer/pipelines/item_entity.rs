@@ -55,6 +55,8 @@ pub struct BlockModel {
     pub(crate) emitted: LightLevels,
     /// `tintLayers`.
     pub(crate) tints: Arc<[u32]>,
+    /// A built-in model's `transformation`, in block space.
+    pub(crate) transform: Mat4,
 }
 
 impl BlockModel {
@@ -71,7 +73,7 @@ impl BlockModel {
             item_name: self.mesh.clone(),
             outline_color,
             tints: self.tints.clone(),
-            model_matrix: pose * Mat4::from_translation(glam::Vec3::splat(0.5)),
+            model_matrix: pose * self.transform * Mat4::from_translation(glam::Vec3::splat(0.5)),
             light: light.max(self.emitted),
             overlay,
         }
@@ -652,7 +654,8 @@ impl ItemEntityPipeline {
             }
             let region = uv_map.get_region(texture_key);
             translucent |= region.translucent;
-            // layerN is tintindex N; the shader leaves ones past the palette untinted.
+            // layerN is tintindex N; the shader leaves ones past the palette
+            // untinted.
             let tint_index = Some(layer as u32);
             let mut layer_vertices = uv_map
                 .sprite_alpha_mask(texture_key)
@@ -1281,7 +1284,8 @@ mod tests {
         let p3 = -tangent * 0.5 + up * 0.5;
         let mut positions = [p0.to_array(), p1.to_array(), p2.to_array(), p3.to_array()];
 
-        // Ensure the synthetic winding points along the intended oblique normal.
+        // Ensure the synthetic winding points along the intended oblique
+        // normal.
         if crate::world::block::model::quad_normal(&positions)
             .unwrap()
             .dot(normal)
@@ -1335,7 +1339,8 @@ mod tests {
 
         // Each frame exposes the shared edge from one side, so vanilla emits
         // eight side quads total. Collapsing the frames into one opacity bitmap
-        // would incorrectly remove both shared-edge quads and yield 48 vertices.
+        // would incorrectly remove both shared-edge quads and yield 48
+        // vertices.
         assert_eq!(vertices.len(), 12 + 8 * 6);
     }
 

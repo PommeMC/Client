@@ -90,9 +90,9 @@ impl FreeListAllocator {
         Self {
             size,
             allocated: 0,
-            // 0 is not allowed as a chunk ID, 1 is used by the initial chunk, next chunk is going
-            // to be 2. The system will take the counter as the ID, and then increment
-            // the counter.
+            // 0 is not allowed as a chunk ID, 1 is used by the initial chunk,
+            // next chunk is going to be 2. The system will take the counter as
+            // the ID, and then increment the counter.
             chunk_id_counter: 2,
             chunks,
             free_chunks,
@@ -102,7 +102,8 @@ impl FreeListAllocator {
     /// Generates a new unique chunk ID
     fn get_new_chunk_id(&mut self) -> Result<core::num::NonZeroU64> {
         if self.chunk_id_counter == u64::MAX {
-            // End of chunk id counter reached, no more allocations are possible.
+            // End of chunk id counter reached, no more allocations are
+            // possible.
             return Err(AllocationError::OutOfMemory);
         }
 

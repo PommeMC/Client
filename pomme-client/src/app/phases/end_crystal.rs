@@ -92,7 +92,8 @@ pub fn push_beam(
         * Mat4::from_rotation_x(-horizontal.atan2(delta.y) - FRAC_PI_2);
     let pose = Mat4::from_translation(origin + Vec3::Y * 2.0) * turn;
     let normal = turn.transform_vector3(Vec3::NEG_Y) * 127.0;
-    let normal = [normal.x as i8, normal.y as i8, normal.z as i8, 0];
+    // `RenderPipelines.END_CRYSTAL_BEAM` has no PER_FACE_LIGHTING.
+    let normal = [normal.x as i8, normal.y as i8, normal.z as i8, i8::MAX];
     let v0 = -time * 0.01;
     let v1 = length / 32.0 - time * 0.01;
     let light = light.lane();

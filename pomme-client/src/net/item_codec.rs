@@ -8,6 +8,8 @@ use pomme_item::{ItemStack, ItemStackData};
 use pomme_protocol::{Direction, PacketTable, Phase};
 use pomme_registry::Registry;
 
+use crate::net::registry_holder::RegistryHolder;
+
 /// The native clientbound packets the item-gated raw handlers own.
 #[derive(Clone, Copy)]
 pub(super) struct ItemPacketIds {
@@ -40,12 +42,17 @@ pub fn stack_json(
     pomme_item::components::stack_json(stack, &SessionNames(registries))
 }
 
-/// The connection's registries, for the entry names a hash holds.
-struct SessionNames<'a>(&'a crate::net::registry_holder::RegistryHolder);
+/// The connection's registries, for the entry names a hash or saved item
+/// holds.
+pub struct SessionNames<'a>(pub &'a RegistryHolder);
 
 impl pomme_item::hash::Names for SessionNames<'_> {
     fn name(&self, registry: &str, id: u32) -> Option<pomme_registry::Identifier> {
         self.0.name(&registry.into(), id).cloned()
+    }
+
+    fn id(&self, registry: &str, name: &pomme_registry::Identifier) -> Option<u32> {
+        self.0.protocol_id(&registry.into(), name)
     }
 }
 
