@@ -334,7 +334,7 @@ impl Block for RedstoneOreBlock {
         state: BlockState,
         pos: BlockPos,
         level: &mut LevelContext<'_>,
-        random: &mut fastrand::Rng,
+        _random: &mut fastrand::Rng,
     ) {
         if !bool_property(level, state, "lit") {
             return;
@@ -350,17 +350,17 @@ impl Block for RedstoneOreBlock {
             let x = if axis == 0 {
                 0.5 + ORE_PARTICLE_OFFSET * f64::from(step_x)
             } else {
-                f64::from(random.f32())
+                f64::from(level.get_random().f32())
             };
             let y = if axis == 1 {
                 0.5 + ORE_PARTICLE_OFFSET * f64::from(step_y)
             } else {
-                f64::from(random.f32())
+                f64::from(level.get_random().f32())
             };
             let z = if axis == 2 {
                 0.5 + ORE_PARTICLE_OFFSET * f64::from(step_z)
             } else {
-                f64::from(random.f32())
+                f64::from(level.get_random().f32())
             };
             level.add_dust_particle(
                 dvec3(pos.x as f64 + x, pos.y as f64 + y, pos.z as f64 + z),
@@ -388,7 +388,36 @@ mod tests {
         camera: DVec3,
         random: &mut fastrand::Rng,
     ) {
-        let mut level = LevelContext::new(chunks, registry.block_state_table(), store, camera);
+        run_at_with_level_random(
+            registry,
+            chunks,
+            store,
+            state,
+            pos,
+            camera,
+            random,
+            &mut fastrand::Rng::new(),
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_at_with_level_random(
+        registry: &BlockRegistry,
+        chunks: &ChunkStore,
+        store: &mut ParticleStore,
+        state: BlockState,
+        pos: BlockPos,
+        camera: DVec3,
+        random: &mut fastrand::Rng,
+        level_random: &mut fastrand::Rng,
+    ) {
+        let mut level = LevelContext::new(
+            chunks,
+            registry.block_state_table(),
+            store,
+            camera,
+            level_random,
+        );
         registry
             .block(state)
             .animate_tick(state, pos, &mut level, random);
@@ -420,6 +449,7 @@ mod tests {
         let chunks = ChunkStore::with_origin_chunk();
         let pos = BlockPos::new(4, 64, 4);
         let mut random = fastrand::Rng::with_seed(0x5EED);
+        let mut level_random = fastrand::Rng::with_seed(0x600D);
         for state in [
             table.state_with("redstone_wire", &[("power", "0")]),
             table.state_with("redstone_torch", &[("lit", "false")]),
@@ -434,13 +464,28 @@ mod tests {
         ] {
             let state = state.unwrap();
             let before = random.get_seed();
+            let level_before = level_random.get_seed();
             let mut store = ParticleStore::for_tests();
-            run(&registry, &chunks, &mut store, state, pos, &mut random);
+            run_at_with_level_random(
+                &registry,
+                &chunks,
+                &mut store,
+                state,
+                pos,
+                pos.center(),
+                &mut random,
+                &mut level_random,
+            );
             assert!(store.pending_for_tests().is_empty());
             assert_eq!(
                 random.get_seed(),
                 before,
-                "inactive state drew from the random source"
+                "inactive state drew from the animate random source"
+            );
+            assert_eq!(
+                level_random.get_seed(),
+                level_before,
+                "inactive state drew from the level random source"
             );
         }
     }
@@ -456,7 +501,9 @@ mod tests {
             let mut random = fastrand::Rng::with_seed(seed);
             let mut probe = random.clone();
             let mut store = ParticleStore::for_tests();
-            let mut level = LevelContext::new(&chunks, table, &mut store, pos.center());
+            let mut level_random = fastrand::Rng::new();
+            let mut level =
+                LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
             spawn_particles_along_line(
                 &mut level,
                 &mut random,
@@ -516,7 +563,14 @@ mod tests {
         let [red, green, blue] = table.block_state_data(state).redstone_wire_rgb();
         let expected_color = (quantized(red) << 16) | (quantized(green) << 8) | quantized(blue);
         let mut lit_store = ParticleStore::for_tests();
-        let level = LevelContext::new(&chunks, table, &mut lit_store, pos.center());
+        let mut color_random = fastrand::Rng::new();
+        let level = LevelContext::new(
+            &chunks,
+            table,
+            &mut lit_store,
+            pos.center(),
+            &mut color_random,
+        );
         assert_eq!(wire_color(&level, state), expected_color);
         let green_base = quantized(green) as f32 / 255.0;
         let mut store = ParticleStore::for_tests();
@@ -524,7 +578,9 @@ mod tests {
         let mut random = fastrand::Rng::with_seed(2);
         for _ in 0..512 {
             let before = store.pending_for_tests().len();
-            let mut level = LevelContext::new(&chunks, table, &mut store, pos.center());
+            let mut level_random = fastrand::Rng::new();
+            let mut level =
+                LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
             registry
                 .block(state)
                 .animate_tick(state, pos, &mut level, &mut random);
@@ -741,9 +797,21 @@ mod tests {
             .state_with("redstone_ore", &[("lit", "true")])
             .unwrap();
 
-        let mut random = fastrand::Rng::with_seed(0xABCD);
+        let mut random = fastrand::Rng::with_seed(0xDEAD);
+        let random_before = random.get_seed();
+        let mut level_random = fastrand::Rng::with_seed(0xABCD);
         let mut store = ParticleStore::for_tests();
-        run(&registry, &chunks, &mut store, state, pos, &mut random);
+        run_at_with_level_random(
+            &registry,
+            &chunks,
+            &mut store,
+            state,
+            pos,
+            pos.center(),
+            &mut random,
+            &mut level_random,
+        );
+        assert_eq!(random.get_seed(), random_before);
         let expected = expected_ore_positions(pos, 0xABCD, Direction::VALUES);
         assert_eq!(store.pending_for_tests().len(), expected.len());
         for (p, expected) in store.pending_for_tests().iter().zip(expected) {
@@ -767,9 +835,21 @@ mod tests {
             .collect();
         assert_eq!(solid, vec![Direction::Down]);
 
-        let mut random = fastrand::Rng::with_seed(0x12345);
+        let mut random = fastrand::Rng::with_seed(0xBEEF);
+        let random_before = random.get_seed();
+        let mut level_random = fastrand::Rng::with_seed(0x12345);
         let mut store = ParticleStore::for_tests();
-        run(&registry, &chunks, &mut store, state, pos, &mut random);
+        run_at_with_level_random(
+            &registry,
+            &chunks,
+            &mut store,
+            state,
+            pos,
+            pos.center(),
+            &mut random,
+            &mut level_random,
+        );
+        assert_eq!(random.get_seed(), random_before);
         assert_eq!(store.pending_for_tests().len(), 5);
         let expected = expected_ore_positions(
             pos,
@@ -787,8 +867,20 @@ mod tests {
             .unwrap();
         let chunks = ChunkStore::with_origin_chunk();
         let mut store = ParticleStore::for_tests();
-        let mut random = fastrand::Rng::with_seed(7);
-        run(&registry, &chunks, &mut store, deepslate, pos, &mut random);
+        let mut random = fastrand::Rng::with_seed(0x999);
+        let random_before = random.get_seed();
+        let mut level_random = fastrand::Rng::with_seed(7);
+        run_at_with_level_random(
+            &registry,
+            &chunks,
+            &mut store,
+            deepslate,
+            pos,
+            pos.center(),
+            &mut random,
+            &mut level_random,
+        );
+        assert_eq!(random.get_seed(), random_before);
         assert_eq!(store.pending_for_tests().len(), 6);
     }
 
@@ -808,7 +900,9 @@ mod tests {
             table,
         );
         let mut store = ParticleStore::for_tests();
-        let mut level = LevelContext::new(&chunks, table, &mut store, pos.center());
+        let mut level_random = fastrand::Rng::new();
+        let mut level =
+            LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
         let mut random = fastrand::Rng::with_seed(1);
         registry.animate_tick(pos, &mut level, &mut random);
         assert_eq!(store.pending_for_tests().len(), 1);
@@ -818,7 +912,9 @@ mod tests {
         chunks.set_block_state(pos.x, pos.y, pos.z, table.find_state("stone", &[]), table);
         let before = random.get_seed();
         let mut store = ParticleStore::for_tests();
-        let mut level = LevelContext::new(&chunks, table, &mut store, pos.center());
+        let mut level_random = fastrand::Rng::new();
+        let mut level =
+            LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
         registry.animate_tick(pos, &mut level, &mut random);
         assert!(store.pending_for_tests().is_empty());
         assert_eq!(random.get_seed(), before);

@@ -16,6 +16,7 @@ pub struct LevelContext<'a> {
     block_state_table: BlockStateTable,
     particle_store: &'a mut ParticleStore,
     camera_pos: DVec3,
+    level_random: &'a mut fastrand::Rng,
 }
 
 impl<'a> LevelContext<'a> {
@@ -24,18 +25,25 @@ impl<'a> LevelContext<'a> {
         block_state_table: BlockStateTable,
         particle_store: &'a mut ParticleStore,
         camera_pos: DVec3,
+        level_random: &'a mut fastrand::Rng,
     ) -> Self {
         Self {
             chunks,
             block_state_table,
             particle_store,
             camera_pos,
+            level_random,
         }
     }
 
     /// Missing chunks and positions outside the dimension height read as air.
     pub fn get_block_state(&self, pos: BlockPos) -> BlockState {
         self.chunks.get_block_state(pos.x, pos.y, pos.z)
+    }
+
+    /// Vanilla `Level.getRandom()`.
+    pub(crate) fn get_random(&mut self) -> &mut fastrand::Rng {
+        self.level_random
     }
 
     /// State metadata for a state read from this level.
@@ -50,7 +58,7 @@ impl<'a> LevelContext<'a> {
     }
 }
 
-/// Owns persistent coordinate-sampling randomness for world animation.
+/// Owns persistent level randomness for world animation.
 /// Block rules, session protocol bindings and chunks remain externally owned.
 pub struct LevelRuntime {
     // Preserve vanilla's distribution and draw order, not its seeded sequence.
@@ -80,40 +88,36 @@ impl LevelRuntime {
             block_registry.block_state_table(),
             particle_store,
             camera_pos,
+            &mut self.animation_rng,
         );
-        animate_tick_with_draw(
-            block_registry,
-            player_pos,
-            |radius| self.animation_rng.i32(0..radius),
-            &mut level,
-            fastrand::Rng::new(),
-        );
+        animate_tick_with_draw(block_registry, player_pos, &mut level, fastrand::Rng::new());
     }
 }
 
 /// Own the effect stream for this pass; all sampled callbacks borrow it.
 // TODO: the rest of `doAnimateTick`: the fluid's `animateTick` and drip
-// particles, the creative marker particle and the ambient particles. The drip
-// and ambient steps draw from the level random between samples, which
-// `sample_animation_blocks` holds for the whole pass.
+// particles, the creative marker particle and the ambient particles.
 fn animate_tick_with_draw(
     block_registry: &BlockRegistry,
     player_pos: DVec3,
-    next: impl FnMut(i32) -> i32,
     level: &mut LevelContext<'_>,
     mut random: fastrand::Rng,
 ) {
-    sample_animation_blocks(player_pos, next, |pos| {
-        block_registry.animate_tick(pos, level, &mut random);
-    });
+    sample_animation_blocks(
+        player_pos,
+        level,
+        |level, radius| level.get_random().i32(0..radius),
+        |level, pos| block_registry.animate_tick(pos, level, &mut random),
+    );
 }
 
 /// Each bounded draw is in `0..radius`; preserve vanilla's radius and XYZ
 /// order.
-fn sample_animation_blocks(
+fn sample_animation_blocks<C>(
     player_pos: DVec3,
-    mut next: impl FnMut(i32) -> i32,
-    mut sample: impl FnMut(BlockPos),
+    context: &mut C,
+    mut next: impl FnMut(&mut C, i32) -> i32,
+    mut sample: impl FnMut(&mut C, BlockPos),
 ) {
     let center = BlockPos::new(
         player_pos.x.floor() as i32,
@@ -122,10 +126,16 @@ fn sample_animation_blocks(
     );
     for _ in 0..667 {
         for radius in [16, 32] {
-            let x = center.x + next(radius) - next(radius);
-            let y = center.y + next(radius) - next(radius);
-            let z = center.z + next(radius) - next(radius);
-            sample(BlockPos::new(x, y, z));
+            let x1 = next(context, radius);
+            let x2 = next(context, radius);
+            let y1 = next(context, radius);
+            let y2 = next(context, radius);
+            let z1 = next(context, radius);
+            let z2 = next(context, radius);
+            let x = center.x + x1 - x2;
+            let y = center.y + y1 - y2;
+            let z = center.z + z1 - z2;
+            sample(context, BlockPos::new(x, y, z));
         }
     }
 }
@@ -140,11 +150,12 @@ mod tests {
         let mut samples = Vec::new();
         sample_animation_blocks(
             DVec3::new(10.5, 64.0, -3.5),
-            |radius| {
+            &mut (),
+            |_, radius| {
                 radii.push(radius);
                 radii.len() as i32 % radius
             },
-            |pos| samples.push(pos),
+            |_, pos| samples.push(pos),
         );
         assert_eq!(samples.len(), 667 * 2);
         // Each sample draws x, y, then z, two draws apiece, at radius 16 then
