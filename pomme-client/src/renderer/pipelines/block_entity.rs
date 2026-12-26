@@ -293,7 +293,7 @@ pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
 
 /// Where the banner pattern textures are, `Sheets.BANNER_MAPPER`'s
 /// `entity/banner` under `textures/`.
-const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
+pub(crate) const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
 /// `SkullBlockRenderer.SKIN_BY_TYPE`, in `SkullKind::ALL` order.
 const SKULL_TEXTURES: &[&[ResourceId]] = &[
     &[SkullKind::Skeleton.texture()],
@@ -489,7 +489,7 @@ fn flag_part(model: &BakedEntityModel) -> Option<usize> {
 }
 
 /// `BannerFlagModel.setupAnim`: the flag swings on its top edge.
-fn flag_anim(model: &BakedEntityModel, phase: f32) -> PartAnim {
+pub(crate) fn flag_anim(model: &BakedEntityModel, phase: f32) -> PartAnim {
     use std::f32::consts::PI;
 
     let Some(flag) = flag_part(model) else {
@@ -1113,7 +1113,10 @@ fn create_pipelines(
 
 /// Every texture under `dir`, by the `asset_id` that names it
 /// (`Sheets.getBannerSprite`, `Sheets.DECORATED_POT_MAPPER`).
-fn entity_texture_ids(resources: &dyn ResourceManager, dir: &str) -> Vec<(String, ResourceId)> {
+pub(crate) fn entity_texture_ids(
+    resources: &dyn ResourceManager,
+    dir: &str,
+) -> Vec<(String, ResourceId)> {
     let prefix = format!("{dir}/");
     match resources.list_resources(dir, &|id| id.path().ends_with(".png")) {
         Ok(entries) => entries

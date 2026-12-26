@@ -20,6 +20,7 @@ use super::sender::{Outbound, PacketSender};
 use crate::chat_component::ComponentText;
 use crate::ui::server_dialog::DialogRegistry;
 use crate::world::block::BlockStateTable;
+use crate::world::block_entity::BANNER_PATTERN_REGISTRY;
 
 #[derive(Error, Debug)]
 pub enum ConnectionError {
@@ -791,8 +792,8 @@ fn registry_tags(
     )
 }
 
-/// Forwards the item and `minecraft:block` tags of an `update_tags` packet,
-/// and the placeable paintings.
+/// Forwards the item, banner pattern and `minecraft:block` tags of an
+/// `update_tags` packet, and the placeable paintings.
 fn forward_tags(event_tx: &Sender<NetworkEvent>, tags: &Tags) {
     send_ordered(
         event_tx,
@@ -805,6 +806,9 @@ fn forward_tags(event_tx: &Sender<NetworkEvent>, tags: &Tags) {
             .map(|(_, elements)| elements.clone())
             .unwrap_or_default();
         send_ordered(event_tx, NetworkEvent::PlaceablePaintings(placeable));
+    }
+    if let Some(patterns) = registry_tags(tags, BANNER_PATTERN_REGISTRY) {
+        send_ordered(event_tx, NetworkEvent::BannerPatternTags(patterns));
     }
     let Some(tags) = tags.get("minecraft:block") else {
         return;

@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use pomme_item::components::{AttributeModifiers, MaxDamage, Rarity};
+use pomme_registry::Identifier;
 use pomme_registry::builtin::ItemKind;
 use simdnbt::owned::{NbtCompound, NbtTag};
 
@@ -14,10 +15,12 @@ use crate::app::input::KeyBindings;
 use crate::chat_component::{
     Argument, ClickEvent, Component, HoverEvent, ResolvedStyle, list_elements, normalize_identifier,
 };
+use crate::lang;
 use crate::net::commands::{
     CommandParse, CommandTokenKind, CommandTokenRange, CommandTree, SyntaxError,
     UnattendedCommandCheck, UsageLine,
 };
+use crate::net::registry_holder::RegistryHolder;
 use crate::net::sender::ChatMark;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::text::{
@@ -28,12 +31,15 @@ use crate::ui::text::{
 use crate::ui::text_edit::{
     SystemClipboard, TextFieldState, TextInputEvent, truncate_to_utf16, utf16_len,
 };
+use crate::world::block_entity::BANNER_PATTERN_REGISTRY;
 
 const MAX_MESSAGES: usize = 100;
 const CHAT_X: f32 = 4.0;
 const BOTTOM_MARGIN: f32 = 40.0;
 const MESSAGE_LIFETIME_SECS: f32 = 10.0;
 const TAG_TOOLTIP_MAX_WIDTH: f32 = 210.0;
+/// `BannerPatternLayers.addToTooltip`'s cap.
+const BANNER_TOOLTIP_LAYERS: usize = 6;
 const INPUT_HEIGHT: f32 = 12.0;
 /// ChatScreen's EditBox x, in GUI units.
 const INPUT_X: f32 = 4.0;
@@ -2293,9 +2299,14 @@ fn push_hover_tooltip(
         // TODO: a `show_item` hover keeps only its JSON shape
         // (`HoverEvent::Item`), so its components lose payload types and Java
         // number text; the dialog's item body passes its raw tag.
-        HoverEvent::Item(value) => {
-            item_tooltip_lines_with_bindings(value, None, None, advanced_item_tooltips, bindings)
-        }
+        HoverEvent::Item(value) => item_tooltip_lines_with_bindings(
+            value,
+            None,
+            None,
+            None,
+            advanced_item_tooltips,
+            bindings,
+        ),
         HoverEvent::Entity(value) if advanced_item_tooltips => {
             entity_tooltip_lines(value, bindings)
         }
@@ -2434,6 +2445,7 @@ pub(crate) fn item_tooltip_lines(
 ) -> Vec<TooltipLine> {
     item_tooltip_lines_with_bindings(
         value,
+        None,
         raw_components,
         None,
         advanced,
@@ -2445,11 +2457,12 @@ pub(crate) fn item_tooltip_lines(
 /// container slot and the creative inventory show.
 pub(crate) fn stack_tooltip_lines(
     data: &pomme_item::ItemStackData,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    registries: &RegistryHolder,
     advanced: bool,
 ) -> Vec<TooltipLine> {
     item_tooltip_lines_with_bindings(
         &crate::net::item_codec::stack_json(data, registries),
+        Some(registries),
         None,
         Some(data.component_kinds().len()),
         advanced,
@@ -2461,6 +2474,7 @@ pub(crate) fn stack_tooltip_lines(
 /// defaults; a hover's JSON carries only the ones it changes.
 fn item_tooltip_lines_with_bindings(
     value: &serde_json::Value,
+    registries: Option<&RegistryHolder>,
     raw_components: Option<&NbtCompound>,
     component_count: Option<usize>,
     advanced: bool,
@@ -2549,6 +2563,18 @@ fn item_tooltip_lines_with_bindings(
     } else {
         vec![TooltipLine::new(default_name, common::rgb(rarity_rgb))]
     };
+
+    if tooltip_component_visible(tooltip_display, "banner_patterns")
+        && let Some(layers) =
+            component_value(components, "banner_patterns").and_then(serde_json::Value::as_array)
+    {
+        lines.extend(
+            layers
+                .iter()
+                .take(BANNER_TOOLTIP_LAYERS)
+                .filter_map(|layer| banner_layer_tooltip_line(layer, registries)),
+        );
+    }
 
     for component_name in ["enchantments", "stored_enchantments"] {
         if !tooltip_component_visible(tooltip_display, component_name) {
@@ -2694,6 +2720,30 @@ fn item_tooltip_lines_with_bindings(
     }
 
     lines
+}
+
+/// `BannerPatternLayers.Layer.description`.
+// TODO: a hovered chat item's server pattern, read here off its id.
+fn banner_layer_tooltip_line(
+    layer: &serde_json::Value,
+    registries: Option<&RegistryHolder>,
+) -> Option<TooltipLine> {
+    let pattern = layer.get("pattern")?;
+    let key = match pattern.as_str() {
+        Some(id) => registries
+            .and_then(|registries| registries.get(&BANNER_PATTERN_REGISTRY.into()))
+            .and_then(|registry| registry.map.get(&Identifier::new(id)))
+            .and_then(|entry| entry.string("translation_key"))
+            .map(|key| key.to_string())
+            .unwrap_or_else(|| {
+                let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
+                format!("block.{namespace}.banner.{path}")
+            }),
+        None => pattern.get("translation_key")?.as_str()?.to_owned(),
+    };
+    let key = format!("{key}.{}", layer.get("color")?.as_str()?);
+    let text = lang::translate(&key).map_or_else(|| key.clone(), str::to_owned);
+    Some(TooltipLine::new(text, common::rgb(0xAAAAAA)))
 }
 
 /// `ItemStack.addAttributeTooltips` over an `attribute_modifiers` list, each
@@ -4975,6 +5025,23 @@ mod tests {
             assert!(lines.iter().any(|line| line == "plain"), "{lines:?}");
             assert!(lines.iter().any(|line| line == "styled"), "{lines:?}");
         }
+    }
+
+    #[test]
+    fn a_banner_tooltip_lists_its_first_six_layers() {
+        let layer = serde_json::json!({"pattern": "minecraft:creeper", "color": "red"});
+        let lines = item_tooltip_lines_with_bindings(
+            &serde_json::json!({
+                "id": "minecraft:white_banner",
+                "components": {"minecraft:banner_patterns": vec![layer; 7]},
+            }),
+            None,
+            None,
+            None,
+            false,
+            &KeyBindings::default(),
+        );
+        assert_eq!(lines.len(), 1 + BANNER_TOOLTIP_LAYERS);
     }
 
     #[test]

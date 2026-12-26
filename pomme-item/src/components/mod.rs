@@ -190,6 +190,8 @@ pub fn value_of(kind: DataComponentKind, bytes: &[u8], names: &dyn Names) -> Opt
         BlockItemStateProperties,
         PotDecorations,
         ProvidesPotteryPattern,
+        BannerPatterns,
+        ProvidesBannerPatterns,
     );
     forms::value_of(kind, bytes, names)
 }

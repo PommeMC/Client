@@ -59,6 +59,7 @@ pub use pipelines::sky::{SkyPipeline, SkyState};
 pub use pipelines::weather::{WeatherColumn, WeatherPipeline};
 use pipelines::world_text::{WorldTextPipeline, WorldTextVertices};
 use pomme_block::BlockState;
+use pomme_registry::Identifier;
 use thiserror::Error;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -2045,6 +2046,7 @@ impl Renderer {
         } = prepared;
         self.ctx.device.wait_idle();
 
+        render_assets.set_banner_assets(self.render_assets.banner_assets().clone());
         self.render_assets = Arc::new(render_assets);
 
         self.item_entity_pipeline.clear_meshes(&self.ctx.device);
@@ -2536,6 +2538,11 @@ impl Renderer {
             tints: Arc::from([]),
             transform: Mat4::IDENTITY,
         }
+    }
+
+    /// The server's banner patterns, which banner items name by protocol id.
+    pub fn set_banner_assets(&mut self, assets: Vec<Identifier>) {
+        self.render_assets.set_banner_assets(assets);
     }
 
     pub fn ensure_item_mesh(&mut self, name: &str) -> pipelines::item_entity::ItemMeshInfo {

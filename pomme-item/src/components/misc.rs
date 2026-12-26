@@ -3,19 +3,20 @@
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::item::write_template;
 use pomme_protocol::wire::write_utf;
-use pomme_registry::Identifier;
 use pomme_registry::builtin::{DataComponentKind, EntityKind};
-use pomme_registry::data::DecoratedPotPattern;
+use pomme_registry::data::{BannerPatternKind, DecoratedPotPattern};
+use pomme_registry::{Holder, HolderSet, Identifier};
 use simdnbt::Mutf8Str;
 use simdnbt::owned::NbtTag;
 
 use super::codec::{
-    Nbt, compound_value, data_entry_value, entry_value, id_enum, identifier, nbt_builtin,
-    nbt_color_ints, nbt_compounds, nbt_elements, nbt_flag, nbt_identifier, nbt_int, nbt_optional,
-    nbt_strings, registry, write_bool, write_i32, write_identifier, write_list, write_optional,
-    write_registry, write_var_i32,
+    Nbt, compound_value, data_entry_value, entry_value, holder, holder_set, holder_set_value,
+    id_enum, identifier, nbt_builtin, nbt_color_ints, nbt_compounds, nbt_elements, nbt_flag,
+    nbt_identifier, nbt_int, nbt_optional, nbt_strings, registry, string, write_bool, write_holder,
+    write_holder_set, write_i32, write_identifier, write_list, write_optional, write_registry,
+    write_var_i32,
 };
-use super::{Component, read_template, template_value};
+use super::{Component, DyeColor, read_template, template_value};
 use crate::ItemStack;
 use crate::hash::{Names, Record, Value};
 
@@ -511,6 +512,98 @@ impl Component for PotDecorations {
             }
         }
         Some(record.build())
+    }
+}
+
+/// A `BannerPattern` sent in place of a registry entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DirectBannerPattern {
+    pub asset_id: Identifier,
+    pub translation_key: String,
+}
+
+/// One of `BannerPatternLayers`: a pattern and the dye it is drawn in.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BannerPatternLayer {
+    pub pattern: Holder<BannerPatternKind, DirectBannerPattern>,
+    pub color: DyeColor,
+}
+
+/// Vanilla `DataComponents.BANNER_PATTERNS`: the layers over a banner's or
+/// shield's base colour, bottom first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BannerPatterns {
+    pub layers: Vec<BannerPatternLayer>,
+}
+
+impl Component for BannerPatterns {
+    const KIND: DataComponentKind = DataComponentKind::BannerPatterns;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        let layers = r.list(usize::MAX, |r| {
+            let pattern = holder(r, |r| {
+                Ok(DirectBannerPattern {
+                    asset_id: identifier(r)?,
+                    translation_key: string(r)?,
+                })
+            })?;
+            let color = DyeColor::read_id(r)?;
+            Ok(BannerPatternLayer { pattern, color })
+        })?;
+        Ok(Self { layers })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        write_list(buf, &self.layers, |buf, layer| {
+            write_holder(buf, &layer.pattern, |buf, direct| {
+                write_identifier(buf, &direct.asset_id);
+                write_utf(buf, &direct.translation_key);
+            });
+            layer.color.write_id(buf);
+        });
+    }
+
+    fn value(&self, names: &dyn Names) -> Option<Value> {
+        Value::try_list(self.layers.iter().map(|layer| {
+            let pattern = match &layer.pattern {
+                Holder::Reference(entry) => data_entry_value(entry, names)?,
+                Holder::Direct(direct) => Record::new()
+                    .field("asset_id", Value::identifier(&direct.asset_id))
+                    .field("translation_key", Value::string(&direct.translation_key))
+                    .build(),
+            };
+            Some(
+                Record::new()
+                    .field("pattern", pattern)
+                    .field("color", layer.color.name_value())
+                    .build(),
+            )
+        }))
+    }
+}
+
+/// Vanilla `DataComponents.PROVIDES_BANNER_PATTERNS`: the patterns a pattern
+/// item offers in the loom.
+#[derive(Clone, Debug)]
+pub struct ProvidesBannerPatterns {
+    pub patterns: HolderSet<BannerPatternKind, Identifier>,
+}
+
+impl Component for ProvidesBannerPatterns {
+    const KIND: DataComponentKind = DataComponentKind::ProvidesBannerPatterns;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        Ok(Self {
+            patterns: holder_set(r)?,
+        })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        write_holder_set(buf, &self.patterns);
+    }
+
+    fn value(&self, names: &dyn Names) -> Option<Value> {
+        holder_set_value(&self.patterns, |pattern| data_entry_value(pattern, names))
     }
 }
 

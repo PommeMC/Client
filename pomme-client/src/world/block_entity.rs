@@ -4,7 +4,7 @@ use glam::{Mat4, Vec3};
 use pomme_item::components::ProvidesPotteryPattern;
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::{BlockEntityKind, ItemKind};
-use pomme_registry::data::DecoratedPotPatternKey;
+use pomme_registry::data::{BannerPatternKindKey, DecoratedPotPatternKey};
 use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
@@ -762,7 +762,26 @@ pub fn banner_layers(
         .collect()
 }
 
-const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+pub(crate) const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+
+/// Each banner pattern's `asset_id`, by protocol id; the game's own where
+/// the server syncs no registry.
+pub fn banner_pattern_assets(registries: &RegistryHolder) -> Vec<Identifier> {
+    match registries.get(&BANNER_PATTERN_REGISTRY.into()) {
+        Some(registry) => registry
+            .map
+            .values()
+            .map(|nbt| {
+                let asset_id = nbt.string("asset_id").map(|id| id.to_string());
+                Identifier::new(asset_id.unwrap_or_default())
+            })
+            .collect(),
+        None => BannerPatternKindKey::ALL
+            .iter()
+            .map(|key| key.clone().into_ident())
+            .collect(),
+    }
+}
 
 /// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
 /// about the block's center to face `facing`.

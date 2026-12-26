@@ -1470,7 +1470,7 @@ fn without_component<T: ItemComponent>(mut stack: ItemStackData) -> ItemStackDat
     stack
 }
 
-fn dye_texture_rgb(color: DyeColor) -> i32 {
+pub(crate) fn dye_texture_rgb(color: DyeColor) -> i32 {
     match color {
         DyeColor::White => 0xF9FFFE,
         DyeColor::Orange => 16_351_261,
