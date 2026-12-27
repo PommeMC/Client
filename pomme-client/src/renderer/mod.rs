@@ -46,6 +46,7 @@ use pipelines::entity_renderer::{
     ArmorRenderInfo, DrawTarget, EntityRenderInfo, EntityRenderer, PackShadow,
 };
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
+use pipelines::glint::Foil;
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
 use pipelines::menu_overlay::{
@@ -373,6 +374,11 @@ pub struct Renderer {
 
     chunk_pipeline: ChunkPipeline,
     lightmap: Lightmap,
+    /// The Glint Speed and Glint Strength options.
+    glint_options: (f32, f32),
+    glint_started: std::time::Instant,
+    /// This frame's glint, as `CameraUniform` carries it.
+    glint: [f32; 4],
     hand_pipeline: HandPipeline,
     /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
     skin_parts: u8,
@@ -614,7 +620,7 @@ impl Renderer {
 
         splash(&mut menu_pipeline, 0.5, "Creating pipelines...");
 
-        let lightmap = Lightmap::new(&ctx.device);
+        let lightmap = Lightmap::new(&ctx.device, resources);
         let chunk_pipeline =
             ChunkPipeline::new(&ctx.device, swapchain_state.targets(), &atlas, &lightmap);
 
@@ -752,6 +758,9 @@ impl Renderer {
             atlas,
             chunk_pipeline,
             lightmap,
+            glint_options: (0.5, 0.75),
+            glint_started: std::time::Instant::now(),
+            glint: [0.0; 4],
             hand_pipeline,
             skin_parts: 0,
             block_overlay_pipeline,
@@ -1418,6 +1427,10 @@ impl Renderer {
 
     pub fn set_view_bob(&mut self, walk_dist: f32, bob: f32, enabled: bool) {
         self.camera.set_view_bob(walk_dist, bob, enabled);
+    }
+
+    pub fn set_glint(&mut self, speed: f32, strength: f32) {
+        self.glint_options = (speed, strength);
     }
 
     pub fn set_hurt(&mut self, hurt_time: u8, hurt_dir: f32, damage_tilt_strength: f32) {
@@ -2364,6 +2377,7 @@ impl Renderer {
             charged_crossbow: crate::player::interaction::is_charged_crossbow(stack),
             swap_scale: self.swap_animation(stack).scale,
             shield: stack.kind == pomme_registry::builtin::ItemKind::Shield,
+            foil: Foil::of(stack),
         })
     }
 
@@ -2429,6 +2443,7 @@ impl Renderer {
                     model_matrix: pose * display.to_matrix(),
                     light: info.light,
                     overlay: pipelines::entity_renderer::NO_OVERLAY,
+                    foil: item.foil,
                 });
             }
         }
@@ -2616,6 +2631,12 @@ impl Renderer {
         }
 
         let frame = self.frames.index();
+        let (speed, strength) = self.glint_options;
+        self.glint = pipelines::glint::frame_uniform(
+            self.glint_started.elapsed().as_millis() as u64,
+            speed,
+            strength,
+        );
 
         let t_fence = std::time::Instant::now();
         self.frames.wait(&self.ctx.device)?;
@@ -2657,7 +2678,8 @@ impl Renderer {
         {
             let (fog_distance, haze_scale) = self.distant_fog(render_distance, distant_terrain);
             let uniform =
-                CameraUniform::new(&self.camera, sky, fog_distance, eyes_in_water, haze_scale);
+                CameraUniform::new(&self.camera, sky, fog_distance, eyes_in_water, haze_scale)
+                    .with_glint(self.glint);
             if let Some(distant) = &mut self.distant {
                 distant.pipeline.update_camera(frame, &uniform);
             }
@@ -2722,11 +2744,13 @@ impl Renderer {
             RenderMode::World { overlay, .. } => overlay.as_mut_slice(),
             RenderMode::MainMenu { elements, .. } => elements.as_mut_slice(),
         };
-        let mut unique_items: HashMap<String, pipelines::menu_overlay::ItemIcon> = HashMap::new();
-        let mut add_item = |name: &str, tints: &[u32]| {
+        let mut unique_items: HashMap<String, (String, Vec<u32>, Foil)> = HashMap::new();
+        let mut add_item = |name: &str, tints: &[u32], foil: Foil| {
             unique_items
-                .entry(pipelines::menu_overlay::item_icon_atlas_key(name, tints))
-                .or_insert_with(|| (name.to_owned(), tints.to_vec()));
+                .entry(pipelines::menu_overlay::item_icon_atlas_key(
+                    name, tints, foil,
+                ))
+                .or_insert_with(|| (name.to_owned(), tints.to_vec(), foil));
         };
         for elem in menu_elements.iter_mut() {
             match elem {
@@ -2763,7 +2787,11 @@ impl Renderer {
                     {
                         *item_name = format!("{HEAD_SKIN_ITEM_PREFIX}{key}");
                     }
-                    add_item(item_name, item_tints);
+                    add_item(
+                        item_name,
+                        item_tints,
+                        item_stack.as_ref().map_or(Foil::None, Foil::of),
+                    );
                 }
                 // Vanilla `ClientBundleTooltip` draws its contents with the
                 // player as owner.
@@ -2790,7 +2818,7 @@ impl Renderer {
                                 Some(data),
                                 player_team_color,
                             );
-                            add_item(&model, &tints);
+                            add_item(&model, &tints, Foil::of(data));
                             (model, tints)
                         })
                         .collect();
@@ -2832,12 +2860,14 @@ impl Renderer {
             slot: pipelines::gui_item_atlas::Slot,
             name: String,
             item_tints: Vec<u32>,
+            foil: Foil,
             display: crate::world::block::model::DisplayTransform,
             needs_clear: bool,
         }
         let mut bake_list: Vec<BakeJob> = Vec::new();
-        for (key, (name, item_tints)) in &unique_items {
-            let discard = pipelines::gui_item_atlas::is_animated_item(name);
+        for (key, (name, item_tints, foil)) in &unique_items {
+            // A glint scrolls, so its icon redraws every frame.
+            let discard = pipelines::gui_item_atlas::is_animated_item(name) || *foil != Foil::None;
             if let Some((slot, state)) = self.gui_item_atlas.get_or_allocate(key, discard) {
                 item_atlas_uvs.insert(key.clone(), self.gui_item_atlas.slot_uv(&slot));
                 if !matches!(state, pipelines::gui_item_atlas::SlotState::Ready) {
@@ -2848,6 +2878,7 @@ impl Renderer {
                         slot,
                         name: name.clone(),
                         item_tints: item_tints.clone(),
+                        foil: *foil,
                         display: self.render_assets.get_item_gui_transform(
                             if name.starts_with(HEAD_SKIN_ITEM_PREFIX) {
                                 "player_head"
@@ -2871,6 +2902,7 @@ impl Renderer {
                 frame,
                 bake_list.len(),
                 required_tint_colors,
+                self.glint,
             );
             for job in &bake_list {
                 if job.needs_clear {
@@ -2900,6 +2932,7 @@ impl Renderer {
                         &job.name,
                         job.display,
                         &job.item_tints,
+                        job.foil,
                     );
                 }
             }
@@ -3305,6 +3338,7 @@ impl Renderer {
                             hand_pose,
                             *hand_light,
                             sky.cardinal_light,
+                            self.glint,
                         );
                     }
                 }
@@ -3397,6 +3431,7 @@ impl Renderer {
                             preview.normal_basis,
                             &hands,
                             &self.item_entity_pipeline,
+                            self.glint,
                         );
                     }
                     pass.set_scissor_rect(scissor);
@@ -3422,6 +3457,7 @@ impl Renderer {
                         frame,
                         &draw.preview.info,
                         view_proj,
+                        self.glint,
                     );
                     let hands: Vec<_> = draw
                         .hands
@@ -3443,6 +3479,7 @@ impl Renderer {
                             glam::Mat3::IDENTITY,
                             &hands,
                             &self.item_entity_pipeline,
+                            self.glint,
                         );
                     }
                     pass.set_scissor_rect(scissor);

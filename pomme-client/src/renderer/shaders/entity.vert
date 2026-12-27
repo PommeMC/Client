@@ -8,6 +8,8 @@
 
 #include "light.glsl"
 
+#include "glint.glsl"
+
 layout(location = 0) in vec3 position;
 layout(location = 1) in vec2 tex_coords;
 layout(location = 2) in vec4 normal;
@@ -22,6 +24,8 @@ layout(location = 6) in vec4 i_model_3;
 layout(location = 7) in vec4 i_tint;
 layout(location = 8) in vec4 i_overlay;
 layout(location = 9) in vec4 i_uv;
+// x = the glint's texture scale, 0 for none; y = 1 on the armor sheet.
+layout(location = 10) in vec4 i_glint;
 
 layout(location = 0) out vec2 v_tex_coords;
 layout(location = 1) out vec4 v_tint;
@@ -31,6 +35,8 @@ layout(location = 4) out vec4 v_overlay;
 layout(location = 5) out float v_alpha_cutoff;
 layout(location = 6) out vec4 v_light;
 layout(location = 7) out float v_diffuse;
+// xy = the glint's coordinates, z = its strength, w = 1 on the armor sheet.
+layout(location = 8) out vec4 v_glint;
 
 void main() {
     mat4 model = mat4(i_model_0, i_model_1, i_model_2, i_model_3);
@@ -39,6 +45,8 @@ void main() {
     gl_Position = view_proj * vec4(rel, 1.0);
     v_tex_coords = tex_coords + i_uv.xy;
     v_tint = i_tint;
+    float glint_alpha = i_glint.x > 0.0 ? glint.z : 0.0;
+    v_glint = vec4(glint_uv(v_tex_coords * i_glint.x, glint.xy), glint_alpha, i_glint.y);
     v_overlay = i_overlay;
     v_alpha_cutoff = i_uv.z;
     v_light = light_lane_color(i_uv.w);

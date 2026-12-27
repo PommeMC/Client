@@ -1,0 +1,132 @@
+# The enchantment glint on held, framed, dropped, worn and thrown items and in the inventory.
+min_version = "1.21.11"
+
+[[step]]
+option = { gui_scale = 2 }
+
+[[step]]
+chat = '/gamemode creative'
+
+[[step]]
+chat = '/clear @s'
+
+[[step]]
+chat = '/kill @e[type=!player]'
+
+[[step]]
+chat = '/tp @s 1500.5 -60 0.5 0 10'
+
+[[step]]
+expect = { block = "grass_block", at = [1500, -61, 4] }
+timeout_ms = 30000
+
+[[step]]
+chat = '/fill 1494 -60 7 1506 -56 7 minecraft:smooth_stone'
+
+[[step]]
+chat = '/summon minecraft:armor_stand 1502 -60 5 {Rotation:[180f,0f],equipment:{head:{id:"minecraft:diamond_helmet",components:{"minecraft:enchantments":{"minecraft:unbreaking":1}}},chest:{id:"minecraft:diamond_chestplate",components:{"minecraft:enchantments":{"minecraft:unbreaking":1}}},legs:{id:"minecraft:iron_leggings"},feet:{id:"minecraft:leather_boots",components:{"minecraft:enchantment_glint_override":true}}}}'
+
+[[step]]
+chat = '/summon minecraft:armor_stand 1500.5 -60 5.5 {Rotation:[0f,0f],equipment:{chest:{id:"minecraft:elytra",components:{"minecraft:enchantment_glint_override":true}}}}'
+
+[[step]]
+chat = '/summon minecraft:husk 1499 -60 5 {NoAI:1b,Silent:1b,Rotation:[180f,0f],equipment:{mainhand:{id:"minecraft:golden_sword",components:{"minecraft:enchantment_glint_override":true}}}}'
+
+[[step]]
+chat = '/summon minecraft:trident 1498 -59 5 {NoGravity:1b,Rotation:[90f,0f],item:{id:"minecraft:trident",components:{"minecraft:enchantment_glint_override":true}}}'
+
+[[step]]
+chat = '/summon minecraft:item 1501 -60 4 {NoGravity:1b,PickupDelay:32767,Item:{id:"minecraft:enchanted_golden_apple",count:1}}'
+
+[[step]]
+chat = '/summon minecraft:item_frame 1501 -58 6 {Facing:2b,Item:{id:"minecraft:diamond_pickaxe",components:{"minecraft:enchantments":{"minecraft:unbreaking":1}}}}'
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with minecraft:diamond_sword[enchantments={unbreaking:1}]'
+
+[[step]]
+chat = '/item replace entity @s weapon.offhand with minecraft:clock[enchantment_glint_override=true]'
+
+[[step]]
+chat = '/item replace entity @s hotbar.1 with minecraft:compass[lodestone_tracker={}]'
+
+[[step]]
+chat = '/item replace entity @s hotbar.2 with minecraft:enchanted_book'
+
+[[step]]
+chat = '/item replace entity @s hotbar.3 with minecraft:shield[enchantment_glint_override=true]'
+
+[[step]]
+chat = '/item replace entity @s hotbar.4 with minecraft:trident[enchantment_glint_override=true]'
+
+[[step]]
+chat = '/item replace entity @s hotbar.5 with minecraft:grass_block[enchantment_glint_override=true]'
+
+[[step]]
+chat = '/item replace entity @s hotbar.6 with minecraft:enchanted_golden_apple'
+
+[[step]]
+chat = '/item replace entity @s hotbar.7 with minecraft:diamond_sword'
+
+[[step]]
+chat = '/item replace entity @s hotbar.8 with minecraft:nether_star'
+
+[[step]]
+expect = { entity = "husk" }
+
+[[step]]
+wait_ticks = 40
+
+[[step]]
+screenshot = "world"
+
+[[step]]
+chat = '/tp @s 1500.5 -60 2.5 0 15'
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+screenshot = "world_close"
+
+[[step]]
+press = { action = "key.inventory" }
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "inventory"
+
+[[step]]
+press = { action = "key.inventory" }
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with minecraft:trident[enchantment_glint_override=true]'
+
+[[step]]
+chat = '/item replace entity @s weapon.offhand with minecraft:shield[enchantment_glint_override=true]'
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+screenshot = "trident_shield"
+
+[[step]]
+chat = '/kill @e[type=!player]'
+
+[[step]]
+chat = '/kill @e[type=item]'
+
+[[step]]
+chat = '/clear @s'
+
+[[step]]
+chat = '/fill 1494 -60 7 1506 -56 7 minecraft:air'
+
+[[step]]
+option = { gui_scale = 0 }

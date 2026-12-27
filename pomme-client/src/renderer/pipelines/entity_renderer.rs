@@ -16,6 +16,9 @@ use crate::renderer::chunk::block_lighter::{LightLevels, NO_CARDINAL_LIGHTING, U
 use crate::renderer::entity_model::{
     ArmPose, AvatarPose, BakedEntityModel, EntityVertex, PartAnim, WalkPose,
 };
+use crate::renderer::pipelines::glint::{
+    ARMOR_GLINT, NO_ENTITY_GLINT, SOLID_ENTITY_GLINT, has_foil,
+};
 use crate::renderer::pipelines::held_item;
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::pipelines::shaderpack::PackGeometry;
@@ -51,8 +54,8 @@ const MAX_INSTANCES: usize = 16384;
 const MAX_PLAYER_SKINS: usize = 128;
 
 /// Per-instance data for one (entity, part) draw, fed as instance-rate vertex
-/// attributes (binding 1) — the four model-matrix columns, tint, overlay, and
-/// uv scroll, alpha cutoff and light lane.
+/// attributes (binding 1) — the four model-matrix columns, tint, overlay,
+/// uv scroll, alpha cutoff and light lane, and the glint.
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
 struct EntityInstance {
@@ -60,12 +63,16 @@ struct EntityInstance {
     tint: [f32; 4],
     overlay_color: [f32; 4],
     uv_params: [f32; 4],
+    /// `glint::SOLID_ENTITY_GLINT`, `ARMOR_GLINT` or none.
+    glint: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
 pub struct ArmorRenderInfo {
     pub asset_id: Arc<str>,
     pub dyed_color: Option<u32>,
+    /// `ItemStack.hasFoil`.
+    pub foil: bool,
 }
 
 pub fn armor_render_info(item: Option<&ItemStack>, slot: EquipmentSlot) -> Option<ArmorRenderInfo> {
@@ -87,6 +94,7 @@ pub fn equipment_render_info(item: &ItemStack) -> Option<ArmorRenderInfo> {
     Some(ArmorRenderInfo {
         asset_id,
         dyed_color,
+        foil: item.as_present().is_some_and(has_foil),
     })
 }
 
@@ -218,6 +226,8 @@ pub struct EntityRenderInfo {
     pub held_items: [Option<pomme_item::ItemStackData>; 2],
     /// The main arm, which the layers drawing only the main hand item need.
     pub left_handed: bool,
+    /// The body shines, as a thrown trident's does (`ThrownTrident.isFoil`).
+    pub foil: bool,
     /// The block its block layer draws.
     pub layer_block: Option<pomme_block::BlockState>,
     pub variant_index: u32,
@@ -387,6 +397,7 @@ impl Default for EntityRenderInfo {
             armor: Default::default(),
             held_items: Default::default(),
             left_handed: false,
+            foil: false,
             layer_block: None,
             variant_index: 0,
             overlay_tints: [None; MAX_OVERLAYS],
@@ -2858,7 +2869,6 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Arrow,
             opaque(entity_model::bake_arrow_model(), SPECTRAL_ARROW_TEX, 32),
         ),
-        // TODO: a foil trident's `entitySolidGlint` needs an entity glint pass.
         single(
             EntityKind::Trident,
             AnimationType::Static,
@@ -3314,8 +3324,11 @@ impl EntityRenderer {
         frame: usize,
         info: &EntityRenderInfo,
         view_proj: glam::Mat4,
+        glint: [f32; 4],
     ) {
-        let uniform = CameraUniform::with_view_proj(view_proj).with_entity_in_ui_light();
+        let uniform = CameraUniform::with_view_proj(view_proj)
+            .with_entity_in_ui_light()
+            .with_glint(glint);
         self.gui_camera_buffers[frame].write(bytemuck::bytes_of(&uniform));
         let everywhere = [[0.0, 0.0, 0.0, 1.0]; 6];
         self.draw(
@@ -3461,6 +3474,7 @@ impl EntityRenderer {
                     v,
                     (&mesh.model, &mesh.vertex_buffer),
                     layers,
+                    decor.equipment.foil,
                     worn,
                     instances,
                     &mut records,
@@ -3474,6 +3488,7 @@ impl EntityRenderer {
                     v,
                     (&mesh.model, &mesh.vertex_buffer),
                     layers,
+                    harness.foil,
                     worn,
                     instances,
                     &mut records,
@@ -3487,6 +3502,7 @@ impl EntityRenderer {
                     v,
                     (&mesh.model, &mesh.vertex_buffer),
                     layers,
+                    saddle.foil,
                     worn,
                     instances,
                     &mut records,
@@ -3508,6 +3524,7 @@ impl EntityRenderer {
                     v,
                     (&mesh.model, &mesh.vertex_buffer),
                     layers,
+                    armor.foil,
                     worn,
                     instances,
                     &mut records,
@@ -3527,6 +3544,7 @@ impl EntityRenderer {
                     v,
                     (&mesh.model, &mesh.vertex_buffer),
                     layers,
+                    chest.foil,
                     anim,
                     instances,
                     &mut records,
@@ -3539,15 +3557,15 @@ impl EntityRenderer {
                 };
                 let layer = std::iter::once((spin.texture_set, WHITE_TINT));
                 let mesh = (&spin.model, &spin.vertex_buffer);
-                self.push_equipment_draws(vi, v, mesh, layer, anim, instances, &mut records);
+                self.push_equipment_draws(vi, v, mesh, layer, false, anim, instances, &mut records);
             }
         }
         records
     }
 
     /// One draw per part per equipment layer, posed by `anim`.
-    // TODO: armor trims and foil (`EquipmentLayerRenderer`) need a trim atlas
-    // and an entity glint pass.
+    // TODO: armor trims (`EquipmentLayerRenderer`) need a trim atlas; a foil
+    // trimmed piece then glints over the trim too (`trimmedArmorGlint`).
     #[allow(clippy::too_many_arguments)]
     fn push_equipment_draws(
         &self,
@@ -3555,6 +3573,7 @@ impl EntityRenderer {
         v: &VisEntity<'_>,
         (mesh, vertex_buffer): (&BakedEntityModel, &rhi::backend::Buffer),
         layers: impl Iterator<Item = (rhi::backend::BindGroup, [f32; 4])>,
+        foil: bool,
         anim: impl FnOnce(&BakedEntityModel) -> entity_model::PartAnim,
         instances: &mut Instances,
         records: &mut Vec<DrawRecord>,
@@ -3564,7 +3583,13 @@ impl EntityRenderer {
             return;
         }
         let part_transforms = mesh.compute_part_transforms(&anim(mesh));
-        for (texture_set, tint) in layers {
+        // `renderShaderGlint`: only the first layer drawn shines.
+        for (index, (texture_set, tint)) in layers.enumerate() {
+            let glint = if foil && index == 0 {
+                ARMOR_GLINT
+            } else {
+                NO_ENTITY_GLINT
+            };
             for (part, (start, part_count)) in mesh.part_ranges.iter().enumerate() {
                 if *part_count == 0 {
                     continue;
@@ -3579,6 +3604,7 @@ impl EntityRenderer {
                         // Vanilla equipment is `NO_OVERLAY`: no hurt/death red.
                         overlay_color: NO_OVERLAY,
                         uv_params: [0.0, 0.0, ARMOR_ALPHA_CUTOFF, v.info.light.lane()],
+                        glint,
                     },
                 );
                 records.push(DrawRecord {
@@ -5197,6 +5223,11 @@ impl<'a> VariantGroups<'a> {
                             tint: *tint,
                             overlay_color: *overlay,
                             uv_params: [uv[0], uv[1], cutoff, light],
+                            glint: if vis[*vi].info.foil {
+                                SOLID_ENTITY_GLINT
+                            } else {
+                                NO_ENTITY_GLINT
+                            },
                         },
                     );
                 }
@@ -5656,7 +5687,7 @@ pub(crate) const INSTANCED_BUFFERS: [rhi::VertexBufferLayout<'static>; 2] = [
     rhi::VertexBufferLayout {
         stride: size_of::<EntityInstance>() as u32,
         step_mode: rhi::VertexStepMode::Instance,
-        attributes: &rhi::packed_attributes(3, [VertexFormat::Float32x4; 7]),
+        attributes: &rhi::packed_attributes(3, [VertexFormat::Float32x4; 8]),
     },
 ];
 

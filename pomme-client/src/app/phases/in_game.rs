@@ -55,6 +55,7 @@ use crate::renderer::pipelines::entity_renderer::{
     armor_render_infos, dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
 };
 use crate::renderer::pipelines::entity_shadow::{ShadowCaster, ShadowScene};
+use crate::renderer::pipelines::glint::Foil;
 use crate::renderer::pipelines::held_item::HandMotion;
 use crate::renderer::pipelines::lightmap::LightmapInfo;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, TooltipLine};
@@ -3557,6 +3558,8 @@ pub fn update_game(
 
     gfx.renderer.set_vsync(core.menu.vsync);
     gfx.renderer
+        .set_glint(core.menu.glint_speed, core.menu.glint_strength);
+    gfx.renderer
         .set_menu_blur_radius(core.menu.menu_background_blurriness);
     gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());
     game.chat.set_options(core.menu.chat_options);
@@ -5486,6 +5489,7 @@ pub fn update_game(
                     .x_rot_deg()
                     .lerp(e.look_dir.x_rot_deg(), partial_tick);
                 let info = EntityRenderInfo {
+                    foil: false,
                     position: interp_pos + extras.render_offset,
                     outline_color: outline(
                         e.is_glowing,
@@ -6816,6 +6820,7 @@ fn emit_item_cluster(
             model_matrix: base * copy_offset * ground_transform,
             light,
             overlay: NO_OVERLAY,
+            foil: item.stack.map_or(Foil::None, Foil::of),
         });
     };
 
@@ -7918,6 +7923,7 @@ fn llama_extras(e: &crate::entity::LivingEntity) -> EntityExtras {
                 "minecraft:trader_llama".into()
             },
             dyed_color: None,
+            foil: false,
         }),
         _ => None,
     };

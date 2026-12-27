@@ -5,6 +5,7 @@ use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::entity_model::{SpearTiming, first_person_attack, first_person_use};
+use crate::renderer::pipelines::glint::Foil;
 use crate::renderer::pipelines::hand;
 use crate::renderer::pipelines::item_display::{DisplayKeys, DisplayResolver, DisplayTransform};
 use crate::renderer::pipelines::item_entity::{
@@ -29,6 +30,7 @@ pub struct HeldItemInfo {
     pub swap_scale: f32,
     /// A `ShieldItem`, which raises without the block pose's turn.
     pub shield: bool,
+    pub foil: Foil,
 }
 
 /// How one hand is moving this frame.
@@ -142,6 +144,9 @@ const THIRD_PERSON_KEYS: HandKeys = [
     &["thirdperson_lefthand", "thirdperson_righthand"],
 ];
 
+/// `computeFoilDecalPose`'s scale in first person.
+const FIRST_PERSON_FOIL_DECAL: f32 = 0.75;
+
 pub struct HeldItemPipeline {
     pipeline: rhi::backend::RenderPipeline,
     shared: ItemPipelineShared,
@@ -245,9 +250,11 @@ impl HeldItemPipeline {
         hand_pose: Mat4,
         light: LightLevels,
         cardinal_light: CardinalLightType,
+        glint: [f32; 4],
     ) {
         let uniform = CameraUniform::with_view_proj(hand::projection(aspect, hud_fov) * bob)
-            .with_cardinal_light(cardinal_light);
+            .with_cardinal_light(cardinal_light)
+            .with_glint(glint);
         self.shared.update_camera(frame, &uniform);
 
         let tint_count = hands.iter().map(|hand| hand.item.item_tints.len()).sum();
@@ -256,7 +263,7 @@ impl HeldItemPipeline {
         self.shared.bind(pass, frame, self.pipeline);
         for hand in hands {
             let item = hand.item;
-            let Some((buffer, vertex_count)) = meshes.mesh_handle(&item.model) else {
+            let Some(mesh) = meshes.mesh_handle(&item.model) else {
                 continue;
             };
             let default = default_first_person(item.has_3d_model, hand.right_arm);
@@ -270,10 +277,13 @@ impl HeldItemPipeline {
                 Mat3::from_mat4(hand_pose),
                 light.lane(),
                 &item.item_tints,
-                ItemMarks::default(),
+                ItemMarks {
+                    glint: item.foil.instance(mesh.glint, FIRST_PERSON_FOIL_DECAL),
+                    ..ItemMarks::default()
+                },
             );
-            pass.set_vertex_buffer(0, buffer);
-            pass.draw(vertex_count, 1, 0, instance);
+            pass.set_vertex_buffer(0, mesh.buffer);
+            pass.draw(mesh.vertex_count, 1, 0, instance);
         }
     }
 
@@ -289,8 +299,11 @@ impl HeldItemPipeline {
         normal_basis: Mat3,
         hands: &[PreviewHand<'_>],
         meshes: &ItemEntityPipeline,
+        glint: [f32; 4],
     ) {
-        let uniform = CameraUniform::with_view_proj(view_proj).with_entity_in_ui_light();
+        let uniform = CameraUniform::with_view_proj(view_proj)
+            .with_entity_in_ui_light()
+            .with_glint(glint);
         self.preview.update_camera(frame, &uniform);
         let tint_count = hands.iter().map(|hand| hand.item.item_tints.len()).sum();
         self.preview
@@ -298,7 +311,7 @@ impl HeldItemPipeline {
         self.preview.bind(pass, frame, self.pipeline);
         for hand in hands {
             let item = hand.item;
-            let Some((buffer, vertex_count)) = meshes.mesh_handle(&item.model) else {
+            let Some(mesh) = meshes.mesh_handle(&item.model) else {
                 continue;
             };
             let display = self.third_person_display(item, hand.right_arm);
@@ -308,10 +321,13 @@ impl HeldItemPipeline {
                 normal_basis,
                 LightLevels::FULL_BRIGHT.lane(),
                 &item.item_tints,
-                ItemMarks::default(),
+                ItemMarks {
+                    glint: item.foil.instance(mesh.glint, 1.0),
+                    ..ItemMarks::default()
+                },
             );
-            pass.set_vertex_buffer(0, buffer);
-            pass.draw(vertex_count, 1, 0, instance);
+            pass.set_vertex_buffer(0, mesh.buffer);
+            pass.draw(mesh.vertex_count, 1, 0, instance);
         }
     }
 

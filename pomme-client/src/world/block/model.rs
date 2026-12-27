@@ -1174,8 +1174,7 @@ pub fn bake_item_models(
 
     // `ShieldSpecialRenderer` with its default transformation, scale
     // (1, -1, -1).
-    // TODO: banner patterns (`Sheets.SHIELD_BASE` under the pattern layers)
-    // and the enchantment glint.
+    // TODO: banner patterns (`Sheets.SHIELD_BASE` under the pattern layers).
     let shield = resolve_model("item/shield", inputs, &mut model_cache);
     let model = bake_entity_item_model(
         &bake_shield_model(),
@@ -1188,7 +1187,6 @@ pub fn bake_item_models(
     register_special("shield", &shield, model);
 
     // `TridentSpecialRenderer`; the GUI, ground and frames draw the sprite.
-    // TODO: the enchantment glint.
     let trident = resolve_model("item/trident_in_hand", inputs, &mut model_cache);
     let model = bake_entity_item_model(
         &bake_trident_model(),

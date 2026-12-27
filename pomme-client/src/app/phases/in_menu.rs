@@ -151,6 +151,8 @@ pub fn update_menu(
 
     gfx.renderer.set_vsync(core.menu.vsync);
     gfx.renderer
+        .set_glint(core.menu.glint_speed, core.menu.glint_strength);
+    gfx.renderer
         .set_menu_blur_radius(core.menu.menu_background_blurriness);
     gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());
 

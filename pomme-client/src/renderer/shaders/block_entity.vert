@@ -30,6 +30,8 @@ layout(location = 4) out vec4 v_overlay;
 layout(location = 5) out float v_alpha_cutoff;
 layout(location = 6) out vec4 v_light;
 layout(location = 7) out float v_diffuse;
+// xy = the glint's coordinates, z = its strength, w = 1 on the armor sheet.
+layout(location = 8) out vec4 v_glint;
 
 void main() {
     vec4 world_pos = model * vec4(position, 1.0);
@@ -37,6 +39,7 @@ void main() {
     gl_Position = view_proj * vec4(rel, 1.0);
     v_tex_coords = tex_coords + uv_params.xy;
     v_tint = tint;
+    v_glint = vec4(0.0);
     v_overlay = overlay_color;
     v_alpha_cutoff = uv_params.z;
     v_light = light_lane_color(uv_params.w);

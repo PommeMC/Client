@@ -14,6 +14,7 @@ use crate::entity::non_living::NonLivingEntity;
 use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::pipelines::entity_renderer::NO_OVERLAY;
+use crate::renderer::pipelines::glint::Foil;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
 use crate::renderer::pipelines::text_display::TextDisplayRenderInfo;
 
@@ -91,6 +92,7 @@ pub(super) fn push(
                 model_matrix: pose * Mat4::from_rotation_y(std::f32::consts::PI) * transform,
                 light,
                 overlay: NO_OVERLAY,
+                foil: Foil::of(stack),
             });
         }
         EntityKind::TextDisplay => out.text_displays.push(TextDisplayRenderInfo {

@@ -665,6 +665,8 @@ pub struct CameraUniform {
     /// lanes above. Appended last so shaders that don't fog can keep their
     /// shorter prefix declarations.
     fog_env: [f32; 4],
+    /// The glint's scroll and strength (`glint::frame_uniform`).
+    glint: [f32; 4],
 }
 
 // Vanilla FogType.WATER defaults (EnvironmentAttributes): color 0xFF050533,
@@ -728,8 +730,14 @@ impl CameraUniform {
             fog_color: [fog_rgb[0], fog_rgb[1], fog_rgb[2], fog_end],
             camera_block: anchor.as_ivec3().extend(0).to_array(),
             fog_env: [env_start, env_end, 0.0, 0.0],
+            glint: [0.0; 4],
         }
         .with_cardinal_light(sky.cardinal_light)
+    }
+
+    pub fn with_glint(mut self, glint: [f32; 4]) -> Self {
+        self.glint = glint;
+        self
     }
 
     /// Lights directional shading (`light.glsl`) as `cardinal_light` does.
@@ -754,6 +762,7 @@ impl CameraUniform {
             fog_color: [0.0, 0.0, 0.0, f32::MAX],
             camera_block: [0; 4],
             fog_env: [f32::MAX, f32::MAX, 0.0, 0.0],
+            glint: [0.0; 4],
         }
     }
 }
