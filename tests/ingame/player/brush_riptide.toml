@@ -41,6 +41,8 @@ wait_ticks = 20
 [[step]]
 press = { action = "key.togglePerspective" }
 [[step]]
+wait_ticks = 2
+[[step]]
 press = { action = "key.togglePerspective" }
 [[step]]
 mouse_down = "right"
