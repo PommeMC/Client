@@ -59,6 +59,7 @@ import net.minecraft.core.Vec3i;
 import net.minecraft.core.particles.DustParticleOptions;
 import net.minecraft.core.particles.ExplosionParticleInfo;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.core.particles.PowerParticleOption;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.network.FriendlyByteBuf;
@@ -139,6 +140,7 @@ import net.minecraft.network.protocol.game.ClientboundSetChunkCacheRadiusPacket;
 import net.minecraft.network.protocol.game.ClientboundSetCursorItemPacket;
 import net.minecraft.network.protocol.game.ClientboundSetDisplayObjectivePacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityDataPacket;
+import net.minecraft.network.protocol.game.ClientboundSetEntityLinkPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEntityMotionPacket;
 import net.minecraft.network.protocol.game.ClientboundSetEquipmentPacket;
 import net.minecraft.network.protocol.game.ClientboundSetExperiencePacket;
@@ -1289,6 +1291,10 @@ public final class CodecOracle {
                 ClientboundEntityEventPacket.STREAM_CODEC::encode,
                 withFields(ClientboundEntityEventPacket.class,
                         Map.of("entityId", 300, "eventId", (byte) 34)));
+        encode("set_entity_link/leashed",
+                ClientboundSetEntityLinkPacket.STREAM_CODEC::encode,
+                withFields(ClientboundSetEntityLinkPacket.class,
+                        Map.of("sourceId", 7, "destId", 9)));
         encode("set_passengers/two",
                 ClientboundSetPassengersPacket.STREAM_CODEC::encode,
                 withFields(ClientboundSetPassengersPacket.class,
@@ -1666,6 +1672,10 @@ public final class CodecOracle {
                         ClientboundLevelParticlesPacket.RandomizationType.DEFAULT));
         encode("level_particles/dust", ClientboundLevelParticlesPacket.STREAM_CODEC::encode,
                 new ClientboundLevelParticlesPacket(new DustParticleOptions(0xff0000, 2.0f), false, false,
+                        1.5, 64.0, -2.25, 0.5f, 0.25f, 0.125f, 0.1f, 3));
+        encode("level_particles/dragon_breath", ClientboundLevelParticlesPacket.STREAM_CODEC::encode,
+                new ClientboundLevelParticlesPacket(
+                        PowerParticleOption.create(ParticleTypes.DRAGON_BREATH, 2.5f), false, false,
                         1.5, 64.0, -2.25, 0.5f, 0.25f, 0.125f, 0.1f, 3));
         encode("stop_sound/all", ClientboundStopSoundPacket.STREAM_CODEC::encode,
                 new ClientboundStopSoundPacket(null, null));

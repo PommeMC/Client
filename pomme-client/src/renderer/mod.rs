@@ -35,7 +35,7 @@ use chunk::mesher::{ChunkMeshData, TerrainFormat};
 use chunk::moving_blocks::{MovingBlockBuffers, MovingBlockRender};
 use glam::{Mat4, Vec3, dvec3};
 use pipelines::block_entity::BlockEntityPipeline;
-pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo};
+pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo, ConduitRender};
 use pipelines::block_outline::BlockOutlinePipeline;
 use pipelines::block_overlay::BlockOverlayPipeline;
 use pipelines::book_preview::BookPreviewPipeline;
@@ -1387,10 +1387,12 @@ impl Renderer {
 
     pub fn tick_texture_animations(&mut self) {
         self.atlas.tick_animations();
+        self.block_entity_pipeline.tick_animations();
     }
 
     pub fn hold_texture_animations(&mut self) {
         self.atlas.hold_animations();
+        self.block_entity_pipeline.hold_animations();
     }
 
     /// Redraws the lightmap with `info` on the next frame, as vanilla does
@@ -2266,13 +2268,20 @@ impl Renderer {
             .update_favicon_atlas(&self.ctx.device, favicons);
     }
 
-    /// Holds the skins player head items are drawn with, by head key.
+    pub fn has_block_entity_head_skin(&self, key: &str) -> bool {
+        self.block_entity_pipeline.has_head_skin(key)
+    }
+
+    /// Holds the skins player heads are drawn with, by head key.
     pub fn sync_head_skins<'a>(
         &mut self,
         heads: impl IntoIterator<Item = (&'a str, &'a [u8])>,
         invalidate_cached_items: bool,
     ) {
+        let heads: Vec<_> = heads.into_iter().collect();
         self.gui_item_pipeline
+            .sync_head_skins(&self.ctx.device, heads.iter().copied());
+        self.block_entity_pipeline
             .sync_head_skins(&self.ctx.device, heads);
         if invalidate_cached_items {
             self.gui_item_atlas.invalidate_all();
@@ -3079,17 +3088,6 @@ impl Renderer {
 
                     let anchor = self.camera.anchor();
 
-                    if let Some((block_pos, stage, state)) = destroy_info {
-                        self.block_overlay_pipeline.draw(
-                            &mut pass,
-                            frame,
-                            *block_render,
-                            *state,
-                            block_pos,
-                            anchor,
-                            *stage,
-                        );
-                    }
                     let ent_frustum = self.camera.frustum_planes();
                     let ent_cull_dist = entity_cull_distance(*render_distance);
 
@@ -3113,6 +3111,25 @@ impl Renderer {
                         anchor,
                         block_entities.camera(),
                     );
+
+                    if let Some((block_pos, stage, state)) = destroy_info {
+                        let block_entity_vertices = block_entities
+                            .camera()
+                            .iter()
+                            .find(|info| info.pos == *block_pos)
+                            .map(|info| pipelines::block_entity::crumbling(info, anchor))
+                            .unwrap_or_default();
+                        self.block_overlay_pipeline.draw(
+                            &mut pass,
+                            frame,
+                            *block_render,
+                            *state,
+                            block_pos,
+                            anchor,
+                            *stage,
+                            block_entity_vertices,
+                        );
+                    }
 
                     self.item_entity_pipeline.draw(
                         &self.ctx.device,

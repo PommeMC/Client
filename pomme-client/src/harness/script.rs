@@ -190,11 +190,13 @@ struct PlayerExpect {
     player: PlayerFields,
 }
 
-/// A sound event the client played recently, e.g. `block.note_block.harp`.
+/// A sound event the client played recently, e.g. `block.note_block.harp`, or
+/// with `played = false` one it didn't.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SoundExpect {
     sound: String,
+    played: Option<bool>,
 }
 
 /// The HUD text; each field is checked when given.
@@ -246,6 +248,7 @@ struct PlayerFields {
     no_effect: Option<String>,
     max_health: Option<f64>,
     raining: Option<bool>,
+    sky_flash: Option<bool>,
     hand: Option<bool>,
     dimension: Option<String>,
     day_time: Option<u64>,
@@ -1012,6 +1015,7 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                     && !want.no_effect.as_deref().is_some_and(has)
                     && want.max_health.is_none_or(|m| seen.max_health == Some(m))
                     && want.raining.is_none_or(|r| seen.raining == r)
+                    && want.sky_flash.is_none_or(|f| seen.sky_flash == f)
                     && want.hand.is_none_or(|h| seen.hand == h)
                     && want.dimension.as_ref().is_none_or(|d| seen.dimension == *d)
                     && want.day_time.is_none_or(|t| seen.day_time == t)
@@ -1037,10 +1041,11 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                 || format!("player is {seen:?}"),
             )
         }
-        Expect::Sound(SoundExpect { sound }) => {
+        Expect::Sound(SoundExpect { sound, played }) => {
             let recent = core.audio.recent_sounds();
-            ensure(recent.contains(sound), || {
-                format!("{sound} not played; recent: {recent:?}")
+            let played = played.unwrap_or(true);
+            ensure(recent.contains(sound) == played, || {
+                format!("expected {sound} played = {played}; recent: {recent:?}")
             })
         }
         Expect::Hud(HudExpect { hud: want }) => {
