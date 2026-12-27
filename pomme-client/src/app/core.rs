@@ -4,7 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::{FloatExt, dvec3};
+use glam::{DVec3, FloatExt, dvec3};
+use pomme_item::components::{AttackAnimation, KineticWeapon, Sound, SwingAnimation};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
@@ -20,6 +21,7 @@ use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
 use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
+use crate::audio::{AudioEngine, CATEGORY_PLAYERS, SoundRef};
 use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
@@ -30,12 +32,13 @@ use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
 use crate::particle::{ServerParticleKind, next_gaussian};
 use crate::physics::movement;
-use crate::player::LocalPlayer;
 use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
+use crate::player::{LocalPlayer, inventory, item_use};
 use crate::renderer::Renderer;
 use crate::renderer::chunk::mesh_source::MeshSource;
 use crate::renderer::chunk::occlusion_graph::Update as VisUpdate;
+use crate::renderer::pipelines::weather::is_in_rain;
 use crate::resources::ResourceManager;
 use crate::resources::managers::ReloadableResourceManager;
 use crate::resources::pack_resources::{FileResourcesSupplier, PackType};
@@ -588,6 +591,17 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
             game.block_registry.tags(),
         ))
     .then(|| game.player.bounding_box())
+}
+
+fn play_player_sound(audio: &AudioEngine, sound: &Sound, position: DVec3) {
+    audio.play_world_sound(
+        &SoundRef::of_item(sound),
+        CATEGORY_PLAYERS,
+        Position::new(position.x, position.y, position.z),
+        1.0,
+        1.0,
+        fastrand::u64(..),
+    );
 }
 
 /// Starts an entity's hurt animation, with a direction for the packets that
@@ -4109,11 +4123,52 @@ impl AppCore {
                 NetworkEvent::EntityCustomName { id, name, spans } => {
                     game.entity_store.set_custom_name(id, name, spans);
                 }
-                NetworkEvent::EntitySwing { id, hand } => {
+                NetworkEvent::EntitySwing {
+                    id,
+                    hand,
+                    animation,
+                } => {
                     if id == game.player.entity_id {
-                        game.interaction.start_swing(hand);
+                        let animation = animation.unwrap_or_else(|| {
+                            let stack = match hand {
+                                InteractionHand::MainHand => game
+                                    .player
+                                    .inventory
+                                    .held_stack(self.input.selected_slot())
+                                    .cloned(),
+                                InteractionHand::OffHand => {
+                                    inventory::held_stack(game.player.inventory.offhand())
+                                }
+                            };
+                            stack
+                                .and_then(|stack| stack.component::<AttackAnimation>())
+                                .unwrap_or_default()
+                                .0
+                        });
+                        game.interaction
+                            .start_swing(hand, animation, &game.player.effects);
                     } else {
-                        game.entity_store.start_swing(id);
+                        game.entity_store.start_swing(id, hand, animation);
+                    }
+                }
+                NetworkEvent::KineticHit { id } => {
+                    let landed = if id == game.player.entity_id {
+                        game.interaction
+                            .on_kinetic_hit()
+                            .then(|| {
+                                let inventory = &game.player.inventory;
+                                let stack = inventory.held_stack(self.input.selected_slot())?;
+                                stack.component::<KineticWeapon>()
+                            })
+                            .flatten()
+                            .map(|weapon| (weapon, game.player.position.into()))
+                    } else {
+                        game.entity_store.on_kinetic_hit(id)
+                    };
+                    if let Some((weapon, position)) = landed
+                        && let Some(sound) = &weapon.hit_sound
+                    {
+                        play_player_sound(&self.audio, sound, position);
                     }
                 }
                 NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
@@ -4705,6 +4760,7 @@ impl AppCore {
                 game.player.position.into(),
                 game.player.eye_pos().into(),
                 game.player.look_dir,
+                &game.player.effects,
                 &mut crate::player::interaction::BreakEffects {
                     particles: &mut game.particle_store,
                     registry: game.block_registry.render_view(),
@@ -4793,6 +4849,11 @@ impl AppCore {
                         crate::player::interaction::send_use_swing(
                             &connection.packet_tx,
                             crate::player::interaction::InteractionHand::MainHand,
+                        );
+                        game.interaction.start_swing(
+                            InteractionHand::MainHand,
+                            SwingAnimation::default(),
+                            &game.player.effects,
                         );
                     }
                 }
@@ -4928,8 +4989,14 @@ impl AppCore {
                 .player
                 .inventory
                 .has_arrows(game.recipe_book.item_tags());
-        let hands = hand_stacks.map(|stack| crate::player::interaction::HandItem {
+        let instruments = hand_stacks
+            .map(|stack| stack.and_then(|s| item_use::instrument_use(s, &game.registries)));
+        let hands = [0, 1].map(|hand| (hand_stacks[hand], instruments[hand].as_ref()));
+        let hands = hands.map(|(stack, instrument)| crate::player::interaction::HandItem {
             stack,
+            instrument,
+            spin_attack_strength: stack
+                .map_or(0.0, |s| item_use::spin_attack_strength(s, &game.registries)),
             projectile: arrows,
             place_block: stack.and_then(|s| {
                 game.block_registry
@@ -4950,6 +5017,15 @@ impl AppCore {
             biome_climate: &game.biome_climate,
         };
         game.interaction.world_border = game.world_border;
+        game.interaction.is_passenger = game.riding_vehicle_id.is_some();
+        game.interaction.main_hand_right = self.menu.main_hand_right();
+        game.interaction.in_water_or_rain = game.player.in_water
+            || is_in_rain(
+                &game.chunk_store,
+                &game.biome_climate,
+                game.sky_state.rain_level,
+                &player_aabb,
+            );
         let dirty = game.interaction.tick_actions(
             &game.block_registry,
             input,
@@ -5005,6 +5081,7 @@ impl AppCore {
             game.player.position.into(),
             game.player.eye_pos().into(),
             game.player.look_dir,
+            &game.player.effects,
             &mut effects,
         );
 
@@ -5016,6 +5093,17 @@ impl AppCore {
         let vehicle = game.riding_vehicle_id.map(|_| movement::Vehicle {
             jumpable: game.riding_jumpable_vehicle(),
         });
+        if let Some(strength) = game.interaction.take_riptide() {
+            movement::start_riptide(
+                &mut game.player,
+                crate::physics::collision::CollisionWorld::with_block_entities(
+                    &game.chunk_store,
+                    game.block_registry.block_state_table(),
+                    &game.block_entity_anim,
+                ),
+                strength,
+            );
+        }
         let extra_boxes = game.collidable_player_boxes();
         movement::tick(
             &mut game.player,
@@ -5031,6 +5119,10 @@ impl AppCore {
             game.interaction.slow_due_to_using_item(),
             vehicle,
         );
+        if game.player.auto_spin_ticks > 0 && game.spin_attack_hit() {
+            game.player.auto_spin_ticks = 0;
+            game.player.velocity = Velocity::from(*game.player.velocity * -0.2);
+        }
         let dx = game.player.position.x - game.player.prev_position.x;
         let dz = game.player.position.z - game.player.prev_position.z;
         crate::entity::update_walk_animation(

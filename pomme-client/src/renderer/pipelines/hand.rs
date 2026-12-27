@@ -112,6 +112,7 @@ impl HandPipeline {
         aspect: f32,
         hud_fov: f32,
         swing_progress: f32,
+        lowered: f32,
         right_arm: bool,
         sleeve: bool,
         bob: Mat4,
@@ -120,7 +121,10 @@ impl HandPipeline {
         cardinal_light: CardinalLightType,
     ) {
         let proj = projection(aspect, hud_fov);
-        let model = arm_matrix(swing_progress, arm_invert(right_arm));
+        // `renderPlayerArm` lowers the bare arm with the item transform's
+        // factor.
+        let model = Mat4::from_translation(Vec3::new(0.0, lowered * -0.6, 0.0))
+            * arm_matrix(swing_progress, arm_invert(right_arm));
 
         let mvp = proj * bob * model;
         let normal_matrix = Mat3::from_mat4(hand_pose * model).inverse().transpose();

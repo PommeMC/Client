@@ -1,0 +1,62 @@
+# Brush dust and the riptide spin.
+min_version = "1.21.11"
+deterministic = false
+
+[[step]]
+option = { gui_scale = 2 }
+[[step]]
+chat = "/gamemode creative"
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+[[step]]
+chat = "/setblock 0 -60 2 minecraft:sand"
+[[step]]
+chat = "/item replace entity @s weapon.mainhand with brush"
+[[step]]
+wait_ticks = 20
+[[step]]
+look_at = [0.5, -59.5, 2.0]
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 16
+[[step]]
+expect = { player = { using_item = true } }
+[[step]]
+screenshot = "brush"
+[[step]]
+mouse_up = "right"
+[[step]]
+chat = "/setblock 0 -60 2 minecraft:air"
+[[step]]
+chat = "/weather rain"
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with trident[enchantments={riptide:3}]'
+[[step]]
+wait_ticks = 140
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 -40"
+[[step]]
+wait_ticks = 20
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 15
+[[step]]
+mouse_up = "right"
+[[step]]
+wait_ticks = 4
+[[step]]
+screenshot = "riptide"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+chat = "/weather clear"
+[[step]]
+chat = "/clear @s"
+[[step]]
+option = { gui_scale = 0 }

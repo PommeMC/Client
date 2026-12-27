@@ -4,8 +4,9 @@ use glam::{DVec3, Vec3};
 use pomme_block::BlockState;
 use pomme_item::ItemStackData;
 use pomme_item::components::{
-    BlocksAttacks, ChargedProjectiles, Consumable, EquipmentSlot, Equippable, Food,
-    ItemUseAnimation, KineticWeapon, MinimumAttackCharge, UseEffects,
+    AttackAnimation, BlocksAttacks, ChargedProjectiles, Consumable, EquipmentSlot, Equippable,
+    Food, InteractAnimation, ItemUseAnimation, KineticWeapon, MinimumAttackCharge, PiercingWeapon,
+    SwingAnimation, UseEffects,
 };
 pub use pomme_protocol::serverbound::InteractionHand;
 use pomme_protocol::serverbound::{BlockHit, GamePacket, PlayerAction as Action};
@@ -15,19 +16,30 @@ use pomme_registry::builtin::{DataComponentKind, EntityKind, ItemKind};
 
 use crate::app::input::{self, InputState};
 use crate::attribute::{AttributeKind, AttributeMap};
-use crate::audio::{AudioEngine, CATEGORY_BLOCKS, CATEGORY_PLAYERS, SoundRef};
+use crate::audio::{AudioEngine, CATEGORY_BLOCKS, CATEGORY_PLAYERS, CATEGORY_RECORDS, SoundRef};
 use crate::entity::components::{LookDirection, Position};
+use crate::entity::swing::{
+    KINETIC_HIT_FEEDBACK_GAP, NO_KINETIC_HIT, SwingState, modified_duration,
+};
 use crate::entity::{EntityStore, living_entity_aabb};
 use crate::mob_effect::{ActiveMobEffects, MINING_FATIGUE};
+use crate::net::registry_holder::RegistryHolder;
 use crate::net::sender::PacketSender;
 use crate::particle::ParticleStore;
 use crate::physics::aabb::{self, Aabb, Axis, Face};
 use crate::physics::block_shape::{self, LocalBox};
+use crate::physics::movement::view_vector;
 use crate::player::entity_interact::{self, Clicker, Leads, Taken, Target};
+use crate::player::equip::HandEquip;
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::ItemCooldowns;
+use crate::player::item_use::{
+    self, BRUSH_USE_DURATION, BUNDLE_USE_DURATION, HELD_USE_DURATION, InstrumentUse,
+    SPYGLASS_USE_DURATION,
+};
 use crate::position::BlockPos;
 use crate::recipe::ItemTags;
+use crate::renderer::entity_model::SpearTiming;
 use crate::renderer::pipelines::held_item::{EatAnim, HandRenderSelection, UseAnim};
 use crate::tool::{LegacyMiningEnchantments, stack_tool, sword_instantly_mines_legacy};
 use crate::world::block::block_registry::BlockRegistry;
@@ -45,7 +57,6 @@ use place_entity::{
 const DESTROY_COOLDOWN: u32 = 5;
 const MISS_COOLDOWN: u32 = 10;
 const USE_DELAY: u32 = 4;
-const SWING_DURATION: i32 = 6;
 const LODESTONE: &str = "lodestone";
 const HOE_TILL_SOUND: &str = "item.hoe.till";
 /// Vanilla `Consumable`: no bite effects during the first ~22% of the use,
@@ -53,6 +64,25 @@ const HOE_TILL_SOUND: &str = "item.hoe.till";
 const CONSUME_EFFECTS_START_FRACTION: f32 = 0.21875;
 const CONSUME_EFFECTS_INTERVAL: i32 = 4;
 const MAX_FOOD_LEVEL: u32 = 20;
+/// `BrushItem.ANIMATION_DURATION`.
+const BRUSH_STROKE_TICKS: i32 = 10;
+/// `BrushItem.spawnDustParticles`.
+const BRUSH_DUST_COUNT: std::ops::Range<usize> = 7..12;
+const BRUSH_DUST_SPEED: f64 = 3.0;
+const BRUSH_DUST_INSET: f64 = 1.0e-6;
+
+/// `BrushItem.DustParticlesDelta.fromDirection`: the x and z speeds.
+fn brush_dust_delta(view: DVec3, face: Direction) -> [f64; 2] {
+    match face {
+        Direction::Down | Direction::Up => [view.z, -view.x],
+        Direction::North => [1.0, -0.1],
+        Direction::South => [-1.0, 0.1],
+        Direction::West => [-0.1, -1.0],
+        Direction::East => [0.1, 1.0],
+    }
+}
+/// `TridentItem.THROW_THRESHOLD_TIME`.
+const TRIDENT_THROW_THRESHOLD: i32 = 10;
 
 /// Handles the predicted-break effects need (vanilla level event 2001 spawns
 /// break particles alongside the sound).
@@ -130,6 +160,10 @@ pub struct HandItem<'a> {
     pub worn: Worn<'a>,
     /// Vanilla `Player.getProjectile`: whether the hand's weapon finds ammo.
     pub projectile: bool,
+    /// Vanilla `getTridentSpinAttackStrength`.
+    pub spin_attack_strength: f32,
+    /// A goat horn's instrument.
+    pub instrument: Option<&'a InstrumentUse>,
 }
 
 /// What a hand's swappable equippable would swap with, vanilla
@@ -173,13 +207,14 @@ struct ActiveUse {
     consume: Option<ConsumeEffects>,
     use_effects: UseEffects,
     duration: i32,
+    /// A spyglass plays a sound when it is lowered.
+    lowered_sound: Option<&'static str>,
+    /// A trident's spin attack strength, zero without riptide.
+    riptide: f32,
     /// Counts down from `duration`; vanilla lets it run negative until the
     /// server completes the use.
     remaining: i32,
 }
-
-/// `getUseDuration` of an item held in use until released: a shield, a bow.
-const HELD_USE_DURATION: i32 = 72000;
 
 /// Vanilla `Item.use` for an item that blocks attacks: held up until released.
 /// A swappable `equippable` swaps instead.
@@ -231,6 +266,8 @@ impl ActiveUse {
             consume: None,
             use_effects: stack.component::<UseEffects>().unwrap_or_default(),
             duration,
+            lowered_sound: None,
+            riptide: 0.0,
             remaining: duration,
         }
     }
@@ -270,17 +307,25 @@ pub struct InteractionState {
     miss_time: u32,
     use_delay: u32,
     using_item: Option<ActiveUse>,
-    swinging: bool,
-    swinging_arm: InteractionHand,
-    swing_time: i32,
-    attack_anim: f32,
-    o_attack_anim: f32,
+    swing: SwingState,
+    /// Ticks since this player's kinetic weapon last landed.
+    kinetic_hit_ticks: u32,
     /// Vanilla `Player.attackStrengthTicker`. The companion `itemSwapTicker`
     /// (hand-raise animation) is not tracked.
     attack_strength_ticker: u32,
     /// Vanilla `Player.lastItemInMainHand`; `None` is the empty hand.
     last_item_in_main_hand: Option<ItemStackData>,
     pub item_cooldowns: ItemCooldowns,
+    /// The items first person shows.
+    pub equip: HandEquip,
+    /// Vanilla `Player.itemSwapTicker`.
+    item_swap_ticker: u32,
+    /// Where riptide works, as of this tick.
+    pub in_water_or_rain: bool,
+    pub is_passenger: bool,
+    pub main_hand_right: bool,
+    /// Riptide's push, for the movement tick to apply.
+    riptide: Option<f32>,
 }
 
 impl InteractionState {
@@ -311,14 +356,17 @@ impl InteractionState {
             miss_time: 0,
             use_delay: 0,
             using_item: None,
-            swinging: false,
-            swinging_arm: InteractionHand::MainHand,
-            swing_time: 0,
-            attack_anim: 0.0,
-            o_attack_anim: 0.0,
+            swing: SwingState::default(),
+            kinetic_hit_ticks: NO_KINETIC_HIT,
             attack_strength_ticker: 0,
             last_item_in_main_hand: None,
             item_cooldowns: ItemCooldowns::default(),
+            equip: HandEquip::default(),
+            item_swap_ticker: 0,
+            in_water_or_rain: false,
+            is_passenger: false,
+            main_hand_right: true,
+            riptide: None,
         }
     }
 
@@ -444,57 +492,80 @@ impl InteractionState {
         Some((self.destroy_pos, stage.min(9)))
     }
 
-    /// Vanilla `SwingState.animation > 0`: an arm swing is under way.
-    pub fn arm_swinging(&self) -> bool {
-        self.attack_anim > 0.0
+    pub fn swing_state(&self) -> &SwingState {
+        &self.swing
     }
 
-    /// Vanilla `ItemInHandRenderer`'s attack value: `getAttackAnim` for the
-    /// swinging arm's hand, 0 for the other.
+    /// Vanilla `onKineticHit`: whether this hit gets its own feedback.
+    pub fn on_kinetic_hit(&mut self) -> bool {
+        let landed = self.kinetic_hit_ticks > KINETIC_HIT_FEEDBACK_GAP;
+        if landed {
+            self.kinetic_hit_ticks = 0;
+        }
+        landed
+    }
+
+    pub fn kinetic_hit_ticks(&self) -> u32 {
+        self.kinetic_hit_ticks
+    }
+
+    pub fn arm_swinging(&self) -> bool {
+        self.swing.is_animating()
+    }
+
+    /// Vanilla `ItemInHandRenderer`'s attack value: the swing for the
+    /// swinging hand, 0 for the other.
     pub fn swing_progress(&self, hand: InteractionHand, partial_tick: f32) -> f32 {
-        if hand != self.swinging_arm {
-            return 0.0;
+        let swinging = self
+            .swing
+            .current()
+            .map_or(InteractionHand::MainHand, |(hand, _)| hand);
+        if hand == swinging {
+            self.swing.progress(partial_tick)
+        } else {
+            0.0
         }
-        let mut diff = self.attack_anim - self.o_attack_anim;
-        if diff < 0.0 {
-            diff += 1.0;
-        }
-        self.o_attack_anim + diff * partial_tick
     }
 
     /// Vanilla `LivingEntity.swing`, also from a server swing of this player.
-    pub fn start_swing(&mut self, hand: InteractionHand) {
-        if !self.swinging || self.swing_time >= SWING_DURATION / 2 || self.swing_time < 0 {
-            self.swing_time = -1;
-            self.swinging = true;
-            self.swinging_arm = hand;
-        }
+    pub fn start_swing(
+        &mut self,
+        hand: InteractionHand,
+        animation: SwingAnimation,
+        effects: &ActiveMobEffects,
+    ) {
+        self.swing
+            .start(hand, animation, modified_duration(animation, effects));
     }
 
     /// An attack or mining swing, always reported to the server.
-    fn swing(&mut self, sender: &PacketSender) {
-        self.start_swing(InteractionHand::MainHand);
+    fn swing(
+        &mut self,
+        sender: &PacketSender,
+        held_stack: Option<&ItemStackData>,
+        effects: &ActiveMobEffects,
+    ) {
+        self.start_swing(
+            InteractionHand::MainHand,
+            attack_animation(held_stack),
+            effects,
+        );
         sender.send(GamePacket::Punch);
     }
 
     /// A swing from using an item or entity; see [`send_use_swing`].
-    fn swing_use(&mut self, sender: &PacketSender, hand: InteractionHand) {
-        self.start_swing(hand);
+    fn swing_use(
+        &mut self,
+        sender: &PacketSender,
+        hand: InteractionHand,
+        stack: Option<&ItemStackData>,
+        effects: &ActiveMobEffects,
+    ) {
+        let animation = stack
+            .and_then(|stack| stack.component::<InteractAnimation>())
+            .unwrap_or_default();
+        self.start_swing(hand, animation.0, effects);
         send_use_swing(sender, hand);
-    }
-
-    fn update_swing(&mut self) {
-        self.o_attack_anim = self.attack_anim;
-        if self.swinging {
-            self.swing_time += 1;
-            if self.swing_time >= SWING_DURATION {
-                self.swing_time = 0;
-                self.swinging = false;
-            }
-        } else {
-            self.swing_time = 0;
-        }
-        self.attack_anim = self.swing_time as f32 / SWING_DURATION as f32;
     }
 
     /// Ports vanilla `LocalPlayer.pick`: block raycast first, entity ray
@@ -595,6 +666,7 @@ impl InteractionState {
             self.use_delay -= 1;
         }
         self.ensure_has_sent_carried_item(sender, selected_slot);
+        self.tick_brush(sender, audio, chunks, player_pos, eye_pos, look, effects);
 
         if !input.is_cursor_captured() {
             self.stop_destroying(sender);
@@ -617,6 +689,7 @@ impl InteractionState {
                     creative,
                     input.performing_action(input::Action::Sneak),
                     entity_use,
+                    mob_effects,
                     effects,
                     dirty_chunks,
                 );
@@ -630,7 +703,7 @@ impl InteractionState {
         let mut instant_attack = false;
         if self.using_item.is_some() {
             if !input.performing_action(input::Action::Use) {
-                self.release_using_item(sender);
+                self.release_using_item(sender, audio, player_pos);
             }
         } else {
             for _ in 0..clicks.attack {
@@ -710,7 +783,8 @@ impl InteractionState {
             self.miss_time -= 1;
         }
         self.tick_cooldowns(held_stack);
-        self.update_swing();
+        self.swing.tick();
+        self.kinetic_hit_ticks = self.kinetic_hit_ticks.saturating_add(1);
     }
 
     fn pick_block_or_entity(&self, sender: &PacketSender, include_data: bool) {
@@ -736,6 +810,7 @@ impl InteractionState {
     /// refresh the cache); then count the item cooldowns down.
     fn tick_cooldowns(&mut self, held_stack: Option<&ItemStackData>) {
         self.attack_strength_ticker = self.attack_strength_ticker.saturating_add(1);
+        self.item_swap_ticker = self.item_swap_ticker.saturating_add(1);
         // Vanilla `ItemStack.matches`: same item, components, and count.
         let matches = same_item_same_components(held_stack, self.last_item_in_main_hand.as_ref())
             && held_stack.map(|s| s.count) == self.last_item_in_main_hand.as_ref().map(|s| s.count);
@@ -746,11 +821,21 @@ impl InteractionState {
                 _ => false,
             };
             if !same_type {
-                self.attack_strength_ticker = 0;
+                self.reset_attack_strength_ticker();
             }
             self.last_item_in_main_hand = held_stack.cloned();
         }
         self.item_cooldowns.tick();
+    }
+
+    fn reset_attack_strength_ticker(&mut self) {
+        self.attack_strength_ticker = 0;
+        self.item_swap_ticker = 0;
+    }
+
+    /// Vanilla `Player.getItemSwapScale(1.0)`.
+    pub fn item_swap_scale(&self, attributes: &AttributeMap) -> f32 {
+        ((self.item_swap_ticker as f32 + 1.0) / attack_strength_delay(attributes)).clamp(0.0, 1.0)
     }
 
     /// Vanilla `Player.getAttackStrengthScale(0.0)` (the HUD passes no
@@ -777,7 +862,7 @@ impl InteractionState {
     /// on into a block waits the break cooldown.
     fn attack(&mut self, sender: &PacketSender, entity_id: i32, creative: bool) {
         sender.send_raw(wire::encode_attack(entity_id));
-        self.attack_strength_ticker = 0;
+        self.reset_attack_strength_ticker();
         if creative {
             self.destroy_delay = DESTROY_COOLDOWN;
         }
@@ -808,10 +893,13 @@ impl InteractionState {
             return false;
         }
 
-        // TODO: full-charge spears take vanilla's PIERCING_WEAPON branch
-        // (which returns true) instead of the plain entity/block dispatch.
         if self.cannot_attack_with_item(held_stack, attributes) {
             return false;
+        }
+
+        if let Some(weapon) = held_stack.and_then(|s| s.component::<PiercingWeapon>()) {
+            self.piercing_attack(sender, audio, player_pos, &weapon, held_stack, mob_effects);
+            return true;
         }
 
         let is_air = |pos: BlockPos| {
@@ -822,7 +910,7 @@ impl InteractionState {
         let hit = match self.target {
             Some(HitResult::Entity(hit)) => {
                 self.attack(sender, hit.entity_id, creative);
-                self.swing(sender);
+                self.swing(sender, held_stack, mob_effects);
                 let _ = input.weak_rumble_for_instant();
                 return false;
             }
@@ -833,8 +921,8 @@ impl InteractionState {
                 if !creative {
                     self.miss_time = MISS_COOLDOWN;
                 }
-                self.attack_strength_ticker = 0;
-                self.swing(sender);
+                self.reset_attack_strength_ticker();
+                self.swing(sender, held_stack, mob_effects);
                 return false;
             }
         };
@@ -856,8 +944,44 @@ impl InteractionState {
             effects,
             dirty_chunks,
         );
-        self.swing(sender);
+        self.swing(sender, held_stack, mob_effects);
         is_air(hit.block_pos)
+    }
+
+    /// Vanilla `MultiPlayerGameMode.piercingAttack`.
+    // TODO: `postPiercingAttack`'s lunge enchantment isn't predicted.
+    fn piercing_attack(
+        &mut self,
+        sender: &PacketSender,
+        audio: &AudioEngine,
+        player_pos: DVec3,
+        weapon: &PiercingWeapon,
+        held_stack: Option<&ItemStackData>,
+        mob_effects: &ActiveMobEffects,
+    ) {
+        send_action(
+            sender,
+            Action::Stab,
+            BlockPos { x: 0, y: 0, z: 0 },
+            Direction::Down,
+            0,
+        );
+        self.attack_strength_ticker = 0;
+        self.start_swing(
+            InteractionHand::MainHand,
+            attack_animation(held_stack),
+            mob_effects,
+        );
+        if let Some(sound) = &weapon.sound {
+            audio.play_world_sound(
+                &SoundRef::of_item(sound),
+                CATEGORY_PLAYERS,
+                Position::new(player_pos.x, player_pos.y, player_pos.z),
+                1.0,
+                1.0,
+                fastrand::u64(..),
+            );
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -878,7 +1002,9 @@ impl InteractionState {
         effects: &mut BreakEffects,
         dirty_chunks: &mut Vec<BlockPos>,
     ) {
-        if self.miss_time > 0 {
+        if self.miss_time > 0
+            || held_stack.is_some_and(|s| s.component::<PiercingWeapon>().is_some())
+        {
             return;
         }
 
@@ -912,7 +1038,7 @@ impl InteractionState {
             effects,
             dirty_chunks,
         );
-        self.swing(sender);
+        self.swing(sender, held_stack, mob_effects);
     }
 
     /// Vanilla `Minecraft.startUseItem`: each hand in turn tries the target
@@ -934,6 +1060,7 @@ impl InteractionState {
         creative: bool,
         sneaking: bool,
         entity_use: EntityUse,
+        mob_effects: &ActiveMobEffects,
         effects: &mut BreakEffects,
         dirty_chunks: &mut Vec<BlockPos>,
     ) -> bool {
@@ -1048,17 +1175,34 @@ impl InteractionState {
             };
             // A passing block use falls through to `useItem`, which is how
             // eating at the ground works.
+            let on_block = matches!(self.target, Some(HitResult::Block(_)));
+            let mut used_item = false;
             let result = match (result, held.stack) {
                 (UseResult::Fail, _) => return false,
-                (UseResult::Pass, Some(stack)) if !entity_use.spectator => self.use_item(
-                    sender, audio, &world, player_pos, eye_pos, look, hand, stack, held, food,
-                    creative, effects,
-                ),
+                (UseResult::Pass, Some(stack)) if !entity_use.spectator => {
+                    used_item = true;
+                    self.use_item(
+                        sender, audio, &world, player_pos, eye_pos, look, hand, stack, held, food,
+                        creative, effects,
+                    )
+                }
                 (result, _) => result,
             };
             if let UseResult::Success { swing } = result {
+                // `Minecraft.startUseItem` lowers the hand for any item use,
+                // and for a block use that changes the stack's count.
+                // TODO: only block placing predicts a count change, not spawn
+                // eggs, boats or the other consuming `useOn`s.
+                if used_item
+                    || (on_block
+                        && swing
+                        && held.stack.is_some()
+                        && (creative || held.place_block.is_some()))
+                {
+                    self.equip.item_used(hand);
+                }
                 if swing {
-                    self.swing_use(sender, hand);
+                    self.swing_use(sender, hand, held.stack, mob_effects);
                 }
                 return true;
             }
@@ -1176,6 +1320,7 @@ impl InteractionState {
                 audio,
                 hit,
                 stack,
+                hand,
                 id,
                 blocking_intent,
                 player_pos,
@@ -1225,11 +1370,17 @@ impl InteractionState {
         audio: &AudioEngine,
         hit: BlockHitResult,
         stack: &ItemStackData,
+        hand: InteractionHand,
         target_id: &str,
         blocking_intent: bool,
         player_pos: DVec3,
         dirty_chunks: &mut Vec<BlockPos>,
     ) -> Option<UseResult> {
+        // `BrushItem.useOn` only consumes the click.
+        if stack.kind == ItemKind::Brush {
+            self.start_using(hand, stack, ItemUseAnimation::Brush, BRUSH_USE_DURATION);
+            return Some(UseResult::Success { swing: false });
+        }
         let item = item_resource_name(stack.kind);
         let success = Some(UseResult::Success { swing: true });
         if is_spawn_egg_item(&item) {
@@ -1350,6 +1501,63 @@ impl InteractionState {
             return self.spawn_egg_use(world, eye_pos, view);
         }
 
+        match stack.kind {
+            ItemKind::Crossbow => {
+                // A loaded one fires, which only the server does.
+                if !is_charged_crossbow(stack) {
+                    if !(creative || held.projectile) {
+                        return UseResult::Fail;
+                    }
+                    self.start_using(hand, stack, ItemUseAnimation::Crossbow, HELD_USE_DURATION);
+                }
+                return UseResult::Success { swing: false };
+            }
+            ItemKind::Trident => {
+                if stack.next_damage_will_break()
+                    || held.spin_attack_strength > 0.0 && !self.in_water_or_rain
+                {
+                    return UseResult::Fail;
+                }
+                self.start_using(hand, stack, ItemUseAnimation::Trident, HELD_USE_DURATION);
+                if let Some(active) = &mut self.using_item {
+                    active.riptide = held.spin_attack_strength;
+                }
+                return UseResult::Success { swing: false };
+            }
+            ItemKind::Spyglass => {
+                play_self_sound(audio, "item.spyglass.use", 1.0, player_pos);
+                self.start_using(
+                    hand,
+                    stack,
+                    ItemUseAnimation::Spyglass,
+                    SPYGLASS_USE_DURATION,
+                );
+                if let Some(active) = &mut self.using_item {
+                    active.lowered_sound = Some("item.spyglass.stop_using");
+                }
+                return UseResult::Success { swing: false };
+            }
+            ItemKind::GoatHorn => {
+                let Some(horn) = held.instrument else {
+                    return UseResult::Fail;
+                };
+                self.start_using(hand, stack, ItemUseAnimation::TootHorn, horn.duration);
+                audio.play_world_sound(
+                    &horn.sound,
+                    CATEGORY_RECORDS,
+                    Position::new(player_pos.x, player_pos.y, player_pos.z),
+                    horn.volume,
+                    1.0,
+                    fastrand::u64(..),
+                );
+                if horn.duration > 0 {
+                    self.item_cooldowns.add(stack, horn.duration);
+                }
+                return UseResult::Success { swing: false };
+            }
+            _ => {}
+        }
+
         if stack.kind == ItemKind::Bow {
             let Some(draw) = bow_use(hand, stack, creative, held.projectile) else {
                 return UseResult::Fail;
@@ -1358,13 +1566,12 @@ impl InteractionState {
             return UseResult::Success { swing: false };
         }
 
-        // `BundleItem`: a 200-tick use. Its BUNDLE animation is the plain
-        // swing pose, which `None` already draws.
+        // `BundleItem`: a 200-tick use.
         if crate::ui::bundle::is_bundle(stack) {
             if let Some(contents) = crate::ui::bundle::contents(stack) {
                 self.using_item = Some(ActiveUse {
                     bundle: Some(contents.items.len()),
-                    ..ActiveUse::new(hand, stack, ItemUseAnimation::None, 200)
+                    ..ActiveUse::new(hand, stack, ItemUseAnimation::Bundle, BUNDLE_USE_DURATION)
                 });
             }
             return UseResult::Success { swing: true };
@@ -1373,6 +1580,19 @@ impl InteractionState {
         let Some(consumable) = stack.component::<Consumable>() else {
             if let Some(block) = block_use(hand, stack) {
                 self.using_item = Some(block);
+            } else if swappable(stack).is_none()
+                && let Some(weapon) = stack.component::<KineticWeapon>()
+            {
+                self.start_using(hand, stack, ItemUseAnimation::Spear, HELD_USE_DURATION);
+                if let Some(sound) = &weapon.sound {
+                    play_self_sound(
+                        audio,
+                        SoundRef::of_item(sound).event_name(),
+                        1.0,
+                        player_pos,
+                    );
+                }
+                return UseResult::Success { swing: false };
             }
             return item_use_result(stack, held.worn);
         };
@@ -1413,17 +1633,94 @@ impl InteractionState {
         UseResult::Success { swing: false }
     }
 
+    fn start_using(
+        &mut self,
+        hand: InteractionHand,
+        stack: &ItemStackData,
+        anim: ItemUseAnimation,
+        duration: i32,
+    ) {
+        self.using_item = Some(ActiveUse::new(hand, stack, anim, duration));
+    }
+
+    /// Vanilla `BrushItem.onUseTick`'s sound, and its release off a block.
+    #[allow(clippy::too_many_arguments)]
+    fn tick_brush(
+        &mut self,
+        sender: &PacketSender,
+        audio: &AudioEngine,
+        chunks: &ChunkStore,
+        player_pos: DVec3,
+        eye_pos: DVec3,
+        look: LookDirection,
+        effects: &mut BreakEffects,
+    ) {
+        let Some((elapsed, hand)) = self
+            .using_item
+            .as_ref()
+            .filter(|active| active.kind == ItemKind::Brush)
+            .map(|active| (active.ticks_using(), active.hand))
+        else {
+            return;
+        };
+        let Some(HitResult::Block(hit)) = &self.target else {
+            self.release_using_item(sender, audio, player_pos);
+            return;
+        };
+        if elapsed % BRUSH_STROKE_TICKS != BRUSH_STROKE_TICKS / 2 {
+            return;
+        }
+        let pos = hit.block_pos;
+        let state = chunks.get_block_state(pos.x, pos.y, pos.z);
+        let table = effects.registry.block_state_table();
+        // `BrushItem.spawnDustParticles`.
+        let brushes_right = (hand == InteractionHand::MainHand) == self.main_hand_right;
+        let flip = if brushes_right { 1.0 } else { -1.0 };
+        let view = view_vector(look.x_rot_deg(), look.y_rot_deg());
+        let [dx, dz] = brush_dust_delta(view, hit.face);
+        let mut at = hit.hit_point;
+        match hit.face {
+            Direction::West => at.x -= BRUSH_DUST_INSET,
+            Direction::North => at.z -= BRUSH_DUST_INSET,
+            _ => {}
+        }
+        let shown = !table.block_state_data(state).is_invisible();
+        for _ in 0..(if shown {
+            fastrand::usize(BRUSH_DUST_COUNT)
+        } else {
+            0
+        }) {
+            let speed = DVec3::new(
+                dx * flip * BRUSH_DUST_SPEED * fastrand::f64(),
+                0.0,
+                dz * flip * BRUSH_DUST_SPEED * fastrand::f64(),
+            );
+            effects.particles.add_block_particle(
+                at,
+                speed,
+                state,
+                effects.registry,
+                chunks,
+                effects.biome_climate,
+                eye_pos,
+            );
+        }
+        // `BrushableBlock.getBrushSound`.
+        let sound = match table.block_state_data(state).id() {
+            "suspicious_sand" => "item.brush.brushing.sand",
+            "suspicious_gravel" => "item.brush.brushing.gravel",
+            _ => "item.brush.brushing.generic",
+        };
+        play_block_sound(audio, sound, pos, 1.0, 1.0);
+    }
+
     /// A respawn constructs a fresh LocalPlayer in vanilla. Reset only the
     /// transient player-owned animation/use state that Pomme keeps inside the
     /// longer-lived interaction controller; block prediction/sequences remain.
     pub fn reset_player_transients_for_respawn(&mut self) {
         self.using_item = None;
-        self.swinging = false;
-        self.swinging_arm = InteractionHand::MainHand;
-        self.swing_time = 0;
-        self.attack_anim = 0.0;
-        self.o_attack_anim = 0.0;
-        self.attack_strength_ticker = 0;
+        self.swing = SwingState::default();
+        self.reset_attack_strength_ticker();
         self.last_item_in_main_hand = None;
         // The new `LocalPlayer` starts with no cooldowns.
         self.item_cooldowns = ItemCooldowns::default();
@@ -1453,6 +1750,7 @@ impl InteractionState {
         player_pos: DVec3,
         eye_pos: DVec3,
         look: LookDirection,
+        mob_effects: &ActiveMobEffects,
         effects: &mut BreakEffects,
     ) {
         self.update_using_item(
@@ -1462,6 +1760,7 @@ impl InteractionState {
             player_pos,
             eye_pos,
             look,
+            mob_effects,
             effects,
         );
     }
@@ -1476,7 +1775,8 @@ impl InteractionState {
         advance_swing: bool,
     ) {
         if advance_swing {
-            self.update_swing();
+            self.swing.tick();
+            self.kinetic_hit_ticks = self.kinetic_hit_ticks.saturating_add(1);
         }
         self.tick_cooldowns(held_stack);
     }
@@ -1496,6 +1796,7 @@ impl InteractionState {
         player_pos: DVec3,
         eye_pos: DVec3,
         look: LookDirection,
+        mob_effects: &ActiveMobEffects,
         effects: &mut BreakEffects,
     ) {
         let Some(active) = &self.using_item else {
@@ -1527,7 +1828,7 @@ impl InteractionState {
                 });
             if dropped {
                 crate::ui::bundle::Sound::RemoveOne.play(audio, player_pos.into());
-                self.swing(sender);
+                self.swing(sender, None, mob_effects);
             }
         }
         let Some(active) = &self.using_item else {
@@ -1557,7 +1858,12 @@ impl InteractionState {
 
     /// Vanilla `MultiPlayerGameMode.releaseUsingItem`: an early release just
     /// cancels a consume; nothing finishes on release for food.
-    fn release_using_item(&mut self, sender: &PacketSender) {
+    fn release_using_item(
+        &mut self,
+        sender: &PacketSender,
+        audio: &AudioEngine,
+        player_pos: DVec3,
+    ) {
         send_action(
             sender,
             Action::ReleaseUseItem,
@@ -1565,7 +1871,29 @@ impl InteractionState {
             Direction::Down,
             0,
         );
-        self.using_item = None;
+        // `TridentItem.releaseUsing`'s launch.
+        if let Some(active) = &self.using_item
+            && active.riptide > 0.0
+            && active.ticks_using() >= TRIDENT_THROW_THRESHOLD
+            && self.in_water_or_rain
+            && !self.is_passenger
+        {
+            self.riptide = Some(active.riptide);
+        }
+        self.stop_using(audio, player_pos);
+    }
+
+    pub fn take_riptide(&mut self) -> Option<f32> {
+        self.riptide.take()
+    }
+
+    /// Ends the use as `releaseUsing` and `finishUsingItem` do.
+    fn stop_using(&mut self, audio: &AudioEngine, player_pos: DVec3) -> Option<ActiveUse> {
+        let active = self.using_item.take()?;
+        if let Some(sound) = active.lowered_sound {
+            play_self_sound(audio, sound, 1.0, player_pos);
+        }
+        Some(active)
     }
 
     /// Client `LivingEntity.completeUsingItem` (entity event 9) →
@@ -1581,7 +1909,7 @@ impl InteractionState {
         look: LookDirection,
     ) {
         // Only a `Consumable` plays anything on finishing.
-        if let Some(active) = self.using_item.take()
+        if let Some(active) = self.stop_using(audio, player_pos)
             && let Some(consume) = &active.consume
         {
             emit_consume_effects(consume, 16, audio, particles, player_pos, eye_pos, look);
@@ -1594,6 +1922,13 @@ impl InteractionState {
         self.using_item
             .as_ref()
             .map_or(1.0, |a| a.use_effects.speed_multiplier)
+    }
+
+    /// The hand in use and `getTicksUsingItem(partialTick)`.
+    pub fn using_ticks(&self, partial_tick: f32) -> Option<(InteractionHand, f32)> {
+        self.using_item
+            .as_ref()
+            .map(|active| (active.hand, active.ticks_using() as f32 + partial_tick))
     }
 
     /// Vanilla `LivingEntity.isUsingItem`.
@@ -1619,6 +1954,10 @@ impl InteractionState {
             .using_item
             .as_ref()
             .map(|active| (active.hand, active.kind));
+        // `Player.isScoping` hides both hands.
+        if using.is_some_and(|(_, kind)| kind == ItemKind::Spyglass) {
+            return HandRenderSelection::NONE;
+        }
         hand_render_selection(main, off, using)
     }
 
@@ -1638,24 +1977,46 @@ impl InteractionState {
     }
 
     /// First-person use-animation state for the held-item renderer: `None`
-    /// unless `hand` is in an eat, drink, block or bow use with ticks
-    /// remaining.
-    pub fn use_animation(&self, hand: InteractionHand, partial_tick: f32) -> Option<UseAnim> {
+    /// unless `hand`, holding `stack`, is in use with ticks remaining.
+    pub fn use_animation(
+        &self,
+        hand: InteractionHand,
+        partial_tick: f32,
+        stack: Option<&ItemStackData>,
+        registries: &RegistryHolder,
+    ) -> Option<UseAnim> {
         let active = self.using_item.as_ref()?;
         if active.hand != hand || active.remaining <= 0 {
             return None;
         }
-        match active.anim {
-            ItemUseAnimation::Eat | ItemUseAnimation::Drink => Some(UseAnim::Eat(EatAnim {
+        let time_held = active.duration as f32 - (active.remaining as f32 - partial_tick + 1.0);
+        Some(match active.anim {
+            ItemUseAnimation::Eat | ItemUseAnimation::Drink => UseAnim::Eat(EatAnim {
                 curr_usage_time: active.remaining as f32 - partial_tick + 1.0,
                 duration: active.duration as f32,
-            })),
-            ItemUseAnimation::Block => Some(UseAnim::Block),
-            ItemUseAnimation::Bow => Some(UseAnim::Bow {
-                time_held: active.duration as f32 - (active.remaining as f32 - partial_tick + 1.0),
             }),
-            _ => None,
-        }
+            ItemUseAnimation::Block => UseAnim::Block,
+            ItemUseAnimation::Bow => UseAnim::Bow { time_held },
+            ItemUseAnimation::Trident => UseAnim::Trident { time_held },
+            ItemUseAnimation::Crossbow => UseAnim::Crossbow {
+                time_held,
+                charge_duration: item_use::crossbow_charge_duration(stack?, registries) as f32,
+            },
+            ItemUseAnimation::Brush => UseAnim::Brush {
+                remaining: active.remaining,
+                partial_tick,
+            },
+            ItemUseAnimation::Bundle => UseAnim::Bundle,
+            ItemUseAnimation::Spear => match stack?.component::<KineticWeapon>() {
+                Some(weapon) => UseAnim::Spear {
+                    time_held,
+                    weapon: SpearTiming::new(&weapon),
+                    ticks_since_hit: self.kinetic_hit_ticks as f32 + partial_tick,
+                },
+                None => UseAnim::Still,
+            },
+            _ => UseAnim::Still,
+        })
     }
 
     /// How long a bow has been drawn, which narrows the FOV.
@@ -1990,7 +2351,7 @@ impl InteractionState {
             self.is_destroying = false;
             self.destroy_progress = 0.0;
             // Vanilla `MultiPlayerGameMode.stopDestroyBlock`.
-            self.attack_strength_ticker = 0;
+            self.reset_attack_strength_ticker();
         }
     }
 }
@@ -2469,6 +2830,13 @@ pub(crate) fn is_charged_crossbow(stack: &ItemStackData) -> bool {
 /// burst of item crumbs plus the consume sound. The sound plays locally here
 /// and again from the server's broadcast, doubling up for the eater exactly
 /// like vanilla (MC-98310).
+fn attack_animation(stack: Option<&ItemStackData>) -> SwingAnimation {
+    stack
+        .and_then(|stack| stack.component::<AttackAnimation>())
+        .unwrap_or_default()
+        .0
+}
+
 fn emit_consume_effects(
     consume: &ConsumeEffects,
     particle_count: u32,
@@ -2501,6 +2869,18 @@ fn emit_consume_effects(
         Position::new(player_pos.x, player_pos.y, player_pos.z),
         volume,
         pitch,
+        fastrand::u64(..),
+    );
+}
+
+/// A sound of the local player's own, at its feet.
+fn play_self_sound(audio: &AudioEngine, event: &str, volume: f32, player_pos: DVec3) {
+    audio.play_world_sound(
+        &SoundRef::from_id(event),
+        CATEGORY_PLAYERS,
+        Position::new(player_pos.x, player_pos.y, player_pos.z),
+        volume,
+        1.0,
         fastrand::u64(..),
     );
 }
@@ -2963,6 +3343,8 @@ mod tests {
             }),
             use_effects: UseEffects::default(),
             duration: 32,
+            lowered_sound: None,
+            riptide: 0.0,
             remaining: 12,
         }
     }
@@ -3023,12 +3405,20 @@ mod tests {
         assert_eq!(sound("waxed_copper_door", false), "block.copper_door.close");
     }
 
+    fn start_plain_swing(state: &mut InteractionState, hand: InteractionHand) {
+        state.start_swing(
+            hand,
+            SwingAnimation::default(),
+            &ActiveMobEffects::default(),
+        );
+    }
+
     #[test]
     fn a_server_swing_starts_the_players_swing() {
         let mut state = InteractionState::new();
-        state.start_swing(InteractionHand::OffHand);
-        state.update_swing();
-        state.update_swing();
+        start_plain_swing(&mut state, InteractionHand::OffHand);
+        state.swing.tick();
+        state.swing.tick();
         assert!(state.arm_swinging());
         assert_eq!(state.swing_progress(InteractionHand::MainHand, 0.0), 0.0);
         assert!(state.swing_progress(InteractionHand::OffHand, 1.0) > 0.0);
@@ -3037,9 +3427,9 @@ mod tests {
     #[test]
     fn only_the_swinging_arm_swings() {
         let mut state = InteractionState::new();
-        state.start_swing(InteractionHand::OffHand);
-        state.update_swing();
-        state.update_swing();
+        start_plain_swing(&mut state, InteractionHand::OffHand);
+        state.swing.tick();
+        state.swing.tick();
         assert!(state.swing_progress(InteractionHand::OffHand, 1.0) > 0.0);
         assert_eq!(state.swing_progress(InteractionHand::MainHand, 1.0), 0.0);
     }
@@ -3068,12 +3458,22 @@ mod tests {
         let shield = ItemStackData::new(ItemKind::Shield, 1);
         state.using_item = block_use(InteractionHand::OffHand, &shield);
         assert!(matches!(
-            state.use_animation(InteractionHand::OffHand, 0.0),
+            state.use_animation(
+                InteractionHand::OffHand,
+                0.0,
+                None,
+                &RegistryHolder::default()
+            ),
             Some(UseAnim::Block)
         ));
         assert!(
             state
-                .use_animation(InteractionHand::MainHand, 0.0)
+                .use_animation(
+                    InteractionHand::MainHand,
+                    0.0,
+                    None,
+                    &RegistryHolder::default()
+                )
                 .is_none()
         );
     }
@@ -3082,10 +3482,24 @@ mod tests {
     fn only_the_used_hand_animates() {
         let mut state = InteractionState::new();
         state.using_item = Some(eating_apple(InteractionHand::OffHand));
-        assert!(state.use_animation(InteractionHand::OffHand, 0.0).is_some());
         assert!(
             state
-                .use_animation(InteractionHand::MainHand, 0.0)
+                .use_animation(
+                    InteractionHand::OffHand,
+                    0.0,
+                    None,
+                    &RegistryHolder::default()
+                )
+                .is_some()
+        );
+        assert!(
+            state
+                .use_animation(
+                    InteractionHand::MainHand,
+                    0.0,
+                    None,
+                    &RegistryHolder::default()
+                )
                 .is_none()
         );
     }
@@ -3133,20 +3547,14 @@ mod tests {
     #[test]
     fn respawn_resets_player_owned_interaction_transients() {
         let mut state = InteractionState::new();
-        state.swinging = true;
-        state.swing_time = 4;
-        state.attack_anim = 0.8;
-        state.o_attack_anim = 0.6;
+        start_plain_swing(&mut state, InteractionHand::MainHand);
         state.attack_strength_ticker = 7;
         state.last_item_in_main_hand = Some(ItemStackData::new(ItemKind::Stone, 1));
         state.using_item = Some(eating_apple(InteractionHand::MainHand));
 
         state.reset_player_transients_for_respawn();
 
-        assert!(!state.swinging);
-        assert_eq!(state.swing_time, 0);
-        assert_eq!(state.attack_anim, 0.0);
-        assert_eq!(state.o_attack_anim, 0.0);
+        assert_eq!(state.swing_state().current(), None);
         assert_eq!(state.attack_strength_ticker, 0);
         assert!(state.last_item_in_main_hand.is_none());
         assert!(state.using_item.is_none());
@@ -3202,21 +3610,23 @@ mod tests {
     #[test]
     fn dead_player_heartbeat_stops_swing_on_removal_tick_but_not_attack_cooldown() {
         let mut state = InteractionState::new();
-        state.swinging = true;
-        state.swing_time = 0;
+        start_plain_swing(&mut state, InteractionHand::MainHand);
         state.attack_strength_ticker = 0;
 
         state.tick_dead_player_state(None, true);
-        assert_eq!(state.swing_time, 1);
-        assert_eq!(state.attack_strength_ticker, 1);
+        state.tick_dead_player_state(None, true);
+        let progress = state.swing_progress(InteractionHand::MainHand, 1.0);
+        assert!(progress > 0.0);
+        assert_eq!(state.attack_strength_ticker, 2);
 
         state.tick_dead_player_state(None, false);
         assert_eq!(
-            state.swing_time, 1,
+            state.swing_progress(InteractionHand::MainHand, 1.0),
+            progress,
             "Player.aiStep must be skipped on the tick-20 removal tick"
         );
         assert_eq!(
-            state.attack_strength_ticker, 2,
+            state.attack_strength_ticker, 3,
             "Player.tick state after super.tick still advances once on the removal tick"
         );
     }

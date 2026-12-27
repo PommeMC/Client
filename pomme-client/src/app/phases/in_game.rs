@@ -27,13 +27,14 @@ use crate::entity::light::entity_light;
 use crate::entity::minecart::is_minecart;
 use crate::entity::{
     EntityStore, ItemEntityStore, LivingEntity, is_container_entity, is_living_mob, lerp_angle,
-    living_entity_dimensions,
+    living_entity_aabb, living_entity_dimensions,
 };
 use crate::net::connection::ConnectionHandle;
+use crate::player::arm_pose::Hands;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
 };
-use crate::player::inventory::held_stack;
+use crate::player::inventory::{held_stack, non_empty};
 use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
 use crate::player::{LocalPlayer, is_spectator};
@@ -46,7 +47,7 @@ use crate::renderer::chunk::mesh_source::MeshSource;
 use crate::renderer::chunk::mesher::{BiomeClimate, ChunkMeshData, MeshDispatcher};
 use crate::renderer::chunk::occlusion_graph::{self, section_mask};
 use crate::renderer::distant::gpu::View as DistantView;
-use crate::renderer::entity_model::{lerp, triangle_wave};
+use crate::renderer::entity_model::{AvatarPose, lerp, triangle_wave};
 use crate::renderer::pipelines::block_entity;
 use crate::renderer::pipelines::block_entity::PotRender;
 use crate::renderer::pipelines::entity_renderer::{
@@ -54,6 +55,7 @@ use crate::renderer::pipelines::entity_renderer::{
     armor_render_infos, dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
 };
 use crate::renderer::pipelines::entity_shadow::{ShadowCaster, ShadowScene};
+use crate::renderer::pipelines::held_item::HandMotion;
 use crate::renderer::pipelines::lightmap::LightmapInfo;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, TooltipLine};
 use crate::renderer::pipelines::post_effect::PostEffect;
@@ -1036,6 +1038,18 @@ impl GameState {
     /// world border when close to it.
     // TODO: vanilla tests the box stretched along the move, which only
     // differs for a player moving more than 0.4 of a block a tick.
+    /// Whether the player's last move ran into a living entity, which ends
+    /// a spin attack (`LivingEntity.checkAutoSpinAttack`).
+    pub fn spin_attack_hit(&self) -> bool {
+        let moved = *self.player.prev_position - *self.player.position;
+        let body = self.player.bounding_box();
+        let swept = body.minmax(&body.offset(moved));
+        self.entity_store
+            .living
+            .values()
+            .any(|e| living_entity_aabb(e).intersects(&swept))
+    }
+
     pub fn collidable_player_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
         let mut boxes = self.collidable_entity_boxes();
         if !crate::player::is_spectator(self.player.game_mode) {
@@ -3382,7 +3396,9 @@ fn run_ticks(
             game.player.tick_hurt();
             game.player.effects.tick();
             game.player.tick_sleep();
+            game.player.tick_swim_amount();
         }
+        tick_hand_equip(&core.input, &gfx.renderer, game);
         game.item_entity_store
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.drop_non_living_rider_motion();
@@ -5359,8 +5375,25 @@ pub fn update_game(
         core.input.clear_just_pressed_actions();
     }
 
-    let swing_progress = HANDS.map(|hand| game.interaction.swing_progress(hand, partial_tick));
-    let use_anim = HANDS.map(|hand| game.interaction.use_animation(hand, partial_tick));
+    let spinning = game.player.auto_spin_ticks > 0;
+    let held_slot = core.input.selected_slot();
+    let hand_motions = HANDS.map(|hand| HandMotion {
+        swing_progress: game.interaction.swing_progress(hand, partial_tick),
+        lowered: game.interaction.equip.lowered(hand, partial_tick),
+        swing_kind: game
+            .interaction
+            .swing_state()
+            .current()
+            .filter(|&(swinging, _)| swinging == hand)
+            .map(|(_, kind)| kind),
+        use_anim: game.interaction.use_animation(
+            hand,
+            partial_tick,
+            game.player.inventory.hand_stacks(held_slot)[hand as usize],
+            &game.registries,
+        ),
+        spinning,
+    });
     let destroy_info = game.interaction.destroy_stage().map(|(pos, stage)| {
         let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
         (pos, stage, state)
@@ -5603,7 +5636,12 @@ pub fn update_game(
                     white_overlay_progress: extras.white_overlay_progress,
                     layer_block: layer_block(e, game.block_registry.block_state_table()),
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
-                    attack_time: e.swing_progress(partial_tick),
+                    attack_time: e.swing.progress(partial_tick),
+                    avatar: if e.entity_type == EntityKind::Player {
+                        remote_avatar_pose(e, partial_tick, game)
+                    } else {
+                        Default::default()
+                    },
                     // `EnderDragonRenderer.affectedByCulling`, and a guardian's
                     // beam drawing off screen
                     // (`GuardianRenderer.shouldRender`).
@@ -5657,9 +5695,19 @@ pub fn update_game(
 
         let (radius, strength) =
             crate::entity::shadow::of_player(&game.player.attributes, game.player.invisible);
+        let (held_items, avatar) = local_avatar_pose(
+            game,
+            core.menu.main_hand_right(),
+            core.input.selected_slot(),
+            partial_tick,
+        );
         entity_renders.push(EntityRenderInfo {
             position: interp_pos,
             skin_parts: game.player.skin_parts,
+            held_items,
+            avatar,
+            attack_time: game.interaction.swing_state().progress(partial_tick),
+            age_in_ticks: game.tick_count as f32 + partial_tick,
             head_y_rot_deg: interp_y_rot_deg,
             head_x_rot_deg: sleeping_head_pitch_deg(
                 game.player.is_sleeping(),
@@ -6280,7 +6328,7 @@ pub fn update_game(
     let held_items = if benchmark_running {
         [None, None]
     } else {
-        [held_stack(main_stack), held_stack(inventory.offhand())]
+        game.interaction.equip.visible().map(Option::<&_>::cloned)
     };
     // Recompute after this frame's state changes (a finished benchmark releases
     // the cursor mid-frame), so the renderer doesn't re-hide it from a stale
@@ -6321,8 +6369,7 @@ pub fn update_game(
         &gfx.window,
         hide_cursor,
         elements,
-        swing_progress,
-        use_anim,
+        hand_motions,
         held_items,
         HANDS.map(|hand| game.interaction.item_use(hand)),
         core.menu.main_hand_right(),
@@ -7214,6 +7261,88 @@ fn main_hand_kind(entity: &LivingEntity) -> Option<ItemKind> {
     entity
         .equipment(EquipmentSlot::Mainhand)
         .map(ItemStack::kind)
+}
+
+/// Another player's hands and body pose.
+fn remote_avatar_pose(
+    e: &crate::entity::LivingEntity,
+    partial_tick: f32,
+    game: &GameState,
+) -> AvatarPose {
+    let stacks = [EquipmentSlot::Mainhand, EquipmentSlot::Offhand]
+        .map(|slot| e.equipment(slot).and_then(non_empty));
+    let hands = Hands {
+        main_right: !e.left_handed,
+        stacks,
+        using: e.use_item_ticks.map(|ticks| {
+            let hand = if e.use_off_hand {
+                InteractionHand::OffHand
+            } else {
+                InteractionHand::MainHand
+            };
+            (hand, ticks as f32 + partial_tick)
+        }),
+        swing: e.swing.current(),
+        swinging: e.swing.is_animating(),
+    };
+    AvatarPose {
+        ticks_since_hit: e.kinetic_hit_ticks as f32 + partial_tick,
+        swim_amount: e.swim_amount(partial_tick),
+        visually_swimming: e.is_visually_swimming(),
+        in_water: e.is_in_water,
+        auto_spin_attack: e.auto_spin_attack,
+        ..hands.pose(game.recipe_book.item_tags(), &game.registries)
+    }
+}
+
+/// The local player's held items, right then left, and pose.
+/// Vanilla `FirstPersonHandsAndItems.tick`.
+fn tick_hand_equip(input: &input::InputState, renderer: &Renderer, game: &mut GameState) {
+    let stacks = game.player.inventory.hand_stacks(input.selected_slot());
+    let animated = stacks.map(|stack| stack.is_none_or(|s| renderer.swap_animation(s).animated));
+    // `LocalPlayer.rideTick`'s `handsBusy`: steering a boat.
+    let hands_busy = game.steered_boat().is_some()
+        && [
+            Action::StrafeLeft,
+            Action::StrafeRight,
+            Action::Forward,
+            Action::Backward,
+        ]
+        .into_iter()
+        .any(|action| input.action_held(action));
+    let swap_scale = game.interaction.item_swap_scale(&game.player.attributes);
+    game.interaction
+        .equip
+        .tick(stacks, animated, swap_scale, hands_busy);
+}
+
+fn local_avatar_pose(
+    game: &GameState,
+    main_right: bool,
+    selected_slot: u8,
+    partial_tick: f32,
+) -> ([Option<ItemStackData>; 2], AvatarPose) {
+    let player = &game.player;
+    let stacks = player.inventory.hand_stacks(selected_slot);
+    let swing = game.interaction.swing_state();
+    let hands = Hands {
+        main_right,
+        stacks,
+        using: game.interaction.using_ticks(partial_tick),
+        swing: swing.current(),
+        swinging: swing.is_animating(),
+    };
+    let pose = AvatarPose {
+        ticks_since_hit: game.interaction.kinetic_hit_ticks() as f32 + partial_tick,
+        swim_amount: player.swim_amount(partial_tick),
+        visually_swimming: player.is_visually_swimming(),
+        in_water: player.in_water,
+        auto_spin_attack: player.auto_spin_ticks > 0,
+        ..hands.pose(game.recipe_book.item_tags(), &game.registries)
+    };
+    let [main, off] = stacks.map(|stack| stack.cloned());
+    let held = if main_right { [main, off] } else { [off, main] };
+    (held, pose)
 }
 
 /// `ArmedEntityRenderState`'s right then left hand items.

@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use crate::physics::aabb::Aabb;
 use crate::renderer::camera::{Camera, CameraUniform};
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::chunk::mesher::BiomeClimate;
@@ -5,6 +8,7 @@ use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::pipelines::sky::SkyState;
 use crate::renderer::{rhi, shader, util};
 use crate::resources::{ResourceManager, resource_id};
+use crate::world::chunk::ChunkStore;
 
 /// Block radius of the rain/snow grid sampled around the camera (vanilla
 /// `weatherRadius`). Also used for the per-column distance alpha falloff.
@@ -22,6 +26,9 @@ pub enum Precip {
     Rain,
     Snow,
 }
+
+/// `Level.isRaining`.
+const RAINING_THRESHOLD: f32 = 0.2;
 
 /// Classifies precipitation for a biome at a given Y, mirroring vanilla
 /// `Biome.getPrecipitationAt`: no precipitation when the biome has no downfall,
@@ -41,6 +48,27 @@ pub fn precipitation_for(climate: &BiomeClimate, y: i32) -> Precip {
     } else {
         Precip::Rain
     }
+}
+
+/// Vanilla `Entity.isInRain`: `Level.isRainingAt` the feet or the head.
+pub fn is_in_rain(
+    chunks: &ChunkStore,
+    climates: &HashMap<u32, BiomeClimate>,
+    rain_level: f32,
+    body: &Aabb,
+) -> bool {
+    let feet = body.center();
+    let [x, z] = [feet.x, feet.z].map(|c| c.floor() as i32);
+    rain_level > RAINING_THRESHOLD
+        && [body.min.y, body.max.y].into_iter().any(|y| {
+            let y = y.floor() as i32;
+            let climate = climates
+                .get(&chunks.biome_id(x, y, z))
+                .copied()
+                .unwrap_or_default();
+            chunks.motion_blocking_height(x, z) <= y
+                && matches!(precipitation_for(&climate, y), Precip::Rain)
+        })
 }
 
 /// One vertical precipitation column around the player. Built CPU-side each

@@ -3,6 +3,7 @@
 //! only `add_entity`'s entity type needs a registry remap.
 
 use crossbeam_channel::Sender;
+use pomme_item::components::{SwingAnimation, SwingAnimationType};
 use pomme_protocol::codec::DecodeResult;
 use pomme_protocol::entity::{self, EntityPacket};
 use pomme_protocol::serverbound::InteractionHand;
@@ -12,6 +13,10 @@ use pomme_registry::builtin::EntityKind;
 use super::NetworkEvent;
 use super::handler::send_ordered;
 use crate::entity::ravager;
+use crate::version::session_protocol;
+
+/// 26.2, the last version whose swing carries no animation.
+const LAST_HAND_ONLY_SWING_PROTOCOL: i32 = 776;
 
 /// `ClientboundAnimatePacket.WAKE_UP`.
 const WAKE_UP: u8 = 0;
@@ -137,13 +142,22 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             WAKE_UP => NetworkEvent::EntityWakeUp { id },
             _ => return None,
         },
-        // Either hand's swing drives the zombie attack swing (skeleton aim
-        // uses the aggressive flag instead).
-        // TODO: the animation's type and length are unused; 26.3 swings
-        // through `SwingState.startIfAble` with them.
-        EntityPacket::Swing { id, hand, .. } => NetworkEvent::EntitySwing {
+        EntityPacket::Swing {
+            id,
+            hand,
+            kind,
+            duration,
+        } => NetworkEvent::EntitySwing {
             id,
             hand: InteractionHand::from_ordinal(hand),
+            // Before 26.3 the wire names only the hand; the translator fills
+            // in a placeholder.
+            animation: (session_protocol() > LAST_HAND_ONLY_SWING_PROTOCOL).then(|| {
+                SwingAnimation {
+                    kind: SwingAnimationType::from_id(kind),
+                    duration,
+                }
+            }),
         },
         EntityPacket::Event { id, event } => entity_event(id, event)?,
         EntityPacket::HurtAnimation { id, yaw } => NetworkEvent::HurtAnimation { id, yaw },
@@ -177,6 +191,8 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
     Some(match event {
         1 => NetworkEvent::RabbitJump { id },
         3 => NetworkEvent::EntityDied { id },
+        // TODO: before 1.19.4 event 2 was a hurt.
+        2 => NetworkEvent::KineticHit { id },
         4 => NetworkEvent::GolemPunch { id },
         8 => NetworkEvent::WolfShaking { id, shaking: true },
         9 => NetworkEvent::FinishUseItem { id },

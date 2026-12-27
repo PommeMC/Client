@@ -204,9 +204,8 @@ fn upgrade_previous_game_type(id: u32, payload: &[u8], spawn_info_at: usize) -> 
 
 /// `animate`: 26.3 moved the swings to `swing_animation` and renumbered the
 /// rest (wake up 2 -> 0, critical hit 4 -> 1, magic critical hit 5 -> 2).
-/// A 26.2 swing names only the hand (0 main, 3 off).
-// TODO: a 26.2 swing takes `SwingAnimation.DEFAULT`; the 26.2 client swung
-// with the entity's held item's own animation.
+/// A 26.2 swing names only the hand (0 main, 3 off); the animation written
+/// here is a placeholder, as `entity_wire` takes the held item's.
 fn upgrade_animate(id: u32, swing_animation_id: u32, payload: &[u8]) -> Option<Vec<u8>> {
     let (&action, entity) = payload.split_last()?;
     let mut out = Vec::with_capacity(payload.len() + 4);

@@ -232,6 +232,25 @@ pub struct ItemModelTree {
     specials: Vec<bool>,
     root: Node,
     keys: HashMap<Vec<usize>, String>,
+    pub swap: SwapAnimation,
+}
+
+/// Vanilla `ClientItem.Properties`' two swap settings.
+#[derive(Clone, Copy, Debug)]
+pub struct SwapAnimation {
+    /// `hand_animation_on_swap`.
+    pub animated: bool,
+    /// `swap_animation_scale`.
+    pub scale: f32,
+}
+
+impl Default for SwapAnimation {
+    fn default() -> Self {
+        Self {
+            animated: true,
+            scale: 1.0,
+        }
+    }
 }
 
 impl ItemModelTree {
@@ -244,6 +263,18 @@ impl ItemModelTree {
             specials: Vec::new(),
             root: Node::Empty,
             keys: HashMap::new(),
+            swap: SwapAnimation::default(),
+        };
+        let default = SwapAnimation::default();
+        tree.swap = SwapAnimation {
+            animated: match json.get("hand_animation_on_swap") {
+                Some(value) => value.as_bool().ok_or("bad `hand_animation_on_swap`")?,
+                None => default.animated,
+            },
+            scale: match json.get("swap_animation_scale") {
+                Some(value) => value.as_f64().ok_or("bad `swap_animation_scale`")? as f32,
+                None => default.scale,
+            },
         };
         let root = json.get("model").ok_or("no `model`")?;
         tree.root = tree.parse_node(root, None)?;
@@ -656,6 +687,11 @@ fn clamp(value: f32, min: f32, max: f32) -> f32 {
     } else {
         value
     }
+}
+
+/// The key of a special mesh whose item also has flat leaves under its name.
+pub(super) fn special_mesh_key(name: &str) -> String {
+    format!("{name}#special")
 }
 
 /// `SpecialModelRenderers`' types.

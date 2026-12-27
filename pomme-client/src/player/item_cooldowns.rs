@@ -56,6 +56,15 @@ impl ItemCooldowns {
         (remaining / (end - start) as f32).clamp(0.0, 1.0)
     }
 
+    /// Vanilla `ItemCooldowns.addCooldown`.
+    pub fn add(&mut self, stack: &ItemStackData, duration: i32) {
+        let start = self.tick_count;
+        self.cooldowns.insert(
+            CooldownGroup::of(stack),
+            (start, start.wrapping_add(duration)),
+        );
+    }
+
     pub fn tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
         let now = self.tick_count;

@@ -4,8 +4,7 @@ use glam::camera::rh::{proj, view};
 use glam::{Mat3, Mat4, Vec2, Vec3};
 
 use crate::renderer::entity_model::{
-    HumanoidArmPose, HumanoidArmorSlot, ModelCube, cube_face_positions, cube_face_uvs,
-    humanoid_armor_parts,
+    ArmPose, HumanoidArmorSlot, ModelCube, cube_face_positions, cube_face_uvs, humanoid_armor_parts,
 };
 use crate::renderer::pipelines::entity_renderer::{
     ARMOR_ALPHA_CUTOFF, ARMOR_SUBMIT_ORDER, EntityRenderer, WHITE_TINT,
@@ -251,7 +250,7 @@ impl SkinPreviewPipeline {
         sw: f32,
         sh: f32,
         entity_renderer: &EntityRenderer,
-        arm_poses: [HumanoidArmPose; 2],
+        arm_poses: [ArmPose; 2],
     ) -> PreviewHands {
         let cx = p.rect[0] + p.rect[2] / 2.0;
         let cy = p.rect[1] + p.rect[3] / 2.0;
@@ -278,7 +277,7 @@ impl SkinPreviewPipeline {
         // Vanilla's head angles: the half turn about X between its model
         // space and this mesh's keeps the pitch and flips the yaw.
         let head = Vec2::new(head_pitch_rad, body_rot_rad - head_yaw_rad);
-        let arm_rots = self.swung([0, 1].map(|i| arm_poses[i].pose(Vec3::ZERO, i == 0, head)));
+        let arm_rots = self.swung([0, 1].map(|i| arm_poses[i].still_arm(i == 0, head)));
         self.record(
             pass,
             frame,

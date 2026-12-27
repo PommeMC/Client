@@ -1,0 +1,255 @@
+# The first and third person pose of each item use.
+min_version = "1.21.11"
+
+[[step]]
+option = { gui_scale = 2 }
+[[step]]
+chat = "/gamemode creative"
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with bow'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 20
+[[step]]
+screenshot = "bow_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "bow_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with crossbow'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 15
+[[step]]
+screenshot = "crossbow_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "crossbow_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with crossbow[charged_projectiles=[{id:"arrow"}]]'
+[[step]]
+wait_ticks = 20
+[[step]]
+screenshot = "charged_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "charged_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with trident'
+[[step]]
+wait_ticks = 20
+[[step]]
+screenshot = "trident_idle_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "trident_idle_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with trident'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 20
+[[step]]
+screenshot = "trident_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "trident_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with shield'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 10
+[[step]]
+screenshot = "shield_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "shield_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with golden_apple'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 15
+[[step]]
+screenshot = "food_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "food_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with spyglass'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 10
+[[step]]
+screenshot = "spyglass_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "spyglass_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with goat_horn[instrument="ponder_goat_horn"]'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 10
+[[step]]
+screenshot = "horn_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "horn_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with iron_spear'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 20
+[[step]]
+screenshot = "spear_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "spear_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with stick[consumable={consume_seconds:100,animation:"bow",has_consume_particles:false}]'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 20
+[[step]]
+screenshot = "datapack_bow_pose_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "datapack_bow_pose_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = '/item replace entity @s weapon.mainhand with stick[consumable={consume_seconds:100,animation:"trident",has_consume_particles:false}]'
+[[step]]
+wait_ticks = 20
+[[step]]
+mouse_down = "right"
+[[step]]
+wait_ticks = 20
+[[step]]
+screenshot = "datapack_spear_pose_first"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+screenshot = "datapack_spear_pose_front"
+[[step]]
+press = { action = "key.togglePerspective" }
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = "/clear @s"
+[[step]]
+option = { gui_scale = 0 }

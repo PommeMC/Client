@@ -1,8 +1,10 @@
 use glam::{Mat3, Mat4, Vec3};
+use pomme_item::components::SwingAnimationType;
 
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::chunk::block_lighter::LightLevels;
+use crate::renderer::entity_model::{SpearTiming, first_person_attack, first_person_use};
 use crate::renderer::pipelines::hand;
 use crate::renderer::pipelines::item_display::{DisplayKeys, DisplayResolver, DisplayTransform};
 use crate::renderer::pipelines::item_entity::{
@@ -21,9 +23,25 @@ pub struct HeldItemInfo {
     pub model: String,
     pub item_tints: Vec<u32>,
     pub has_3d_model: bool,
+    pub crossbow: bool,
     pub charged_crossbow: bool,
+    /// The item model's `swap_animation_scale`.
+    pub swap_scale: f32,
     /// A `ShieldItem`, which raises without the block pose's turn.
     pub shield: bool,
+}
+
+/// How one hand is moving this frame.
+#[derive(Clone, Copy, Default)]
+pub struct HandMotion {
+    pub swing_progress: f32,
+    /// The type of the swing running on this hand.
+    pub swing_kind: Option<SwingAnimationType>,
+    pub use_anim: Option<UseAnim>,
+    /// Riptide's spin attack.
+    pub spinning: bool,
+    /// How far the hand is lowered to swap items.
+    pub lowered: f32,
 }
 
 /// One first-person hand holding an item (vanilla `submitArmWithItem` for a
@@ -32,8 +50,7 @@ pub struct HeldHand<'a> {
     pub item: &'a HeldItemInfo,
     pub main_hand: bool,
     pub right_arm: bool,
-    pub swing_progress: f32,
-    pub use_anim: Option<UseAnim>,
+    pub motion: HandMotion,
 }
 
 /// An item in a hand of the inventory's player preview (vanilla
@@ -55,6 +72,25 @@ pub enum UseAnim {
     Block,
     /// A bow drawn for `time_held` ticks, partial ones included.
     Bow { time_held: f32 },
+    /// A trident held back to throw.
+    Trident { time_held: f32 },
+    /// A crossbow loading, full after `charge_duration` ticks.
+    Crossbow {
+        time_held: f32,
+        charge_duration: f32,
+    },
+    /// A brush sweeping; `remaining` is `useItemRemaining`.
+    Brush { remaining: i32, partial_tick: f32 },
+    /// A bundle, which keeps swinging.
+    Bundle,
+    /// A kinetic weapon lowered to charge.
+    Spear {
+        time_held: f32,
+        weapon: SpearTiming,
+        ticks_since_hit: f32,
+    },
+    /// Any other use, which holds the item still.
+    Still,
 }
 
 /// The inputs to vanilla `applyEatTransform`.
@@ -226,21 +262,7 @@ impl HeldItemPipeline {
             let default = default_first_person(item.has_3d_model, hand.right_arm);
             let display = self.hand_display(FIRST_PERSON_KEYS, item, default, hand.right_arm);
             let invert = hand::arm_invert(hand.right_arm);
-            let mut arm = match hand.use_anim {
-                Some(UseAnim::Eat(anim)) => eat_item_matrix(anim, invert),
-                Some(UseAnim::Block) if item.shield => item_arm_matrix(invert),
-                Some(UseAnim::Block) => item_arm_matrix(invert) * block_matrix(invert),
-                Some(UseAnim::Bow { time_held }) => {
-                    item_arm_matrix(invert) * bow_matrix(time_held, invert)
-                }
-                None => first_person_item_matrix(hand.swing_progress, invert),
-            };
-            // Vanilla `submitArmWithItem`'s crossbow branch: a charged one
-            // held still in the main hand turns toward the crosshair.
-            if item.charged_crossbow && hand.main_hand && hand.swing_progress < 0.001 {
-                arm *= Mat4::from_translation(Vec3::new(invert * -0.641864, 0.0, 0.0))
-                    * Mat4::from_rotation_y((invert * 10.0).to_radians());
-            }
+            let arm = arm_transform(hand, invert);
             let model = arm * display.to_matrix();
             let instance = self.shared.push_item(
                 frame,
@@ -311,31 +333,144 @@ impl HeldItemPipeline {
 
 /// Vanilla `ItemInHandRenderer.applyItemArmTransform` (inverseArmHeight 0):
 /// `invert` is [`hand::arm_invert`].
-fn item_arm_matrix(invert: f32) -> Mat4 {
-    Mat4::from_translation(Vec3::new(invert * 0.56, -0.52, -0.72))
+fn item_arm_matrix(invert: f32, lowered: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(invert * 0.56, -0.52 + lowered * -0.6, -0.72))
 }
 
-// Vanilla ItemInHandRenderer: applyItemArmTransform + swingArm.
-fn first_person_item_matrix(swing_progress: f32, invert: f32) -> Mat4 {
+/// Vanilla `submitArmWithItem`: where one hand's item sits, up to its
+/// display transform.
+fn arm_transform(hand: &HeldHand<'_>, invert: f32) -> Mat4 {
+    let item = hand.item;
+    let base = item_arm_matrix(invert, item.swap_scale * hand.motion.lowered);
+    let swing = hand.motion.swing_progress;
+    if item.crossbow {
+        if let Some(UseAnim::Crossbow {
+            time_held,
+            charge_duration,
+        }) = hand.motion.use_anim
+            && !item.charged_crossbow
+        {
+            return base * crossbow_matrix(time_held, charge_duration, invert);
+        }
+        let held = base * swing_matrix(swing, invert);
+        // A charged one held still in the main hand turns to the crosshair.
+        return if item.charged_crossbow && hand.main_hand && swing < 0.001 {
+            held * Mat4::from_translation(Vec3::new(invert * -0.641864, 0.0, 0.0))
+                * Mat4::from_rotation_y((invert * 10.0).to_radians())
+        } else {
+            held
+        };
+    }
+    match hand.motion.use_anim {
+        Some(UseAnim::Eat(anim)) => {
+            eat_item_matrix(anim, invert, item.swap_scale * hand.motion.lowered)
+        }
+        Some(UseAnim::Block) if item.shield => base,
+        Some(UseAnim::Block) => base * block_matrix(invert),
+        Some(UseAnim::Bow { time_held }) => base * bow_matrix(time_held, invert),
+        Some(UseAnim::Trident { time_held }) => base * trident_matrix(time_held, invert),
+        Some(UseAnim::Brush {
+            remaining,
+            partial_tick,
+        }) => base * brush_matrix(remaining, partial_tick, hand.right_arm),
+        Some(UseAnim::Bundle) => base * swing_matrix(swing, invert),
+        Some(UseAnim::Spear {
+            time_held,
+            weapon,
+            ticks_since_hit,
+        }) => base * first_person_use(weapon, time_held, ticks_since_hit, invert),
+        Some(UseAnim::Crossbow { .. } | UseAnim::Still) => base,
+        None if hand.motion.spinning => {
+            base * Mat4::from_translation(Vec3::new(invert * -0.4, 0.8, 0.3))
+                * Mat4::from_rotation_y((invert * 65.0).to_radians())
+                * Mat4::from_rotation_z((invert * -85.0).to_radians())
+        }
+        None => match hand.motion.swing_kind {
+            Some(SwingAnimationType::Whack) => base * swing_matrix(swing, invert),
+            Some(SwingAnimationType::Stab) => base * first_person_attack(swing, invert),
+            Some(SwingAnimationType::None) | None => base,
+        },
+    }
+}
+
+/// Vanilla `swingArm`.
+fn swing_matrix(swing_progress: f32, invert: f32) -> Mat4 {
     let a = swing_progress;
     let sq = a.sqrt();
     let pi = std::f32::consts::PI;
 
-    item_arm_matrix(invert)
-        * Mat4::from_translation(Vec3::new(
-            invert * -0.4 * (sq * pi).sin(),
-            0.2 * (sq * pi * 2.0).sin(),
-            -0.2 * (a * pi).sin(),
-        ))
-        * Mat4::from_rotation_y((invert * (45.0 + (a * a * pi).sin() * -20.0)).to_radians())
+    Mat4::from_translation(Vec3::new(
+        invert * -0.4 * (sq * pi).sin(),
+        0.2 * (sq * pi * 2.0).sin(),
+        -0.2 * (a * pi).sin(),
+    )) * Mat4::from_rotation_y((invert * (45.0 + (a * a * pi).sin() * -20.0)).to_radians())
         * Mat4::from_rotation_z((invert * (sq * pi).sin() * -20.0).to_radians())
         * Mat4::from_rotation_x(((sq * pi).sin() * -80.0).to_radians())
         * Mat4::from_rotation_y((invert * -45.0).to_radians())
 }
 
+/// The shake of a charge past a tenth of full `power`.
+fn charge_shake(time_held: f32, power: f32) -> f32 {
+    if power > 0.1 {
+        ((time_held - 0.1) * 1.3).sin() * (power - 0.1)
+    } else {
+        0.0
+    }
+}
+
+/// The end of the bow, crossbow and trident branches: shaken, pulled by
+/// `power` and stretched.
+fn charged_matrix(time_held: f32, power: f32, pull: f32, invert: f32) -> Mat4 {
+    Mat4::from_translation(Vec3::new(
+        0.0,
+        charge_shake(time_held, power) * 0.004,
+        power * pull,
+    )) * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + power * 0.2))
+        * Mat4::from_rotation_y((invert * -45.0f32).to_radians())
+}
+
+/// The crossbow's loading pose.
+fn crossbow_matrix(time_held: f32, charge_duration: f32, invert: f32) -> Mat4 {
+    let power = (time_held / charge_duration).min(1.0);
+    Mat4::from_translation(Vec3::new(invert * -0.4785682, -0.094387, 0.05731531))
+        * Mat4::from_rotation_x((-11.935f32).to_radians())
+        * Mat4::from_rotation_y((invert * 65.3f32).to_radians())
+        * Mat4::from_rotation_z((invert * -9.785f32).to_radians())
+        * charged_matrix(time_held, power, 0.04, invert)
+}
+
+/// Vanilla `case TRIDENT`.
+fn trident_matrix(time_held: f32, invert: f32) -> Mat4 {
+    let power = (time_held / 10.0).min(1.0);
+    Mat4::from_translation(Vec3::new(invert * -0.5, 0.7, 0.1))
+        * Mat4::from_rotation_x((-55.0f32).to_radians())
+        * Mat4::from_rotation_y((invert * 35.3f32).to_radians())
+        * Mat4::from_rotation_z((invert * -9.785f32).to_radians())
+        * charged_matrix(time_held, power, 0.2, invert)
+}
+
+/// Vanilla `applyBrushTransform`.
+fn brush_matrix(remaining: i32, partial_tick: f32, right_arm: bool) -> Mat4 {
+    let since = (remaining % 10) as f32 - partial_tick + 1.0;
+    let used = 1.0 - since / 10.0;
+    let swipe = (-15.0 + 75.0 * (used * std::f32::consts::TAU).cos()).to_radians();
+    if right_arm {
+        Mat4::from_translation(Vec3::new(-0.25, 0.22, 0.35))
+            * Mat4::from_rotation_x((-80.0f32).to_radians())
+            * Mat4::from_rotation_y(90.0f32.to_radians())
+            * Mat4::from_rotation_x(swipe)
+    } else {
+        Mat4::from_translation(Vec3::new(0.1, 0.83, 0.35))
+            * Mat4::from_rotation_x((-80.0f32).to_radians())
+            * Mat4::from_rotation_y((-90.0f32).to_radians())
+            * Mat4::from_rotation_x(swipe)
+            * Mat4::from_translation(Vec3::new(-0.3, 0.22, 0.35))
+    }
+}
+
 // Vanilla ItemInHandRenderer: applyEatTransform then applyItemArmTransform
 // (EAT/DRINK skip the usual pre-transform).
-fn eat_item_matrix(anim: EatAnim, invert: f32) -> Mat4 {
+fn eat_item_matrix(anim: EatAnim, invert: f32, lowered: f32) -> Mat4 {
     let scaled = anim.curr_usage_time / anim.duration;
     // The chew bob runs after the first 20% of the eat, oscillating every 4
     // ticks; the jiggle shoves the item into the mouth over the last bite.
@@ -350,7 +485,7 @@ fn eat_item_matrix(anim: EatAnim, invert: f32) -> Mat4 {
         * Mat4::from_rotation_y((invert * jiggle * 90.0).to_radians())
         * Mat4::from_rotation_x((jiggle * 10.0).to_radians())
         * Mat4::from_rotation_z((invert * jiggle * 30.0).to_radians())
-        * item_arm_matrix(invert)
+        * item_arm_matrix(invert, lowered)
 }
 
 /// The fallback first-person display: `block/block.json`'s for the hand, or
@@ -371,23 +506,15 @@ fn default_first_person(has_3d_model: bool, right_arm: bool) -> DisplayTransform
     }
 }
 
-/// Vanilla `case BOW`: the bow turned to draw, shaking past a tenth of full
-/// power, then pulled in and stretched with its power.
+/// Vanilla `case BOW`.
 fn bow_matrix(time_held: f32, invert: f32) -> Mat4 {
     let pull = time_held / 20.0;
     let power = ((pull * pull + pull * 2.0) / 3.0).min(1.0);
-    let shake = if power > 0.1 {
-        ((time_held - 0.1) * 1.3).sin() * (power - 0.1)
-    } else {
-        0.0
-    };
     Mat4::from_translation(Vec3::new(invert * -0.2785682, 0.18344387, 0.15731531))
         * Mat4::from_rotation_x((-13.935f32).to_radians())
         * Mat4::from_rotation_y((invert * 35.3f32).to_radians())
         * Mat4::from_rotation_z((invert * -9.785f32).to_radians())
-        * Mat4::from_translation(Vec3::new(0.0, shake * 0.004, power * 0.04))
-        * Mat4::from_scale(Vec3::new(1.0, 1.0, 1.0 + power * 0.2))
-        * Mat4::from_rotation_y((invert * -45.0f32).to_radians())
+        * charged_matrix(time_held, power, 0.04, invert)
 }
 
 /// Vanilla `FirstPersonHandsAndItemsRenderer`'s `BLOCK` pose for an item
@@ -446,8 +573,7 @@ mod tests {
     fn the_left_arm_mirrors_the_right() {
         for swing in [0.0, 0.3, 0.7, 1.0] {
             assert!(
-                first_person_item_matrix(swing, -1.0)
-                    .abs_diff_eq(mirror(first_person_item_matrix(swing, 1.0)), 1e-5),
+                swing_matrix(swing, -1.0).abs_diff_eq(mirror(swing_matrix(swing, 1.0)), 1e-5),
                 "swing {swing}"
             );
         }
@@ -455,7 +581,10 @@ mod tests {
             curr_usage_time: 12.0,
             duration: 32.0,
         };
-        assert!(eat_item_matrix(anim, -1.0).abs_diff_eq(mirror(eat_item_matrix(anim, 1.0)), 1e-5));
+        assert!(
+            eat_item_matrix(anim, -1.0, 0.0)
+                .abs_diff_eq(mirror(eat_item_matrix(anim, 1.0, 0.0)), 1e-5)
+        );
         let display = default_first_person(false, true);
         assert!(
             display

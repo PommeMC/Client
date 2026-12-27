@@ -172,8 +172,6 @@ static PAINTING_VARIANT: Shape = Holder(&Struct(&[
 const TEXT: Shape = Nbt;
 /// A `holderRegistry` id.
 const REGISTRY_ID: Shape = VarInt;
-/// An `idMapper` enum.
-const ENUM: Shape = VarInt;
 
 /// The 26.2 serializers by id, in `EntityDataSerializers`' static-block
 /// registration order (`EntityDataSerializers.java:166-210`), which differs
@@ -237,8 +235,8 @@ macro_rules! serializers_26_2 {
     S::Vector3,
     S::Quaternion,
     S::Skip(Ref(&RESOLVABLE_PROFILE)),
-    // HUMANOID_ARM
-    S::Skip(ENUM),
+    // HUMANOID_ARM: an idMapper VarInt, read like INT.
+    S::Int,
     $($extra),*
 ] };
 }
@@ -440,6 +438,8 @@ mod tests {
             (38, Value::Int(2)),
             (39, Value::Vector3([1.0, 2.0, 3.0])),
             (40, Value::Quaternion([0.0, 0.0, 0.0, 1.0])),
+            // HumanoidArm.RIGHT
+            (42, Value::Int(1)),
             // DyeColor.RED
             (43, Value::Int(14)),
         ];

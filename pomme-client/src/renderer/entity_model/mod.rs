@@ -1,6 +1,4 @@
-use std::f32::consts::FRAC_PI_6;
-
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec3};
 
 use crate::player::PlayerModelPart;
 use crate::renderer::chunk::mesher::pack_uv;
@@ -10,6 +8,7 @@ use crate::util::clamped_lerp;
 mod animation_utils;
 mod armadillo;
 mod armor_stand;
+mod avatar;
 mod axolotl;
 mod bee;
 mod blaze;
@@ -44,6 +43,7 @@ mod ravager;
 mod shulker_bullet;
 mod silverfish;
 mod sniffer_anim;
+mod spear;
 mod strider;
 mod tadpole;
 mod turtle;
@@ -55,6 +55,7 @@ mod wither;
 pub use animation_utils::ArmedAnims;
 pub use armadillo::*;
 pub use armor_stand::*;
+pub use avatar::*;
 pub use axolotl::*;
 pub use bee::*;
 pub use blaze::*;
@@ -85,6 +86,10 @@ pub use projectile::*;
 pub use ravager::*;
 pub use shulker_bullet::*;
 pub use silverfish::*;
+pub use spear::{
+    SpearTiming, first_person_attack, first_person_use, third_person_attack_item,
+    third_person_use_item,
+};
 pub use strider::*;
 pub use tadpole::*;
 pub use turtle::*;
@@ -4346,102 +4351,6 @@ pub fn bake_witch_model() -> BakedEntityModel {
 }
 
 /// Vanilla `HumanoidModel.ArmPose`, for the poses Pomme draws.
-// TODO: the two-handed and use poses (bow, crossbow, trident, spyglass,
-// horn, brush, spear).
-#[derive(Clone, Copy)]
-pub enum HumanoidArmPose {
-    Empty,
-    Item,
-    Block,
-}
-
-impl HumanoidArmPose {
-    /// Vanilla `AvatarRenderer.getArmPose` for a hand holding an item or
-    /// not, `blocking` while it's used with the `BLOCK` animation.
-    pub fn for_hand(holding: bool, blocking: bool) -> Self {
-        match (holding, blocking) {
-            (false, _) => Self::Empty,
-            (true, true) => Self::Block,
-            (true, false) => Self::Item,
-        }
-    }
-
-    /// Vanilla `poseRightArm`/`poseLeftArm`: `arm` is the arm's
-    /// `(xRot, yRot, zRot)` so far, `head` the head's `(xRot, yRot)`.
-    pub fn pose(self, arm: Vec3, right_arm: bool, head: Vec2) -> Vec3 {
-        match self {
-            Self::Empty => arm,
-            Self::Item => Vec3::new(arm.x * 0.5 - 0.31415927, 0.0, arm.z),
-            Self::Block => Vec3::new(
-                arm.x * 0.5 - 0.9424779 + head.x.clamp(-1.3962634, 0.43633232),
-                if right_arm { -30.0f32 } else { 30.0 }.to_radians()
-                    + head.y.clamp(-FRAC_PI_6, FRAC_PI_6),
-                arm.z,
-            ),
-        }
-    }
-}
-
-pub fn compute_humanoid_anim(
-    model: &BakedEntityModel,
-    head_x_rot_deg: f32,
-    local_head_y_rot_deg: f32,
-    walk_pos: f32,
-    walk_speed: f32,
-    is_crouching: bool,
-    is_passenger: bool,
-) -> PartAnim {
-    let mut anim = PartAnim::default();
-    let crouch_arm_rot = if is_crouching { 0.4 } else { 0.0 };
-    // `HumanoidModel.setupAnim`: a passenger's arms reach forward and its
-    // legs sit out to the sides.
-    let riding_arm_rot = if is_passenger { -0.628_318_55 } else { 0.0 };
-
-    for (i, part) in model.parts.iter().enumerate() {
-        let rot = match part.name.as_str() {
-            "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
-            "body" if is_crouching => Vec3::new(0.5, 0.0, 0.0),
-            "right_arm" => Vec3::new(
-                (walk_pos * 0.6662 + std::f32::consts::PI).cos() * 2.0 * walk_speed * 0.5
-                    + crouch_arm_rot
-                    + riding_arm_rot,
-                0.0,
-                0.0,
-            ),
-            "left_arm" => Vec3::new(
-                (walk_pos * 0.6662).cos() * 2.0 * walk_speed * 0.5
-                    + crouch_arm_rot
-                    + riding_arm_rot,
-                0.0,
-                0.0,
-            ),
-            "right_leg" if is_passenger => Vec3::new(-1.413_716_7, 0.314_159_27, 0.078_539_82),
-            "left_leg" if is_passenger => Vec3::new(-1.413_716_7, -0.314_159_27, -0.078_539_82),
-            "right_leg" => Vec3::new((walk_pos * 0.6662).cos() * 1.4 * walk_speed, 0.0, 0.0),
-            "left_leg" => Vec3::new(
-                (walk_pos * 0.6662 + std::f32::consts::PI).cos() * 1.4 * walk_speed,
-                0.0,
-                0.0,
-            ),
-            _ => continue,
-        };
-        if is_crouching {
-            let translation = match part.name.as_str() {
-                "head" => Vec3::new(0.0, 4.2, 0.0),
-                "body" | "right_arm" | "left_arm" => Vec3::new(0.0, 3.2, 0.0),
-                "right_leg" | "left_leg" => Vec3::new(0.0, 0.0, 4.0),
-                _ => Vec3::ZERO,
-            };
-            if translation != Vec3::ZERO {
-                anim.translation.push((i, translation));
-            }
-        }
-        anim.rotation.push((i, rot));
-    }
-
-    anim
-}
-
 pub fn compute_quadruped_anim(
     model: &BakedEntityModel,
     head_x_rot_deg: f32,
