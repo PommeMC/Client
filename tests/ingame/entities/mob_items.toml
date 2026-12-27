@@ -1,0 +1,137 @@
+# The item layers of mobs, front and side.
+min_version = "1.21.11"
+
+[[step]]
+option = { gui_scale = 2 }
+
+[[step]]
+chat = '/gamemode spectator'
+
+[[step]]
+chat = '/tp @s 0.5 -59.6 0.3 0 20'
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+chat = '/summon minecraft:witch -2 -60 4.5 {NoAI:1b,equipment:{mainhand:{id:"minecraft:potion"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:witch -0.5 -60 4.5 {NoAI:1b,equipment:{mainhand:{id:"minecraft:iron_sword"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:villager 1 -60 4.5 {NoAI:1b,equipment:{mainhand:{id:"minecraft:emerald"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:villager 2 -60 3.5 {NoAI:1b,Age:-24000,equipment:{mainhand:{id:"minecraft:bread"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:wandering_trader 3 -60 4.5 {NoAI:1b,equipment:{mainhand:{id:"minecraft:diamond"}},Rotation:[180f,0f]}'
+
+[[step]]
+expect = { entity = "witch" }
+
+[[step]]
+chat = '/tp @s 0.5 -59.6 0.3 0 20'
+
+[[step]]
+wait_ticks = 30
+
+[[step]]
+screenshot = "arms_front"
+
+[[step]]
+chat = '/tp @s -5.5 -59 3 -75 20'
+
+[[step]]
+wait_ticks = 30
+
+[[step]]
+screenshot = "arms_side"
+
+[[step]]
+chat = '/kill @e[type=!player]'
+
+[[step]]
+chat = '/kill @e[type=item]'
+
+[[step]]
+chat = '/summon minecraft:fox -2 -60 4 {NoAI:1b,equipment:{mainhand:{id:"minecraft:sweet_berries"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:fox -0.5 -60 4 {NoAI:1b,Sleeping:1b,equipment:{mainhand:{id:"minecraft:emerald"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:fox 0.5 -60 3.2 {NoAI:1b,Age:-24000,equipment:{mainhand:{id:"minecraft:apple"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:dolphin 1.8 -60 4.5 {NoAI:1b,equipment:{mainhand:{id:"minecraft:iron_sword"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:allay 3 -60 3.5 {NoAI:1b,equipment:{mainhand:{id:"minecraft:diamond_sword"}},Rotation:[180f,0f]}'
+
+[[step]]
+chat = '/summon minecraft:copper_golem 3.5 -60 5 {NoAI:1b,equipment:{mainhand:{id:"minecraft:diamond"}},Rotation:[180f,0f]}'
+
+[[step]]
+expect = { entity = "fox" }
+
+[[step]]
+chat = '/tp @s 0.5 -59.6 0.3 0 20'
+
+[[step]]
+wait_ticks = 30
+
+[[step]]
+screenshot = "carried_front"
+
+[[step]]
+chat = '/tp @s -5.5 -59 3 -75 20'
+
+[[step]]
+wait_ticks = 30
+
+[[step]]
+screenshot = "carried_side"
+
+[[step]]
+chat = '/kill @e[type=!player]'
+
+[[step]]
+chat = '/kill @e[type=item]'
+
+[[step]]
+chat = '/fill -1 -60 3 2 -60 6 minecraft:oak_fence hollow'
+
+[[step]]
+chat = '/summon minecraft:panda 0.5 -60 4.5 {Silent:1b,equipment:{mainhand:{id:"minecraft:bamboo"}},Rotation:[180f,0f]}'
+
+[[step]]
+expect = { entity = "panda" }
+
+[[step]]
+wait_ticks = 100
+
+[[step]]
+chat = '/tp @s 0.5 -59.6 0.3 0 20'
+
+[[step]]
+wait_ticks = 30
+
+[[step]]
+screenshot = "panda_front"
+
+[[step]]
+chat = '/kill @e[type=!player]'
+
+[[step]]
+chat = '/kill @e[type=item]'
+
+[[step]]
+chat = '/fill -1 -60 3 2 -60 6 minecraft:air'
+
+[[step]]
+chat = '/gamemode creative'
+
+[[step]]
+option = { gui_scale = 0 }

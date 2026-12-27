@@ -24,6 +24,7 @@ use crate::renderer::{entity_model, shader, util};
 use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId, resource_id};
 use crate::world::block::BedDirection;
+use crate::world::block::item_model::DisplayContext;
 
 pub const MAX_OVERLAYS: usize = 5;
 
@@ -215,6 +216,8 @@ pub struct EntityRenderInfo {
     pub armor: [Option<ArmorRenderInfo>; 4],
     /// Vanilla `ArmedEntityRenderState`'s right then left hand items.
     pub held_items: [Option<pomme_item::ItemStackData>; 2],
+    /// The main arm, which the layers drawing only the main hand item need.
+    pub left_handed: bool,
     /// The block its block layer draws.
     pub layer_block: Option<pomme_block::BlockState>,
     pub variant_index: u32,
@@ -383,6 +386,7 @@ impl Default for EntityRenderInfo {
             player_uuid: None,
             armor: Default::default(),
             held_items: Default::default(),
+            left_handed: false,
             layer_block: None,
             variant_index: 0,
             overlay_tints: [None; MAX_OVERLAYS],
@@ -3686,6 +3690,7 @@ impl EntityRenderer {
                 info.walk_anim_speed,
                 info.aggressive,
                 info.main_hand == Some(ItemKind::Bow),
+                info.left_handed,
                 info.age_in_ticks,
                 info.attack_time,
             ),
@@ -4146,12 +4151,125 @@ impl EntityRenderer {
         }
     }
 
+    /// Where the right and left arms' items of `info` go relative to
+    /// `anchor`, and the display each takes.
+    pub fn held_item_placements(
+        &self,
+        info: &EntityRenderInfo,
+        anchor: glam::DVec3,
+    ) -> [Option<(DisplayContext, glam::Mat4)>; 2] {
+        let mut placements = [None; 2];
+        if let Some(pose) = self.carried_item_pose(info, anchor) {
+            placements[usize::from(info.left_handed)] = Some((DisplayContext::Ground, pose));
+            return placements;
+        }
+        let Some(hands) = self.hand_poses(info, anchor) else {
+            return placements;
+        };
+        for (arm, pose) in hands.into_iter().enumerate() {
+            placements[arm] = Some((DisplayContext::hand(false, arm == 0), pose));
+        }
+        if let Some((arm, pose)) = self.held_to_eye_pose(info, anchor) {
+            placements[arm] = Some((DisplayContext::Head, pose));
+        }
+        placements
+    }
+
+    /// The layers that draw only the main hand item, on the ground display:
+    /// `CrossedArmsItemLayer`, `WitchItemLayer`, `FoxHeldItemLayer`,
+    /// `PandaHoldsItemLayer` and `DolphinCarryingItemLayer`.
+    fn carried_item_pose(
+        &self,
+        info: &EntityRenderInfo,
+        anchor: glam::DVec3,
+    ) -> Option<glam::Mat4> {
+        use glam::{Mat4, Vec3};
+        let rot_x = Mat4::from_rotation_x;
+        let rot_z = Mat4::from_rotation_z;
+        let translate = |x: f32, y: f32, z: f32| Mat4::from_translation(Vec3::new(x, y, z));
+        let root = || Self::model_frame(info, anchor);
+        match info.entity_kind {
+            EntityKind::Witch if info.main_hand == Some(ItemKind::Potion) => {
+                let [nose] = self.part_frames(info, anchor, ["nose"])?;
+                Some(
+                    nose * translate(0.0625, 0.25, 0.0)
+                        * rot_z(PI)
+                        * rot_x(140.0f32.to_radians())
+                        * rot_z(10.0f32.to_radians())
+                        * rot_x(PI),
+                )
+            }
+            EntityKind::Witch | EntityKind::Villager | EntityKind::WanderingTrader => {
+                let [arms] = self.part_frames(info, anchor, ["arms"])?;
+                Some(
+                    arms * rot_x(0.75)
+                        * Mat4::from_scale(Vec3::splat(1.07))
+                        * translate(0.0, 0.13, -0.34)
+                        * rot_x(PI),
+                )
+            }
+            EntityKind::Fox => {
+                let [head] = self.part_frames(info, anchor, ["head"])?;
+                // The head's posed position, without its rotation.
+                let at = (root().inverse() * head).w_axis.truncate();
+                let scale = if info.is_baby { 0.75 } else { 1.0 };
+                let yaw = crate::entity::wrap_degrees(info.head_y_rot_deg - info.body_y_rot_deg);
+                let offset = match (info.is_baby, info.fox.is_sleeping) {
+                    (true, true) => Vec3::new(0.4, 0.26, 0.15),
+                    (true, false) => Vec3::new(0.06, 0.26, -0.5),
+                    (false, true) => Vec3::new(0.46, 0.26, 0.22),
+                    (false, false) => Vec3::new(0.06, 0.27, -0.5),
+                };
+                let lie = if info.fox.is_sleeping {
+                    rot_z(FRAC_PI_2)
+                } else {
+                    Mat4::IDENTITY
+                };
+                Some(
+                    root()
+                        * Mat4::from_translation(at)
+                        * Mat4::from_scale(Vec3::splat(scale))
+                        * rot_z(info.fox.head_roll_angle)
+                        * Mat4::from_rotation_y(yaw.to_radians())
+                        * rot_x(info.head_x_rot_deg.to_radians())
+                        * Mat4::from_translation(offset)
+                        * rot_x(FRAC_PI_2)
+                        * lie,
+                )
+            }
+            EntityKind::Panda if info.panda.is_sitting && !info.panda.is_scared => {
+                let (chew, back) = if info.panda.is_eating {
+                    let chew = (info.age_in_ticks * 0.6).sin();
+                    (chew, 0.2 * chew + 0.2)
+                } else {
+                    (0.0, 0.0)
+                };
+                Some(root() * translate(0.1, 1.4 - 0.09 * chew, -0.6 - back))
+            }
+            EntityKind::Dolphin => {
+                let tilt = info.head_x_rot_deg.abs() / 60.0;
+                let (up, forward) = if info.head_x_rot_deg < 0.0 {
+                    (-0.5, 0.5)
+                } else {
+                    (0.8, 0.2)
+                };
+                Some(root() * translate(0.0, 1.0 + tilt * up, -1.0 + tilt * forward))
+            }
+            _ => None,
+        }
+    }
+
+    /// `LivingEntityRenderer.submit`'s model frame, which layers start in.
+    fn model_frame(info: &EntityRenderInfo, anchor: glam::DVec3) -> glam::Mat4 {
+        Self::entity_matrix(info, anchor)
+            * glam::Mat4::from_scale(glam::Vec3::new(-1.0, -1.0, 1.0))
+            * glam::Mat4::from_translation(glam::Vec3::new(0.0, -1.501, 0.0))
+    }
+
     /// Vanilla `ItemInHandLayer.submitArmWithItem` up to the item's display
     /// transform: the right then left hand, relative to `anchor`, for the
-    /// kinds whose renderer (`HumanoidMobRenderer`) has the layer. Their arm
-    /// pose stays `EMPTY` while holding an item.
-    // TODO: the aggressive skeleton's `BOW_AND_ARROW` pose, and the renderers
-    // with their own item layers (witch, fox, panda, allay, dolphin).
+    /// kinds whose renderer has the layer. Their arm pose stays `EMPTY` while
+    /// holding an item.
     pub fn hand_poses(
         &self,
         info: &EntityRenderInfo,
@@ -4190,8 +4308,16 @@ impl EntityRenderer {
                 | EntityKind::Illusioner
                 | EntityKind::ArmorStand
                 | EntityKind::Vex
+                | EntityKind::Allay
+                | EntityKind::CopperGolem
         ) {
             return None;
+        }
+        // These two's `translateToHand` isn't just the arm part.
+        match info.entity_kind {
+            EntityKind::Allay => return self.allay_hand_poses(info, anchor),
+            EntityKind::CopperGolem => return self.copper_golem_hand_poses(info, anchor),
+            _ => {}
         }
         let [right, left] = self.part_frames(info, anchor, ["right_arm", "left_arm"])?;
         // `ItemInHandLayer.useBabyOffset`: never for an armor stand.
@@ -4238,9 +4364,48 @@ impl EntityRenderer {
         ])
     }
 
+    /// `AllayModel.translateToHand`, which puts both arms' items together.
+    fn allay_hand_poses(
+        &self,
+        info: &EntityRenderInfo,
+        anchor: glam::DVec3,
+    ) -> Option<[glam::Mat4; 2]> {
+        use glam::{Mat4, Vec3};
+        let [body] = self.part_frames(info, anchor, ["body"])?;
+        let arm_x =
+            entity_model::allay_arm_x_rot(info.walk_anim_speed, info.allay.holding_progress);
+        let hand = body
+            * Mat4::from_translation(Vec3::new(0.0, 0.0625, 0.1875))
+            * Mat4::from_rotation_x(arm_x)
+            * Mat4::from_scale(Vec3::splat(0.7))
+            * Mat4::from_translation(Vec3::new(0.0625, 0.0, 0.0));
+        Some([true, false].map(|right| hand * held_item::arm_to_item(right, false)))
+    }
+
+    /// `CopperGolemModel.translateToHand`.
+    fn copper_golem_hand_poses(
+        &self,
+        info: &EntityRenderInfo,
+        anchor: glam::DVec3,
+    ) -> Option<[glam::Mat4; 2]> {
+        use glam::{Mat4, Vec3};
+        let [right, left] = self.part_frames(info, anchor, ["right_arm", "left_arm"])?;
+        let grip = |right_arm: bool| {
+            let grip = if info.copper_golem.is_idle {
+                let turn = if right_arm { -FRAC_PI_2 } else { FRAC_PI_2 };
+                Mat4::from_rotation_y(turn) * Mat4::from_translation(Vec3::new(0.0, 0.0, 0.125))
+            } else {
+                Mat4::from_scale(Vec3::splat(0.55))
+                    * Mat4::from_translation(Vec3::new(-0.125, 0.3125, -0.1875))
+            };
+            grip * held_item::arm_to_item(right_arm, false)
+        };
+        Some([right * grip(true), left * grip(false)])
+    }
+
     /// Vanilla `PlayerItemInHandLayer.renderItemHeldToEye`: the arm holding a
     /// spyglass up, and where it goes instead of the hand.
-    pub fn held_to_eye_pose(
+    fn held_to_eye_pose(
         &self,
         info: &EntityRenderInfo,
         anchor: glam::DVec3,
@@ -4344,12 +4509,7 @@ impl EntityRenderer {
     ) -> (Vec<glam::Mat4>, [f32; 4]) {
         use glam::{Mat4, Vec3};
         let rot_y = |degrees: f32| Mat4::from_rotation_y(degrees.to_radians());
-        // `LivingEntityRenderer.submit`'s model frame, which layers start in.
-        let root = || {
-            Self::entity_matrix(info, anchor)
-                * Mat4::from_scale(Vec3::new(-1.0, -1.0, 1.0))
-                * Mat4::from_translation(Vec3::new(0.0, -1.501, 0.0))
-        };
+        let root = || Self::model_frame(info, anchor);
         // The mushroom and pumpkin layers' last steps onto the block's corner.
         let to_corner =
             |scale: Vec3| Mat4::from_scale(scale) * Mat4::from_translation(Vec3::splat(-0.5));

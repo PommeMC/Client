@@ -2400,12 +2400,9 @@ impl Renderer {
                 && info.held_items.iter().any(Option::is_some)
         });
         for info in holders {
-            let Some(hands) = self.entity_renderer.hand_poses(info, anchor) else {
-                continue;
-            };
-            let at_eye = self.entity_renderer.held_to_eye_pose(info, anchor);
+            let placements = self.entity_renderer.held_item_placements(info, anchor);
             for (arm, held) in info.held_items.iter().enumerate() {
-                let Some(stack) = held else {
+                let (Some(stack), Some((context, pose))) = (held, placements[arm]) else {
                     continue;
                 };
                 let using = info
@@ -2416,10 +2413,6 @@ impl Renderer {
                         duration: using.duration,
                         remaining: using.duration - using.ticks as i32,
                     });
-                let (context, pose) = match at_eye {
-                    Some((eye_arm, pose)) if eye_arm == arm => (DisplayContext::Head, pose),
-                    _ => (DisplayContext::hand(false, arm == 0), hands[arm]),
-                };
                 let holder = ItemHolder {
                     using,
                     ..ItemHolder::RIGHT_HANDED

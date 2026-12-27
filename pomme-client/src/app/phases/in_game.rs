@@ -5569,6 +5569,7 @@ pub fn update_game(
                         || e.is_zombifying(game.environment.piglins_zombify),
                     main_hand: main_hand_kind(e),
                     held_items: held_items(e),
+                    left_handed: e.left_handed,
                     nose_wobble_speed: extras.nose_wobble_speed,
                     is_sitting: e.is_sitting,
                     is_passenger: passengers.contains(&entity_id),
@@ -7244,6 +7245,7 @@ fn spawner_renders(
                 armor: entity.armor.clone(),
                 main_hand: main_hand_kind(entity),
                 held_items: held_items(entity),
+                left_handed: entity.left_handed,
                 body_y_rot_deg: 0.0,
                 body_transform: Some(pose * extras.body_transform.unwrap_or(Mat4::IDENTITY)),
                 variant_index: extras.variant_index,
@@ -7931,7 +7933,6 @@ fn llama_extras(e: &crate::entity::LivingEntity) -> EntityExtras {
 
 /// Vanilla `FoxRenderer.extractRenderState` and `setupRotations` (the
 /// pounce / faceplant pitch). `variant_index = variant * 2 + sleeping`.
-// TODO: `FoxHeldItemLayer` (the item in the fox's mouth).
 fn fox_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
     let f = &e.fox;
     let fox = crate::renderer::entity_model::FoxAnims {
@@ -7960,7 +7961,6 @@ fn fox_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
 
 /// Vanilla `PandaRenderer.extractRenderState` and `setupRotations`;
 /// `variant_index` is the shown gene.
-// TODO: `PandaHoldsItemLayer` (the held bamboo/cake while sitting).
 fn panda_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
     let p = &e.panda;
     let panda = crate::renderer::entity_model::PandaAnims {
@@ -7969,6 +7969,7 @@ fn panda_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
         sneeze_time: p.sneeze_counter,
         is_eating: p.is_eating(),
         is_scared: p.is_scared,
+        is_sitting: p.is_sitting(),
         sit_amount: lerp(alpha, p.sit_amount_o, p.sit_amount),
         lie_on_back_amount: lerp(alpha, p.on_back_amount_o, p.on_back_amount),
         roll_amount: if e.is_baby {
@@ -8129,6 +8130,7 @@ fn copper_golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExt
         overlay_tints,
         overlay_variants,
         copper_golem: crate::renderer::entity_model::CopperGolemAnims {
+            is_idle: g.interaction.is_none(),
             holding_item: [EquipmentSlot::Mainhand, EquipmentSlot::Offhand]
                 .into_iter()
                 .any(|slot| e.equipment(slot).is_some()),
