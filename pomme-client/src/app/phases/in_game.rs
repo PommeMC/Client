@@ -1033,11 +1033,6 @@ impl GameState {
             .collect()
     }
 
-    /// What the player collides with besides blocks
-    /// (`Entity.collectAllColliders`): the entities in the way, and the
-    /// world border when close to it.
-    // TODO: vanilla tests the box stretched along the move, which only
-    // differs for a player moving more than 0.4 of a block a tick.
     /// Whether the player's last move ran into a living entity, which ends
     /// a spin attack (`LivingEntity.checkAutoSpinAttack`).
     pub fn spin_attack_hit(&self) -> bool {
@@ -1050,6 +1045,11 @@ impl GameState {
             .any(|e| living_entity_aabb(e).intersects(&swept))
     }
 
+    /// What the player collides with besides blocks
+    /// (`Entity.collectAllColliders`): the entities in the way, and the
+    /// world border when close to it.
+    // TODO: vanilla tests the box stretched along the move, which only
+    // differs for a player moving more than 0.4 of a block a tick.
     pub fn collidable_player_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
         let mut boxes = self.collidable_entity_boxes();
         if !crate::player::is_spectator(self.player.game_mode) {

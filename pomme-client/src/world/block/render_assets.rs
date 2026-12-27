@@ -310,11 +310,6 @@ impl BlockRenderAssets {
         model::pot_item_variant(plain, name).map(Cow::Owned)
     }
 
-    /// The mesh and display model `stack` draws with in `context`: its item
-    /// definition's tree evaluated for it (vanilla
-    /// `ItemModelResolver.appendItemLayers`), the missing model for a
-    /// definition no pack has (`ModelManager.getItemModel`), and none when it
-    /// draws nothing.
     /// Vanilla `ItemModelResolver`'s `shouldPlaySwapAnimation` and
     /// `swapAnimationScale`.
     pub fn swap_animation(&self, stack: &ItemStackData) -> SwapAnimation {
@@ -323,6 +318,11 @@ impl BlockRenderAssets {
             .map_or_else(SwapAnimation::default, |tree| tree.swap)
     }
 
+    /// The mesh and display model `stack` draws with in `context`: its item
+    /// definition's tree evaluated for it (vanilla
+    /// `ItemModelResolver.appendItemLayers`), the missing model for a
+    /// definition no pack has (`ModelManager.getItemModel`), and none when it
+    /// draws nothing.
     pub fn resolve_item(
         &self,
         stack: &ItemStackData,

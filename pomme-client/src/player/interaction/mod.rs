@@ -1169,10 +1169,10 @@ impl InteractionState {
                 ),
                 None => UseResult::Pass,
             };
-            // A passing block use falls through to `useItem`, which is how
-            // eating at the ground works.
             let on_block = matches!(self.target, Some(HitResult::Block(_)));
             let mut used_item = false;
+            // A passing block use falls through to `useItem`, which is how
+            // eating at the ground works.
             let result = match (result, held.stack) {
                 (UseResult::Fail, _) => return false,
                 (UseResult::Pass, Some(stack)) if !entity_use.spectator => {
@@ -2818,10 +2818,6 @@ pub(crate) fn is_charged_crossbow(stack: &ItemStackData) -> bool {
             .is_some_and(|c| !c.items.is_empty())
 }
 
-/// Vanilla `Consumable.emitParticlesAndSounds`: the shared bite / final-gulp
-/// burst of item crumbs plus the consume sound. The sound plays locally here
-/// and again from the server's broadcast, doubling up for the eater exactly
-/// like vanilla (MC-98310).
 fn attack_animation(stack: Option<&ItemStackData>) -> SwingAnimation {
     stack
         .and_then(|stack| stack.component::<AttackAnimation>())
@@ -2829,6 +2825,10 @@ fn attack_animation(stack: Option<&ItemStackData>) -> SwingAnimation {
         .0
 }
 
+/// Vanilla `Consumable.emitParticlesAndSounds`: the shared bite / final-gulp
+/// burst of item crumbs plus the consume sound. The sound plays locally here
+/// and again from the server's broadcast, doubling up for the eater exactly
+/// like vanilla (MC-98310).
 fn emit_consume_effects(
     consume: &ConsumeEffects,
     particle_count: u32,
