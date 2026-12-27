@@ -24,6 +24,7 @@ use crate::recipe::{
 };
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::world::block::item_model::ItemHolder;
+use crate::world::block_entity::dye_texture_rgb;
 
 const BOOK_W: f32 = 147.0;
 const BOOK_H: f32 = 166.0;
@@ -1468,27 +1469,6 @@ fn display_result_stacks(
 fn without_component<T: ItemComponent>(mut stack: ItemStackData) -> ItemStackData {
     stack.component_patch.remove(T::KIND);
     stack
-}
-
-fn dye_texture_rgb(color: DyeColor) -> i32 {
-    match color {
-        DyeColor::White => 0xF9FFFE,
-        DyeColor::Orange => 16_351_261,
-        DyeColor::Magenta => 13_061_821,
-        DyeColor::LightBlue => 3_847_130,
-        DyeColor::Yellow => 16_701_501,
-        DyeColor::Lime => 8_439_583,
-        DyeColor::Pink => 15_961_002,
-        DyeColor::Gray => 4_673_362,
-        DyeColor::LightGray => 0x9D9D97,
-        DyeColor::Cyan => 1_481_884,
-        DyeColor::Purple => 8_991_416,
-        DyeColor::Blue => 3_949_738,
-        DyeColor::Brown => 8_606_770,
-        DyeColor::Green => 6_192_150,
-        DyeColor::Red => 11_546_150,
-        DyeColor::Black => 0x1D1D21,
-    }
 }
 
 fn rgb_channels(rgb: i32) -> (i32, i32, i32) {

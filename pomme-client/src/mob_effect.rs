@@ -20,9 +20,13 @@ const fn effect(name: &'static str, beneficial: bool, color: u32) -> MobEffectIn
     }
 }
 
+pub const SPEED: u32 = 0;
 pub const HASTE: u32 = 2;
-pub const JUMP_BOOST: u32 = 7;
 pub const MINING_FATIGUE: u32 = 3;
+pub const STRENGTH: u32 = 4;
+pub const JUMP_BOOST: u32 = 7;
+pub const REGENERATION: u32 = 9;
+pub const RESISTANCE: u32 = 10;
 pub const CONDUIT_POWER: u32 = 28;
 
 pub const MOB_EFFECTS: [MobEffectInfo; 40] = [

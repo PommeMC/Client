@@ -1484,6 +1484,7 @@
     "serverbound/recipe_book_change_settings": "020100",
     "serverbound/rename_item": "055374696e67",
     "serverbound/resource_pack": "0123456789abcdeffedcba987654321006",
+    "serverbound/set_beacon": "01020109",
     "serverbound/set_carried_item": "0008",
     "serverbound/sign_update": "fffffd0000159046036f6e650006746872c3a965013400",
     "serverbound/teleport_to_entity": "0123456789abcdeffedcba9876543210",

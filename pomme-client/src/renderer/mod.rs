@@ -1372,9 +1372,10 @@ impl Renderer {
         sensitivity: f32,
         invert_x: bool,
         invert_y: bool,
+        scoping: bool,
     ) {
         self.camera
-            .update_look(input, dt, sensitivity, invert_x, invert_y);
+            .update_look(input, dt, sensitivity, invert_x, invert_y, scoping);
     }
 
     pub fn sync_camera_pos(&mut self, position: Position) {

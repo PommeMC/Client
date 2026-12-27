@@ -42,11 +42,13 @@ fn death_fov_divisor(death_time: f32) -> f32 {
 /// Vanilla mouse sensitivity curve from `MouseHandler.turnPlayer`, including
 /// the 0.15 turn scale applied by `Entity.turn`.
 ///
-/// TODO: `turnPlayer`'s other branches are unmodelled — `smoothCamera` and
-/// scoping (`sensitivityMod` without the `* 8.0`).
-fn mouse_sensitivity_multiplier(sensitivity: f32) -> f32 {
+/// `scoping` is first person through a spyglass, which drops the `* 8.0`.
+///
+/// TODO: `turnPlayer`'s `smoothCamera` branch is unmodelled.
+fn mouse_sensitivity_multiplier(sensitivity: f32, scoping: bool) -> f32 {
     let scaled = sensitivity * 0.6 + 0.2;
-    scaled * scaled * scaled * 8.0 * 0.15
+    let boost = if scoping { 1.0 } else { 8.0 };
+    scaled * scaled * scaled * boost * 0.15
 }
 
 /// `turnPlayer`'s `invertMouseX`/`Y` negation.
@@ -258,6 +260,7 @@ impl Camera {
         sensitivity: f32,
         invert_x: bool,
         invert_y: bool,
+        scoping: bool,
     ) {
         if let Some(look_vec) = input.get_gamepad_right_analog() {
             self.update_gamepad_look(look_vec, dt, invert_x, invert_y);
@@ -265,7 +268,8 @@ impl Camera {
 
         if input.is_cursor_captured() {
             let (dx, dy) = input.consume_mouse_delta();
-            let mouse_sensitivity = mouse_sensitivity_multiplier(sensitivity);
+            let scoping = scoping && self.mode == CameraMode::FirstPerson;
+            let mouse_sensitivity = mouse_sensitivity_multiplier(sensitivity, scoping);
             self.turn(
                 dx as f32 * mouse_sensitivity * invert_sign(invert_x),
                 dy as f32 * mouse_sensitivity * invert_sign(invert_y),
@@ -942,7 +946,10 @@ mod tests {
     #[test]
     fn mouse_sensitivity_curve_matches_vanilla() {
         for (sensitivity, expected) in [(0.0, 0.0096), (0.5, 0.15), (1.0, 0.6144)] {
-            assert!((mouse_sensitivity_multiplier(sensitivity) - expected).abs() < 1e-6);
+            assert!((mouse_sensitivity_multiplier(sensitivity, false) - expected).abs() < 1e-6);
+            assert!(
+                (mouse_sensitivity_multiplier(sensitivity, true) - expected / 8.0).abs() < 1e-6
+            );
         }
     }
 

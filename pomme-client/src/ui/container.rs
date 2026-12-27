@@ -64,6 +64,21 @@ pub struct ContainerInput {
     pub throw_all: bool,
 }
 
+/// The keys `Screen.keyPressed` takes for a screen's buttons this frame.
+#[derive(Clone, Copy, Default)]
+pub struct WidgetKeys {
+    pub tab: bool,
+    /// Shift is held: Tab goes backwards.
+    pub shift: bool,
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    /// Enter, Space or the keypad's Enter: `AbstractButton.keyPressed`'s
+    /// selection keys.
+    pub select: bool,
+}
+
 /// The centered container panel's placement on screen.
 pub struct Panel {
     pub scale: f32,

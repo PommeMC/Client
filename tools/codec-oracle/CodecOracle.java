@@ -197,6 +197,7 @@ import net.minecraft.network.protocol.game.ServerboundPlayerInputPacket;
 import net.minecraft.network.protocol.game.ServerboundPlayerLoadedPacket;
 import net.minecraft.network.protocol.game.ServerboundRecipeBookChangeSettingsPacket;
 import net.minecraft.network.protocol.game.ServerboundRenameItemPacket;
+import net.minecraft.network.protocol.game.ServerboundSetBeaconPacket;
 import net.minecraft.network.protocol.game.ServerboundSelectBundleItemPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
 import net.minecraft.network.protocol.game.ServerboundSignUpdatePacket;
@@ -653,6 +654,10 @@ public final class CodecOracle {
         encode("serverbound/configuration_acknowledged",
                 ServerboundConfigurationAcknowledgedPacket.STREAM_CODEC::encode,
                 ServerboundConfigurationAcknowledgedPacket.INSTANCE);
+        encode("serverbound/set_beacon", ServerboundSetBeaconPacket.STREAM_CODEC::encode,
+                new ServerboundSetBeaconPacket(
+                        Optional.of(net.minecraft.world.effect.MobEffects.HASTE),
+                        Optional.of(net.minecraft.world.effect.MobEffects.REGENERATION)));
         encode("serverbound/container_button_click",
                 ServerboundContainerButtonClickPacket.STREAM_CODEC::encode,
                 new ServerboundContainerButtonClickPacket(3, 200));

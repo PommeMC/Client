@@ -36,6 +36,7 @@ const SMITHING_INPUTS: [&str; 3] = [
 const SMITHING_RESULT_SLOT: usize = 3;
 /// `StonecutterMenu.RESULT_SLOT`.
 const STONECUTTER_RESULT_SLOT: usize = 1;
+const BEACON_PAYMENT_SLOT: usize = 0;
 /// `MerchantMenu.RESULT_SLOT`.
 const MERCHANT_RESULT_SLOT: usize = 2;
 const BREWING_POTION_INPUTS: &str = "minecraft:brewing_potion_inputs";
@@ -189,6 +190,9 @@ pub enum ContainerKind<'a> {
     Stonecutter(Option<&'a RecipeBookState>),
     /// The trading menu: two payments, the result, then the inventory.
     Merchant,
+    /// The synced item tags its payment slot tests against, or `None` in a
+    /// kind only used for its slot layout.
+    Beacon(Option<&'a RecipeBookState>),
 }
 
 impl ContainerKind<'_> {
@@ -205,6 +209,7 @@ impl ContainerKind<'_> {
             Self::Smithing(_) => 40,
             Self::Stonecutter(_) => 38,
             Self::Merchant => 39,
+            Self::Beacon(_) => 37,
         }
     }
 
@@ -222,6 +227,7 @@ impl ContainerKind<'_> {
             Self::Smithing(_) => 4,
             Self::Stonecutter(_) => 2,
             Self::Merchant => 3,
+            Self::Beacon(_) => 1,
         }
     }
 
@@ -263,7 +269,8 @@ impl ContainerKind<'_> {
             | Self::Enchantment
             | Self::Hopper
             | Self::Dispenser
-            | Self::BrewingStand(_) => None,
+            | Self::BrewingStand(_)
+            | Self::Beacon(_) => None,
         }
     }
 
@@ -320,6 +327,7 @@ impl ContainerKind<'_> {
     fn max_stack_size(self, s: usize, item: &ItemStackData) -> i32 {
         match (self, s) {
             (Self::Player, ARMOR_START..ARMOR_END)
+            | (Self::Beacon(_), BEACON_PAYMENT_SLOT)
             | (Self::Enchantment, 0)
             | (Self::BrewingStand(_), 0..BREWING_INGREDIENT_SLOT) => 1,
             _ => item.kind.max_stack_size(),
@@ -354,6 +362,7 @@ impl ContainerKind<'_> {
             (Self::Smithing(_), SMITHING_RESULT_SLOT) => false,
             (Self::Stonecutter(_), STONECUTTER_RESULT_SLOT) => false,
             (Self::Merchant, MERCHANT_RESULT_SLOT) => false,
+            (Self::Beacon(recipes), BEACON_PAYMENT_SLOT) => beacon_accepts(recipes, item),
             (Self::Player, ARMOR_START..ARMOR_END) => {
                 worn_slot(item) == Some(ARMOR_EQUIPMENT[s - ARMOR_START])
             }
@@ -991,6 +1000,7 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
             }
             ContainerKind::Stonecutter(recipes) => stonecutter_quick_move(kind, recipes, menu, s),
             ContainerKind::Merchant => merchant_quick_move(kind, menu, s),
+            ContainerKind::Beacon(recipes) => beacon_quick_move(kind, recipes, menu, s),
             ContainerKind::Furnace => {
                 move_item_stack_to(kind, menu, s, 3..menu.len(), s == 2);
             }
@@ -1047,6 +1057,36 @@ fn item_combiner_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize, into
         move_item_stack_to(kind, menu, s, player, false);
     } else if into_inputs {
         move_item_stack_to(kind, menu, s, 0..result, false);
+    } else {
+        move_within_player(kind, menu, s);
+    }
+}
+
+fn beacon_accepts(recipes: Option<&RecipeBookState>, item: &ItemStackData) -> bool {
+    recipes.is_none_or(|recipes| {
+        recipes
+            .item_tags()
+            .is_tagged("beacon_payment_items", item.kind)
+    })
+}
+
+/// Vanilla `BeaconMenu.quickMoveStack`: the payment goes to the player region
+/// from its end, and a single payment item to the empty payment slot.
+fn beacon_quick_move(
+    kind: ContainerKind,
+    recipes: Option<&RecipeBookState>,
+    menu: &mut Menu,
+    s: usize,
+) {
+    let pays = menu.first().is_some_and(ItemStack::is_empty)
+        && menu
+            .get(s)
+            .and_then(ItemStack::as_present)
+            .is_some_and(|item| item.count == 1 && beacon_accepts(recipes, item));
+    if s == BEACON_PAYMENT_SLOT {
+        move_item_stack_to(kind, menu, s, kind.inv_start()..kind.inv_end(), true);
+    } else if pays {
+        move_item_stack_to(kind, menu, s, BEACON_PAYMENT_SLOT..kind.inv_start(), false);
     } else {
         move_within_player(kind, menu, s);
     }

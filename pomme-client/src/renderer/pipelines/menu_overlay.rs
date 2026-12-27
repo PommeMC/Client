@@ -2515,9 +2515,9 @@ pub enum MenuElement {
         scale: f32,
         screen_w: f32,
         screen_h: f32,
-        /// The hovered widget's top and height, when the tooltip is one of
+        /// The widget the tooltip belongs to, when it is one of
         /// `WidgetTooltipHolder`'s and so keeps clear of it.
-        widget: Option<(f32, f32)>,
+        widget: Option<TooltipWidget>,
     },
     /// `ClientBundleTooltip` under the bundle's styled name.
     BundleTooltip {
@@ -2715,6 +2715,14 @@ pub enum SpriteId {
     AnvilError,
     SmithingBackground,
     SmithingError,
+    SpyglassScope,
+    BeaconBackground,
+    BeaconButton,
+    BeaconButtonDisabled,
+    BeaconButtonSelected,
+    BeaconButtonHighlighted,
+    BeaconConfirm,
+    BeaconCancel,
     StonecutterBackground,
     StonecutterScroller,
     StonecutterScrollerDisabled,
@@ -3495,6 +3503,41 @@ fn build_sprite_atlas(
         (
             SpriteId::SmithingError,
             resource_id!("minecraft:textures/gui/sprites/container/smithing/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::SpyglassScope,
+            resource_id!("minecraft:textures/misc/spyglass_scope.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButton,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonSelected,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_selected.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconConfirm,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/confirm.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconCancel,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/cancel.png"),
             0.0,
         ),
         (
@@ -4654,6 +4697,13 @@ fn build_sprite_atlas(
             96,
         ),
         (
+            SpriteId::BeaconBackground,
+            resource_id!("minecraft:textures/gui/container/beacon.png"),
+            (0, 0),
+            230,
+            219,
+        ),
+        (
             SpriteId::ShulkerBoxBackground,
             resource_id!("minecraft:textures/gui/container/shulker_box.png"),
             (0, 0),
@@ -5681,7 +5731,18 @@ struct McTooltipDraw {
     scale: f32,
     screen_w: f32,
     screen_h: f32,
-    widget: Option<(f32, f32)>,
+    widget: Option<TooltipWidget>,
+}
+
+/// Which of `WidgetTooltipHolder`'s positioners places a widget's tooltip.
+#[derive(Clone, Copy, Debug)]
+pub enum TooltipWidget {
+    Hovered {
+        top: f32,
+        height: f32,
+    },
+    /// Focused from the keyboard and not hovered, at `[x, y, w, h]`.
+    Focused([f32; 4]),
 }
 
 /// A laid-out tooltip, in framebuffer pixels.
@@ -5747,6 +5808,23 @@ fn menu_tooltip_position(
     (x, y)
 }
 
+/// `BelowOrAboveWidgetTooltipPositioner`, in gui units.
+fn below_or_above_tooltip_position(
+    (screen_w, screen_h): (i32, i32),
+    (w, h): (i32, i32),
+    [left, top, width, height]: [i32; 4],
+) -> (i32, i32) {
+    let mut x = left + 3;
+    let mut y = top + height + 3 + 1;
+    if y + h + 3 > screen_h {
+        y = top - h - 3 - 1;
+    }
+    if x + w > screen_w {
+        x = (left + width - w - 3).max(4);
+    }
+    (x, y)
+}
+
 /// The tooltip's positioner then `TooltipRenderUtil.extractTooltipBackground`
 /// (PADDING 3, MARGIN 9) around a `content_w` x `content_h` box. Positioning
 /// runs in whole gui units of `px` framebuffer pixels, as vanilla's does.
@@ -5760,7 +5838,12 @@ fn tooltip_box(draw: McTooltipDraw, px: f32, content_w: f32, content_h: f32) -> 
     let cursor = ((draw.x / px).floor() as i32, (draw.y / px).floor() as i32);
     let size = (gui(content_w), gui(content_h));
     let (x, y) = match draw.widget {
-        Some((top, height)) => menu_tooltip_position(cursor, screen, size, (gui(top), gui(height))),
+        Some(TooltipWidget::Hovered { top, height }) => {
+            menu_tooltip_position(cursor, screen, size, (gui(top), gui(height)))
+        }
+        Some(TooltipWidget::Focused(rect)) => {
+            below_or_above_tooltip_position(screen, size, rect.map(gui))
+        }
         None => default_tooltip_position(cursor, screen, size),
     };
     let (text_x, text_y) = (x as f32 * px, y as f32 * px);
@@ -6179,7 +6262,10 @@ mod tests {
     #[test]
     fn a_widget_tooltip_sits_below_the_widget() {
         let draw = McTooltipDraw {
-            widget: Some((40.0, 20.0)),
+            widget: Some(TooltipWidget::Hovered {
+                top: 40.0,
+                height: 20.0,
+            }),
             ..unscaled_tooltip(100.0, 50.0)
         };
         let layout = tooltip_box(draw, 1.0, 40.0, 8.0);
@@ -6190,6 +6276,13 @@ mod tests {
     fn a_widget_tooltip_goes_above_a_widget_near_the_bottom() {
         let position = menu_tooltip_position((100, 80), (1000, 100), (40, 8), (70, 20));
         assert_eq!(position, (112, 56));
+    }
+
+    #[test]
+    fn a_focused_widget_tooltip_sits_under_or_over_its_widget() {
+        let at = |rect| below_or_above_tooltip_position((200, 100), (40, 8), rect);
+        assert_eq!(at([20, 30, 22, 22]), (23, 56));
+        assert_eq!(at([180, 76, 20, 20]), (157, 64));
     }
 
     #[test]

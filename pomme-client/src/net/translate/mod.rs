@@ -745,6 +745,8 @@ struct Ids763 {
     forget_level_chunk_id: u32,
     block_entity_data_id: u32,
     tag_query_id: u32,
+    update_mob_effect_id: u32,
+    remove_mob_effect_id: u32,
     add_player_old_id: u32,
     add_entity_old_id: u32,
     /// The wire version's `player` entity type; the entity reader turns it

@@ -1,11 +1,57 @@
-//! Vanilla `BeaconRenderer.submitBeaconBeam`, which the end gateway draws its
-//! beam with.
+//! Vanilla `BeaconRenderer`, whose `submitBeaconBeam` the end gateway draws
+//! its beam with too.
 
-use glam::{Quat, Vec3};
+use glam::{DVec3, Quat, Vec3, Vec3Swizzles};
 
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
+use crate::world::beacon::BeamSection;
+
+const SOLID_RADIUS: f32 = 0.2;
+const GLOW_RADIUS: f32 = 0.25;
+/// How far the camera gets before the beam starts to widen.
+const WIDENING_DISTANCE: f32 = 96.0;
+const LAST_SECTION_HEIGHT: i32 = 2048;
+
+/// A beacon's beam, seen from `camera`: each section on top of the last, the
+/// last one into the sky.
+pub fn push_beacon(
+    quads: &mut Vec<CustomQuad>,
+    sections: &[BeamSection],
+    origin: Vec3,
+    centre: DVec3,
+    camera: DVec3,
+    animation_time: f32,
+    scoping: bool,
+) {
+    // A spyglass sees the beam at its own size, however far.
+    let distance = (camera - centre).xz().length() as f32;
+    let widening = if scoping {
+        1.0
+    } else {
+        (distance / WIDENING_DISTANCE).max(1.0)
+    };
+    let mut start = 0;
+    for (i, section) in sections.iter().enumerate() {
+        BeaconBeam {
+            texture: CustomTexture::BeaconBeam,
+            scale: 1.0,
+            animation_time,
+            start,
+            height: if i + 1 == sections.len() {
+                LAST_SECTION_HEIGHT
+            } else {
+                section.height
+            },
+            color: section.color,
+            solid_radius: SOLID_RADIUS * widening,
+            glow_radius: GLOW_RADIUS * widening,
+        }
+        .push(quads, origin);
+        start += section.height;
+    }
+}
 
 /// `submitBeaconBeam`'s arguments.
 pub struct BeaconBeam {
@@ -115,5 +161,41 @@ mod tests {
         assert_eq!(glow.corners[0].position[1], 10.0);
         assert_eq!(glow.corners[1].position[1], -10.0);
         assert_eq!(glow.corners[0].uv[1] - glow.corners[1].uv[1], 20.0);
+    }
+
+    /// Sections stack, the last one reaching into the sky, and the beam widens
+    /// past 96 blocks.
+    #[test]
+    fn beacon_sections_stack_and_widen_with_distance() {
+        let sections = [3, 1].map(|height| BeamSection {
+            color: [255; 3],
+            height,
+        });
+        let mut quads = Vec::new();
+        push_beacon(
+            &mut quads,
+            &sections,
+            Vec3::ZERO,
+            DVec3::ZERO,
+            DVec3::new(192.0, 50.0, 0.0),
+            0.0,
+            false,
+        );
+        assert_eq!(quads.len(), 16);
+        assert_eq!(quads[0].corners[0].position[1], 3.0);
+        assert_eq!(quads[8].corners[0].position[1], 3.0 + 2048.0);
+        assert_eq!(quads[4].corners[0].position[0], 0.5 - 0.5);
+
+        quads.clear();
+        push_beacon(
+            &mut quads,
+            &sections,
+            Vec3::ZERO,
+            DVec3::ZERO,
+            DVec3::new(192.0, 50.0, 0.0),
+            0.0,
+            true,
+        );
+        assert_eq!(quads[4].corners[0].position[0], 0.5 - GLOW_RADIUS);
     }
 }

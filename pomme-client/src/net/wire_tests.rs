@@ -12,6 +12,7 @@ use pomme_protocol::packets::{Direction, PacketTable, Phase};
 use pomme_protocol::player::{self, PlayerPacket};
 use pomme_protocol::player_info::{self, PlayerInfoPacket};
 use pomme_protocol::scoreboard::{self, ObjectiveMethod, ScoreboardPacket};
+use pomme_protocol::serverbound::GamePacket;
 use pomme_protocol::sound::{self, SoundPacket};
 use pomme_protocol::wire;
 use pomme_registry::identifier::Identifier;
@@ -2202,6 +2203,44 @@ fn translate_update_mob_effect_765() {
     assert_eq!((entity, amplifier, duration, flags), (7, 2, 600, 0));
 }
 
+#[test]
+fn mob_effect_ids_start_at_one_on_763() {
+    let mut update = Vec::new();
+    wire::write_varint(
+        &mut update,
+        old_id(763, Direction::Clientbound, "update_mob_effect"),
+    );
+    wire::write_varint(&mut update, 7); // entity id
+    wire::write_varint(&mut update, 1); // speed
+    update.push(1); // amplifier
+    wire::write_varint(&mut update, 600); // duration
+    update.push(0); // flags
+    update.push(0); // factor data: absent
+
+    let PlayerPacket::UpdateEffect {
+        effect, amplifier, ..
+    } = translate_and_read(763, update, "update_mob_effect", player::read)
+    else {
+        panic!("wrong packet");
+    };
+    assert_eq!((effect, amplifier), (0, 1));
+
+    let mut remove = Vec::new();
+    wire::write_varint(
+        &mut remove,
+        old_id(763, Direction::Clientbound, "remove_mob_effect"),
+    );
+    wire::write_varint(&mut remove, 7);
+    wire::write_varint(&mut remove, 1);
+
+    let PlayerPacket::RemoveEffect { entity, effect } =
+        translate_and_read(763, remove, "remove_mob_effect", player::read)
+    else {
+        panic!("wrong packet");
+    };
+    assert_eq!((entity, effect), (7, 0));
+}
+
 /// 1.20.4 `update_attributes` keys attributes by resource location (mapped
 /// through the 765 registry) and modifiers by UUID (hex name synthesized).
 #[test]
@@ -2644,6 +2683,31 @@ fn translate_login_hello_765() {
     let translated = translation_for(765).translate_login_frame(old.clone().into());
     old.push(1);
     assert_eq!(&translated[..], old);
+}
+
+/// 1.20.1 numbers mob effects from 1, so `set_beacon` shifts each power.
+#[test]
+fn set_beacon_effect_ids_start_at_one_on_763() {
+    let sent = |protocol: i32| {
+        let mut packet = GamePacket::SetBeacon {
+            primary: Some(2),
+            secondary: None,
+        };
+        let translation = translation_for(protocol);
+        translation.remap_outbound(&mut packet);
+        let frames = translation.translate_outbound_game_frame(packet.encode());
+        let [frame] = &frames[..] else {
+            panic!("one frame");
+        };
+        let mut pos = 0;
+        assert_eq!(
+            wire::read_varint(frame, &mut pos),
+            Some(old_id(protocol, Direction::Serverbound, "set_beacon"))
+        );
+        frame[pos..].to_vec()
+    };
+    assert_eq!(sent(763), [1, 3, 0]);
+    assert_eq!(sent(764), [1, 2, 0]);
 }
 
 /// A 26.2 `container_click`'s hashed stacks become bare old-form items

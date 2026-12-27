@@ -3052,6 +3052,7 @@ impl AppCore {
                         MenuKind::Smithing => Some(ContainerScreen::Smithing),
                         MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
                         MenuKind::Merchant => Some(ContainerScreen::Merchant),
+                        MenuKind::Beacon => Some(ContainerScreen::Beacon),
                         _ => None,
                     };
                     tracing::info!("The server opened menu {container_id}");
@@ -3082,6 +3083,8 @@ impl AppCore {
                                 .then(crate::ui::stonecutter::StonecutterState::default),
                             merchant: (screen == ContainerScreen::Merchant)
                                 .then(crate::ui::merchant::MerchantState::default),
+                            beacon: (screen == ContainerScreen::Beacon)
+                                .then(crate::ui::beacon::BeaconScreenState::default),
                             state_id: 0,
                         });
                         game.sync_container_from_inventory();
@@ -3091,8 +3094,8 @@ impl AppCore {
                         game.container_was_open = Some(container_id);
                         self.apply_cursor_grab(window, Some(game));
                     } else {
-                        // TODO: render the remaining menu screens (beacon,
-                        // loom, ...). Until then tell the server we
+                        // TODO: render the remaining menu screens (cartography
+                        // table, loom, ...). Until then tell the server we
                         // closed the menu so its container state stays
                         // consistent.
                         connection
@@ -4635,9 +4638,11 @@ impl AppCore {
         interaction: &crate::player::interaction::InteractionState,
         effect_scale: f32,
     ) {
+        let scoping = renderer.is_first_person() && interaction.is_scoping();
         renderer.update_fov_mod(compute_fov_modifier(
             player,
             interaction.bow_draw_ticks(),
+            scoping,
             effect_scale,
         ));
     }
@@ -5447,14 +5452,22 @@ fn worn_for<'a>(
     }
 }
 
+/// `SpyglassItem.ZOOM_FOV_MODIFIER`.
+const SPYGLASS_FOV_MODIFIER: f32 = 0.1;
+
 /// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`, narrowed over the
-/// first second of `bow_draw_ticks`. `effect_scale` is the `fovEffectScale`
+/// first second of `bow_draw_ticks`, or zoomed in by a first-person spyglass
+/// whatever the effect scale. `effect_scale` is the `fovEffectScale`
 /// accessibility value (1.0 = full effect).
 fn compute_fov_modifier(
     player: &LocalPlayer,
     bow_draw_ticks: Option<i32>,
+    scoping: bool,
     effect_scale: f32,
 ) -> f32 {
+    if scoping {
+        return SPYGLASS_FOV_MODIFIER;
+    }
     let mut modifier = 1.0;
     if player.flying {
         modifier *= 1.1;
@@ -5468,7 +5481,6 @@ fn compute_fov_modifier(
         let scale = (ticks as f32 / 20.0).min(1.0);
         modifier *= 1.0 - scale * scale * 0.15;
     }
-    // TODO: spyglass scoping.
     1.0_f32.lerp(modifier, effect_scale)
 }
 
@@ -5577,9 +5589,9 @@ mod tests {
     #[test]
     fn the_fov_follows_the_movement_speed_attribute() {
         let mut player = LocalPlayer::new();
-        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, false, 1.0), 1.0);
         player.set_sprinting(true);
-        assert!((super::compute_fov_modifier(&player, None, 1.0) - 1.15).abs() < 1.0e-6);
+        assert!((super::compute_fov_modifier(&player, None, false, 1.0) - 1.15).abs() < 1.0e-6);
         // A server that raises the walking speed with the attribute's base
         // leaves the ratio, and the FOV, where it was.
         player.set_sprinting(false);
@@ -5591,20 +5603,24 @@ mod tests {
                 base: f64::from(0.2_f32),
                 modifiers: Vec::new(),
             });
-        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, false, 1.0), 1.0);
         // `walkingSpeed` 0 skips the term rather than dividing by it.
         player.walk_speed = 0.0;
-        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+        assert_eq!(super::compute_fov_modifier(&player, None, false, 1.0), 1.0);
     }
 
     /// A drawn bow narrows the FOV by up to 15% over its first second.
     #[test]
     fn drawing_a_bow_narrows_the_fov() {
         let player = LocalPlayer::new();
-        let fov = |ticks| super::compute_fov_modifier(&player, Some(ticks), 1.0);
+        assert_eq!(
+            super::compute_fov_modifier(&player, None, true, 0.0),
+            super::SPYGLASS_FOV_MODIFIER
+        );
+        let fov = |ticks| super::compute_fov_modifier(&player, Some(ticks), false, 1.0);
         assert!((fov(10) - (1.0 - 0.25 * 0.15)).abs() < 1.0e-6);
         assert!((fov(40) - 0.85).abs() < 1.0e-6);
-        assert!((super::compute_fov_modifier(&player, Some(40), 0.0) - 1.0).abs() < 1.0e-6);
+        assert!((super::compute_fov_modifier(&player, Some(40), false, 0.0) - 1.0).abs() < 1.0e-6);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
-use pomme_item::components::ProvidesPotteryPattern;
+use pomme_item::components::{DyeColor, ProvidesPotteryPattern};
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::{BlockEntityKind, ItemKind};
 use pomme_registry::data::DecoratedPotPatternKey;
@@ -15,7 +15,9 @@ use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::block_entity_model::SkullKind;
 use crate::ui::common::HeadProfile;
-use crate::world::block::{BlockStateData, PropMap};
+use crate::world::beacon::{BeaconLevel, BeaconState};
+use crate::world::block::{BlockStateData, BlockStateTable, BlockTags, PropMap};
+use crate::world::chunk::ChunkStore;
 use crate::world::conduit::ConduitState;
 use crate::world::spawner::Spawner;
 
@@ -40,6 +42,8 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
+    /// A beacon's beam and pyramid.
+    pub beacon: Option<Box<BeaconState>>,
 }
 
 impl StoredBlockEntity {
@@ -72,13 +76,14 @@ impl StoredBlockEntity {
             spawner,
             pot_wobble: None,
             vault,
+            beacon: (kind == BlockEntityKind::Beacon).then(Box::default),
         }
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
     /// position: a gateway keeps its cooldown, a skull its animation, a
-    /// spawner and a vault their spin and a pot its wobble, which their data
-    /// doesn't carry.
+    /// spawner and a vault their spin, a pot its wobble and a beacon its beam,
+    /// which their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
@@ -101,6 +106,11 @@ impl StoredBlockEntity {
         {
             vault.spin = old.spin;
             vault.prev_spin = old.prev_spin;
+        }
+        if let (Some(beacon), Some(old)) =
+            (&mut self.beacon, old.and_then(|old| old.beacon.as_ref()))
+        {
+            beacon.clone_from(old);
         }
         self
     }
@@ -293,11 +303,14 @@ pub fn drawn_by_pipeline(kind: BlockEntityKind, has_block_model: bool) -> bool {
 }
 
 /// The block entity a block gets the moment it's placed, before (or without)
-/// any data from the server: [`rendered_kind`]'s, and signs, whose editor
-/// opens on the empty sign the placement made.
+/// any data from the server: [`rendered_kind`]'s, signs, whose editor opens
+/// on the empty sign the placement made, and beacons, whose beam the client
+/// works out for itself.
 fn synthesized_kind(name: &str) -> Option<BlockEntityKind> {
     rendered_kind(name).or_else(|| {
-        if name.ends_with("_hanging_sign") {
+        if name == "beacon" {
+            Some(BlockEntityKind::Beacon)
+        } else if name.ends_with("_hanging_sign") {
             Some(BlockEntityKind::HangingSign)
         } else {
             name.ends_with("_sign").then_some(BlockEntityKind::Sign)
@@ -320,6 +333,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::DecoratedPot
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
+            | BlockEntityKind::Beacon
     )
 }
 
@@ -403,6 +417,38 @@ impl BlockEntities {
             .filter(|(_, entity)| entity.kind == kind)
             .map(|(pos, _)| *pos)
             .collect()
+    }
+
+    /// `Level.tickBlockEntities` for the beacons, which read the level their
+    /// own entries are stored in.
+    pub fn tick_beacons(
+        chunks: &mut ChunkStore,
+        table: BlockStateTable,
+        tags: &BlockTags,
+        game_time: u64,
+    ) {
+        for pos in chunks.block_entities.positions(BlockEntityKind::Beacon) {
+            let Some(mut beacon) = chunks
+                .block_entities
+                .get_mut(&pos)
+                .and_then(|entity| entity.beacon.take())
+            else {
+                continue;
+            };
+            let block = table.block_state_data(chunks.get_block_state(pos.x, pos.y, pos.z));
+            if block.id() == "beacon" {
+                let level = BeaconLevel {
+                    chunks,
+                    table,
+                    tags,
+                    game_time,
+                };
+                beacon.tick(pos, &level);
+            }
+            if let Some(entity) = chunks.block_entities.get_mut(&pos) {
+                entity.beacon = Some(beacon);
+            }
+        }
     }
 
     /// `Level.tickBlockEntities` for the mob spawners: each one's
@@ -503,6 +549,28 @@ pub fn is_invisible_block(name: &str) -> bool {
             | "end_portal"
             | "end_gateway"
     )
+}
+
+/// `DyeColor.getTextureDiffuseColor`.
+pub fn dye_texture_rgb(color: DyeColor) -> i32 {
+    match color {
+        DyeColor::White => 0xF9FFFE,
+        DyeColor::Orange => 16_351_261,
+        DyeColor::Magenta => 13_061_821,
+        DyeColor::LightBlue => 3_847_130,
+        DyeColor::Yellow => 16_701_501,
+        DyeColor::Lime => 8_439_583,
+        DyeColor::Pink => 15_961_002,
+        DyeColor::Gray => 4_673_362,
+        DyeColor::LightGray => 0x9D9D97,
+        DyeColor::Cyan => 1_481_884,
+        DyeColor::Purple => 8_991_416,
+        DyeColor::Blue => 3_949_738,
+        DyeColor::Brown => 8_606_770,
+        DyeColor::Green => 6_192_150,
+        DyeColor::Red => 11_546_150,
+        DyeColor::Black => 0x1D1D21,
+    }
 }
 
 /// 16 dye colors in vanilla `DyeColor` ordinal order.
