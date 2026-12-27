@@ -59,10 +59,6 @@ const MISS_COOLDOWN: u32 = 10;
 const USE_DELAY: u32 = 4;
 const LODESTONE: &str = "lodestone";
 const HOE_TILL_SOUND: &str = "item.hoe.till";
-/// Vanilla `Consumable`: no bite effects during the first ~22% of the use,
-/// then a burst every 4 ticks.
-const CONSUME_EFFECTS_START_FRACTION: f32 = 0.21875;
-const CONSUME_EFFECTS_INTERVAL: i32 = 4;
 const MAX_FOOD_LEVEL: u32 = 20;
 /// `BrushItem.ANIMATION_DURATION`.
 const BRUSH_STROKE_TICKS: i32 = 10;
@@ -1834,12 +1830,8 @@ impl InteractionState {
         let Some(active) = &self.using_item else {
             return;
         };
-        // `Consumable.shouldEmitParticlesAndSounds`.
-        let elapsed = active.ticks_using();
-        let wait = (active.duration as f32 * CONSUME_EFFECTS_START_FRACTION) as i32;
         if let Some(consume) = &active.consume
-            && elapsed > wait
-            && active.remaining % CONSUME_EFFECTS_INTERVAL == 0
+            && item_use::emits_consume_effects(active.duration, active.remaining)
         {
             emit_consume_effects(
                 consume,

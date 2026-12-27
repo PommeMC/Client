@@ -23,7 +23,16 @@ pub const BUNDLE_USE_DURATION: i32 = 200;
 pub const SPYGLASS_USE_DURATION: i32 = 1200;
 /// `CrossbowItem`'s charge time in seconds before enchantments.
 const CROSSBOW_CHARGE_SECONDS: f32 = 1.25;
+const CONSUME_EFFECTS_START_FRACTION: f32 = 0.21875;
+const CONSUME_EFFECTS_INTERVAL: i32 = 4;
 const INSTRUMENT_REGISTRY: &str = "minecraft:instrument";
+
+/// Vanilla `Consumable.shouldEmitParticlesAndSounds`: nothing during the
+/// first ~22% of the use, then a burst every 4 ticks.
+pub fn emits_consume_effects(duration: i32, remaining: i32) -> bool {
+    let wait = (duration as f32 * CONSUME_EFFECTS_START_FRACTION) as i32;
+    duration - remaining > wait && remaining % CONSUME_EFFECTS_INTERVAL == 0
+}
 
 pub fn use_animation(stack: &ItemStackData) -> ItemUseAnimation {
     match stack.kind {
@@ -176,5 +185,18 @@ fn level_based_value(tag: &NbtTag, level: i32) -> Option<f32> {
         NbtTag::Double(number) => Some(*number as f32),
         NbtTag::Int(number) => Some(*number as f32),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn consume_effects_wait_then_repeat_every_four_ticks() {
+        let emitted: Vec<i32> = (0..=32)
+            .filter(|used| emits_consume_effects(32, 32 - used))
+            .collect();
+        assert_eq!(emitted, [8, 12, 16, 20, 24, 28, 32]);
     }
 }

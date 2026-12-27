@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use glam::{DVec3, FloatExt, dvec3};
-use pomme_item::components::{AttackAnimation, KineticWeapon, Sound, SwingAnimation};
+use pomme_item::ItemStack;
+use pomme_item::components::{
+    AttackAnimation, Consumable, EquipmentSlot, KineticWeapon, Sound, SwingAnimation,
+};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
@@ -30,7 +33,9 @@ use crate::entity::minecart::is_minecart;
 use crate::entity::{living_entity_aabb, ravager};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
-use crate::particle::{ServerParticleKind, next_gaussian};
+use crate::particle::{
+    ServerParticleKind, beyond_particle_range, item_particle_texture, next_gaussian,
+};
 use crate::physics::movement;
 use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
@@ -362,7 +367,7 @@ fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
 /// An egg without an item draws none; a snowball without one draws
 /// `ITEM_SNOWBALL`.
 fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
-    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak, item_particle_texture};
+    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak};
 
     let Some(e) = game.non_living_store.get(id) else {
         return;
@@ -380,6 +385,42 @@ fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
         kind,
         camera_pos,
     );
+}
+
+/// The crumbs of others' `Consumable.emitParticlesAndSounds`; their sounds are
+/// the server's broadcast.
+fn others_consume_particles(game: &mut GameState, camera_pos: glam::DVec3) {
+    for e in game.entity_store.living.values() {
+        // The entity tick has already counted this one.
+        let Some(used) = e.use_item_ticks.and_then(|ticks| ticks.checked_sub(1)) else {
+            continue;
+        };
+        let slot = if e.use_off_hand {
+            EquipmentSlot::Offhand
+        } else {
+            EquipmentSlot::Mainhand
+        };
+        let Some(ItemStack::Present(held)) = e.equipment(slot) else {
+            continue;
+        };
+        let Some(consumable) = held.component::<Consumable>() else {
+            continue;
+        };
+        let duration = (consumable.consume_seconds * 20.0) as i32;
+        let eye = glam::DVec3::from(e.eye_position(1.0));
+        if consumable.has_consume_particles
+            && item_use::emits_consume_effects(duration, duration - used as i32)
+            && !beyond_particle_range(camera_pos, eye)
+        {
+            game.particle_store.add_item_use_particles(
+                5,
+                &item_particle_texture(held.kind),
+                eye,
+                e.look_dir.x_rot_deg(),
+                e.look_dir.y_rot_deg(),
+            );
+        }
+    }
 }
 
 /// The client half of `Panda.addEatingParticles`, flagged by the entity tick
@@ -4019,9 +4060,8 @@ impl AppCore {
                     game.entity_store.start_sheep_eat(id);
                 }
                 NetworkEvent::FinishUseItem { id } => {
-                    // Vanilla sends event 9 only to the eater; remote players'
-                    // eating effects come from each client simulating their use
-                    // ticks off entity flags (TODO, with third-person items).
+                    // Vanilla sends event 9 only to the eater; others' crumbs
+                    // come from `others_consume_particles`.
                     if id == game.player.entity_id {
                         game.interaction.complete_using(
                             &self.audio,
@@ -4600,6 +4640,7 @@ impl AppCore {
         super::breeze::tick(&mut self.audio, game, renderer.camera_render_position());
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
+        others_consume_particles(game, renderer.camera_render_position());
     }
 
     /// `EvokerFangs.handleEntityEvent`'s event 4: the bite and its sound, a

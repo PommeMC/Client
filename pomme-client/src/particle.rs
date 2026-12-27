@@ -1584,7 +1584,7 @@ impl ParticleStore {
 /// `java.util.Random.nextGaussian` (Marsaglia polar method), minus the
 /// second-sample cache.
 /// `LevelRenderer.addParticleInternal`'s 32-block camera cull.
-fn beyond_particle_range(camera_pos: DVec3, pos: DVec3) -> bool {
+pub(crate) fn beyond_particle_range(camera_pos: DVec3, pos: DVec3) -> bool {
     camera_pos.distance_squared(pos) > 1024.0
 }
 
