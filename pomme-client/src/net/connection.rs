@@ -300,6 +300,10 @@ async fn read_inline_registries(conn: &mut Conn) -> Result<Joined, ConnectionErr
                 .map_err(ConnectionError::Disconnected)?;
         }
     }
+    super::translate::registries::upgrade(
+        crate::version::session_protocol(),
+        &mut registries.holder,
+    );
     Ok(Joined {
         configured: Configured {
             registries: std::sync::Arc::new(registries.holder),
@@ -606,6 +610,7 @@ async fn config_sequence(
                     // TODO: timeline tags resent without registry data
                     // keep the previous resolution.
                     _ => {
+                        super::translate::registries::upgrade(protocol, &mut registries.holder);
                         super::environment_wire::resolve_timeline_tags(
                             &mut registries.holder,
                             &received_timeline_tags.unwrap_or_default(),

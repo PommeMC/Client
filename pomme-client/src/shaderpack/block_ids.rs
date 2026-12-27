@@ -136,7 +136,7 @@ impl BlockIds {
             blocks(18, WOODS.map(|p| format!("{p}_leaves"))),
             blocks(95, COLORS.map(|p| format!("{p}_stained_glass"))),
             blocks(160, COLORS.map(|p| format!("{p}_stained_glass_pane"))),
-            blocks(31, ["grass", "seagrass", "sweet_berry_bush"]),
+            blocks(31, ["short_grass", "seagrass", "sweet_berry_bush"]),
             blocks(59, ["wheat", "carrots", "potatoes"]),
             blocks(
                 37,

@@ -1,0 +1,53 @@
+# Before 1.21.11 servers send no sky attributes, and chains are still `chain`.
+min_version = "1.20.3"
+max_version = "1.21.8"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/time set noon"
+
+[[step]]
+timeout_ms = 30000
+chat = "/tp @s 1503.5 -59 1500.5 0 10"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+chat = "/fill 1500 -61 1500 1506 -61 1506 minecraft:grass_block"
+
+[[step]]
+timeout_ms = 30000
+expect = { block = "grass_block", at = [1503, -61, 1503] }
+
+[[step]]
+chat = "/fill 1501 -60 1503 1505 -60 1504 minecraft:short_grass"
+
+[[step]]
+chat = "/fill 1503 -60 1502 1503 -58 1502 minecraft:chain"
+
+[[step]]
+expect = { terrain = "settled" }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+screenshot = "noon"
+
+[[step]]
+chat = "/time set midnight"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+screenshot = "midnight"
+
+[[step]]
+chat = "/fill 1500 -61 1500 1506 -58 1506 minecraft:air"

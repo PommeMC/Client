@@ -713,6 +713,7 @@ impl GameState {
             cardinal_light,
             ambient_light,
             default_clock,
+            fixed_time,
             flat,
             environment,
         } = dim;
@@ -722,6 +723,7 @@ impl GameState {
         self.cardinal_light = cardinal_light;
         self.ambient_light = ambient_light;
         self.default_clock = default_clock;
+        self.fixed_time = fixed_time;
         self.flat = flat;
         self.environment = *environment;
         // Vanilla `EnvironmentAttributeProbe.reset`: no biomes until the

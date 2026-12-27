@@ -3,6 +3,7 @@
 //! The fill has to happen before the registry holder, which drops a
 //! data-less entry and shifts every later entry's protocol id.
 
+use pomme_protocol::version::NATIVE;
 use pomme_protocol::{KnownPack, KnownPackTable};
 use pomme_registry::identifier::Identifier;
 use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
@@ -51,6 +52,18 @@ pub(super) fn fill_known_entries(
             Ok((id, Some(json_to_compound(element))))
         })
         .collect()
+}
+
+/// The native pack's entries for `ids`.
+pub(in crate::net) fn native_entries(
+    registry: &str,
+    ids: &[&str],
+) -> Vec<(Identifier, Option<NbtCompound>)> {
+    let entries = ids.iter().map(|&id| (Identifier::new(id), None)).collect();
+    fill_known_entries(NATIVE.protocol, &Identifier::new(registry), entries).unwrap_or_else(|e| {
+        tracing::error!("{e:?}");
+        Vec::new()
+    })
 }
 
 /// A registry element's JSON as NBT, the way vanilla's `JsonOps` -> `NbtOps`

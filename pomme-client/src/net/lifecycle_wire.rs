@@ -277,6 +277,7 @@ fn dimension_info(
             .and_then(|tag| tag.float())
             .unwrap_or(0.0),
         default_clock: string("default_clock"),
+        fixed_time: dim.long("fixed_time").map(|ticks| ticks as u64),
         flat,
         environment: Box::new(super::environment_wire::environment(
             dim,
