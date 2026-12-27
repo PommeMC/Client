@@ -555,27 +555,25 @@ const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
 const TRIAL_SPAWN_ITEM_EVENT: u32 = 3021;
 
 /// `LevelEventHandler`'s sounds for a dispensed fire charge (1018) and wind
-/// charge (1051), and an ominous item spawner's drop (3021).
-// TODO: 3021's `playLocalSound` distance delay.
-fn play_spawned_item_sound(
+/// charge (1051).
+// TODO: 3021's sound, which comes with the trial spawner's other events.
+fn play_dispense_sound(
     audio: &crate::audio::AudioEngine,
     event_type: u32,
     pos: crate::position::BlockPos,
 ) {
-    let spread = || (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
     let (event, category, volume, pitch) = match event_type {
-        1018 => ("entity.blaze.shoot", CATEGORY_HOSTILE, 2.0, spread()),
+        1018 => (
+            "entity.blaze.shoot",
+            CATEGORY_HOSTILE,
+            2.0,
+            (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0,
+        ),
         1051 => (
             "entity.wind_charge.throw",
             CATEGORY_BLOCKS,
             0.5,
             0.4 / (fastrand::f32() * 0.4 + 0.8),
-        ),
-        TRIAL_SPAWN_ITEM_EVENT => (
-            "block.trial_spawner.spawn_item",
-            CATEGORY_BLOCKS,
-            1.0,
-            spread(),
         ),
         _ => return,
     };
@@ -3910,7 +3908,7 @@ impl AppCore {
                             );
                         }
                     }
-                    play_spawned_item_sound(&self.audio, event_type, pos);
+                    play_dispense_sound(&self.audio, event_type, pos);
                     if event_type == EXTINGUISH_FIRE_EVENT {
                         crate::player::interaction::play_fire_extinguish_sound(
                             &self.audio,
