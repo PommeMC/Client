@@ -101,12 +101,7 @@ impl Velocity {
     }
 
     pub fn y_rot(self, radians: f64) -> Self {
-        let (sin, cos) = radians.sin_cos();
-        Self::new(
-            self.x * cos + self.z * sin,
-            self.y,
-            -self.x * sin + self.z * cos,
-        )
+        Self(crate::util::y_rot(self.0, radians))
     }
 }
 

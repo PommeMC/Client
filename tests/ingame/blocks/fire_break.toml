@@ -1,0 +1,80 @@
+# Putting out fire and soul fire by hand: the server's extinguish sound plays,
+# without the blocks' own break sound (wool) or break particles. The harness
+# draws no particles while deterministic, so this script turns that off.
+
+deterministic = false
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/setblock 0 -61 -2 netherrack"
+
+[[step]]
+chat = "/setblock 0 -60 -2 fire"
+
+[[step]]
+chat = "/setblock 1 -61 -2 soul_sand"
+
+[[step]]
+chat = "/setblock 1 -60 -2 soul_fire"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 180 40"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+expect = { block = "soul_fire", at = [1, -60, -2] }
+
+[[step]]
+look_at = [0.5, -59.97, -1.5]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ticks = 1
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { block = "air", at = [0, -60, -2] }
+
+[[step]]
+screenshot = "fire_out"
+
+[[step]]
+look_at = [1.5, -59.97, -1.5]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ticks = 1
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { block = "air", at = [1, -60, -2] }
+
+[[step]]
+screenshot = "soul_fire_out"
+
+[[step]]
+expect = { sound = "block.fire.extinguish" }
+
+[[step]]
+expect = { sound = "block.wool.break", played = false }
+
+[[step]]
+chat = "/fill 0 -61 -2 1 -61 -2 grass_block"
+
+[[step]]
+expect = { block = "grass_block", at = [1, -61, -2] }

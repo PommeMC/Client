@@ -16,7 +16,7 @@ use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
 use crate::app::phases::{Gfx, spawner};
 use crate::app::{TICK_RATE, input};
-use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, SoundRef};
+use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, CATEGORY_WEATHER, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
     UploadHandle, UploadStatus, upload_result,
@@ -38,6 +38,7 @@ use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
 use crate::player::{LocalPlayer, is_spectator};
 use crate::position::{BlockPos, ChunkPos};
+use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::buffer::section_bit;
 use crate::renderer::chunk::mesh_columns::MeshColumns;
@@ -348,6 +349,10 @@ pub struct GameState {
     pub riding_vehicle_id: Option<i32>,
     /// Every vehicle's passengers, in `SetPassengers` order.
     pub vehicle_passengers: HashMap<i32, Vec<i32>>,
+    /// Each leashed entity's holder, from `set_entity_link` (vanilla
+    /// `Leashable.LeashData.delayedLeashHolderId`); the holder may spawn
+    /// after the link.
+    pub leash_holders: HashMap<i32, i32>,
     /// The yaw the local player's vehicle turned it by this tick, eased in by
     /// the camera (vanilla's `yRotO` to `yRot`).
     pub rider_yaw_turn: f32,
@@ -397,6 +402,9 @@ pub struct GameState {
     pub environment_probe: crate::world::environment::EnvironmentProbe,
     /// The biomes around the camera, as of the latest tick.
     pub biome_weights: crate::world::environment::BiomeWeights,
+    /// `ClientLevel.skyFlashTime`, in ticks.
+    pub sky_flash_time: i32,
+    pub hide_lightning_flashes: bool,
     /// Vanilla `LightmapRenderStateExtractor.blockLightFlicker`.
     pub block_light_flicker: f32,
     /// Set by the test harness's `deterministic` step.
@@ -545,7 +553,13 @@ impl GameState {
             &self.biome_weights,
             sky.rain(),
             sky.thunder(),
+            self.sky_flashing(),
         )
+    }
+
+    /// `ClientLevel.getSkyFlashTime() > 0`.
+    pub fn sky_flashing(&self) -> bool {
+        self.sky_flash_time > 0 && !self.hide_lightning_flashes
     }
 
     /// Vanilla `EnvironmentAttributeProbe.tick`'s biome sampling around the
@@ -706,6 +720,7 @@ impl GameState {
             controlled_vehicle_id: None,
             riding_vehicle_id: None,
             vehicle_passengers: HashMap::new(),
+            leash_holders: HashMap::new(),
             rider_yaw_turn: 0.0,
             vignette_brightness: 1.0,
             interaction: InteractionState::new(),
@@ -730,6 +745,8 @@ impl GameState {
             environment: Default::default(),
             environment_probe: Default::default(),
             biome_weights: Default::default(),
+            sky_flash_time: 0,
+            hide_lightning_flashes: false,
             block_light_flicker: 0.0,
             deterministic: false,
             hold_packets: false,
@@ -3251,6 +3268,22 @@ fn render_death_time(death_time: u32, partial_tick: f32) -> f32 {
     }
 }
 
+/// `SkullBlock.getTicker`: the dragon and piglin heads animate while powered.
+fn tick_skulls(game: &mut GameState) {
+    let store = &mut game.chunk_store;
+    for pos in store.block_entities.positions(BlockEntityKind::Skull) {
+        let state = store.get_block_state(pos.x, pos.y, pos.z);
+        let data = game.block_registry.block_state_data(state);
+        let block = crate::world::block_entity::SkullBlock::of(data.id(), data.properties());
+        let entity = store.block_entities.get_mut(&pos);
+        if let Some(block) = block.filter(|block| block.is_animated())
+            && let Some(skull) = entity.and_then(|entity| entity.skull.as_mut())
+        {
+            skull.tick(block.powered);
+        }
+    }
+}
+
 /// Vanilla `Hud.tick`: the held-item tooltip timer resets to 40 when the
 /// selected item's type or hover name changes, clears when the slot empties,
 /// and otherwise counts down.
@@ -3367,6 +3400,37 @@ fn run_ticks(
                 camera_pos,
             );
         }
+        // `LightningBolt.tick`'s sounds and `setSkyFlashTime(2)`.
+        for (id, at) in game.non_living_store.take_strikes() {
+            if game.silent_entities.contains(&id) {
+                continue;
+            }
+            for (event, volume, pitch) in [
+                ("entity.lightning_bolt.thunder", 10000.0, 0.8),
+                ("entity.lightning_bolt.impact", 2.0, 0.5),
+            ] {
+                core.audio.play_world_sound(
+                    &SoundRef::event(event),
+                    CATEGORY_WEATHER,
+                    at,
+                    volume,
+                    pitch + fastrand::f32() * 0.2,
+                    fastrand::u64(..),
+                );
+            }
+        }
+        if game.non_living_store.take_sky_flash() {
+            game.sky_flash_time = SKY_FLASH_TIME;
+        }
+        // `Level.tickBlockEntities`, which ends `tickEntities`.
+        crate::world::conduit::tick_conduits(
+            &mut game.chunk_store,
+            game.block_registry.block_state_table(),
+            &game.entity_store,
+            &mut game.particle_store,
+            game.sky_state.game_time as i64,
+            camera_pos,
+        );
         // `ClientLevel.tick`'s explosion tracker, after the entities.
         game.particle_store.tick_explosions(
             &game.chunk_store,
@@ -3384,6 +3448,7 @@ fn run_ticks(
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
         game.chunk_store.block_entities.tick_client();
+        tick_skulls(game);
         tick_spawners(game, gfx.renderer.camera_render_position());
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
@@ -3539,6 +3604,7 @@ pub fn update_game(
 
     game.drain_and_upload_meshes(&mut gfx.renderer);
 
+    game.hide_lightning_flashes = core.menu.hide_lightning_flashes;
     // Sky time ticks unconditionally so it keeps flowing in menus.
     core.time_tick_accumulator = (core.time_tick_accumulator + dt).min(1.0);
     while core.time_tick_accumulator >= TICK_RATE {
@@ -3548,6 +3614,8 @@ pub fn update_game(
         game.clocks.tick(game.sky_state.game_time);
         game.sync_day_time();
         game.sample_biomes(gfx.renderer.camera_render_position());
+        // `EnvironmentAttributeProbe` reads the level after its tick.
+        game.sky_flash_time = (game.sky_flash_time - 1).max(0);
         game.environment_probe.tick(game.resolve_environment());
         core.time_tick_accumulator -= TICK_RATE;
     }
@@ -3796,7 +3864,7 @@ pub fn update_game(
         .filter_map(pomme_item::ItemStack::as_present)
         .filter_map(crate::ui::common::HeadProfile::of_stack)
     {
-        core.request_head(profile);
+        core.request_head(&profile);
     }
 
     // TODO: Pomme doesn't track the server's reduced debug info yet.
@@ -5511,11 +5579,13 @@ pub fn update_game(
                     turtle: extras.turtle,
                     piglin: extras.piglin,
                     illager: extras.illager,
+                    ravager: extras.ravager,
                     guardian: guardian_anims(e, partial_tick, game, camera_eye),
                     creaking: extras.creaking,
                     warden: extras.warden,
                     breeze: extras.breeze,
                     arrow_shake: 0.0,
+                    bite_progress: 0.0,
                     crystal_shows_bottom: true,
                     crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
                         super::end_crystal::dragon_beam(
@@ -5731,6 +5801,11 @@ pub fn update_game(
 
     let flames =
         super::flame::Flames::new(gfx.renderer.uv_map(), gfx.renderer.camera_orientation());
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu.render_distance.min(game.server_render_distance)
+    } else {
+        core.menu.render_distance
+    };
     let non_living = if benchmark_running {
         super::non_living::NonLivingRenders::default()
     } else {
@@ -5742,6 +5817,7 @@ pub fn update_game(
             orientation: gfx.renderer.camera_orientation(),
             camera_rot: gfx.renderer.camera_rotation_deg(),
             partial: partial_tick,
+            view_scale: super::non_living::view_scale(effective_rd),
             flames,
             block_render: game.block_registry.render_view(),
             mesh_dispatcher: &game.mesh_dispatcher,
@@ -5784,6 +5860,27 @@ pub fn update_game(
                 info.light,
             );
         }
+    }
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu.render_distance.min(game.server_render_distance)
+    } else {
+        core.menu.render_distance
+    };
+    if !benchmark_running {
+        super::leash::push_ropes(
+            &mut custom_quads,
+            &super::leash::View {
+                game,
+                world_light: &world_light,
+                partial: partial_tick,
+                main_hand_right: core.menu.main_hand_right(),
+                first_person: gfx.renderer.is_first_person(),
+                camera: gfx.renderer.camera_render_position(),
+                frustum: gfx.renderer.frustum_planes(),
+                anchor,
+                render_distance: effective_rd,
+            },
+        );
     }
     let mut shadow_casters = if core.menu.entity_shadows && !benchmark_running {
         shadow_casters(
@@ -5852,6 +5949,7 @@ pub fn update_game(
                     .chunk_section_shows_block_entities(column, section)
             })
     };
+    let mut head_owners = Vec::new();
     let (block_entity_renders, camera_block_entities) = if benchmark_running {
         (Vec::new(), 0)
     } else {
@@ -5875,6 +5973,16 @@ pub fn update_game(
                 }
                 let props = block_state_data.properties();
                 let banner = crate::world::block_entity::BannerBlock::of(id, props);
+                let skull = crate::world::block_entity::SkullBlock::of(id, props);
+                let head_skin = skull
+                    .filter(|skull| skull.kind == SkullKind::Player)
+                    .and(be.owner.as_ref())
+                    .and_then(|owner| {
+                        head_owners.push(owner);
+                        owner
+                            .skin_keys()
+                            .find(|key| gfx.renderer.has_block_entity_head_skin(key))
+                    });
                 let banner_render = |banner: crate::world::block_entity::BannerBlock,
                                      be: &crate::world::block_entity::StoredBlockEntity,
                                      pos: BlockPos| {
@@ -5939,6 +6047,9 @@ pub fn update_game(
                                 banner.map(|banner| (banner.model_index(), banner.transformation()))
                             })
                             .or_else(|| {
+                                skull.map(|skull| (skull.kind.index(), skull.transformation()))
+                            })
+                            .or_else(|| {
                                 (be.kind == BlockEntityKind::DecoratedPot)
                                     .then(|| {
                                         decorated_pot_transformation(
@@ -5955,6 +6066,20 @@ pub fn update_game(
                                     .map(|transformation| (0, transformation))
                             }),
                         banner: banner.map(|banner| banner_render(banner, be, *pos)),
+                        conduit: be.conduit.as_ref().map(|conduit| {
+                            crate::renderer::ConduitRender {
+                                is_active: conduit.is_active,
+                                active_rotation: conduit.active_rotation(if conduit.is_active {
+                                    partial_tick
+                                } else {
+                                    0.0
+                                }),
+                                anim_time: conduit.tick_count as f32 + partial_tick,
+                                tick_count: conduit.tick_count,
+                                is_hunting: conduit.is_hunting,
+                                camera_orientation: gfx.renderer.camera_orientation(),
+                            }
+                        }),
                         pot: (be.kind == BlockEntityKind::DecoratedPot).then(|| {
                             let [back, left, right, front] =
                                 decorated_pot_patterns(&be.nbt, &game.registries);
@@ -5962,6 +6087,10 @@ pub fn update_game(
                                 sides: [front, back, left, right],
                             }
                         }),
+                        skull_animation: skull
+                            .and(be.skull)
+                            .map(|animation| animation.value(partial_tick)),
+                        head_skin,
                     },
                 ))
             })
@@ -5973,6 +6102,9 @@ pub fn update_game(
             camera_len,
         )
     };
+    for owner in head_owners {
+        core.request_head(owner);
+    }
     if !benchmark_running {
         for (pos, be) in game.chunk_store.block_entities.near(eye, 256.0) {
             let Some(view_distance) = super::end_portal::view_distance(be.kind) else {
@@ -6035,11 +6167,6 @@ pub fn update_game(
             .extract(partial_tick, gfx.renderer.camera_anchor(), &world_light)
     };
 
-    let effective_rd = if game.server_render_distance > 0 {
-        core.menu.render_distance.min(game.server_render_distance)
-    } else {
-        core.menu.render_distance
-    };
     // `EntityRenderer.extractNameTags` with the living renderers'
     // `shouldShowName`.
     // TODO: an entity carrying passengers hides its name (Pomme doesn't link
@@ -6513,6 +6640,8 @@ mod dropped_item_tests {
     }
 }
 
+/// `LightningBolt.tick`'s `setSkyFlashTime` argument.
+const SKY_FLASH_TIME: i32 = 2;
 /// `BlockEntityRenderer.getViewDistance`'s default.
 const BLOCK_ENTITY_VIEW_DISTANCE: f64 = 64.0;
 
@@ -6951,6 +7080,7 @@ struct EntityExtras {
     turtle: crate::renderer::entity_model::TurtleAnims,
     piglin: crate::renderer::entity_model::PiglinAnims,
     illager: crate::renderer::entity_model::IllagerAnims,
+    ravager: crate::renderer::entity_model::RavagerAnims,
     creaking: crate::renderer::entity_model::CreakingAnims,
     warden: crate::renderer::entity_model::WardenAnims,
     breeze: crate::renderer::entity_model::BreezeAnims,
@@ -7277,6 +7407,15 @@ fn entity_extras(
             golem_attack_ticks: e.golem_attack_ticks.into(),
             ..Default::default()
         },
+        // `RavagerRenderer.extractRenderState`.
+        EntityKind::Ravager => EntityExtras {
+            ravager: crate::renderer::entity_model::RavagerAnims {
+                stunned_ticks: remaining_ticks(e.ravager.stunned_ticks(), alpha),
+                attack_ticks: remaining_ticks(e.golem_attack_ticks, alpha),
+                roar_animation: e.ravager.roar_animation(alpha),
+            },
+            ..Default::default()
+        },
         EntityKind::EnderDragon => ender_dragon_extras(e, alpha),
         // `PhantomRenderer.extractRenderState`, `setupRotations` and `scale`,
         // and its `PhantomEyesLayer`.
@@ -7324,8 +7463,8 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::Wither => wither_extras(e, alpha),
-        // `GhastRenderer.getTextureLocation`.
-        EntityKind::Ghast => EntityExtras {
+        // `GhastRenderer` and `VexRenderer.getTextureLocation`.
+        EntityKind::Ghast | EntityKind::Vex => EntityExtras {
             variant_index: e.is_charging as u32,
             ..Default::default()
         },
@@ -7981,6 +8120,15 @@ fn cube_size_and_squish(e: &crate::entity::LivingEntity, alpha: f32, squishes: b
     glam::Mat4::from_scale(glam::Vec3::new(w * size, size / w, w * size))
 }
 
+/// A countdown's remaining ticks at `alpha`, zero once it has run out.
+fn remaining_ticks(ticks: u8, alpha: f32) -> f32 {
+    if ticks > 0 {
+        f32::from(ticks) - alpha
+    } else {
+        0.0
+    }
+}
+
 /// Iron golem: `IronGolemRenderer.setupRotations` body sway, the punch /
 /// flower countdowns, and the `IronGolemCrackinessLayer` health overlay.
 fn golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
@@ -7994,11 +8142,7 @@ fn golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
     };
     let (overlay_tints, overlay_variants) = slot0_overlay(crack_level);
     EntityExtras {
-        golem_attack_ticks: if e.golem_attack_ticks > 0 {
-            e.golem_attack_ticks as f32 - alpha
-        } else {
-            0.0
-        },
+        golem_attack_ticks: remaining_ticks(e.golem_attack_ticks, alpha),
         golem_offer_flower_ticks: e.golem_offer_flower_ticks as u32,
         // +-6.5 degree roll in step with the walk cycle.
         body_transform: (e.walk_speed(alpha) >= 0.01).then(|| {
@@ -8302,7 +8446,7 @@ fn sky_partial_tick(core: &AppCore) -> f32 {
 
 /// Vanilla `LightmapRenderStateExtractor.extract`, which samples the
 /// attribute probe at the frame's partial tick.
-/// TODO: night vision, darkness, boss fog and the lightning and end flashes.
+/// TODO: night vision, darkness, boss fog and the end flash.
 fn lightmap_info(game: &GameState, brightness: f32, partial_tick: f32) -> LightmapInfo {
     let attributes = game.environment_probe.at(partial_tick);
     let with = |rgb: glam::Vec3, w: f32| rgb.extend(w).to_array();

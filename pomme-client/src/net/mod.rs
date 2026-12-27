@@ -227,6 +227,11 @@ pub enum NetworkEvent {
         vehicle: i32,
         passengers: Vec<i32>,
     },
+    /// `handleEntityLinkPacket`; `holder` is 0 when `source` is let go.
+    EntityLeashed {
+        source: i32,
+        holder: i32,
+    },
     EntityEquipment {
         entity_id: i32,
         slots: Vec<(EquipmentSlot, ItemStack)>,
@@ -707,8 +712,12 @@ pub enum NetworkEvent {
     GolemPunch {
         id: i32,
     },
-    /// Entity events 61 and 62 (the warden's tendrils and sonic boom) and 66
-    /// (the creaking's shudder).
+    /// Entity event 69: a ravager's roar.
+    RavagerRoar {
+        id: i32,
+    },
+    /// Entity events 61 and 62 (the warden's tendrils and sonic boom), 66
+    /// (the creaking's shudder) and 39 (a ravager's stun).
     MobEvent {
         id: i32,
         event: i8,
