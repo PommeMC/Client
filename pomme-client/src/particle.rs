@@ -76,6 +76,10 @@ enum Kind {
     /// (7 for the small one), opaque layer.
     Gust,
     SmallGust,
+    /// `FlyStraightTowardsParticle` (the `ominous_spawning`): no collision,
+    /// block light 15, a straight path to the point it was given, its color
+    /// fading to white, opaque.
+    FlyStraight,
 }
 
 impl Kind {
@@ -346,6 +350,28 @@ impl Particle {
         at
     }
 
+    /// Vanilla `OminousSpawnProvider`: starts `vel` away from `pos`, where it
+    /// flies to, at 3 to 5 times the quad size.
+    fn fly_straight(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::base(Kind::FlyStraight, pos + vel, vel);
+        p.start = pos;
+        p.size = 0.1 * (fastrand::f32() * 0.5 + 0.2) * (fastrand::f32() * 2.0 + 3.0);
+        p.lifetime = (fastrand::f32() * 5.0) as i32 + 25;
+        p.set_sprite(region);
+        p
+    }
+
+    /// `FlyStraightTowardsParticle.tick`.
+    fn tick_fly_straight(&mut self) {
+        self.age += 1;
+        let progress = self.age as f32 / self.lifetime as f32;
+        self.pos = self.start + self.vel * f64::from(1.0 - progress);
+        self.color = OMINOUS_SPAWN_START_COLOR.map(|from| {
+            // `Mth.lerpInt` towards white.
+            (from + (progress * (255.0 - from)).floor()) / 255.0
+        });
+    }
+
     /// Vanilla `DragonBreathParticle` as `DragonBreathParticle.Provider` makes
     /// it: the spawn velocity through `Particle.setPower`, a random purple and
     /// a lifetime of `20 / (0.2..1.0)`.
@@ -410,7 +436,8 @@ impl Particle {
             | Kind::Bubble
             | Kind::Gust
             | Kind::SmallGust
-            | Kind::FlyTowards => self.size,
+            | Kind::FlyTowards
+            | Kind::FlyStraight => self.size,
         }
     }
 
@@ -425,7 +452,8 @@ impl Particle {
             | Kind::Crit
             | Kind::Bubble
             | Kind::DragonBreath
-            | Kind::FlyTowards => {
+            | Kind::FlyTowards
+            | Kind::FlyStraight => {
                 let at = self.pos.floor().as_ivec3();
                 let loaded = world
                     .chunks
@@ -452,6 +480,8 @@ impl Particle {
         let emission = match self.kind {
             Kind::Flame => (self.age as f32 + partial_tick) / self.lifetime as f32,
             Kind::FlyTowards => (self.age as f32 / self.lifetime as f32).powi(4),
+            // `LightCoordsUtil.withBlock(.., 15)`.
+            Kind::FlyStraight => 1.0,
             _ => return levels.lane(),
         };
         let emitted = (emission.clamp(0.0, 1.0) * SMOOTH_LIGHT_MAX).trunc();
@@ -525,6 +555,10 @@ impl Particle {
                 self.pos = self.fly_towards_pos();
                 return true;
             }
+            Kind::FlyStraight => {
+                self.tick_fly_straight();
+                return true;
+            }
             _ => {}
         }
         self.age += 1;
@@ -545,7 +579,8 @@ impl Particle {
             | Kind::DragonBreath
             | Kind::Gust
             | Kind::SmallGust
-            | Kind::FlyTowards => {}
+            | Kind::FlyTowards
+            | Kind::FlyStraight => {}
         }
         if self.speed_up_when_y_blocked {
             self.speed_up_when_level();
@@ -563,7 +598,8 @@ impl Particle {
             | Kind::DragonBreath
             | Kind::Gust
             | Kind::SmallGust
-            | Kind::FlyTowards => {}
+            | Kind::FlyTowards
+            | Kind::FlyStraight => {}
             // `BaseAshSmokeParticle.tick`: `setSpriteFromAge`.
             Kind::Smoke | Kind::Poof => {
                 self.set_sprite(&sprites.generic[self.sprite_index(sprites.generic.len())])
@@ -717,6 +753,15 @@ pub const FLAME_SPRITE: &str = "particle/flame";
 /// `assets/minecraft/particles/crit.json`'s only texture.
 pub const CRIT_SPRITE: &str = "particle/critical_hit";
 
+/// `assets/minecraft/particles/soul_fire_flame.json`'s only texture.
+pub const SOUL_FIRE_FLAME_SPRITE: &str = "particle/soul_fire_flame";
+
+/// `assets/minecraft/particles/ominous_spawning.json`'s only texture.
+pub const OMINOUS_SPAWNING_SPRITE: &str = "particle/ominous_spawning";
+
+/// `OminousSpawnProvider`'s start color, -12210434.
+const OMINOUS_SPAWN_START_COLOR: [f32; 3] = [69.0, 174.0, 254.0];
+
 /// Every sprite a particle animation samples, for the atlas to pack: a set
 /// missing here draws as nothing.
 pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
@@ -726,6 +771,8 @@ pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
         &EXPLOSION_SPRITES,
         &[NAUTILUS_SPRITE],
         &[FLAME_SPRITE],
+        &[SOUL_FIRE_FLAME_SPRITE],
+        &[OMINOUS_SPAWNING_SPRITE],
         &[CRIT_SPRITE],
         &[BUBBLE_SPRITE],
         &DRAGON_BREATH_SPRITES,
@@ -746,6 +793,8 @@ struct ParticleSprites {
     explosion: [AtlasRegion; 16],
     nautilus: AtlasRegion,
     flame: AtlasRegion,
+    soul_fire_flame: AtlasRegion,
+    ominous_spawning: AtlasRegion,
     crit: AtlasRegion,
     bubble: AtlasRegion,
     dragon_breath: [AtlasRegion; 3],
@@ -914,6 +963,11 @@ pub enum ServerParticleKind {
     LargeSmoke,
     /// `ParticleTypes.FLAME`.
     Flame,
+    /// `ParticleTypes.SOUL_FIRE_FLAME`.
+    SoulFireFlame,
+    /// `ParticleTypes.OMINOUS_SPAWNING`: its speed is the offset it flies in
+    /// from.
+    OminousSpawning,
     /// `ParticleTypes.CRIT`.
     Crit,
     /// `ParticleTypes.EXPLOSION`: its x speed is the particle's size.
@@ -954,6 +1008,8 @@ impl ServerParticleKind {
             65 => Some(Self::LargeSmoke),
             69 => Some(Self::Poof),
             39 => Some(Self::Flame),
+            50 => Some(Self::SoulFireFlame),
+            122 => Some(Self::OminousSpawning),
             72 => Some(Self::Smoke),
             85 => Some(Self::Nautilus),
             _ => None,
@@ -967,11 +1023,14 @@ impl ServerParticleKind {
             | Self::Smoke
             | Self::LargeSmoke
             | Self::Flame
+            | Self::SoulFireFlame
             | Self::Crit
             | Self::Bubble
             | Self::DragonBreath(_)
             | Self::SmallGust
             | Self::Nautilus => false,
+            // `ParticleTypes.register("ominous_spawning", true)`.
+            Self::OminousSpawning => true,
             // `ParticleTypes.register("gust", true)`.
             Self::Gust | Self::GustEmitterLarge | Self::GustEmitterSmall => true,
             // `ParticleTypes.register("poof", true)`.
@@ -1037,6 +1096,8 @@ impl ParticleStore {
             explosion: EXPLOSION_SPRITES.map(|k| uv_map.get_region(k)),
             nautilus: uv_map.get_region(NAUTILUS_SPRITE),
             flame: uv_map.get_region(FLAME_SPRITE),
+            soul_fire_flame: uv_map.get_region(SOUL_FIRE_FLAME_SPRITE),
+            ominous_spawning: uv_map.get_region(OMINOUS_SPAWNING_SPRITE),
             crit: uv_map.get_region(CRIT_SPRITE),
             bubble: uv_map.get_region(BUBBLE_SPRITE),
             dragon_breath: DRAGON_BREATH_SPRITES.map(|k| uv_map.get_region(k)),
@@ -1357,7 +1418,12 @@ impl ParticleStore {
     /// `BaseSpawner.clientTick`'s and `LevelEventHandler` case 2004's pair of
     /// smoke and flame at `pos`.
     pub fn add_spawner_particles(&mut self, pos: DVec3, camera_pos: DVec3) {
-        for kind in [ServerParticleKind::Smoke, ServerParticleKind::Flame] {
+        self.add_smoke_and(ServerParticleKind::Flame, pos, camera_pos);
+    }
+
+    /// A smoke and a `flame` particle at rest at `pos`.
+    pub fn add_smoke_and(&mut self, flame: ServerParticleKind, pos: DVec3, camera_pos: DVec3) {
+        for kind in [ServerParticleKind::Smoke, flame] {
             self.add_server_particle(kind, false, pos, DVec3::ZERO, camera_pos);
         }
     }
@@ -1392,6 +1458,14 @@ impl ParticleStore {
                 LARGE_SMOKE_SCALE,
             )),
             ServerParticleKind::Flame => self.push(Particle::flame(pos, vel, &self.sprites.flame)),
+            ServerParticleKind::SoulFireFlame => {
+                self.push(Particle::flame(pos, vel, &self.sprites.soul_fire_flame))
+            }
+            ServerParticleKind::OminousSpawning => self.push(Particle::fly_straight(
+                pos,
+                vel,
+                &self.sprites.ominous_spawning,
+            )),
             ServerParticleKind::Crit => self.push(Particle::crit(pos, vel, &self.sprites.crit)),
             ServerParticleKind::Gust => self.push(Particle::gust(pos, false, &self.sprites.gust)),
             ServerParticleKind::SmallGust => {
@@ -1681,12 +1755,30 @@ mod tests {
             explosion: numbered_frames(),
             nautilus: AtlasRegion::UNIT,
             flame: AtlasRegion::UNIT,
+            soul_fire_flame: AtlasRegion::UNIT,
+            ominous_spawning: AtlasRegion::UNIT,
             crit: AtlasRegion::UNIT,
             bubble: AtlasRegion::UNIT,
             dragon_breath: numbered_frames(),
             gust: numbered_frames(),
             small_gust: numbered_frames(),
         }
+    }
+
+    #[test]
+    fn an_ominous_spawning_particle_flies_straight_fading_to_white() {
+        let chunks = ChunkStore::new(8);
+        let sprites = sprites();
+        let end = DVec3::new(0.5, 64.0, 0.5);
+        let offset = DVec3::new(0.4, -0.2, 0.6);
+        let mut p = Particle::fly_straight(end, offset, &sprites.ominous_spawning);
+        assert_eq!(p.pos, end + offset);
+        assert!((25..30).contains(&p.lifetime));
+        assert!(p.tick(&chunks, BlockStateTable::native(), &sprites));
+        assert!(p.color[0] < 0.35);
+        while p.tick(&chunks, BlockStateTable::native(), &sprites) {}
+        assert_eq!(p.pos, end);
+        assert_eq!(p.color, [1.0; 3]);
     }
 
     #[test]

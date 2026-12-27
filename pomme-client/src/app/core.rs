@@ -20,6 +20,7 @@ use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
 use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
+use crate::audio::{CATEGORY_BLOCKS, CATEGORY_HOSTILE};
 use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
@@ -31,6 +32,7 @@ use crate::net::{DimensionInfo, NetworkEvent};
 use crate::particle::{ServerParticleKind, next_gaussian};
 use crate::physics::movement;
 use crate::player::LocalPlayer;
+use crate::player::interaction::play_sound_at_block;
 use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
 use crate::renderer::Renderer;
@@ -549,6 +551,36 @@ const EXTINGUISH_FIRE_EVENT: u32 = 1009;
 /// `LevelEventHandler` case 2004, a spawner's spawn.
 const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
 const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
+/// `LevelEvent.PARTICLES_TRIAL_SPAWNER_SPAWN_ITEM`.
+const TRIAL_SPAWN_ITEM_EVENT: u32 = 3021;
+
+/// `LevelEventHandler`'s sounds for a dispensed fire charge (1018) and wind
+/// charge (1051), and an ominous item spawner's drop (3021).
+// TODO: 3021's `playLocalSound` distance delay.
+fn play_spawned_item_sound(
+    audio: &crate::audio::AudioEngine,
+    event_type: u32,
+    pos: crate::position::BlockPos,
+) {
+    let spread = || (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
+    let (event, category, volume, pitch) = match event_type {
+        1018 => ("entity.blaze.shoot", CATEGORY_HOSTILE, 2.0, spread()),
+        1051 => (
+            "entity.wind_charge.throw",
+            CATEGORY_BLOCKS,
+            0.5,
+            0.4 / (fastrand::f32() * 0.4 + 0.8),
+        ),
+        TRIAL_SPAWN_ITEM_EVENT => (
+            "block.trial_spawner.spawn_item",
+            CATEGORY_BLOCKS,
+            1.0,
+            spread(),
+        ),
+        _ => return,
+    };
+    play_sound_at_block(audio, event, category, pos, volume, pitch);
+}
 
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
@@ -3858,14 +3890,27 @@ impl AppCore {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
                     }
-                    if event_type == MOB_SPAWN_PARTICLES_EVENT {
+                    // Case 2004, and 3021 whose data picks the flame
+                    // (`TrialSpawner.FlameParticle`).
+                    if event_type == MOB_SPAWN_PARTICLES_EVENT
+                        || event_type == TRIAL_SPAWN_ITEM_EVENT
+                    {
+                        let flame = if event_type == TRIAL_SPAWN_ITEM_EVENT && data == 1 {
+                            ServerParticleKind::SoulFireFlame
+                        } else {
+                            ServerParticleKind::Flame
+                        };
                         for _ in 0..MOB_SPAWN_PARTICLE_PAIRS {
                             let offset = || (fastrand::f64() - 0.5) * 2.0;
                             let at = pos.center() + dvec3(offset(), offset(), offset());
-                            game.particle_store
-                                .add_spawner_particles(at, renderer.camera_render_position());
+                            game.particle_store.add_smoke_and(
+                                flame,
+                                at,
+                                renderer.camera_render_position(),
+                            );
                         }
                     }
+                    play_spawned_item_sound(&self.audio, event_type, pos);
                     if event_type == EXTINGUISH_FIRE_EVENT {
                         crate::player::interaction::play_fire_extinguish_sound(
                             &self.audio,
@@ -4573,7 +4618,7 @@ impl AppCore {
         if let Some((sound, pos)) = game.entity_store.mob_event(id, event, silent) {
             self.audio.play_world_sound(
                 &crate::audio::SoundRef::event(sound),
-                crate::audio::CATEGORY_HOSTILE,
+                CATEGORY_HOSTILE,
                 pos,
                 1.0,
                 crate::entity::voice_pitch(false),
