@@ -227,6 +227,11 @@ pub enum NetworkEvent {
         vehicle: i32,
         passengers: Vec<i32>,
     },
+    /// `handleEntityLinkPacket`; `holder` is 0 when `source` is let go.
+    EntityLeashed {
+        source: i32,
+        holder: i32,
+    },
     EntityEquipment {
         entity_id: i32,
         slots: Vec<(EquipmentSlot, ItemStack)>,

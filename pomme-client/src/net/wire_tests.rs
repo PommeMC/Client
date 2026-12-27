@@ -4228,6 +4228,15 @@ fn level_particles_fixtures_read() {
     assert_eq!(pos, DVec3::new(1.5, 64.0, -2.25));
     assert_eq!((x_dist, y_dist, z_dist, max_speed), (0.5, 0.25, 0.125, 0.1));
 
+    assert!(matches!(
+        fixture_event("level_particles", "level_particles/dragon_breath"),
+        NetworkEvent::LevelParticles {
+            kind: crate::particle::ServerParticleKind::DragonBreath(2.5),
+            count: 3,
+            ..
+        }
+    ));
+
     assert!(
         fixture_events("level_particles", "level_particles/dust")
             .next()

@@ -1,0 +1,90 @@
+# A dragon fireball held still, from the front and above; then another and an
+# experience orb from below, where both stay as bright. The last camera is a
+# spectator's, which orbs don't follow.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 3.5 180 20"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 3.5] } }
+
+[[step]]
+chat = "/summon minecraft:dragon_fireball 0.5 -60 1.5 {NoGravity:1b,Motion:[0.0,0.0,0.0]}"
+
+[[step]]
+expect = { entity = "dragon_fireball" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+chat = "/setblock 0 -58 1 barrier"
+
+[[step]]
+chat = "/tp @s 0.5 -57 1.5 0 90"
+
+[[step]]
+expect = { player = { position = [0.5, -57.0, 1.5] } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "above"
+
+[[step]]
+chat = "/setblock 0 -58 1 air"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+expect = { gone = "dragon_fireball" }
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/tp @s 0.5 -60 1.5 0 -60"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 1.5] } }
+
+[[step]]
+chat = "/summon minecraft:dragon_fireball 1.5 -55 3.5 {NoGravity:1b,Motion:[0.0,0.0,0.0]}"
+
+[[step]]
+chat = "/summon minecraft:experience_orb 0.0 -57 2.5 {NoGravity:1b,Value:2500}"
+
+[[step]]
+expect = { entity = "experience_orb" }
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+screenshot = "below"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+expect = { gone = "dragon_fireball" }
+
+[[step]]
+chat = "/gamerule advance_time true"

@@ -544,6 +544,8 @@ pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut
     });
 }
 
+/// `LevelEvent.SOUND_EXTINGUISH_FIRE`.
+const EXTINGUISH_FIRE_EVENT: u32 = 1009;
 /// `LevelEventHandler` case 2004, a spawner's spawn.
 const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
 const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
@@ -691,6 +693,7 @@ impl GameState {
         self.entity_positions.clear();
         self.entity_kinds.clear();
         self.vehicle_passengers.clear();
+        self.leash_holders.clear();
         self.silent_entities.clear();
     }
 
@@ -724,6 +727,7 @@ impl GameState {
         // Vanilla `EnvironmentAttributeProbe.reset`: no biomes until the
         // next tick samples the new level's.
         self.biome_weights = Default::default();
+        self.sky_flash_time = 0;
         self.environment_probe = EnvironmentProbe::new(self.resolve_environment());
         // The old level's columns stay as its distant terrain; the name
         // still names it until `DimensionName`.
@@ -2230,6 +2234,7 @@ impl AppCore {
         }
         for id in ids {
             game.vehicle_passengers.remove(id);
+            game.leash_holders.remove(id);
         }
         for (vehicle, passengers) in &mut game.vehicle_passengers {
             passengers.retain(|p| !ids.contains(p));
@@ -2845,6 +2850,15 @@ impl AppCore {
                         e.is_vehicle = !passengers.is_empty();
                     }
                     game.vehicle_passengers.insert(vehicle, passengers);
+                }
+                NetworkEvent::EntityLeashed { source, holder } => {
+                    if game.entity_store.living.contains_key(&source) {
+                        if holder == 0 {
+                            game.leash_holders.remove(&source);
+                        } else {
+                            game.leash_holders.insert(source, holder);
+                        }
+                    }
                 }
                 NetworkEvent::EntityEquipment { entity_id, slots } => {
                     if let Some(e) = game.entity_store.living.get_mut(&entity_id) {
@@ -3852,6 +3866,13 @@ impl AppCore {
                                 .add_spawner_particles(at, renderer.camera_render_position());
                         }
                     }
+                    if event_type == EXTINGUISH_FIRE_EVENT {
+                        crate::player::interaction::play_fire_extinguish_sound(
+                            &self.audio,
+                            pos,
+                            data,
+                        );
+                    }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)
                     {
@@ -4067,6 +4088,7 @@ impl AppCore {
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
                     self.mob_event(game, id, 4);
+                    self.start_fangs_attack(game, id);
                 }
                 NetworkEvent::MobEvent { id, event } => self.mob_event(game, id, event),
                 NetworkEvent::RavagerRoar { id } => {
@@ -4525,6 +4547,24 @@ impl AppCore {
         panda_eating_particles(game, renderer.camera_render_position());
     }
 
+    /// `EvokerFangs.handleEntityEvent`'s event 4: the bite and its sound, a
+    /// local one at the fangs unless they're silent.
+    fn start_fangs_attack(&self, game: &mut GameState, id: i32) {
+        let Some(pos) = game.non_living_store.start_fangs_attack(id) else {
+            return;
+        };
+        if !game.silent_entities.contains(&id) {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event("entity.evoker_fangs.attack"),
+                crate::audio::CATEGORY_NEUTRAL,
+                pos,
+                1.0,
+                fastrand::f32() * 0.2 + 0.85,
+                fastrand::u64(..),
+            );
+        }
+    }
+
     /// The creaking's and warden's entity `event`, and the sound the creaking
     /// then makes (`Creaking.makeSound`).
     fn mob_event(&self, game: &mut GameState, id: i32, event: i8) {
@@ -4936,11 +4976,18 @@ impl AppCore {
                 entities: &game.entity_store,
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
+                leash_holders: &game.leash_holders,
+                player_id: game.player.entity_id,
                 item_tags: game.recipe_book.item_tags(),
                 is_spectator: &|e| game.tab_list.is_spectator(e),
             },
             &mut effects,
         );
+        // `Entity.dropAllLeashConnections`, which the client runs too.
+        for cut in game.interaction.take_leads_cut() {
+            game.leash_holders
+                .retain(|&leashed, &mut holder| leashed != cut && holder != cut);
+        }
         for click in game.interaction.take_fuel_clicks() {
             game.non_living_store.add_fuel(click.entity_id);
             if !creative {
@@ -5432,7 +5479,7 @@ const DEFAULT_PAINTING: pomme_protocol::entity_data::PaintingVariant =
 /// block, facing and contents set.
 fn sync_hanging_position(game: &mut GameState, id: i32) {
     if let Some(e) = game.non_living_store.get(id)
-        && e.is_hanging()
+        && e.is_block_anchored()
     {
         game.entity_positions.insert(id, e.position);
     }

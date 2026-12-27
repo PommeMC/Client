@@ -314,6 +314,8 @@ pub struct EntityRenderInfo {
     pub shulker: entity_model::ShulkerAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
+    /// `EvokerFangsRenderState.biteProgress`.
+    pub bite_progress: f32,
     /// `EndCrystalRenderState.showsBottom`.
     pub crystal_shows_bottom: bool,
     /// The end crystal beam it draws
@@ -456,6 +458,7 @@ impl Default for EntityRenderInfo {
             breeze: entity_model::BreezeAnims::default(),
             shulker: entity_model::ShulkerAnims::default(),
             arrow_shake: 0.0,
+            bite_progress: 0.0,
             crystal_shows_bottom: true,
             crystal_beam: None,
             armor_stand: Default::default(),
@@ -1155,6 +1158,8 @@ enum AnimationType {
     Spider,
     Silverfish,
     Endermite,
+    Tadpole,
+    Vex,
     EndCrystal,
     Villager,
     Illager,
@@ -1208,6 +1213,8 @@ enum AnimationType {
     Boat,
     /// The landing quiver (`ArrowModel.setupAnim`).
     Arrow,
+    /// The jaws, rise and shrink (`EvokerFangsModel.setupAnim`).
+    EvokerFangs,
     /// The synced poses (`ArmorStandModel.setupAnim`).
     ArmorStand,
     /// Slices spread by the squish (`MagmaCubeModel.setupAnim`).
@@ -1558,6 +1565,9 @@ fn mob_definitions() -> Vec<MobDef> {
     const SILVERFISH_TEX: &[&[ResourceId]] = tex_table!("silverfish" => "silverfish");
     const RAVAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "ravager");
     const ENDERMITE_TEX: &[&[ResourceId]] = tex_table!("endermite" => "endermite");
+    const TADPOLE_TEX: &[&[ResourceId]] = tex_table!("tadpole" => "tadpole");
+    // Indexed by `VexRenderState.isCharging`.
+    const VEX_TEX: &[&[ResourceId]] = tex_table!("illager" => "vex", "vex_charging");
     const DRAGON_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon");
     const DRAGON_EYES_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon_eyes");
     const ENDERMAN_TEX: &[&[ResourceId]] = tex_table!("enderman" => "enderman");
@@ -2296,6 +2306,23 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![],
             baby_overlays: vec![],
         },
+        // Vanilla `TadpoleRenderer`: no layers.
+        MobDef {
+            kind: EntityKind::Tadpole,
+            anim: AnimationType::Tadpole,
+            adult: vec![opaque(entity_model::bake_tadpole_model(), TADPOLE_TEX, 16)],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        MobDef {
+            kind: EntityKind::Vex,
+            anim: AnimationType::Vex,
+            adult: vec![translucent(entity_model::bake_vex_model(), VEX_TEX, 32)],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
         MobDef {
             kind: EntityKind::Enderman,
             anim: AnimationType::Enderman,
@@ -2750,7 +2777,13 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
+    // The texture was `spit.png` on 1.21.11 and older.
+    const LLAMA_SPIT_TEX: &[&[ResourceId]] = &[&[
+        resource_id!("minecraft:textures/entity/llama/llama_spit.png"),
+        resource_id!("minecraft:textures/entity/llama/spit.png"),
+    ]];
     const MINECART_TEX: &[&[ResourceId]] = tex_table!("minecart" => "minecart");
+    const EVOKER_FANGS_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker_fangs");
     const SHULKER_BULLET_TEX: &[&[ResourceId]] = tex_table!("shulker" => "spark");
     // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
     const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
@@ -2758,6 +2791,10 @@ fn mob_definitions() -> Vec<MobDef> {
         "lime_cushion", "pink_cushion", "gray_cushion", "light_gray_cushion", "cyan_cushion",
         "purple_cushion", "blue_cushion", "brown_cushion", "green_cushion", "red_cushion",
         "black_cushion");
+    const LEASH_KNOT_TEX: &[&[ResourceId]] = &[&[
+        resource_id!("minecraft:textures/entity/lead_knot/lead_knot.png"),
+        resource_id!("minecraft:textures/entity/lead_knot.png"),
+    ]];
     const PILLAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "pillager");
     const VINDICATOR_TEX: &[&[ResourceId]] = tex_table!("illager" => "vindicator");
     const EVOKER_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker");
@@ -2953,6 +2990,25 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
         ),
+        single(
+            EntityKind::LeashKnot,
+            AnimationType::Static,
+            opaque(entity_model::bake_leash_knot_model(), LEASH_KNOT_TEX, 32),
+        ),
+        single(
+            EntityKind::LlamaSpit,
+            AnimationType::Static,
+            opaque(entity_model::bake_llama_spit_model(), LLAMA_SPIT_TEX, 64),
+        ),
+        single(
+            EntityKind::EvokerFangs,
+            AnimationType::EvokerFangs,
+            opaque(
+                entity_model::bake_evoker_fangs_model(),
+                EVOKER_FANGS_TEX,
+                64,
+            ),
+        ),
         // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent`
         // over it.
         MobDef {
@@ -2971,6 +3027,12 @@ fn mob_definitions() -> Vec<MobDef> {
             )],
             baby_overlays: vec![],
         },
+        // `SkullModelBase`: `entityTranslucent`.
+        single(
+            EntityKind::WitherSkull,
+            AnimationType::Static,
+            translucent(entity_model::bake_wither_skull_model(), WITHER_TEX, 64),
+        ),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
@@ -3580,6 +3642,20 @@ impl EntityRenderer {
             AnimationType::Endermite => {
                 entity_model::compute_endermite_anim(model, info.age_in_ticks)
             }
+            AnimationType::Tadpole => {
+                entity_model::compute_tadpole_anim(model, info.age_in_ticks, info.is_in_water)
+            }
+            AnimationType::Vex => entity_model::compute_vex_anim(
+                model,
+                &entity_model::VexState {
+                    head_x_rot_deg: info.head_x_rot_deg,
+                    local_head_y_rot_deg: local_head_y,
+                    age_in_ticks: info.age_in_ticks,
+                    is_charging: info.variant_index != 0,
+                    item_in_right_hand: info.held_items[0].is_some(),
+                    item_in_left_hand: info.held_items[1].is_some(),
+                },
+            ),
             AnimationType::Silverfish => {
                 entity_model::compute_silverfish_anim(model, info.age_in_ticks)
             }
@@ -3919,6 +3995,9 @@ impl EntityRenderer {
                 info.rowing_time_right,
             ),
             AnimationType::Arrow => entity_model::compute_arrow_anim(model, info.arrow_shake),
+            AnimationType::EvokerFangs => {
+                entity_model::compute_evoker_fangs_anim(model, info.bite_progress)
+            }
             AnimationType::ArmorStand => {
                 entity_model::compute_armor_stand_anim(model, &info.armor_stand)
             }
@@ -4039,15 +4118,23 @@ impl EntityRenderer {
                 | EntityKind::Evoker
                 | EntityKind::Illusioner
                 | EntityKind::ArmorStand
+                | EntityKind::Vex
         ) {
             return None;
         }
         let [right, left] = self.part_frames(info, anchor, ["right_arm", "left_arm"])?;
         // `ItemInHandLayer.useBabyOffset`: never for an armor stand.
         let baby_offset = info.is_baby && info.entity_kind != EntityKind::ArmorStand;
+        let to_hand = |right_arm: bool| {
+            if info.entity_kind == EntityKind::Vex {
+                entity_model::vex_hand_transform(right_arm)
+            } else {
+                glam::Mat4::IDENTITY
+            }
+        };
         Some([
-            right * held_item::arm_to_item(true, baby_offset),
-            left * held_item::arm_to_item(false, baby_offset),
+            right * to_hand(true) * held_item::arm_to_item(true, baby_offset),
+            left * to_hand(false) * held_item::arm_to_item(false, baby_offset),
         ])
     }
 

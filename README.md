@@ -14,6 +14,8 @@
 
 ---
 
+## DO NOT DOWNLOAD FROM `pommemc.com` or other sites!! You will get a virus!! The *only* official places to get Pomme are on this GitHub page or on [pomme.rs](https://pomme.rs/#download)!! All other sites are trying to scam you!!
+
 Pomme contains no Mojang code, and joins vanilla servers from 1.20 through 26.3.
 
 <p align="center">

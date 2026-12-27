@@ -16,7 +16,7 @@ use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
 use crate::app::phases::{Gfx, spawner};
 use crate::app::{TICK_RATE, input};
-use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, SoundRef};
+use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, CATEGORY_WEATHER, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
     UploadHandle, UploadStatus, upload_result,
@@ -349,6 +349,10 @@ pub struct GameState {
     pub riding_vehicle_id: Option<i32>,
     /// Every vehicle's passengers, in `SetPassengers` order.
     pub vehicle_passengers: HashMap<i32, Vec<i32>>,
+    /// Each leashed entity's holder, from `set_entity_link` (vanilla
+    /// `Leashable.LeashData.delayedLeashHolderId`); the holder may spawn
+    /// after the link.
+    pub leash_holders: HashMap<i32, i32>,
     /// The yaw the local player's vehicle turned it by this tick, eased in by
     /// the camera (vanilla's `yRotO` to `yRot`).
     pub rider_yaw_turn: f32,
@@ -398,6 +402,9 @@ pub struct GameState {
     pub environment_probe: crate::world::environment::EnvironmentProbe,
     /// The biomes around the camera, as of the latest tick.
     pub biome_weights: crate::world::environment::BiomeWeights,
+    /// `ClientLevel.skyFlashTime`, in ticks.
+    pub sky_flash_time: i32,
+    pub hide_lightning_flashes: bool,
     /// Vanilla `LightmapRenderStateExtractor.blockLightFlicker`.
     pub block_light_flicker: f32,
     /// Set by the test harness's `deterministic` step.
@@ -546,7 +553,13 @@ impl GameState {
             &self.biome_weights,
             sky.rain(),
             sky.thunder(),
+            self.sky_flashing(),
         )
+    }
+
+    /// `ClientLevel.getSkyFlashTime() > 0`.
+    pub fn sky_flashing(&self) -> bool {
+        self.sky_flash_time > 0 && !self.hide_lightning_flashes
     }
 
     /// Vanilla `EnvironmentAttributeProbe.tick`'s biome sampling around the
@@ -707,6 +720,7 @@ impl GameState {
             controlled_vehicle_id: None,
             riding_vehicle_id: None,
             vehicle_passengers: HashMap::new(),
+            leash_holders: HashMap::new(),
             rider_yaw_turn: 0.0,
             vignette_brightness: 1.0,
             interaction: InteractionState::new(),
@@ -731,6 +745,8 @@ impl GameState {
             environment: Default::default(),
             environment_probe: Default::default(),
             biome_weights: Default::default(),
+            sky_flash_time: 0,
+            hide_lightning_flashes: false,
             block_light_flicker: 0.0,
             deterministic: false,
             hold_packets: false,
@@ -3384,6 +3400,28 @@ fn run_ticks(
                 camera_pos,
             );
         }
+        // `LightningBolt.tick`'s sounds and `setSkyFlashTime(2)`.
+        for (id, at) in game.non_living_store.take_strikes() {
+            if game.silent_entities.contains(&id) {
+                continue;
+            }
+            for (event, volume, pitch) in [
+                ("entity.lightning_bolt.thunder", 10000.0, 0.8),
+                ("entity.lightning_bolt.impact", 2.0, 0.5),
+            ] {
+                core.audio.play_world_sound(
+                    &SoundRef::event(event),
+                    CATEGORY_WEATHER,
+                    at,
+                    volume,
+                    pitch + fastrand::f32() * 0.2,
+                    fastrand::u64(..),
+                );
+            }
+        }
+        if game.non_living_store.take_sky_flash() {
+            game.sky_flash_time = SKY_FLASH_TIME;
+        }
         // `Level.tickBlockEntities`, which ends `tickEntities`.
         crate::world::conduit::tick_conduits(
             &mut game.chunk_store,
@@ -3566,6 +3604,7 @@ pub fn update_game(
 
     game.drain_and_upload_meshes(&mut gfx.renderer);
 
+    game.hide_lightning_flashes = core.menu.hide_lightning_flashes;
     // Sky time ticks unconditionally so it keeps flowing in menus.
     core.time_tick_accumulator = (core.time_tick_accumulator + dt).min(1.0);
     while core.time_tick_accumulator >= TICK_RATE {
@@ -3575,6 +3614,8 @@ pub fn update_game(
         game.clocks.tick(game.sky_state.game_time);
         game.sync_day_time();
         game.sample_biomes(gfx.renderer.camera_render_position());
+        // `EnvironmentAttributeProbe` reads the level after its tick.
+        game.sky_flash_time = (game.sky_flash_time - 1).max(0);
         game.environment_probe.tick(game.resolve_environment());
         core.time_tick_accumulator -= TICK_RATE;
     }
@@ -5545,6 +5586,7 @@ pub fn update_game(
                     breeze: extras.breeze,
                     shulker: extras.shulker,
                     arrow_shake: 0.0,
+                    bite_progress: 0.0,
                     crystal_shows_bottom: true,
                     crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
                         super::end_crystal::dragon_beam(
@@ -5760,6 +5802,11 @@ pub fn update_game(
 
     let flames =
         super::flame::Flames::new(gfx.renderer.uv_map(), gfx.renderer.camera_orientation());
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu.render_distance.min(game.server_render_distance)
+    } else {
+        core.menu.render_distance
+    };
     let non_living = if benchmark_running {
         super::non_living::NonLivingRenders::default()
     } else {
@@ -5771,6 +5818,7 @@ pub fn update_game(
             orientation: gfx.renderer.camera_orientation(),
             camera_rot: gfx.renderer.camera_rotation_deg(),
             partial: partial_tick,
+            view_scale: super::non_living::view_scale(effective_rd),
             flames,
             block_render: game.block_registry.render_view(),
             mesh_dispatcher: &game.mesh_dispatcher,
@@ -5813,6 +5861,27 @@ pub fn update_game(
                 info.light,
             );
         }
+    }
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu.render_distance.min(game.server_render_distance)
+    } else {
+        core.menu.render_distance
+    };
+    if !benchmark_running {
+        super::leash::push_ropes(
+            &mut custom_quads,
+            &super::leash::View {
+                game,
+                world_light: &world_light,
+                partial: partial_tick,
+                main_hand_right: core.menu.main_hand_right(),
+                first_person: gfx.renderer.is_first_person(),
+                camera: gfx.renderer.camera_render_position(),
+                frustum: gfx.renderer.frustum_planes(),
+                anchor,
+                render_distance: effective_rd,
+            },
+        );
     }
     let mut shadow_casters = if core.menu.entity_shadows && !benchmark_running {
         shadow_casters(
@@ -6099,11 +6168,6 @@ pub fn update_game(
             .extract(partial_tick, gfx.renderer.camera_anchor(), &world_light)
     };
 
-    let effective_rd = if game.server_render_distance > 0 {
-        core.menu.render_distance.min(game.server_render_distance)
-    } else {
-        core.menu.render_distance
-    };
     // `EntityRenderer.extractNameTags` with the living renderers'
     // `shouldShowName`.
     // TODO: an entity carrying passengers hides its name (Pomme doesn't link
@@ -6577,6 +6641,8 @@ mod dropped_item_tests {
     }
 }
 
+/// `LightningBolt.tick`'s `setSkyFlashTime` argument.
+const SKY_FLASH_TIME: i32 = 2;
 /// `BlockEntityRenderer.getViewDistance`'s default.
 const BLOCK_ENTITY_VIEW_DISTANCE: f64 = 64.0;
 
@@ -7413,8 +7479,8 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::Wither => wither_extras(e, alpha),
-        // `GhastRenderer.getTextureLocation`.
-        EntityKind::Ghast => EntityExtras {
+        // `GhastRenderer` and `VexRenderer.getTextureLocation`.
+        EntityKind::Ghast | EntityKind::Vex => EntityExtras {
             variant_index: e.is_charging as u32,
             ..Default::default()
         },
@@ -8396,7 +8462,7 @@ fn sky_partial_tick(core: &AppCore) -> f32 {
 
 /// Vanilla `LightmapRenderStateExtractor.extract`, which samples the
 /// attribute probe at the frame's partial tick.
-/// TODO: night vision, darkness, boss fog and the lightning and end flashes.
+/// TODO: night vision, darkness, boss fog and the end flash.
 fn lightmap_info(game: &GameState, brightness: f32, partial_tick: f32) -> LightmapInfo {
     let attributes = game.environment_probe.at(partial_tick);
     let with = |rgb: glam::Vec3, w: f32| rgb.extend(w).to_array();
