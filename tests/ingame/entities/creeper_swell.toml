@@ -1,0 +1,38 @@
+# A lit creeper swells, wider than tall and wobbling, over its client-side
+# 30 ticks; the server's long fuse keeps it from exploding first.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1440.5 -60 4.5 180 10"
+
+[[step]]
+expect = { block = "grass_block", at = [1440, -61, 0] }
+
+[[step]]
+chat = "/summon creeper 1440.5 -60 0.5 {NoAI:1b,Silent:1b,Fuse:400s,Tags:[\"creeper_swell\"]}"
+
+[[step]]
+expect = { entity = "creeper" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "unlit"
+
+[[step]]
+chat = "/data merge entity @e[type=creeper,tag=creeper_swell,limit=1] {ignited:1b}"
+
+[[step]]
+wait_ms = 2500
+
+[[step]]
+screenshot = "swollen"
+
+[[step]]
+chat = "/kill @e[tag=creeper_swell]"

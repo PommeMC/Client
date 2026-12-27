@@ -1,0 +1,39 @@
+# Obfuscated text swaps each glyph for a random one of the same width every
+# frame without moving the text after it: the title's plain end stays put
+# from frame to frame.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/title @a times 0 200 0"
+
+[[step]]
+chat = '/title @a title {"text":"","extra":[{"text":"aaaaaa","obfuscated":true},{"text":"|END"}]}'
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "frame_1"
+
+[[step]]
+wait_ticks = 3
+
+[[step]]
+screenshot = "frame_2"
+
+[[step]]
+wait_ticks = 3
+
+[[step]]
+screenshot = "frame_3"
+
+[[step]]
+chat = "/title @a reset"
+
+[[step]]
+chat = "/title @a clear"
+
+[[step]]
+expect = { hud = { title = "" } }

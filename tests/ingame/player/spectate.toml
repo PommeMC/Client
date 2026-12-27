@@ -6,9 +6,6 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/gamemode spectator"
 
 [[step]]
@@ -29,10 +26,6 @@ chat = "/spectate @e[tag=spectated,limit=1] @s"
 
 [[step]]
 expect = { player = { spectating = "creeper" } }
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
 
 [[step]]
 screenshot = "creeper_view"

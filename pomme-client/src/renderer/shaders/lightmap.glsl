@@ -16,9 +16,14 @@ vec4 sample_lightmap(vec2 uv) {
 }
 
 // A light lane (`LightLevels::lane`): block + sky * 256, each 0..240. A
-// negative lane is one of vanilla's EMISSIVE layers, which skip the lightmap.
+// negative lane is one of vanilla's EMISSIVE layers, which skip the lightmap;
+// one at or above `NO_CARDINAL_LIGHTING` (the Rust const's value) skips the
+// per-face shading.
+const float NO_CARDINAL_LIGHTING = 65536.0;
+
 vec4 light_lane_color(float lane) {
     if (lane < 0.0) return vec4(1.0);
+    lane = mod(lane, NO_CARDINAL_LIGHTING);
     return sample_lightmap(vec2(mod(lane, 256.0), floor(lane / 256.0)));
 }
 

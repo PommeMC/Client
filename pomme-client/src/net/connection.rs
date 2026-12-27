@@ -1,24 +1,23 @@
-use azalea_protocol::address::ServerAddr;
-use azalea_protocol::packets::ClientIntention;
-use azalea_protocol::packets::config::{ClientboundConfigPacket, ServerboundConfigPacket};
-use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
-use azalea_protocol::packets::login::c_hello::ClientboundHello;
-use azalea_protocol::packets::login::s_hello::ServerboundHello;
-use azalea_protocol::packets::login::s_key::ServerboundKey;
-use azalea_protocol::packets::login::s_login_acknowledged::ServerboundLoginAcknowledged;
-use azalea_protocol::packets::login::{ClientboundLoginPacket, ServerboundLoginPacket};
-use azalea_protocol::read::{ReadPacketError, deserialize_packet};
 use crossbeam_channel::Sender;
+use pomme_protocol::configuration::{ConfigPacket, ServerboundConfig};
+use pomme_protocol::lifecycle::LifecyclePacket;
+use pomme_protocol::login::{self, LoginPacket, ServerboundLogin};
+use pomme_protocol::serverbound::GamePacket;
+use pomme_protocol::status::ClientIntent;
+use pomme_protocol::tags::Tags;
 use pomme_protocol::{Direction, PacketTable, Phase};
 use thiserror::Error;
 use tokio::sync::mpsc;
 
 use super::NetworkEvent;
+use super::address::ServerAddr;
 use super::chat::ChatPacketError;
 use super::chat_security::{ChatSender, ProfileKeyPair};
+use super::config_wire::{ConfigFrame, Registries};
 use super::conn::{Conn, MemoryEnd, RawWriter};
-use super::handler::{handle_game_packet, handle_raw_game_packet, send_ordered};
+use super::handler::{handle_raw_game_packet, send_ordered};
 use super::sender::{Outbound, PacketSender};
+use crate::chat_component::ComponentText;
 use crate::ui::server_dialog::DialogRegistry;
 use crate::world::block::BlockStateTable;
 
@@ -31,7 +30,10 @@ pub enum ConnectionError {
     Connect(std::io::Error),
 
     #[error("packet read error: {0}")]
-    Read(#[from] Box<ReadPacketError>),
+    Read(#[from] super::frame::FrameError),
+
+    #[error("packet read error: {0}")]
+    Decode(#[from] pomme_protocol::codec::DecodeError),
 
     #[error("packet write error: {0}")]
     Write(#[from] std::io::Error),
@@ -142,14 +144,12 @@ pub async fn connect_to_server(
 
     let (mut conn, wire) = match transport {
         Transport::Remote { server, protocol } => {
-            let server_addr: ServerAddr = server
-                .as_str()
-                .try_into()
-                .map_err(|_| ConnectionError::InvalidAddress(server.clone()))?;
+            let server_addr = ServerAddr::parse(&server)
+                .ok_or_else(|| ConnectionError::InvalidAddress(server.clone()))?;
             let wire = negotiate_wire_version(&server_addr, protocol).await?;
             select_block_protocol(&event_tx, wire);
             (
-                super::resolve::connect(&server_addr, ClientIntention::Login).await?,
+                super::resolve::connect(&server_addr, ClientIntent::Login).await?,
                 wire,
             )
         }
@@ -160,18 +160,20 @@ pub async fn connect_to_server(
             adopt_wire_protocol(protocol);
             select_block_protocol(&event_tx, protocol);
             let mut conn = Conn::from_memory(end);
-            super::resolve::send_intention(&mut conn, "localhost", 0, ClientIntention::Login)
-                .await?;
+            super::resolve::send_intention(&mut conn, "localhost", 0, ClientIntent::Login).await?;
             (conn, protocol)
         }
     };
 
-    let hello = ServerboundLoginPacket::Hello(ServerboundHello {
+    conn.translation =
+        super::translate::TranslationSession::for_protocol(wire).map(std::sync::Arc::new);
+
+    let frame = ServerboundLogin::Hello {
         name: username.clone(),
-        profile_id: uuid,
-    });
-    let frame = serialize_frame(&hello)?;
-    let frame = match super::translate::active() {
+        profile_id: uuid.as_u128(),
+    }
+    .encode();
+    let frame = match conn.translation.as_deref() {
         Some(t) => t.translate_outbound_login_frame(frame),
         None => frame,
     };
@@ -191,10 +193,14 @@ pub async fn connect_to_server(
     // 1.20.1 and older have no configuration phase: the server enters play as
     // soon as it has sent the profile, and the registries ride in the game
     // login packet rather than in registry_data packets.
-    let no_config = super::translate::active().is_some_and(|t| t.no_config_phase());
+    let no_config = conn
+        .translation
+        .as_deref()
+        .is_some_and(|t| t.no_config_phase());
     if !no_config {
-        conn.write_packet(ServerboundLoginAcknowledged {}).await?;
+        send_login(&mut conn, ServerboundLogin::LoginAcknowledged).await?;
     }
+    send_ordered(&event_tx, NetworkEvent::LoggedIn);
 
     let joined = if no_config {
         tracing::info!("Skipping configuration phase");
@@ -256,7 +262,7 @@ struct Joined {
 
 /// What a configuration phase leaves the session with.
 struct Configured {
-    registries: std::sync::Arc<azalea_core::registry_holder::RegistryHolder>,
+    registries: std::sync::Arc<crate::net::registry_holder::RegistryHolder>,
     dialogs: std::sync::Arc<DialogRegistry>,
 }
 
@@ -265,11 +271,12 @@ struct Configured {
 /// game loop to replay. That frame is the first the server sends after the
 /// profile (`PlayerList.placeNewPlayer`), with no acknowledgement in between.
 async fn read_inline_registries(conn: &mut Conn) -> Result<Joined, ConnectionError> {
-    use azalea_core::registry_holder::RegistryHolder;
-
     let login = conn.reader.read().await?;
     super::capture::record(Phase::Game, &login);
-    let translation = super::translate::active().expect("translation for a config-less version");
+    let translation = conn
+        .translation
+        .as_deref()
+        .expect("translation for a config-less version");
     let Some(frames) = translation.split_login_registries(&login) else {
         // A server that turns the join away here does it with a play-phase
         // disconnect, the login phase having already ended.
@@ -283,19 +290,19 @@ async fn read_inline_registries(conn: &mut Conn) -> Result<Joined, ConnectionErr
         ));
     };
 
-    let mut registry_holder = RegistryHolder::default();
+    let mut registries = Registries::default();
     for frame in frames {
-        match deserialize_packet::<ClientboundConfigPacket>(&mut std::io::Cursor::new(&frame)) {
-            Ok(ClientboundConfigPacket::RegistryData(p)) => {
-                registry_holder.append(p.registry_id, p.entries);
-            }
-            Ok(_) => {}
-            Err(e) => skip_malformed_packet(e)?,
+        if let Some(ConfigFrame::Config(ConfigPacket::RegistryData(data))) =
+            super::config_wire::read_or_skip(&frame)
+        {
+            registries
+                .append_or_skip(crate::version::session_protocol(), data)
+                .map_err(ConnectionError::Disconnected)?;
         }
     }
     Ok(Joined {
         configured: Configured {
-            registries: std::sync::Arc::new(registry_holder),
+            registries: std::sync::Arc::new(registries.holder),
             dialogs: Default::default(),
         },
         deferred_login: Some(login),
@@ -324,7 +331,7 @@ async fn negotiate_wire_version(
         None => {
             let probe = async {
                 let (status, _) = super::resolve::request_status(server_addr).await.ok()?;
-                Some(status.version.protocol)
+                Some(status.version?.protocol)
             };
             tokio::time::timeout(std::time::Duration::from_secs(5), probe)
                 .await
@@ -386,62 +393,64 @@ async fn login_sequence(
     access_token: Option<&str>,
 ) -> Result<uuid::Uuid, ConnectionError> {
     loop {
-        // Read the raw frame ourselves so older-version layouts can be
-        // rewritten before the typed decode (26.1's login_finished lacks the
-        // trailing session id).
+        // Older-version layouts are rewritten before the decode (26.1's
+        // login_finished lacks the trailing session id).
         let raw = conn.reader.read().await?;
         super::capture::record(Phase::Login, &raw);
-        let raw = match super::translate::active() {
+        let raw = match conn.translation.as_deref() {
             Some(t) => t.translate_login_frame(raw),
             None => raw,
         };
-        let packet: ClientboundLoginPacket = deserialize_packet(&mut std::io::Cursor::new(&raw))?;
+        let packet = login::read_frame(&raw)?;
         tracing::info!("Login packet: {:?}", std::mem::discriminant(&packet));
         match packet {
-            ClientboundLoginPacket::Hello(p) => {
-                handle_encryption(conn, &p, uuid, access_token).await?;
+            LoginPacket::Hello(hello) => {
+                handle_encryption(conn, &hello, uuid, access_token).await?;
             }
-            ClientboundLoginPacket::LoginCompression(p) => {
-                conn.set_compression_threshold(p.compression_threshold);
-                tracing::info!(
-                    "Compression enabled (threshold: {})",
-                    p.compression_threshold
-                );
+            LoginPacket::Compression(threshold) => {
+                conn.set_compression_threshold(threshold);
+                tracing::info!("Compression enabled (threshold: {threshold})");
             }
-            ClientboundLoginPacket::LoginFinished(p) => {
-                tracing::info!(
-                    "Login success: {} ({})",
-                    p.game_profile.name,
-                    p.game_profile.uuid
-                );
-                return Ok(p.game_profile.uuid);
+            LoginPacket::Finished(finished) => {
+                let id = uuid::Uuid::from_u128(finished.profile.id);
+                tracing::info!("Login success: {} ({id})", finished.profile.name);
+                return Ok(id);
             }
-            ClientboundLoginPacket::LoginDisconnect(p) => {
-                return Err(ConnectionError::Disconnected(format!("{}", p.reason)));
+            LoginPacket::Disconnect(reason) => {
+                let reason = crate::ui::text::component_from_json(&reason).plain_text();
+                return Err(ConnectionError::Disconnected(
+                    crate::ui::text::strip_formatting(&reason),
+                ));
             }
-            ClientboundLoginPacket::CookieRequest(p) => {
-                conn.write_packet(
-                    azalea_protocol::packets::login::s_cookie_response::ServerboundCookieResponse {
-                        key: p.key,
-                        payload: None,
-                    },
+            // TODO: vanilla answers from the cookies an earlier transfer
+            // stored.
+            LoginPacket::CookieRequest(key) => {
+                send_login(
+                    conn,
+                    ServerboundLogin::CookieResponse { key, payload: None },
                 )
                 .await?;
             }
-            _ => {
-                tracing::debug!("Login packet: {:?}", std::mem::discriminant(&packet));
+            // Vanilla `handleCustomQuery`: every query is answered as not
+            // understood, which a server waiting on one needs to carry on.
+            LoginPacket::CustomQuery { transaction_id } => {
+                send_login(conn, ServerboundLogin::CustomQueryAnswer { transaction_id }).await?;
             }
         }
     }
 }
 
+async fn send_login(conn: &mut Conn, packet: ServerboundLogin) -> std::io::Result<()> {
+    conn.writer.write(&packet.encode()).await
+}
+
 async fn handle_encryption(
     conn: &mut Conn,
-    hello: &ClientboundHello,
+    hello: &login::Hello,
     uuid: &uuid::Uuid,
     access_token: Option<&str>,
 ) -> Result<(), ConnectionError> {
-    let e = azalea_crypto::encrypt(&hello.public_key, &hello.challenge)
+    let e = super::crypt::key_exchange(&hello.public_key, &hello.challenge)
         .map_err(ConnectionError::Encryption)?;
 
     if hello.should_authenticate {
@@ -461,11 +470,11 @@ async fn handle_encryption(
         tracing::info!("Server does not require authentication");
     }
 
-    conn.write_packet(ServerboundKey {
-        key_bytes: e.encrypted_public_key,
+    let key = ServerboundLogin::Key {
+        key: e.encrypted_secret_key,
         encrypted_challenge: e.encrypted_challenge,
-    })
-    .await?;
+    };
+    send_login(conn, key).await?;
 
     conn.set_encryption_key(e.secret_key);
     tracing::info!("Encryption enabled");
@@ -484,12 +493,8 @@ async fn config_sequence(
     // returns the original registries unchanged in that case).
     previous: Option<&Configured>,
 ) -> Result<Configured, ConnectionError> {
-    use azalea_core::registry_holder::RegistryHolder;
-    use azalea_protocol::packets::config::*;
-
-    let mut registry_holder = RegistryHolder::default();
-    let mut received_registry_data = false;
-    let mut selected_known_packs = false;
+    let protocol = crate::version::session_protocol();
+    let mut registries = Registries::default();
     let mut received_dialog_tags = None;
     let mut received_timeline_tags = None;
 
@@ -497,32 +502,17 @@ async fn config_sequence(
     // listener; a reconfiguration sends neither.
     if previous.is_none() {
         // Some servers key off the brand.
-        write_config_packet(
-            conn,
-            ServerboundConfigPacket::CustomPayload(s_custom_payload::ServerboundCustomPayload {
-                identifier: "minecraft:brand".into(),
-                data: super::brand_payload().into(),
-            }),
-        )
-        .await?;
-
-        write_config_packet(
-            conn,
-            ServerboundConfigPacket::ClientInformation(
-                s_client_information::ServerboundClientInformation {
-                    information: super::client_information(
-                        view_distance,
-                        chat_options,
-                        skin_options,
-                    ),
-                },
-            ),
-        )
-        .await?;
+        let brand = GamePacket::CustomPayload {
+            id: "minecraft:brand".into(),
+            data: super::brand_payload(),
+        };
+        write_config_packet(conn, &brand).await?;
+        let information = super::client_information(view_distance, chat_options, skin_options);
+        write_config_packet(conn, &GamePacket::ClientInformation(information)).await?;
     }
 
-    // Config frames are read raw so older wire versions translate (765's
-    // registry_data fans out into several frames, hence the queue).
+    // Older wire versions translate each frame first (765's registry_data
+    // fans out into several, hence the queue).
     let mut pending = std::collections::VecDeque::new();
     loop {
         let packet = if let Some(packet) = pending.pop_front() {
@@ -530,15 +520,9 @@ async fn config_sequence(
         } else {
             tokio::select! {
                 raw = conn.reader.read() => {
-                    let raw = match raw {
-                        Ok(raw) => raw,
-                        Err(e) => {
-                            skip_malformed_packet(e)?;
-                            continue;
-                        }
-                    };
+                    let raw = raw?;
                     super::capture::record(Phase::Configuration, &raw);
-                    let frames = match super::translate::active() {
+                    let frames = match conn.translation.as_deref() {
                         Some(t) => t.translate_config_frame(raw),
                         None => vec![raw],
                     };
@@ -550,12 +534,7 @@ async fn config_sequence(
                         ) {
                             continue;
                         }
-                        match deserialize_packet::<ClientboundConfigPacket>(
-                            &mut std::io::Cursor::new(&frame),
-                        ) {
-                            Ok(packet) => pending.push_back(packet),
-                            Err(e) => skip_malformed_packet(e)?,
-                        }
+                        pending.extend(super::config_wire::read_or_skip(&frame));
                     }
                     continue;
                 }
@@ -569,22 +548,9 @@ async fn config_sequence(
                             write_config_frame(conn, frame).await?;
                         }
                     } else if let Outbound::Packet(packet) = outbound
-                        && let ServerboundGamePacket::ResourcePack(p) = *packet
+                        && matches!(*packet, GamePacket::ResourcePack { .. })
                     {
-                        use azalea_protocol::packets::config::s_resource_pack as config_pack;
-                        use azalea_protocol::packets::game::s_resource_pack as game_pack;
-                        let action = match p.action {
-                            game_pack::Action::SuccessfullyLoaded => config_pack::Action::SuccessfullyLoaded,
-                            game_pack::Action::Declined => config_pack::Action::Declined,
-                            game_pack::Action::FailedDownload => config_pack::Action::FailedDownload,
-                            game_pack::Action::Accepted => config_pack::Action::Accepted,
-                            game_pack::Action::InvalidUrl => config_pack::Action::InvalidUrl,
-                            game_pack::Action::FailedReload => config_pack::Action::FailedReload,
-                            game_pack::Action::Discarded => config_pack::Action::Discarded,
-                        };
-                        write_config_packet(conn, ServerboundConfigPacket::ResourcePack(
-                            config_pack::ServerboundResourcePack { id: p.id, action },
-                        )).await?;
+                        write_config_packet(conn, &packet).await?;
                     }
                     // Anything else is discarded: vanilla defers its outbound
                     // queue, but pomme's game keeps ticking through a
@@ -594,76 +560,43 @@ async fn config_sequence(
             }
         };
         match packet {
-            ClientboundConfigPacket::RegistryData(p) => {
-                received_registry_data = true;
-                // The server omits the data of every entry the pack we claimed
-                // carries, so fill those in before azalea drops them.
-                let entries = if selected_known_packs {
-                    super::known_packs::fill_known_entries(
-                        crate::version::session_protocol(),
-                        &p.registry_id,
-                        p.entries,
-                    )
-                    .map_err(ConnectionError::Disconnected)?
-                } else {
-                    p.entries
-                };
-                registry_holder.append(p.registry_id, entries);
-            }
-            ClientboundConfigPacket::UpdateTags(p) => {
+            ConfigFrame::Config(ConfigPacket::RegistryData(data)) => registries
+                .append_or_skip(protocol, data)
+                .map_err(ConnectionError::Disconnected)?,
+            ConfigFrame::Tags(tags) => {
                 // A later packet replaces an earlier one's tags per registry.
-                if let Some(tags) = registry_tags(&p.tags, &dialog_registry_key()) {
+                if let Some(tags) = registry_tags(&tags, DIALOG_REGISTRY) {
                     received_dialog_tags = Some(tags);
                 }
-                if let Some(tags) =
-                    registry_tags(&p.tags, &super::environment_wire::TIMELINE_REGISTRY.into())
+                if let Some(tags) = registry_tags(&tags, super::environment_wire::TIMELINE_REGISTRY)
                 {
                     received_timeline_tags = Some(tags);
                 }
-                forward_tags(event_tx, &p.tags);
+                forward_tags(event_tx, &tags);
             }
-            ClientboundConfigPacket::SelectKnownPacks(p) => {
-                // Vanilla `handleSelectKnownPacks`: claim the offered packs we
-                // have ourselves, so the server can skip their registry data.
-                let known_packs = super::known_packs::select_packs(
-                    crate::version::session_protocol(),
-                    &p.known_packs,
-                );
-                selected_known_packs = !known_packs.is_empty();
-                write_config_packet(
-                    conn,
-                    ServerboundConfigPacket::SelectKnownPacks(
-                        s_select_known_packs::ServerboundSelectKnownPacks { known_packs },
-                    ),
-                )
-                .await?;
+            ConfigFrame::Config(ConfigPacket::EnabledFeatures(features)) => send_ordered(
+                event_tx,
+                NetworkEvent::EnabledFeatures {
+                    minecart_improvements: features
+                        .iter()
+                        .any(|feature| feature == MINECART_IMPROVEMENTS_FEATURE),
+                },
+            ),
+            ConfigFrame::Config(ConfigPacket::SelectKnownPacks(offered)) => {
+                let known = registries.select_packs(protocol, &offered);
+                write_config_frame(conn, ServerboundConfig::SelectKnownPacks(known).encode())
+                    .await?;
             }
-            ClientboundConfigPacket::KeepAlive(p) => {
-                write_config_packet(
-                    conn,
-                    ServerboundConfigPacket::KeepAlive(s_keep_alive::ServerboundKeepAlive {
-                        id: p.id,
-                    }),
-                )
-                .await?;
+            ConfigFrame::Lifecycle(LifecyclePacket::KeepAlive(id)) => {
+                write_config_packet(conn, &GamePacket::KeepAlive { id }).await?;
             }
-            ClientboundConfigPacket::Ping(p) => {
-                write_config_packet(
-                    conn,
-                    ServerboundConfigPacket::Pong(s_pong::ServerboundPong { id: p.id }),
-                )
-                .await?;
+            ConfigFrame::Lifecycle(LifecyclePacket::Ping(id)) => {
+                write_config_packet(conn, &GamePacket::Pong { id }).await?;
             }
-            ClientboundConfigPacket::FinishConfiguration(_) => {
-                write_config_packet(
-                    conn,
-                    ServerboundConfigPacket::FinishConfiguration(
-                        s_finish_configuration::ServerboundFinishConfiguration {},
-                    ),
-                )
-                .await?;
+            ConfigFrame::Config(ConfigPacket::FinishConfiguration) => {
+                write_config_frame(conn, ServerboundConfig::FinishConfiguration.encode()).await?;
                 return Ok(match previous {
-                    Some(previous) if !received_registry_data => Configured {
+                    Some(previous) if !registries.received => Configured {
                         registries: previous.registries.clone(),
                         dialogs: match received_dialog_tags {
                             Some(tags) => std::sync::Arc::new(previous.dialogs.with_tags(tags)),
@@ -674,89 +607,55 @@ async fn config_sequence(
                     // keep the previous resolution.
                     _ => {
                         super::environment_wire::resolve_timeline_tags(
-                            &mut registry_holder,
+                            &mut registries.holder,
                             &received_timeline_tags.unwrap_or_default(),
                         );
                         Configured {
                             dialogs: std::sync::Arc::new(dialog_registry(
-                                &registry_holder,
+                                &registries.holder,
                                 received_dialog_tags.unwrap_or_default(),
                             )),
-                            registries: std::sync::Arc::new(registry_holder),
+                            registries: std::sync::Arc::new(registries.holder),
                         }
                     }
                 });
             }
-            ClientboundConfigPacket::Disconnect(p) => {
-                return Err(ConnectionError::Disconnected(format!("{}", p.reason)));
+            ConfigFrame::Lifecycle(LifecyclePacket::Disconnect(reason)) => {
+                return Err(ConnectionError::Disconnected(
+                    super::lifecycle_wire::disconnect_reason(&reason),
+                ));
             }
-            ClientboundConfigPacket::CookieRequest(p) => {
-                write_config_packet(
-                    conn,
-                    ServerboundConfigPacket::CookieResponse(
-                        s_cookie_response::ServerboundCookieResponse {
-                            key: p.key,
-                            payload: None,
-                        },
-                    ),
-                )
-                .await?;
+            // TODO: vanilla answers from the cookies an earlier transfer
+            // stored.
+            ConfigFrame::Config(ConfigPacket::CookieRequest(key)) => {
+                let response = ServerboundConfig::CookieResponse { key, payload: None };
+                write_config_frame(conn, response.encode()).await?;
             }
-            ClientboundConfigPacket::ResourcePackPush(p) => {
-                tracing::info!(
-                    "Server pushing resource pack {} (required: {})",
-                    p.id,
-                    p.required
-                );
-                send_ordered(
-                    event_tx,
-                    NetworkEvent::ResourcePackPush {
-                        id: p.id,
-                        url: p.url.clone(),
-                        hash: p.hash.clone(),
-                        required: p.required,
-                    },
-                );
-                write_config_packet(
-                    conn,
-                    ServerboundConfigPacket::ResourcePack(
-                        s_resource_pack::ServerboundResourcePack {
-                            id: p.id,
-                            action: s_resource_pack::Action::Accepted,
-                        },
-                    ),
-                )
-                .await?;
+            ConfigFrame::ResourcePack(packet) => {
+                super::resource_pack_wire::handle_resource_pack_packet(packet, event_tx);
             }
-            ClientboundConfigPacket::ResourcePackPop(p) => {
-                tracing::info!("Server popping resource pack {:?}", p.id);
-                send_ordered(event_tx, NetworkEvent::ResourcePackPop { id: p.id });
-            }
-            _ => {
-                tracing::debug!("Config packet: {:?}", std::mem::discriminant(&packet));
-            }
+            // The other lifecycle packets belong to the game phase.
+            ConfigFrame::Lifecycle(_) => {}
         }
     }
 }
 
 /// The synced biome registry, in protocol-id order.
 pub(crate) fn biome_registry(
-    holder: &azalea_core::registry_holder::RegistryHolder,
-) -> Option<&azalea_core::registry_holder::RegistryType<simdnbt::owned::NbtCompound>> {
-    holder
-        .extra
-        .get(&azalea_registry::identifier::Identifier::new(
-            "minecraft:worldgen/biome",
-        ))
+    holder: &crate::net::registry_holder::RegistryHolder,
+) -> Option<&crate::net::registry_holder::Registry> {
+    holder.get(&pomme_registry::identifier::Identifier::new(
+        "minecraft:worldgen/biome",
+    ))
 }
 
 /// How many biomes chunk sections can name.
-pub(crate) fn biome_count(holder: &azalea_core::registry_holder::RegistryHolder) -> usize {
+pub(crate) fn biome_count(holder: &crate::net::registry_holder::RegistryHolder) -> usize {
     biome_registry(holder).map_or(0, |registry| registry.map.len())
 }
 
 fn extract_biome_climate(
-    holder: &azalea_core::registry_holder::RegistryHolder,
+    holder: &crate::net::registry_holder::RegistryHolder,
 ) -> std::collections::HashMap<u32, crate::renderer::chunk::mesher::BiomeClimate> {
     use crate::renderer::chunk::mesher::{BiomeClimate, GrassColorModifier, int_to_rgb};
 
@@ -837,11 +736,10 @@ fn nbt_color_from_compound(compound: &simdnbt::owned::NbtCompound, key: &str) ->
 }
 
 pub(super) fn chat_types_from_registry_holder(
-    holder: &azalea_core::registry_holder::RegistryHolder,
+    holder: &crate::net::registry_holder::RegistryHolder,
 ) -> super::chat::ChatTypeRegistry {
-    let key: azalea_registry::identifier::Identifier = "minecraft:chat_type".into();
+    let key: pomme_registry::identifier::Identifier = "minecraft:chat_type".into();
     let entries = holder
-        .extra
         .get(&key)
         .map(|registry| registry.map.values().cloned().collect())
         .unwrap_or_default();
@@ -849,16 +747,19 @@ pub(super) fn chat_types_from_registry_holder(
 }
 
 /// The registry the dialog glyphs and holders resolve against.
-fn dialog_registry_key() -> azalea_registry::identifier::Identifier {
-    "minecraft:dialog".into()
+const DIALOG_REGISTRY: &str = "minecraft:dialog";
+/// `FeatureFlags.MINECART_IMPROVEMENTS`, which `useExperimentalMovement` reads.
+const MINECART_IMPROVEMENTS_FEATURE: &str = "minecraft:minecart_improvements";
+
+fn dialog_registry_key() -> pomme_registry::identifier::Identifier {
+    DIALOG_REGISTRY.into()
 }
 
 fn dialog_registry(
-    holder: &azalea_core::registry_holder::RegistryHolder,
+    holder: &crate::net::registry_holder::RegistryHolder,
     tags: std::collections::HashMap<String, Vec<usize>>,
 ) -> DialogRegistry {
     let entries = holder
-        .extra
         .get(&dialog_registry_key())
         .map(|registry| {
             registry
@@ -873,43 +774,52 @@ fn dialog_registry(
 
 /// One registry's tags from an `update_tags` packet, if it has any.
 fn registry_tags(
-    tags: &azalea_protocol::common::tags::TagMap,
-    registry: &azalea_registry::identifier::Identifier,
+    tags: &Tags,
+    registry: &str,
 ) -> Option<std::collections::HashMap<String, Vec<usize>>> {
-    let tags = tags.0.get(registry)?;
     Some(
-        tags.iter()
-            .map(|tag| {
-                let entries = tag
-                    .elements
+        tags.get(registry)?
+            .iter()
+            .map(|(name, elements)| {
+                let entries = elements
                     .iter()
                     .filter_map(|&id| usize::try_from(id).ok())
                     .collect();
-                (tag.name.to_string(), entries)
+                (name.clone(), entries)
             })
             .collect(),
     )
 }
 
-/// Forwards the `minecraft:block` tags of an `update_tags` packet, if it has
-/// any.
-fn forward_tags(event_tx: &Sender<NetworkEvent>, tags: &azalea_protocol::common::tags::TagMap) {
+/// Forwards the item and `minecraft:block` tags of an `update_tags` packet,
+/// and the placeable paintings.
+fn forward_tags(event_tx: &Sender<NetworkEvent>, tags: &Tags) {
     send_ordered(
         event_tx,
         NetworkEvent::ItemTags(super::recipe_wire::item_tags(tags)),
     );
-    let key: azalea_registry::identifier::Identifier = "minecraft:block".into();
-    let Some(tags) = tags.0.get(&key) else {
+    if let Some(paintings) = tags.get(super::PAINTING_VARIANT_REGISTRY) {
+        let placeable = paintings
+            .iter()
+            .find(|(name, _)| name.as_str() == "minecraft:placeable")
+            .map(|(_, elements)| elements.clone())
+            .unwrap_or_default();
+        send_ordered(event_tx, NetworkEvent::PlaceablePaintings(placeable));
+    }
+    let Some(tags) = tags.get("minecraft:block") else {
         return;
     };
     let tags = tags
         .iter()
-        .map(|tag| (tag.name.to_string(), tag.elements.clone()))
+        .map(|(name, elements)| (name.clone(), elements.clone()))
         .collect();
     send_ordered(event_tx, NetworkEvent::BlockTags { tags });
 }
 
-fn nbt_string_from_compound(compound: &simdnbt::owned::NbtCompound, key: &str) -> Option<String> {
+pub(crate) fn nbt_string_from_compound(
+    compound: &simdnbt::owned::NbtCompound,
+    key: &str,
+) -> Option<String> {
     compound.get(key).and_then(|v| match v {
         simdnbt::owned::NbtTag::String(s) => Some(s.to_string()),
         _ => None,
@@ -965,7 +875,8 @@ async fn game_loop(
         NetworkEvent::DialogRegistry(configured.dialogs.clone()),
     );
 
-    let translation = super::translate::active();
+    let translation_session = conn.translation.clone();
+    let translation = translation_session.as_deref();
     let mut inbound_chat =
         super::chat::InboundChat::for_protocol(crate::version::session_protocol());
     let mut chat_tick = tokio::time::interval(std::time::Duration::from_millis(50));
@@ -973,24 +884,18 @@ async fn game_loop(
     if deferred_login.is_some() {
         // 1.20.1 sends both from its login handler, where later versions send
         // them in the configuration phase (ClientPacketListener.handleLogin).
-        let info = ServerboundGamePacket::ClientInformation(
-            azalea_protocol::packets::game::s_client_information::ServerboundClientInformation {
-                client_information: super::client_information(
-                    view_distance,
-                    chat_options,
-                    skin_options,
-                ),
-            },
-        );
-        write_game_frame(&mut conn.writer, translation, serialize_frame(&info)?).await?;
+        let info = GamePacket::ClientInformation(super::client_information(
+            view_distance,
+            chat_options,
+            skin_options,
+        ));
+        write_game_frame(&mut conn.writer, translation, info.encode()).await?;
 
-        let brand = ServerboundGamePacket::CustomPayload(
-            azalea_protocol::packets::game::s_custom_payload::ServerboundCustomPayload {
-                identifier: "minecraft:brand".into(),
-                data: super::brand_payload().into(),
-            },
-        );
-        write_game_frame(&mut conn.writer, translation, serialize_frame(&brand)?).await?;
+        let brand = GamePacket::CustomPayload {
+            id: "minecraft:brand".into(),
+            data: super::brand_payload(),
+        };
+        write_game_frame(&mut conn.writer, translation, brand.encode()).await?;
     }
     loop {
         let raw = if let Some(raw) = deferred_login.take() {
@@ -1001,9 +906,8 @@ async fn game_loop(
             // server on a bounded pipe can deadlock; split the writer out.
             tokio::select! {
                 Some(out) = outbound_rx.recv() => {
-                    if let Some(frame) = outbound_frame(out, translation, &mut chat, &shared_tree)? {
-                        write_game_frame(&mut conn.writer, translation, frame).await?;
-                    }
+                    write_outbound(&mut conn.writer, out, translation, &mut chat, &shared_tree)
+                        .await?;
                     continue;
                 }
                 Some(key_pair) = key_pair_rx.recv() => {
@@ -1019,13 +923,7 @@ async fn game_loop(
                 raw = conn.reader.read() => raw,
             }
         };
-        let raw = match raw {
-            Ok(raw) => raw,
-            Err(e) => {
-                skip_malformed_packet(e)?;
-                continue;
-            }
-        };
+        let raw = raw?;
         super::capture::record(Phase::Game, &raw);
         if let Some(flag) = translation.and_then(|t| t.server_data_secure_chat(&raw)) {
             super::lifecycle_wire::send_secure_chat(flag, event_tx);
@@ -1067,70 +965,68 @@ async fn game_loop(
                 block_state_table,
                 &configured.registries,
                 &sender,
+                &shared_tree,
                 &mut batch_size_calculator,
                 event_tx,
             )
         {
             continue;
         }
-        match deserialize_packet::<ClientboundGamePacket>(&mut std::io::Cursor::new(&raw)) {
-            Ok(mut packet) => {
-                if matches!(packet, ClientboundGamePacket::StartConfiguration(_)) {
-                    // Vanilla clears the client level before acknowledging
-                    // (ClientPacketListener.handleConfigurationStart); chat
-                    // survives the transition, block tags don't. Whatever the
-                    // game queued goes first, then the pending chat
-                    // acknowledgement.
-                    // TODO: chat events still in flight to the game thread
-                    // miss this ack; the next login resets the tracker anyway.
-                    send_ordered(event_tx, NetworkEvent::Reconfiguring);
-                    while let Ok(out) = outbound_rx.try_recv() {
-                        if let Some(frame) =
-                            outbound_frame(out, translation, &mut chat, &shared_tree)?
-                        {
-                            write_game_frame(&mut conn.writer, translation, frame).await?;
-                        }
-                    }
-                    if let Some(frame) = chat.flush_ack() {
-                        write_game_frame(&mut conn.writer, translation, frame).await?;
-                    }
-                    let ack = ServerboundGamePacket::ConfigurationAcknowledged(
-                        azalea_protocol::packets::game::s_configuration_acknowledged::ServerboundConfigurationAcknowledged,
-                    );
-                    write_game_frame(&mut conn.writer, translation, serialize_frame(&ack)?).await?;
-                    let next = config_sequence(
-                        &mut conn,
-                        view_distance,
-                        chat_options,
-                        skin_options,
+        match super::read_raw_frame(&raw, START_CONFIGURATION) {
+            Some(Ok(())) => {
+                // Vanilla clears the client level before acknowledging
+                // (ClientPacketListener.handleConfigurationStart); chat
+                // survives the transition, block tags don't. Whatever the
+                // game queued goes first, then the pending chat
+                // acknowledgement.
+                // TODO: chat events still in flight to the game thread
+                // miss this ack; the next login resets the tracker anyway.
+                send_ordered(event_tx, NetworkEvent::Reconfiguring);
+                while let Ok(out) = outbound_rx.try_recv() {
+                    write_outbound(&mut conn.writer, out, translation, &mut chat, &shared_tree)
+                        .await?;
+                }
+                if let Some(frame) = chat.flush_ack() {
+                    write_game_frame(&mut conn.writer, translation, frame).await?;
+                }
+                let ack = GamePacket::ConfigurationAcknowledged.encode();
+                write_game_frame(&mut conn.writer, translation, ack).await?;
+                let next = config_sequence(
+                    &mut conn,
+                    view_distance,
+                    chat_options,
+                    skin_options,
+                    event_tx,
+                    &mut outbound_rx,
+                    Some(&configured),
+                )
+                .await?;
+                if !std::sync::Arc::ptr_eq(&next.registries, &configured.registries) {
+                    chat_types = chat_types_from_registry_holder(&next.registries);
+                    send_ordered(event_tx, NetworkEvent::Registries(next.registries.clone()));
+                    send_ordered(
                         event_tx,
-                        &mut outbound_rx,
-                        Some(&configured),
-                    )
-                    .await?;
-                    if !std::sync::Arc::ptr_eq(&next.registries, &configured.registries) {
-                        chat_types = chat_types_from_registry_holder(&next.registries);
-                        send_ordered(event_tx, NetworkEvent::Registries(next.registries.clone()));
-                        send_ordered(
-                            event_tx,
-                            NetworkEvent::BiomeColors {
-                                colors: extract_biome_climate(&next.registries),
-                            },
-                        );
-                    }
-                    if !std::sync::Arc::ptr_eq(&next.dialogs, &configured.dialogs) {
-                        send_ordered(event_tx, NetworkEvent::DialogRegistry(next.dialogs.clone()));
-                    }
-                    configured = next;
-                    continue;
+                        NetworkEvent::BiomeColors {
+                            colors: extract_biome_climate(&next.registries),
+                        },
+                    );
                 }
-                if let Some(t) = translation
-                    && !t.remap_inbound(&mut packet)
-                {
-                    continue;
+                if !std::sync::Arc::ptr_eq(&next.dialogs, &configured.dialogs) {
+                    send_ordered(event_tx, NetworkEvent::DialogRegistry(next.dialogs.clone()));
                 }
-                if let ClientboundGamePacket::UpdateTags(p) = &packet {
-                    if let Some(tags) = registry_tags(&p.tags, &dialog_registry_key()) {
+                configured = next;
+                continue;
+            }
+            Some(Err(e)) => {
+                tracing::warn!("Skipping malformed start_configuration packet: {e}");
+                continue;
+            }
+            None => {}
+        }
+        if let Some(tags) = super::read_raw_frame(&raw, pomme_protocol::tags::read) {
+            match tags {
+                Ok(tags) => {
+                    if let Some(tags) = registry_tags(&tags, DIALOG_REGISTRY) {
                         configured.dialogs =
                             std::sync::Arc::new(configured.dialogs.with_tags(tags));
                         send_ordered(
@@ -1138,41 +1034,52 @@ async fn game_loop(
                             NetworkEvent::DialogRegistry(configured.dialogs.clone()),
                         );
                     }
-                    forward_tags(event_tx, &p.tags);
+                    forward_tags(event_tx, &tags);
                 }
-                handle_game_packet(
-                    &packet,
-                    &sender,
-                    event_tx,
-                    &configured.registries,
-                    &shared_tree,
-                );
+                Err(e) => tracing::warn!("Skipping malformed update_tags packet: {e}"),
             }
-            Err(e) => skip_malformed_packet(e)?,
         }
     }
 }
 
-/// The frame one queued outbound item writes, if any.
+/// `start_configuration`, which carries nothing.
+pub(super) const START_CONFIGURATION: super::RawRead<()> =
+    |name, _| (name == "start_configuration").then_some(Ok(()));
+
+/// Writes what one queued outbound item sends, if anything.
+async fn write_outbound(
+    writer: &mut RawWriter,
+    out: Outbound,
+    translation: Option<&super::translate::TranslationSession>,
+    chat: &mut ChatSender,
+    tree: &crate::net::commands::SharedCommandTree,
+) -> Result<(), ConnectionError> {
+    if let Outbound::UseSwing(hand) = out {
+        // Already the wire version's frame: the native one has no such packet.
+        if let Some(frame) = translation.and_then(|t| t.use_swing_frame(hand)) {
+            writer.write(&frame).await?;
+        }
+        return Ok(());
+    }
+    if let Some(frame) = outbound_frame(out, translation, chat, tree)? {
+        write_game_frame(writer, translation, frame).await?;
+    }
+    Ok(())
+}
+
+/// The native-layout frame one queued outbound item writes, if any.
 fn outbound_frame(
     out: Outbound,
-    translation: Option<&super::translate::Translation>,
+    translation: Option<&super::translate::TranslationSession>,
     chat: &mut ChatSender,
     tree: &crate::net::commands::SharedCommandTree,
 ) -> Result<Option<Vec<u8>>, ConnectionError> {
     Ok(match out {
         Outbound::Packet(mut packet) => {
-            // Pomme encodes creative slots itself in vanilla's layout; a wire
-            // version with an item grammar translates that encoding.
-            if let ServerboundGamePacket::SetCreativeModeSlot(p) = &*packet
-                && translation.is_none_or(|t| t.translates_items())
-            {
-                return Ok(Some(super::item_codec::creative_slot_frame(p)));
-            }
             if let Some(t) = translation {
                 t.remap_outbound(&mut packet);
             }
-            Some(serialize_frame(&*packet)?)
+            Some(packet.encode())
         }
         Outbound::Raw(bytes) => Some(bytes),
         Outbound::ChatInput(input) => match chat.encode_input(&input, tree.lock().as_deref()) {
@@ -1187,6 +1094,7 @@ fn outbound_frame(
             None
         }
         Outbound::ChatMark(mark) => chat.mark(*mark),
+        Outbound::UseSwing(_) => None,
         Outbound::CustomClick { id, payload } => {
             custom_click_frame(Phase::Game, &id, payload.as_ref())
         }
@@ -1214,18 +1122,10 @@ fn custom_click_frame(
         .ok()
 }
 
-fn serialize_frame<P: azalea_protocol::packets::ProtocolPacket + std::fmt::Debug>(
-    packet: &P,
-) -> Result<Vec<u8>, ConnectionError> {
-    azalea_protocol::write::serialize_packet(packet)
-        .map(Vec::from)
-        .map_err(|e| ConnectionError::Write(std::io::Error::other(e)))
-}
-
 /// Writes one native-layout frame, translating it for other wire versions.
 async fn write_game_frame(
     writer: &mut RawWriter,
-    translation: Option<&super::translate::Translation>,
+    translation: Option<&super::translate::TranslationSession>,
     frame: Vec<u8>,
 ) -> Result<(), ConnectionError> {
     let frames = match translation {
@@ -1238,19 +1138,23 @@ async fn write_game_frame(
     Ok(())
 }
 
-/// Writes one native-layout configuration packet, translating it for other
-/// wire versions (767 down: id remaps, suppression of packets the wire version
-/// lacks, and the few layout rewrites in `translate_outbound_config_frame`).
-async fn write_config_packet(
-    conn: &mut Conn,
-    packet: ServerboundConfigPacket,
-) -> Result<(), ConnectionError> {
-    write_config_frame(conn, serialize_frame(&packet)?).await
+/// Writes a packet configuration shares with the game phase.
+async fn write_config_packet(conn: &mut Conn, packet: &GamePacket) -> Result<(), ConnectionError> {
+    let frame = packet
+        .encode_in(Phase::Configuration)
+        .unwrap_or_else(|| panic!("{} isn't a configuration packet", packet.name()));
+    write_config_frame(conn, frame).await
 }
 
-/// [`write_config_packet`] for an already-encoded native-layout frame.
+/// Writes one native-layout configuration frame, translating it for other
+/// wire versions (767 down: id remaps, suppression of packets the wire version
+/// lacks, and the few layout rewrites in `translate_outbound_config_frame`).
 async fn write_config_frame(conn: &mut Conn, frame: Vec<u8>) -> Result<(), ConnectionError> {
-    let frame = match super::translate::active().filter(|t| t.translates_config()) {
+    let frame = match conn
+        .translation
+        .as_deref()
+        .filter(|t| t.translates_config())
+    {
         Some(t) => match t.translate_outbound_config_frame(frame) {
             Some(frame) => frame,
             None => return Ok(()),
@@ -1258,20 +1162,6 @@ async fn write_config_frame(conn: &mut Conn, frame: Vec<u8>) -> Result<(), Conne
         None => frame,
     };
     Ok(conn.writer.write(&frame).await?)
-}
-
-/// Recoverable decode errors skip the packet; anything else tears down the
-/// connection.
-fn skip_malformed_packet(err: Box<ReadPacketError>) -> Result<(), ConnectionError> {
-    match &*err {
-        ReadPacketError::Parse { .. }
-        | ReadPacketError::UnknownPacketId { .. }
-        | ReadPacketError::LeftoverData { .. } => {
-            tracing::warn!("Skipping malformed packet: {err}");
-            Ok(())
-        }
-        _ => Err(err.into()),
-    }
 }
 
 fn friendly_error_reason(err: &ConnectionError) -> String {
@@ -1298,15 +1188,77 @@ mod tests {
 
     use super::*;
 
+    /// Clientbound packet `name` of `phase`: its id, then `payload`.
+    fn frame(phase: Phase, name: &str, payload: &[u8]) -> Vec<u8> {
+        let id = PacketTable::native().id(phase, Direction::Clientbound, name);
+        let mut frame = Vec::new();
+        pomme_protocol::wire::write_varint(&mut frame, id.unwrap());
+        frame.extend(payload);
+        frame
+    }
+
+    /// Game-phase `update_tags` and `start_configuration` read raw, from the
+    /// game's own `update_tags`.
+    #[test]
+    fn game_tags_and_start_configuration_read_raw() {
+        let additions = "minecraft:pause_screen_additions".to_owned();
+        let update = frame(
+            Phase::Game,
+            "update_tags",
+            &pomme_protocol::vanilla_fixtures::case("update_tags/two_registries"),
+        );
+        let tags = crate::net::read_raw_frame(&update, pomme_protocol::tags::read)
+            .unwrap()
+            .unwrap();
+        let expected: Tags = [
+            (
+                "minecraft:block".to_owned(),
+                [
+                    ("minecraft:logs".to_owned(), vec![1, 300]),
+                    ("minecraft:empty".to_owned(), vec![]),
+                ]
+                .into(),
+            ),
+            (
+                DIALOG_REGISTRY.to_owned(),
+                [(additions.clone(), vec![2])].into(),
+            ),
+        ]
+        .into();
+        assert_eq!(tags, expected);
+        assert!(crate::net::read_raw_frame(&update, START_CONFIGURATION).is_none());
+
+        assert_eq!(
+            registry_tags(&tags, DIALOG_REGISTRY),
+            Some([(additions, vec![2])].into())
+        );
+        let (tx, rx) = crossbeam_channel::unbounded();
+        forward_tags(&tx, &tags);
+        assert!(rx.try_iter().any(|event| matches!(
+            event,
+            NetworkEvent::BlockTags { tags } if tags.contains(&("minecraft:logs".to_owned(), vec![1, 300]))
+        )));
+
+        assert!(matches!(
+            crate::net::read_raw_frame(
+                &frame(Phase::Game, "start_configuration", &[]),
+                START_CONFIGURATION
+            ),
+            Some(Ok(()))
+        ));
+    }
+
     /// A server that accepts pomme's known-pack claim sends the biomes as ids
     /// alone; the climate the mesher colours with then comes entirely from the
     /// embedded elements.
     #[test]
     fn filled_biome_entries_carry_their_climate() {
-        use azalea_registry::identifier::Identifier;
+        use pomme_registry::identifier::Identifier;
 
-        let holder = crate::net::known_packs::filled_holder("worldgen/biome");
-        let plains_id = holder.extra[&Identifier::new("minecraft:worldgen/biome")]
+        let holder = crate::net::known_packs::filled_holder(NATIVE.protocol, "worldgen/biome")
+            .expect("biomes fill");
+        let plains_id = biome_registry(&holder)
+            .expect("biomes")
             .map
             .get_index_of(&Identifier::new("minecraft:plains"))
             .expect("plains biome") as u32;
@@ -1402,25 +1354,51 @@ mod tests {
         ));
     }
 
-    /// The whole join over an in-memory pipe, against a peer that sends only
-    /// the two frames the client actually requires: login finished, then
-    /// finish configuration. No registry data, no compression, no encryption.
     #[tokio::test]
     async fn joins_an_integrated_server_over_the_pipe() {
-        use azalea_auth::game_profile::GameProfile;
-        use azalea_protocol::packets::config::c_finish_configuration::ClientboundFinishConfiguration;
-        use azalea_protocol::packets::handshake::ServerboundHandshakePacket;
-        use azalea_protocol::packets::login::c_login_finished::ClientboundLoginFinished;
+        joins_over_the_pipe(false).await;
+    }
+
+    /// The server asks for encryption without authentication: everything
+    /// after the client's key is encrypted both ways.
+    #[tokio::test]
+    async fn joins_a_server_that_turns_encryption_on() {
+        joins_over_the_pipe(true).await;
+    }
+
+    /// The whole join over an in-memory pipe, against a peer that sends only
+    /// the frames the client actually requires: the hello when `encrypted`,
+    /// login finished, then finish configuration. No registry data and no
+    /// compression.
+    async fn joins_over_the_pipe(encrypted: bool) {
+        use pomme_protocol::codec::Reader;
+        use pomme_protocol::wire::{write_utf, write_varint};
         use uuid::Uuid;
 
         use crate::net::conn::memory_pipes;
 
-        /// The next packet the client sent, in whichever phase the caller
-        /// names.
-        async fn sent<P: azalea_protocol::packets::ProtocolPacket + std::fmt::Debug>(
-            peer: &mut Conn,
-        ) -> P {
-            peer.read_packet().await.unwrap()
+        /// The payload of the next packet the client sent, which is `name`
+        /// of `phase`.
+        async fn sent(peer: &mut Conn, phase: Phase, name: &str) -> Vec<u8> {
+            let frame = peer.reader.read().await.unwrap();
+            let mut r = Reader::new(&frame);
+            assert_eq!(
+                PacketTable::native().name_of(phase, Direction::Serverbound, r.varint().unwrap()),
+                Some(name)
+            );
+            frame[r.pos()..].to_vec()
+        }
+
+        async fn send(peer: &mut Conn, phase: Phase, name: &str, payload: &[u8]) {
+            peer.writer
+                .write(&frame(phase, name, payload))
+                .await
+                .unwrap();
+        }
+
+        fn byte_array(out: &mut Vec<u8>, bytes: &[u8]) {
+            write_varint(out, bytes.len() as u32);
+            out.extend(bytes);
         }
 
         let (client_end, server_end) = memory_pipes();
@@ -1447,54 +1425,59 @@ mod tests {
             packet_rx,
         ));
 
-        assert!(matches!(
-            sent(&mut peer).await,
-            ServerboundHandshakePacket::Intention(p) if p.protocol_version == NATIVE.protocol
-        ));
-        assert!(matches!(
-            sent(&mut peer).await,
-            ServerboundLoginPacket::Hello(p) if p.name == "Steve"
-        ));
+        let intention = sent(&mut peer, Phase::Handshake, "intention").await;
+        assert_eq!(Reader::new(&intention).var_i32(), Ok(NATIVE.protocol));
+        let hello = sent(&mut peer, Phase::Login, "hello").await;
+        assert_eq!(Reader::new(&hello).utf(16), Ok("Steve"));
 
-        peer.write_packet(ClientboundLoginFinished {
-            game_profile: GameProfile::new(Uuid::nil(), "Steve".to_owned()),
-            session_id: Uuid::nil(),
-        })
-        .await
-        .unwrap();
+        if encrypted {
+            let server = crate::net::crypt::ServerKey::new();
+            let challenge = [7, 3, 9, 1];
+            // An empty server id, the key, the challenge, and no
+            // authentication.
+            let mut hello = vec![0];
+            byte_array(&mut hello, &server.public_key);
+            byte_array(&mut hello, &challenge);
+            hello.push(0);
+            send(&mut peer, Phase::Login, "hello", &hello).await;
 
-        assert!(matches!(
-            sent(&mut peer).await,
-            ServerboundLoginPacket::LoginAcknowledged(_)
-        ));
-        assert!(matches!(
-            sent(&mut peer).await,
-            ServerboundConfigPacket::CustomPayload(p) if p.identifier.to_string() == "minecraft:brand"
-        ));
-        assert!(matches!(
-            sent(&mut peer).await,
-            ServerboundConfigPacket::ClientInformation(p) if p.information.view_distance == 8
-        ));
+            let key = sent(&mut peer, Phase::Login, "key").await;
+            let mut r = Reader::new(&key);
+            let secret = server.decrypt(r.byte_array(256).unwrap());
+            assert_eq!(server.decrypt(r.byte_array(256).unwrap()), challenge);
+            peer.set_encryption_key(secret.try_into().unwrap());
+        }
 
-        peer.write_packet(ClientboundFinishConfiguration)
-            .await
-            .unwrap();
+        // Steve's profile with no properties, then the session id.
+        let mut finished = Uuid::nil().as_bytes().to_vec();
+        write_utf(&mut finished, "Steve");
+        finished.push(0);
+        finished.extend(Uuid::nil().as_bytes());
+        send(&mut peer, Phase::Login, "login_finished", &finished).await;
 
-        assert!(matches!(
-            sent(&mut peer).await,
-            ServerboundConfigPacket::FinishConfiguration(_)
-        ));
+        sent(&mut peer, Phase::Login, "login_acknowledged").await;
+        let brand = sent(&mut peer, Phase::Configuration, "custom_payload").await;
+        assert_eq!(Reader::new(&brand).identifier(), Ok("minecraft:brand"));
+        let information = sent(&mut peer, Phase::Configuration, "client_information").await;
+        let mut r = Reader::new(&information);
+        r.utf(16).unwrap();
+        assert_eq!(r.u8(), Ok(8), "the view distance");
 
-        // Protocol selection precedes configuration; the remaining events
-        // arrive as soon as configuration ends, before any game packet.
+        send(&mut peer, Phase::Configuration, "finish_configuration", &[]).await;
+        sent(&mut peer, Phase::Configuration, "finish_configuration").await;
+
+        // Protocol selection and the end of login precede configuration; the
+        // remaining events arrive as soon as configuration ends, before any
+        // game packet.
         let events: Vec<_> = std::iter::from_fn(|| event_rx.recv().ok())
-            .take(3)
+            .take(4)
             .collect();
         assert!(
             matches!(events[0], NetworkEvent::ProtocolSelected { protocol } if protocol == NATIVE.protocol)
         );
-        assert!(matches!(events[1], NetworkEvent::BiomeColors { .. }));
-        assert!(matches!(events[2], NetworkEvent::Connected));
+        assert!(matches!(events[1], NetworkEvent::LoggedIn));
+        assert!(matches!(events[2], NetworkEvent::BiomeColors { .. }));
+        assert!(matches!(events[3], NetworkEvent::Connected));
 
         client.abort();
     }

@@ -17,12 +17,14 @@ use crate::app::state_slot::StateSlot;
 
 pub mod action;
 
+pub mod controls;
 pub mod input_key;
 pub mod key_bindings;
 mod metadata;
 pub mod touch;
 
 pub use action::Action;
+pub use controls::ControlOptions;
 pub use input_key::InputKey;
 pub use key_bindings::KeyBindings;
 pub use metadata::{ActionId, BindingMetadata, DisplayText, NOT_BOUND, StringId};
@@ -42,6 +44,9 @@ pub const SHORT_RUMBLE_TIME: u32 = 5;
 
 pub struct InputState {
     pub key_bindings: KeyBindings,
+    /// The Controls screen's options, as the menu holds them.
+    pub controls: ControlOptions,
+    toggle_keys: controls::ToggleKeys,
     pressed: HashSet<KeyCode>,
     modifiers: Modifiers,
     /// Ctrl held by a harness `press`, for one frame.
@@ -61,6 +66,15 @@ pub struct InputState {
     /// The key a harness `key_up` let go, for the same handling.
     #[cfg(feature = "test-harness")]
     harness_key_up: Option<KeyCode>,
+    /// The key a harness `key_down` pressed, which stays just pressed into
+    /// the next frame as a real press would, since the harness runs after
+    /// the frame's update.
+    #[cfg(feature = "test-harness")]
+    harness_key_down: Option<KeyCode>,
+    /// Harness `mouse_down` buttons and whether a `mouse_up` came, kept
+    /// into the next frame for the same reason.
+    #[cfg(feature = "test-harness")]
+    harness_mouse: (HashSet<MouseButton>, bool),
     /// Harness `text` waiting for the next frame.
     #[cfg(feature = "test-harness")]
     harness_text: Option<String>,
@@ -70,7 +84,6 @@ pub struct InputState {
     selected_slot: u8,
     left_click: ClickState,
     right_click: ClickState,
-    middle_click: ClickState,
     cursor_pos: (f32, f32),
     cursor_moved: bool,
     menu_scroll: f32,
@@ -78,9 +91,10 @@ pub struct InputState {
     /// A focused text field (anvil rename, creative search) is capturing
     /// keyboard input this frame: letter/digit hotkeys must type, not act.
     pub text_capture: bool,
-    /// A container screen (inventory, chest, creative) is open: it consumes
-    /// hotbar digits and the drop/swap keys, like vanilla screens do.
-    pub menu_capture: bool,
+    /// A screen (a container, the pause menu, the death screen, the title
+    /// screens) is open: it consumes hotbar digits and the drop/swap keys,
+    /// like vanilla screens do.
+    menu_capture: bool,
     /// The player is a spectator: digits drive the spectator menu instead of
     /// the carried slot, and middle click is `key.spectatorHotbar`.
     pub spectator: bool,
@@ -91,7 +105,12 @@ pub struct InputState {
     /// vanilla dispatches GLFW repeats to screens and debug chords.
     just_pressed: HashSet<KeyCode>,
     mouse_buttons_down: HashSet<MouseButton>,
+    /// The mouse buttons whose mappings are down, where `mouse_buttons_down`
+    /// is the buttons themselves.
+    mouse_keys_down: HashSet<MouseButton>,
     mouse_buttons_just_pressed: HashSet<MouseButton>,
+    /// A mouse button went up since the last `end_frame`.
+    mouse_just_released: bool,
     gamepad_buttons_just_pressed: HashSet<(GamepadId, Button)>,
     /// Per-action press counters mirroring vanilla `KeyMapping.click`, so a
     /// key repeating faster than the tick rate still fires once per press.
@@ -118,6 +137,7 @@ pub struct InputState {
     weak_rumble_effect: Option<Effect>,
     strong_rumble_effect: Option<Effect>,
     active_gamepad_id: Option<GamepadId>,
+    gamepad_used_at: std::time::Instant,
     recent_actions: HashMap<Action, bool>,
     touch_actions_down: HashSet<Action>,
     /// Touch taps' releases, held back until the presses have been read.
@@ -184,6 +204,8 @@ impl InputState {
 
         Self {
             key_bindings: KeyBindings::default(),
+            controls: ControlOptions::default(),
+            toggle_keys: controls::ToggleKeys::default(),
             pressed: HashSet::new(),
             modifiers: Modifiers::default(),
             #[cfg(feature = "test-harness")]
@@ -197,6 +219,10 @@ impl InputState {
             #[cfg(feature = "test-harness")]
             harness_key_up: None,
             #[cfg(feature = "test-harness")]
+            harness_key_down: None,
+            #[cfg(feature = "test-harness")]
+            harness_mouse: Default::default(),
+            #[cfg(feature = "test-harness")]
             harness_text: None,
             mouse_delta: (0.0, 0.0),
             cursor_captured: true,
@@ -204,7 +230,6 @@ impl InputState {
             selected_slot: 0,
             left_click: ClickState::default(),
             right_click: ClickState::default(),
-            middle_click: ClickState::default(),
             cursor_pos: (0.0, 0.0),
             cursor_moved: false,
             menu_scroll: 0.0,
@@ -215,7 +240,9 @@ impl InputState {
             spectator_slot_presses: Vec::new(),
             just_pressed: HashSet::new(),
             mouse_buttons_down: HashSet::new(),
+            mouse_keys_down: HashSet::new(),
             mouse_buttons_just_pressed: HashSet::new(),
+            mouse_just_released: false,
             gamepad_buttons_just_pressed: HashSet::new(),
             click_counts: HashMap::new(),
             text_events: Vec::new(),
@@ -235,6 +262,7 @@ impl InputState {
             weak_rumble_effect: weak_effect,
             strong_rumble_effect: strong_effect,
             active_gamepad_id: None,
+            gamepad_used_at: std::time::Instant::now(),
             recent_actions: HashMap::new(),
             touch_actions_down: HashSet::new(),
             tap_releases: Vec::new(),
@@ -279,7 +307,7 @@ impl InputState {
                         should_apply_cursor_grab = true;
                     } else if !game.paused
                         && !game.dead
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && game.player.game_mode != 3
                         && !game.chat.is_open()
                         && game.game_mode_switcher.is_none()
@@ -304,11 +332,15 @@ impl InputState {
                         game.close_sign_editor(&connection.packet_tx);
                         should_apply_cursor_grab = true;
                     } else if game.chunk_load_bench.is_some() {
-                        // Cancel a running benchmark instead of opening the menu;
-                        // update_game restores the render distance next frame.
+                        // Cancel a running benchmark instead of opening the
+                        // menu; update_game restores the render distance next
+                        // frame.
                         game.chunk_load_abort = true;
                         should_apply_cursor_grab = true;
-                    } else if !game.dead && !game.death_screen_open && !game.options_from_game {
+                    } else if let Some(win) = &mut game.win_screen {
+                        // `WinScreen.onClose`: respawns.
+                        win.close();
+                    } else if !game.dead && !game.full_screen_open() && !game.options_from_game {
                         use crate::ui::pause::PauseScreen;
                         if game.inventory_open || game.open_container.is_some() {
                             if !game
@@ -318,8 +350,8 @@ impl InputState {
                                 game.close_menu();
                             }
                         } else if game.paused {
-                            // Step back through the benchmark sub-screens; close
-                            // the menu from the main screen.
+                            // Step back through the benchmark sub-screens;
+                            // close the menu from the main screen.
                             match game.pause_screen {
                                 PauseScreen::ChunkLoader => {
                                     game.pause_screen = PauseScreen::Benchmark
@@ -339,7 +371,7 @@ impl InputState {
                 }
                 if self.action_just_pressed(Action::Close) && !game.dialog_open() {
                     if !game.dead
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && (game.inventory_open || game.open_container.is_some())
                     {
                         game.close_menu();
@@ -354,7 +386,7 @@ impl InputState {
                     self.recent_actions.remove(&Action::Close);
                 }
                 if self.action_just_pressed(Action::ChangePerspective) {
-                    if !game.death_screen_open {
+                    if !game.full_screen_open() {
                         let was_first_person = gfx.renderer.is_first_person();
                         gfx.renderer.cycle_camera_mode();
                         let first_person = gfx.renderer.is_first_person();
@@ -371,10 +403,11 @@ impl InputState {
                         &game.recipe_book,
                         game.recipe_book_screen_active(),
                     ) {
-                        // Vanilla `keyChat` focuses an open recipe book's search.
+                        // Vanilla `keyChat` focuses an open recipe book's
+                        // search.
                         self.text_capture = true;
                     } else if !game.paused
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && !game.gui_open()
                         && !game.chat.is_open()
                     {
@@ -382,8 +415,9 @@ impl InputState {
                             crate::ui::chat::ChatMethod::Message,
                             game.command_tree.as_deref(),
                         );
-                        // The frame flag is written at end of update; set it now
-                        // so keys later in this same event batch already type.
+                        // The frame flag is written at end of update; set it
+                        // now so keys later in this same event batch already
+                        // type.
                         self.text_capture = true;
                         should_apply_cursor_grab = true;
                     }
@@ -392,7 +426,7 @@ impl InputState {
                 }
                 if self.action_just_pressed(Action::OpenCommands) {
                     if !game.paused
-                        && !game.death_screen_open
+                        && !game.full_screen_open()
                         && !game.gui_open()
                         && !game.chat.is_open()
                     {
@@ -436,18 +470,33 @@ impl InputState {
         false
     }
 
+    /// When a gamepad button was last pressed or a stick pushed past half
+    /// way, which rules out a resting stick's drift. Pomme-only: vanilla has
+    /// no gamepad to count as input for its AFK frame limit.
+    pub fn gamepad_used_at(&self) -> std::time::Instant {
+        self.gamepad_used_at
+    }
+
     pub fn on_gamepad_event(&mut self, event: &gilrs::Event) {
         self.active_gamepad_id = Some(event.id);
+        if match event.event {
+            gilrs::EventType::ButtonPressed(..) => true,
+            gilrs::EventType::AxisChanged(_, value, _) => value.abs() > 0.5,
+            _ => false,
+        } {
+            self.gamepad_used_at = std::time::Instant::now();
+        }
 
         if let gilrs::EventType::ButtonReleased(button, _) = event.event {
             self.binding_gamepad_buttons_down
                 .remove(&(event.id, button));
         } else if self.binding_capture {
-            // DualSense triggers can emit an unmapped digital ButtonPressed(Unknown)
-            // before the mapped analog trigger crosses gilrs's press threshold and
-            // emits ButtonPressed(RightTrigger2). Capture accepts the first press,
-            // so ignore Unknown rather than letting the duplicate signal win.
-            // Unknown also cannot distinguish different unmapped physical buttons.
+            // DualSense triggers can emit an unmapped digital
+            // ButtonPressed(Unknown) before the mapped analog trigger crosses
+            // gilrs's press threshold and emits ButtonPressed(RightTrigger2).
+            // Capture accepts the first press, so ignore Unknown rather than
+            // letting the duplicate signal win. Unknown also cannot distinguish
+            // different unmapped physical buttons.
             if let gilrs::EventType::ButtonPressed(button, _) = event.event
                 && button != Button::Unknown
                 && self.binding_gamepad_buttons_down.insert((event.id, button))
@@ -469,7 +518,11 @@ impl InputState {
             gilrs::EventType::ButtonReleased(button, _) => (button, false),
             _ => return,
         };
-        for action in self.bound_actions(InputKey::Controller(button)) {
+        let actions = self.bound_actions(InputKey::Controller(button));
+        if pressed {
+            self.press_toggle_keys(&actions);
+        }
+        for action in actions {
             match action {
                 // TODO: gamepad spectator-menu support (vanilla has none).
                 Action::NextHotbarSlot if pressed && !self.spectator && !self.menu_capture => {
@@ -478,16 +531,14 @@ impl InputState {
                 Action::PreviousHotbarSlot if pressed && !self.spectator && !self.menu_capture => {
                     self.selected_slot = (self.selected_slot + 8) % 9;
                 }
-                Action::Destroy
-                | Action::Use
-                | Action::ToggleInventory
+                Action::Destroy | Action::Use | Action::PickBlock if pressed => self.click(action),
+                Action::ToggleInventory
                 | Action::OpenMenu
                 | Action::ChangePerspective
                 | Action::OpenChat
                 | Action::Close => {
                     self.recent_actions.insert(action, pressed);
                 }
-                Action::PickBlock => self.middle_click.set(pressed),
                 Action::SpectatorHotbar if pressed => self.click_spectator_hotbar(),
                 _ => {}
             }
@@ -537,10 +588,12 @@ impl InputState {
             Action::ToggleInventory => {
                 self.action_just_pressed(action) || self.bound_gamepad_button_down(action)
             }
-            // Controller-only; keyboard Escape closes via OpenMenu and the chat path.
+            // Controller-only; keyboard Escape closes via OpenMenu and the chat
+            // path.
             Action::Close => self.bound_gamepad_button_down(action),
-            // DropItem and SwapOffhand are click-count driven (`consume_click`);
-            // this is their held state only.
+            _ if self.controls.toggles(action) => self.toggle_keys.is_down(action),
+            // DropItem and SwapOffhand are click-count driven
+            // (`consume_click`); this is their held state only.
             Action::Sneak
             | Action::Sprint
             | Action::Destroy
@@ -572,7 +625,7 @@ impl InputState {
     pub fn input_pressed(&self, input: &InputKey) -> bool {
         match input {
             InputKey::Keyboard(key) => self.key_pressed(*key),
-            InputKey::Mouse(button) => self.mouse_buttons_down.contains(button),
+            InputKey::Mouse(button) => self.mouse_keys_down.contains(button),
             InputKey::Controller(button) => self.gamepad_button_down(*button),
         }
     }
@@ -605,8 +658,6 @@ impl InputState {
         self.left_click.just_released = false;
         self.right_click.just_pressed = false;
         self.right_click.just_released = false;
-        self.middle_click.just_pressed = false;
-        self.middle_click.just_released = false;
         self.cursor_moved = false;
 
         // A release in the same pass as its press would overwrite it.
@@ -696,9 +747,60 @@ impl InputState {
         }
     }
 
+    /// Every queued press of `action`, for a caller that loops over them.
+    pub fn take_clicks(&mut self, action: Action) -> u32 {
+        self.click_counts.remove(&action).unwrap_or(0)
+    }
+
     pub fn clear_click_counts(&mut self) {
         self.click_counts.clear();
         self.spectator_slot_presses.clear();
+    }
+
+    /// Vanilla `Gui.setScreen`'s `KeyMapping.releaseAll`: a press made
+    /// before a screen opened was for the world and never reaches the
+    /// screen. The game ticks consume presses, so one made since the last
+    /// tick is still pending when a packet opens a screen. A mouse button
+    /// held through the screen stays released after it, as `setAll` only
+    /// puts the keyboard's keys back down.
+    pub fn screen_opened(&mut self) {
+        self.release_mouse_buttons();
+        self.clear_click_counts();
+        self.clear_just_pressed_actions();
+    }
+
+    /// Whether a screen is up, chat aside, running `screen_opened` when one
+    /// comes up.
+    pub fn set_menu_capture(&mut self, open: bool) {
+        if open && !self.menu_capture {
+            self.screen_opened();
+        }
+        self.menu_capture = open;
+    }
+
+    /// Tells the toggling keys whether a screen is up, chat and text fields
+    /// included.
+    pub fn set_screen_open(&mut self, open: bool) {
+        self.toggle_keys
+            .set_screen_open(open, &self.controls, &self.key_bindings);
+    }
+
+    /// `KeyMapping.resetToggleKeys`, which respawning runs.
+    pub fn reset_toggle_keys(&mut self) {
+        self.toggle_keys.reset();
+    }
+
+    /// `KeyMapping.set(key, true)` reaching the toggling mappings among
+    /// `actions`, which vanilla runs only with no screen open.
+    fn press_toggle_keys(&mut self, actions: &[Action]) {
+        if !self.gameplay() {
+            return;
+        }
+        for &action in actions {
+            if self.controls.toggles(action) {
+                self.toggle_keys.press(action);
+            }
+        }
     }
 
     /// Digit presses queued for the spectator menu since the last tick.
@@ -711,11 +813,18 @@ impl InputState {
     pub fn end_frame(&mut self) {
         self.just_pressed.clear();
         self.mouse_buttons_just_pressed.clear();
+        self.mouse_just_released = false;
         self.gamepad_buttons_just_pressed.clear();
         #[cfg(feature = "test-harness")]
         {
             self.harness_ctrl = false;
             self.harness_released = None;
+            if let Some(code) = self.harness_key_down.take() {
+                self.just_pressed.insert(code);
+            }
+            let (pressed, released) = std::mem::take(&mut self.harness_mouse);
+            self.mouse_buttons_just_pressed = pressed;
+            self.mouse_just_released = released;
             if let Some((code, ctrl, _)) = self.harness_press {
                 self.harness_ctrl = ctrl;
                 self.on_key(code, ElementState::Pressed, false);
@@ -770,15 +879,31 @@ impl InputState {
 
     /// Holds `code` down, or lets it go, as a real key event would.
     #[cfg(feature = "test-harness")]
-    pub fn hold_key(&mut self, code: KeyCode, down: bool) {
+    pub fn hold_key(&mut self, code: KeyCode, down: bool, repeat: bool) {
         let state = if down {
             ElementState::Pressed
         } else {
             ElementState::Released
         };
-        self.on_key(code, state, false);
-        if !down {
+        self.on_key(code, state, repeat);
+        if down {
+            self.harness_key_down = Some(code);
+        } else {
             self.harness_key_up = Some(code);
+        }
+    }
+
+    /// Presses or releases `button` as a real mouse event would.
+    #[cfg(feature = "test-harness")]
+    pub fn harness_mouse_button(&mut self, button: MouseButton, state: ElementState) {
+        self.on_mouse_button(button, state);
+        match state {
+            // Only a press the binding capture didn't take.
+            ElementState::Pressed if self.mouse_buttons_just_pressed.contains(&button) => {
+                self.harness_mouse.0.insert(button);
+            }
+            ElementState::Pressed => {}
+            ElementState::Released => self.harness_mouse.1 = true,
         }
     }
 
@@ -810,51 +935,86 @@ impl InputState {
             ElementState::Pressed => {
                 self.pressed.insert(code);
                 self.just_pressed.insert(code);
-                let actions = self.bound_actions(InputKey::Keyboard(code));
-                // Vanilla `handleKeybinds` visits slots in order: the last
-                // selects, and in spectator each one reaches the menu.
-                if !self.text_capture && !self.menu_capture {
-                    for slot in hotbar_slots(&actions) {
-                        self.select_hotbar(slot);
-                    }
-                }
-                let gameplay = !self.text_capture && !self.menu_capture;
-                for action in actions {
-                    match action {
-                        Action::ToggleInventory if !self.text_capture => {
-                            self.recent_actions.insert(action, true);
-                        }
-                        Action::DropItem
-                        | Action::SwapOffhand
-                        | Action::ToggleSpectatorShaderEffects
-                            if gameplay =>
-                        {
-                            self.click(action);
-                        }
-                        // Screen cancellation follows Escape's route, including
-                        // recipe-book interception, without opening pause in play.
-                        Action::OpenMenu => {
-                            self.recent_actions.insert(Action::OpenMenu, true);
-                        }
-                        Action::Close if self.menu_capture => {
-                            self.recent_actions.insert(Action::OpenMenu, true);
-                        }
-                        Action::ChangePerspective | Action::OpenChat | Action::OpenCommands => {
-                            self.recent_actions.insert(action, true);
-                        }
-                        Action::PickBlock if gameplay => self.middle_click.set(true),
-                        Action::SpectatorHotbar if !self.text_capture => {
-                            self.click_spectator_hotbar();
-                        }
-                        _ => {}
-                    }
-                }
+                self.press_bound_actions(InputKey::Keyboard(code));
             }
             ElementState::Released => {
-                if self.key_bindings.matches_key(Action::PickBlock, code) {
-                    self.middle_click.set(false);
-                }
                 self.pressed.remove(&code);
+            }
+        }
+    }
+
+    /// Lets go of every held key and mouse button, as SDL does under vanilla
+    /// on losing focus; winit sends those releases only on Windows and X11.
+    /// Returns the keys let go, for the game's own release handling.
+    // TODO: held gamepad buttons stay down; SDL drops background gamepad
+    // events by default, gilrs keeps delivering them.
+    pub fn release_all(&mut self) -> Vec<KeyCode> {
+        let keys: Vec<KeyCode> = self
+            .pressed
+            .union(&self.binding_keys_down)
+            .copied()
+            .collect();
+        for &code in &keys {
+            self.on_key(code, ElementState::Released, false);
+        }
+        self.release_mouse_buttons();
+        keys
+    }
+
+    fn release_mouse_buttons(&mut self) {
+        for button in std::mem::take(&mut self.mouse_buttons_down) {
+            self.on_mouse_button(button, ElementState::Released);
+        }
+    }
+
+    /// No screen or text field is taking the input.
+    fn gameplay(&self) -> bool {
+        !self.text_capture && !self.menu_capture
+    }
+
+    /// Vanilla `KeyMapping.click` on a press of `input`, and what
+    /// `handleKeybinds` does with it.
+    fn press_bound_actions(&mut self, input: InputKey) {
+        let actions = self.bound_actions(input);
+        let gameplay = self.gameplay();
+        self.press_toggle_keys(&actions);
+        // Vanilla `handleKeybinds` visits slots in order: the last selects,
+        // and in spectator each one reaches the menu.
+        if gameplay {
+            for slot in hotbar_slots(&actions) {
+                self.select_hotbar(slot);
+            }
+        }
+        for action in actions {
+            match action {
+                Action::ToggleInventory if !self.text_capture => {
+                    self.recent_actions.insert(action, true);
+                }
+                Action::Destroy
+                | Action::Use
+                | Action::PickBlock
+                | Action::DropItem
+                | Action::SwapOffhand
+                | Action::ToggleSpectatorShaderEffects
+                    if gameplay =>
+                {
+                    self.click(action);
+                }
+                // Screen cancellation follows Escape's route, including
+                // recipe-book interception, without opening pause in play.
+                Action::OpenMenu => {
+                    self.recent_actions.insert(Action::OpenMenu, true);
+                }
+                Action::Close if self.menu_capture => {
+                    self.recent_actions.insert(Action::OpenMenu, true);
+                }
+                Action::ChangePerspective | Action::OpenChat | Action::OpenCommands => {
+                    self.recent_actions.insert(action, true);
+                }
+                Action::SpectatorHotbar if !self.text_capture => {
+                    self.click_spectator_hotbar();
+                }
+                _ => {}
             }
         }
     }
@@ -980,8 +1140,8 @@ impl InputState {
     pub fn key_mods(&self) -> crate::ui::text_edit::KeyMods {
         let state = self.modifiers.state();
         crate::ui::text_edit::KeyMods {
-            shift: state.shift_key(),
-            ctrl: state.control_key(),
+            shift: self.shift_held(),
+            ctrl: self.ctrl_held(),
             alt: state.alt_key(),
             super_key: state.super_key(),
         }
@@ -1119,15 +1279,14 @@ impl InputState {
                 }
                 TouchOutput::DestroyStart => {
                     self.touch_actions_down.insert(Action::Destroy);
-                    self.recent_actions.insert(Action::Destroy, true);
+                    self.click(Action::Destroy);
                 }
                 TouchOutput::DestroyEnd | TouchOutput::DestroyCancel => {
                     self.touch_actions_down.remove(&Action::Destroy);
-                    self.recent_actions.remove(&Action::Destroy);
                 }
                 TouchOutput::Use => {
                     self.touch_actions_down.insert(Action::Use);
-                    self.recent_actions.insert(Action::Use, true);
+                    self.click(Action::Use);
                     self.tap_releases.push(Action::Use);
                 }
                 TouchOutput::Tap(action) => {
@@ -1170,6 +1329,8 @@ impl InputState {
             self.mouse_buttons_just_pressed.insert(button);
         } else {
             self.mouse_buttons_down.remove(&button);
+            self.mouse_keys_down.remove(&button);
+            self.mouse_just_released = true;
         }
         match button {
             MouseButton::Left => self.left_click.set(was_pressed),
@@ -1177,16 +1338,22 @@ impl InputState {
             _ => (),
         }
 
-        for action in self.bound_actions(InputKey::Mouse(button)) {
-            match action {
-                Action::Destroy | Action::Use => {
-                    self.recent_actions.insert(action, was_pressed);
-                }
-                Action::PickBlock => self.middle_click.set(was_pressed),
-                Action::SpectatorHotbar if was_pressed => self.click_spectator_hotbar(),
-                _ => {}
-            }
+        // Vanilla `MouseHandler.onButton` sets and clicks a button's mappings
+        // only with no screen open.
+        if was_pressed && self.gameplay() {
+            self.mouse_keys_down.insert(button);
+            self.press_bound_actions(InputKey::Mouse(button));
         }
+    }
+
+    /// Whether any mouse button went down this frame.
+    pub fn mouse_just_pressed(&self) -> bool {
+        !self.mouse_buttons_just_pressed.is_empty()
+    }
+
+    /// Whether any mouse button went up this frame.
+    pub fn mouse_just_released(&self) -> bool {
+        self.mouse_just_released
     }
 
     pub fn left_just_pressed(&self) -> bool {
@@ -1203,10 +1370,6 @@ impl InputState {
 
     pub fn right_held(&self) -> bool {
         self.right_click.held
-    }
-
-    pub fn middle_just_pressed(&self) -> bool {
-        self.middle_click.just_pressed
     }
 
     pub fn on_cursor_moved(&mut self, x: f32, y: f32) {
@@ -1323,11 +1486,55 @@ mod binding_capture_tests {
     fn a_use_tap_is_seen_before_it_releases() {
         let mut input = InputState::released();
         input.apply_touch(vec![TouchOutput::Use]);
-        assert!(input.action_just_pressed(Action::Use));
+        assert_eq!(input.take_clicks(Action::Use), 1);
         assert!(input.performing_action(Action::Use));
 
         input.clear_just_pressed_actions();
         assert!(!input.performing_action(Action::Use));
+    }
+
+    /// Any button's release is seen for the rest of the frame.
+    #[test]
+    fn a_mouse_release_lasts_the_frame() {
+        let mut input = InputState::released();
+        input.on_mouse_button(MouseButton::Middle, ElementState::Pressed);
+        assert!(input.mouse_just_pressed() && !input.mouse_just_released());
+        input.on_mouse_button(MouseButton::Middle, ElementState::Released);
+        assert!(input.mouse_just_released());
+        input.end_frame();
+        assert!(!input.mouse_just_pressed() && !input.mouse_just_released());
+    }
+
+    /// A harness press and release, both sent after a frame's update, are
+    /// both seen in the next frame and gone the one after.
+    #[cfg(feature = "test-harness")]
+    #[test]
+    fn harness_mouse_edges_last_into_the_next_frame() {
+        let mut input = InputState::released();
+        input.harness_mouse_button(MouseButton::Middle, ElementState::Pressed);
+        input.harness_mouse_button(MouseButton::Middle, ElementState::Released);
+        input.end_frame();
+        assert!(input.mouse_just_pressed() && input.mouse_just_released());
+        input.end_frame();
+        assert!(!input.mouse_just_pressed() && !input.mouse_just_released());
+    }
+
+    #[test]
+    fn releases_every_held_key_and_button() {
+        let mut input = InputState::released();
+        input.on_key(KeyCode::KeyW, ElementState::Pressed, false);
+        input.on_mouse_button(MouseButton::Left, ElementState::Pressed);
+        input.set_binding_capture(true);
+        input.capture_keyboard_input(KeyCode::F3, ElementState::Pressed, false);
+        input.set_binding_capture(false);
+
+        let released: HashSet<KeyCode> = input.release_all().into_iter().collect();
+        assert_eq!(released, HashSet::from([KeyCode::KeyW, KeyCode::F3]));
+        assert!(!input.key_pressed(KeyCode::KeyW));
+        assert!(!input.action_held(Action::Forward));
+        assert!(!input.left_click.held);
+        assert!(input.mouse_buttons_down.is_empty());
+        assert!(input.binding_keys_down.is_empty());
     }
 
     #[test]
@@ -1366,7 +1573,7 @@ mod binding_capture_tests {
         assert!(matches!(presses[2], InputKey::Mouse(MouseButton::Other(7))));
         assert!(!input.left_just_pressed());
         assert!(!input.left_held());
-        assert!(!input.middle_just_pressed());
+        assert!(input.click_counts.is_empty());
         assert!(input.recent_actions.is_empty());
 
         input.on_mouse_button(MouseButton::Right, ElementState::Pressed);
@@ -1407,6 +1614,22 @@ mod key_code_tests {
 #[cfg(test)]
 mod binding_lookup_tests {
     use super::*;
+
+    #[test]
+    fn a_screen_that_opens_gets_no_earlier_click() {
+        let mut input = InputState::new();
+        input.on_mouse_button(MouseButton::Right, ElementState::Pressed);
+        assert!(input.right_just_pressed());
+        input.screen_opened();
+        assert!(!input.right_just_pressed());
+        assert!(!input.consume_click(Action::Use));
+        // Let go until it is pressed again, however long it stays down.
+        assert!(!input.right_held());
+        assert!(!input.performing_action(Action::Use));
+        input.on_mouse_button(MouseButton::Right, ElementState::Released);
+        input.on_mouse_button(MouseButton::Right, ElementState::Pressed);
+        assert!(input.performing_action(Action::Use));
+    }
 
     #[test]
     fn configured_close_routes_captured_keys_like_escape() {
@@ -1504,7 +1727,7 @@ mod binding_lookup_tests {
         input.key_bindings.set(Action::ToggleInventory, Vec::new());
         input.apply_touch(vec![TouchOutput::DestroyStart]);
         assert!(input.performing_action(Action::Destroy));
-        assert!(input.action_just_pressed(Action::Destroy));
+        assert_eq!(input.take_clicks(Action::Destroy), 1);
         assert!(!input.left_just_pressed());
         assert!(!input.left_held());
         input.clear_just_pressed_actions();
@@ -1553,24 +1776,40 @@ mod binding_lookup_tests {
         input.key_bindings.set(Action::PickBlock, vec![mouse]);
         input.on_mouse_button(MouseButton::Left, ElementState::Pressed);
         assert!(input.left_just_pressed());
-        assert!(!input.action_just_pressed(Action::Destroy));
-        assert!(!input.middle_just_pressed());
+        assert_eq!(input.take_clicks(Action::Destroy), 0);
+        assert_eq!(input.take_clicks(Action::PickBlock), 0);
         input.on_mouse_button(MouseButton::Left, ElementState::Released);
         input.clear_just_pressed_actions();
 
         input.on_mouse_button(button, ElementState::Pressed);
-        assert!(input.action_just_pressed(Action::Destroy));
         assert!(!input.left_just_pressed());
         input.on_mouse_button(button, ElementState::Released);
-        assert!(!input.action_just_pressed(Action::Destroy));
         assert!(!input.input_pressed(&mouse));
         assert!(input.input_just_pressed(&mouse));
         input.end_frame();
         assert!(!input.input_just_pressed(&mouse));
-        // A short Pick click survives the frame, but not action/tick clearing.
-        assert!(input.middle_just_pressed());
         input.clear_just_pressed_actions();
-        assert!(!input.middle_just_pressed());
+        assert_eq!(input.take_clicks(Action::Destroy), 1);
+        assert_eq!(input.take_clicks(Action::PickBlock), 1);
+    }
+
+    /// Vanilla `KeyMapping.click`: each press queues one click for the next
+    /// tick, however soon it is let go.
+    #[test]
+    fn every_press_before_a_tick_counts() {
+        let mut input = InputState::released();
+        for (button, action) in [
+            (MouseButton::Left, Action::Destroy),
+            (MouseButton::Right, Action::Use),
+            (MouseButton::Middle, Action::PickBlock),
+        ] {
+            for _ in 0..2 {
+                input.on_mouse_button(button, ElementState::Pressed);
+                input.on_mouse_button(button, ElementState::Released);
+            }
+            assert_eq!(input.take_clicks(action), 2, "{action:?}");
+            assert_eq!(input.take_clicks(action), 0, "{action:?}");
+        }
     }
 
     #[test]
@@ -1605,17 +1844,120 @@ mod binding_lookup_tests {
         let k = InputKey::Keyboard(KeyCode::KeyK);
         input.key_bindings.set(Action::PickBlock, vec![k]);
         input.on_key(KeyCode::KeyK, ElementState::Pressed, false);
-        assert!(input.middle_just_pressed());
         input.on_key(KeyCode::KeyK, ElementState::Released, false);
-        input.clear_just_pressed_actions();
+        assert_eq!(input.take_clicks(Action::PickBlock), 1);
 
         input.on_mouse_button(MouseButton::Middle, ElementState::Pressed);
-        assert!(!input.middle_just_pressed(), "middle no longer picks");
+        assert_eq!(
+            input.take_clicks(Action::PickBlock),
+            0,
+            "middle no longer picks"
+        );
 
         input.key_bindings.set(Action::SpectatorHotbar, vec![k]);
         input.spectator = true;
         input.on_key(KeyCode::KeyK, ElementState::Pressed, false);
         assert!(input.consume_click(Action::SpectatorHotbar));
+    }
+
+    #[test]
+    fn a_side_button_clicks_its_bound_actions_outside_screens() {
+        let mut input = InputState::released();
+        let side = MouseButton::Back;
+        let mouse = InputKey::Mouse(side);
+        input.key_bindings.set(Action::Hotbar3, vec![mouse]);
+        input.key_bindings.set(Action::DropItem, vec![mouse]);
+        input.on_mouse_button(side, ElementState::Pressed);
+        input.on_mouse_button(side, ElementState::Released);
+        assert_eq!(input.selected_slot(), 2);
+        assert!(input.consume_click(Action::DropItem));
+        input.end_frame();
+
+        // A container screen swaps with it instead.
+        input.selected_slot = 0;
+        input.menu_capture = true;
+        input.on_mouse_button(side, ElementState::Pressed);
+        assert_eq!(input.selected_slot(), 0);
+        assert!(!input.consume_click(Action::DropItem));
+        assert_eq!(input.hotbar_key_just_pressed(), Some(2));
+    }
+
+    fn toggling_sneak() -> InputState {
+        let mut input = InputState::released();
+        input.controls.toggle_crouch = true;
+        input
+    }
+
+    fn tap(input: &mut InputState, code: KeyCode) {
+        input.on_key(code, ElementState::Pressed, false);
+        input.on_key(code, ElementState::Released, false);
+    }
+
+    #[test]
+    fn a_toggling_key_flips_on_each_press_and_ignores_its_release() {
+        let mut input = toggling_sneak();
+        tap(&mut input, KeyCode::ShiftLeft);
+        assert!(input.performing_action(Action::Sneak));
+        tap(&mut input, KeyCode::ShiftLeft);
+        assert!(!input.performing_action(Action::Sneak));
+
+        // Sprint still holds: its own option is off.
+        input.on_key(KeyCode::ControlLeft, ElementState::Pressed, false);
+        assert!(input.performing_action(Action::Sprint));
+        input.on_key(KeyCode::ControlLeft, ElementState::Released, false);
+        assert!(!input.performing_action(Action::Sprint));
+    }
+
+    #[test]
+    fn a_toggling_mouse_button_flips_attack() {
+        let mut input = InputState::released();
+        input.controls.toggle_attack = true;
+        input.on_mouse_button(MouseButton::Left, ElementState::Pressed);
+        input.on_mouse_button(MouseButton::Left, ElementState::Released);
+        assert!(input.performing_action(Action::Destroy));
+        input.on_mouse_button(MouseButton::Left, ElementState::Pressed);
+        assert!(!input.performing_action(Action::Destroy));
+    }
+
+    #[test]
+    fn a_screen_takes_a_toggled_key_and_gives_it_back() {
+        let mut input = toggling_sneak();
+        tap(&mut input, KeyCode::ShiftLeft);
+
+        input.menu_capture = true;
+        input.set_screen_open(true);
+        assert!(!input.performing_action(Action::Sneak));
+        // A press for the screen isn't the key's.
+        tap(&mut input, KeyCode::ShiftLeft);
+
+        input.menu_capture = false;
+        input.set_screen_open(false);
+        assert!(input.performing_action(Action::Sneak));
+    }
+
+    #[test]
+    fn a_button_pressed_in_a_screen_is_not_held_after_it_closes() {
+        let mut input = InputState::released();
+        input.on_mouse_button(MouseButton::Left, ElementState::Pressed);
+        input.set_menu_capture(true);
+        assert!(!input.performing_action(Action::Destroy));
+
+        input.on_mouse_button(MouseButton::Left, ElementState::Pressed);
+        input.set_menu_capture(false);
+        assert!(input.left_held());
+        assert!(!input.performing_action(Action::Destroy));
+
+        input.on_mouse_button(MouseButton::Left, ElementState::Released);
+        input.on_mouse_button(MouseButton::Left, ElementState::Pressed);
+        assert!(input.performing_action(Action::Destroy));
+    }
+
+    #[test]
+    fn respawning_lets_go_of_a_toggled_key() {
+        let mut input = toggling_sneak();
+        tap(&mut input, KeyCode::ShiftLeft);
+        input.reset_toggle_keys();
+        assert!(!input.performing_action(Action::Sneak));
     }
 
     #[test]

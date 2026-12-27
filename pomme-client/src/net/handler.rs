@@ -1,30 +1,20 @@
-use azalea_core::registry_holder::RegistryHolder;
-use azalea_protocol::packets::game::{ClientboundGamePacket, ServerboundGamePacket};
-use azalea_registry::Registry;
-use azalea_registry::builtin::EntityKind;
 use crossbeam_channel::{Sender, TrySendError};
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_registry::Identifier;
+use pomme_registry::builtin::EntityKind;
 
 use super::NetworkEvent;
-use super::commands::{CommandTree, SharedCommandTree};
+use super::commands::SharedCommandTree;
 use super::sender::PacketSender;
+use crate::audio::CATEGORY_BLOCKS;
+use crate::entity::components::Position;
 use crate::net::chunk_batch::ChunkBatchSizeCalculator;
-use crate::player::inventory::item_resource_name;
+use crate::net::registry_holder::RegistryHolder;
+use crate::particle::{ExplosionBlockParticle, ServerParticleKind, TrackedExplosion};
 use crate::renderer::pipelines::entity_renderer::{
     CAT_VARIANT_ORDER, CHICKEN_VARIANT_ORDER, COW_VARIANT_ORDER, WOLF_VARIANT_ORDER,
 };
-use crate::ui::server_dialog::DialogReference;
-use crate::ui::text::format_text_spans;
 use crate::world::block::BlockStateTable;
-
-fn dialog_holder_reference(
-    holder: &azalea_registry::Holder<azalea_registry::data::Dialog, simdnbt::owned::Nbt>,
-) -> DialogReference {
-    match holder {
-        azalea_registry::Holder::Reference(dialog) => DialogReference::ProtocolId(dialog.to_u32()),
-        azalea_registry::Holder::Direct(nbt) => DialogReference::inline(nbt),
-    }
-}
 
 /// Queues an event the game thread must not lose, blocking while the queue is
 /// full. Blocking stalls this connection's reads and writes until the game
@@ -47,175 +37,17 @@ pub(super) fn send_ordered(event_tx: &Sender<NetworkEvent>, event: NetworkEvent)
     }
 }
 
-pub fn handle_game_packet(
-    packet: &ClientboundGamePacket,
-    sender: &PacketSender,
-    event_tx: &Sender<NetworkEvent>,
-    registry_holder: &RegistryHolder,
-    shared_tree: &SharedCommandTree,
-) {
-    match packet {
-        ClientboundGamePacket::Waypoint(p) => {
-            send_ordered(
-                event_tx,
-                NetworkEvent::Waypoint {
-                    operation: p.operation,
-                    waypoint: p.waypoint.clone(),
-                },
-            );
-        }
-        ClientboundGamePacket::UpdateAdvancements(p) => {
-            use azalea_protocol::packets::game::c_update_advancements::FrameType;
-
-            use crate::ui::toast;
-            let added = p
-                .added
-                .iter()
-                .map(|holder| {
-                    (
-                        holder.id.to_string(),
-                        toast::AdvancementData {
-                            display: holder.value.display.as_deref().map(|d| {
-                                toast::AdvancementDisplay {
-                                    title: format_text_spans(&d.title, [1.0; 4]),
-                                    frame: match d.frame {
-                                        FrameType::Task => toast::AdvancementFrame::Task,
-                                        FrameType::Challenge => toast::AdvancementFrame::Challenge,
-                                        FrameType::Goal => toast::AdvancementFrame::Goal,
-                                    },
-                                    show_toast: d.show_toast,
-                                    icon_item: match &d.icon {
-                                        azalea_inventory::ItemStack::Present(data) => {
-                                            Some(item_resource_name(data.kind))
-                                        }
-                                        azalea_inventory::ItemStack::Empty => None,
-                                    },
-                                }
-                            }),
-                            requirements: holder.value.requirements.clone(),
-                        },
-                    )
-                })
-                .collect();
-            let progress = p
-                .progress
-                .iter()
-                .map(|(id, criteria)| {
-                    (
-                        id.to_string(),
-                        criteria
-                            .iter()
-                            .map(|(name, c)| (name.clone(), c.date.is_some()))
-                            .collect(),
-                    )
-                })
-                .collect();
-            send_ordered(
-                event_tx,
-                NetworkEvent::AdvancementsUpdate(Box::new(toast::AdvancementsUpdate {
-                    reset: p.reset,
-                    added,
-                    removed: p.removed.iter().map(|id| id.to_string()).collect(),
-                    progress,
-                    show_advancements: p.show_advancements,
-                })),
-            );
-        }
-        ClientboundGamePacket::SetEntityData(p) => {
-            super::entity_data::handle_typed_entity_data(p, registry_holder, event_tx);
-        }
-        ClientboundGamePacket::ResourcePackPush(p) => {
-            tracing::info!(
-                "Server pushing resource pack {} (required: {})",
-                p.id,
-                p.required
-            );
-            send_ordered(
-                event_tx,
-                NetworkEvent::ResourcePackPush {
-                    id: p.id,
-                    url: p.url.clone(),
-                    hash: p.hash.clone(),
-                    required: p.required,
-                },
-            );
-            sender.send(ServerboundGamePacket::ResourcePack(
-                azalea_protocol::packets::game::s_resource_pack::ServerboundResourcePack {
-                    id: p.id,
-                    action: azalea_protocol::packets::game::s_resource_pack::Action::Accepted,
-                },
-            ));
-        }
-        ClientboundGamePacket::ResourcePackPop(p) => {
-            tracing::info!("Server popping resource pack {:?}", p.id);
-            send_ordered(event_tx, NetworkEvent::ResourcePackPop { id: p.id });
-        }
-        ClientboundGamePacket::Commands(p) => {
-            let tree = std::sync::Arc::new(CommandTree::from_packet(p));
-            tracing::info!(
-                "Command tree received: {} nodes, root commands = {:?}",
-                p.entries.len(),
-                tree.root_child_names()
-            );
-            *shared_tree.lock() = Some(tree.clone());
-            send_ordered(event_tx, NetworkEvent::CommandTree { tree });
-        }
-        ClientboundGamePacket::ShowDialog(p) => {
-            send_ordered(
-                event_tx,
-                NetworkEvent::ShowDialog {
-                    dialog: dialog_holder_reference(&p.dialog),
-                },
-            );
-        }
-        ClientboundGamePacket::ClearDialog(_) => {
-            send_ordered(event_tx, NetworkEvent::ClearDialog);
-        }
-        ClientboundGamePacket::MoveVehicle(p) => {
-            send_ordered(
-                event_tx,
-                NetworkEvent::MoveVehicle {
-                    position: glam::DVec3::new(p.pos.x, p.pos.y, p.pos.z),
-                    y_rot_deg: p.look_direction.y_rot(),
-                    x_rot_deg: p.look_direction.x_rot(),
-                },
-            );
-        }
-        ClientboundGamePacket::SetCamera(p) => {
-            send_ordered(event_tx, NetworkEvent::SetCamera { id: p.camera_id.0 });
-        }
-        ClientboundGamePacket::OpenSignEditor(p) => {
-            send_ordered(
-                event_tx,
-                NetworkEvent::OpenSignEditor {
-                    pos: p.pos,
-                    is_front_text: p.is_front_text,
-                },
-            );
-        }
-        ClientboundGamePacket::CustomChatCompletions(p) => {
-            tracing::debug!(
-                "Custom chat completions: {:?} ({} entries)",
-                p.action,
-                p.entries.len()
-            );
-        }
-        _other => {}
-    }
-}
-
-/// Resolves a variant registry holder id to the mob's renderer pool slot.
-/// Matches vanilla, which reads the entry's synced NBT and never the registry
-/// id: a known `asset_id` picks the exact slot, else the `model` field picks
-/// the mesh (its values name slots; absent means "normal" = slot 0), else the
-/// registry path as a last resort for entries synced without NBT.
-pub(super) fn variant_index(
-    registry_holder: &RegistryHolder,
+/// A registry-backed mob's variant registry, renderer pool order, asset
+/// prefix and vanilla's default texture variant.
+fn variant_pool(
     kind: EntityKind,
-    protocol_id: u32,
-) -> u32 {
-    // (registry, pool order, asset prefix, vanilla's default texture variant).
-    let (registry, order, asset_prefix, default) = match kind {
+) -> Option<(
+    &'static str,
+    &'static [&'static str],
+    &'static str,
+    &'static str,
+)> {
+    Some(match kind {
         EntityKind::Cow => (
             "minecraft:cow_variant",
             COW_VARIANT_ORDER,
@@ -242,18 +74,46 @@ pub(super) fn variant_index(
             "entity/wolf/wolf_",
             "pale",
         ),
-        _ => return 0,
+        _ => return None,
+    })
+}
+
+/// The slot of the variant called `name` in `kind`'s pool; the default's
+/// for a name absent or the server doesn't have, which leaves a mob the
+/// default it was built with.
+pub(crate) fn named_variant_index(
+    registry_holder: &RegistryHolder,
+    kind: EntityKind,
+    name: Option<&Identifier>,
+) -> Option<u32> {
+    let (registry, order, _, default) = variant_pool(kind)?;
+    let protocol_id =
+        name.and_then(|name| registry_holder.protocol_id(&Identifier::new(registry), name));
+    Some(match protocol_id {
+        Some(protocol_id) => variant_index(registry_holder, kind, protocol_id),
+        None => order.iter().position(|p| *p == default).unwrap_or(0) as u32,
+    })
+}
+
+/// Resolves a variant registry holder id to the mob's renderer pool slot.
+/// Matches vanilla, which reads the entry's synced NBT and never the registry
+/// id: a known `asset_id` picks the exact slot, else the `model` field picks
+/// the mesh (its values name slots; absent means "normal" = slot 0), else the
+/// registry path as a last resort for entries synced without NBT.
+pub(super) fn variant_index(
+    registry_holder: &RegistryHolder,
+    kind: EntityKind,
+    protocol_id: u32,
+) -> u32 {
+    let Some((registry, order, asset_prefix, default)) = variant_pool(kind) else {
+        return 0;
     };
     let order_pos = |name: &str| order.iter().position(|p| *p == name).map(|i| i as u32);
     let fallback = order_pos(default).unwrap_or(0);
     // Position == protocol id only holds while every entry carries NBT
-    // (azalea shift_removes NBT-less ones). Entries the server skips for a
+    // (the holder takes NBT-less ones out). Entries the server skips for a
     // pack pomme claimed are filled in first (`net::known_packs`).
-    let Some((ident, nbt)) = registry_holder
-        .extra
-        .get(&azalea_registry::identifier::Identifier::new(registry))
-        .and_then(|r| r.map.get_index(protocol_id as usize))
-    else {
+    let Some((ident, nbt)) = registry_holder.entry(&Identifier::new(registry), protocol_id) else {
         return fallback;
     };
     if let Some(asset) = nbt.string("asset_id").map(|s| s.to_str())
@@ -273,13 +133,14 @@ pub(super) fn variant_index(
     order_pos(ident.path()).unwrap_or(fallback)
 }
 
-/// Consume packets that azalea's 26.2 codecs cannot represent correctly
-/// before the typed decode runs. Returns whether the packet was consumed.
+/// Hands a native-layout game frame to the reader that owns its packet.
+/// Returns whether one took it.
 pub fn handle_raw_game_packet(
     raw: &[u8],
     block_state_table: BlockStateTable,
     registry_holder: &RegistryHolder,
     sender: &PacketSender,
+    shared_tree: &SharedCommandTree,
     batch_size_calculator: &mut ChunkBatchSizeCalculator,
     event_tx: &Sender<NetworkEvent>,
 ) -> bool {
@@ -288,6 +149,7 @@ pub fn handle_raw_game_packet(
         block_state_table,
         registry_holder,
         sender,
+        shared_tree,
         batch_size_calculator,
         event_tx,
     );
@@ -306,6 +168,7 @@ pub(crate) fn decode_raw_game_packet(
     block_state_table: BlockStateTable,
     registry_holder: &RegistryHolder,
     sender: &PacketSender,
+    shared_tree: &SharedCommandTree,
     batch_size_calculator: &mut ChunkBatchSizeCalculator,
     event_tx: &Sender<NetworkEvent>,
 ) -> RawDecode {
@@ -397,6 +260,38 @@ pub(crate) fn decode_raw_game_packet(
     })
     .or_else(|| {
         claimed(
+            "resource_pack",
+            super::resource_pack_wire::handle_raw_resource_pack_packet(
+                packet_id, payload, event_tx,
+            ),
+        )
+    })
+    .or_else(|| {
+        claimed(
+            "waypoint",
+            super::waypoint_wire::handle_raw_waypoint_packet(packet_id, payload, event_tx),
+        )
+    })
+    .or_else(|| {
+        claimed(
+            "commands",
+            super::commands_wire::handle_raw_commands_packet(
+                packet_id,
+                payload,
+                shared_tree,
+                event_tx,
+            ),
+        )
+    })
+    .or_else(|| {
+        claimed(
+            "border",
+            super::border_wire::handle_raw_border_packet(packet_id, payload, event_tx),
+        )
+    })
+    .or_else(|| ignored(packet_id).then_some(("ignored", Ok(()))))
+    .or_else(|| {
+        claimed(
             "block",
             super::block_wire::handle_raw_block_packet(
                 packet_id,
@@ -442,6 +337,52 @@ pub(crate) fn decode_raw_game_packet(
     })
 }
 
+/// Packets the client doesn't act on yet, skipped by id without decoding.
+// TODO: `cookie_request` expects a `cookie_response`, which pomme never
+// sends; the rest are features pomme lacks (world border, maps,
+// ticking state, transfers, debug renderers and more).
+const IGNORED_PACKETS: &[&str] = &[
+    "award_stats",
+    "block_destruction",
+    "bundle_delimiter",
+    "change_difficulty",
+    "cookie_request",
+    "custom_chat_completions",
+    "custom_payload",
+    "custom_report_details",
+    "debug/block_value",
+    "debug/chunk_value",
+    "debug/entity_value",
+    "debug/event",
+    "debug_sample",
+    "game_rule_values",
+    "game_test_highlight_pos",
+    "low_disk_space_warning",
+    "map_item_data",
+    "mount_screen_open",
+    "open_book",
+    "player_combat_end",
+    "player_combat_enter",
+    "player_look_at",
+    "pong_response",
+    "projectile_power",
+    "select_advancements_tab",
+    "server_data",
+    "set_default_spawn_position",
+    "store_cookie",
+    "tag_query",
+    "test_instance_block_status",
+    "transfer",
+];
+
+fn ignored(packet_id: u32) -> bool {
+    use pomme_protocol::{Direction, PacketTable, Phase};
+
+    PacketTable::native()
+        .name_of(Phase::Game, Direction::Clientbound, packet_id)
+        .is_some_and(|name| IGNORED_PACKETS.contains(&name))
+}
+
 /// Runs `raw` through [`handle_raw_game_packet`] with fresh connection
 /// state: whether a raw handler took it, and what it sent back.
 #[cfg(test)]
@@ -459,26 +400,99 @@ pub(crate) fn handle_raw_for_test(
         block_state_table,
         &RegistryHolder::default(),
         &PacketSender::new(out_tx),
+        &SharedCommandTree::default(),
         &mut ChunkBatchSizeCalculator::default(),
         event_tx,
     );
     (took, out_rx)
 }
 
-/// Vanilla 26.2 `ClientboundExplodePacket` starts with the center, radius,
-/// block count and optional player knockback. azalea's typed codec misreads
-/// the particle tail (see
-/// `azalea_compat::azalea_explode_still_misdecodes_native_particles`),
-/// so the knockback prefix is read here and the frame consumed.
-fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> DecodeResult<()> {
-    // TODO: vanilla `handleExplosion` also plays the explosion sound and
-    // spawns its particles from the center and the payload tail.
-    let _center = r.vec3()?;
-    let _radius = r.f32()?;
-    let _block_count = r.i32()?;
+/// The tail of a `ClientboundExplodePacket`: what `handleExplosion` plays
+/// and spawns at the center.
+struct ExplosionEffects {
+    particle: Option<ServerParticleKind>,
+    sound: pomme_protocol::sound::SoundEvent,
+    block_particles: Vec<ExplosionBlockParticle>,
+    play_sound: bool,
+}
 
-    if r.bool()? {
-        let delta = r.vec3()?;
+/// `ClientboundExplodePacket.STREAM_CODEC` after the knockback: the
+/// explosion particle, the sound, the weighted block particles and whether
+/// to play the sound.
+fn parse_explosion_effects(r: &mut Reader) -> DecodeResult<ExplosionEffects> {
+    let particle = particle_kind(r)?;
+    let sound = pomme_protocol::sound::sound_event(r)?;
+    // `WeightedList.streamCodec` over `ExplosionParticleInfo`: the particle,
+    // its scaling and speed, then the weight.
+    let mut block_particles = Vec::new();
+    for _ in 0..r.varint()? {
+        block_particles.push(ExplosionBlockParticle {
+            kind: particle_kind(r)?,
+            scaling: r.f32()?,
+            speed: r.f32()?,
+            weight: r.varint()? as i32,
+        });
+    }
+    Ok(ExplosionEffects {
+        particle,
+        sound,
+        block_particles,
+        play_sound: r.bool()?,
+    })
+}
+
+/// Vanilla 26.3 `ClientPacketListener.handleExplosion`: the sound (volume 4,
+/// pitch `(1 + (r - r) * 0.2) * 0.7`, as blocks), the particle with a speed of
+/// `(1, 0, 0)`, the block particles to track, then the player's knockback.
+fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> DecodeResult<()> {
+    let center = r.vec3()?;
+    let radius = r.f32()?;
+    let block_count = r.i32()?;
+    let knockback = if r.bool()? { Some(r.vec3()?) } else { None };
+
+    // A tail that doesn't decode must not cost the knockback.
+    if let Ok(effects) = parse_explosion_effects(r) {
+        if effects.play_sound
+            && let Some(sound) = super::sound_wire::native_sound_ref(effects.sound)
+        {
+            send_ordered(
+                event_tx,
+                NetworkEvent::PlaySound {
+                    sound,
+                    category: CATEGORY_BLOCKS,
+                    pos: Position::new(center.x, center.y, center.z),
+                    volume: 4.0,
+                    pitch: (1.0 + (fastrand::f32() - fastrand::f32()) * 0.2) * 0.7,
+                    seed: fastrand::u64(..),
+                },
+            );
+        }
+        if let Some(kind) = effects.particle {
+            send_ordered(
+                event_tx,
+                NetworkEvent::LevelParticles {
+                    kind,
+                    override_limiter: false,
+                    pos: center,
+                    x_dist: 1.0,
+                    y_dist: 0.0,
+                    z_dist: 0.0,
+                    max_speed: 1.0,
+                    count: 0,
+                },
+            );
+        }
+        send_ordered(
+            event_tx,
+            NetworkEvent::TrackExplosion(TrackedExplosion {
+                center,
+                radius,
+                block_count,
+                particles: effects.block_particles,
+            }),
+        );
+    }
+    if let Some(delta) = knockback {
         send_ordered(event_tx, NetworkEvent::PlayerKnockback { delta });
     }
     Ok(())
@@ -486,7 +500,7 @@ fn handle_raw_explode(r: &mut Reader, event_tx: &Sender<NetworkEvent>) -> Decode
 
 /// The native version whose explode layout [`handle_raw_explode`] reads.
 #[cfg(test)]
-const RAW_EXPLODE_LAYOUT: (&str, i32) = ("26.2", 776);
+const RAW_EXPLODE_LAYOUT: (&str, i32) = ("26.3", 777);
 
 fn explode_packet_id() -> u32 {
     use pomme_protocol::{Direction, PacketTable, Phase};
@@ -499,9 +513,26 @@ fn explode_packet_id() -> u32 {
     })
 }
 
-/// The wire layout of vanilla `ClientboundLevelParticlesPacket.write`, up to
-/// the particle type id.
+/// A `ParticleTypes.STREAM_CODEC` value, `None` for one pomme doesn't draw.
+fn particle_kind(r: &mut Reader) -> DecodeResult<Option<ServerParticleKind>> {
+    let at = r.pos();
+    pomme_protocol::item::ItemCodec::native().skip(r, &pomme_protocol::item::PARTICLE)?;
+    let mut value = Reader::new(r.since(at));
+    Ok(match ServerParticleKind::from_id(value.varint()?) {
+        Some(ServerParticleKind::DragonBreath(_)) => {
+            Some(ServerParticleKind::DragonBreath(value.f32()?))
+        }
+        kind => kind,
+    })
+}
+
+/// `ClientboundLevelParticlesPacket.STREAM_CODEC` (:24): the particle with
+/// its options, the two flags, the position, the spread, a speed per axis,
+/// the count and how the client randomizes them.
+// TODO: only the x speed is used and the randomization type is read past;
+// 26.3 gives each axis its own speed and has two other randomizations.
 fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
+    let kind = particle_kind(r)?;
     let override_limiter = r.bool()?;
     let _always_show = r.bool()?;
     let pos = r.vec3()?;
@@ -509,19 +540,11 @@ fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
     let y_dist = r.f32()?;
     let z_dist = r.f32()?;
     let max_speed = r.f32()?;
-    // Signed on the wire; Java's `i < count` loop no-ops on negative counts.
-    let count = r.i32()?.max(0) as u32;
-    let type_id = r.varint()?;
-    // Particle ids shift between versions; translate into the native id
-    // space (`ServerParticleKind`'s) when speaking an older protocol.
-    let type_id = match super::translate::active() {
-        Some(t) => match t.remap_particle(type_id) {
-            Some(id) => id,
-            None => return Ok(None),
-        },
-        None => type_id,
-    };
-    let Some(kind) = crate::particle::ServerParticleKind::from_id(type_id) else {
+    let _y_max_speed = r.f32()?;
+    let _z_max_speed = r.f32()?;
+    let count = r.varint()?;
+    let _randomization = r.varint()?;
+    let Some(kind) = kind else {
         return Ok(None);
     };
     Ok(Some(NetworkEvent::LevelParticles {
@@ -536,8 +559,7 @@ fn parse_level_particles(r: &mut Reader) -> DecodeResult<Option<NetworkEvent>> {
     }))
 }
 
-/// `ClientboundLevelParticles`' packet id from the vanilla-derived table
-/// (cross-checked against azalea's dispatch table in `azalea_compat`).
+/// `ClientboundLevelParticles`' packet id from the vanilla-derived table.
 fn level_particles_packet_id() -> u32 {
     use pomme_protocol::{Direction, PacketTable, Phase};
 
@@ -554,6 +576,7 @@ mod tests {
     use std::sync::{Arc, Barrier, mpsc as std_mpsc};
     use std::time::Duration;
 
+    use pomme_protocol::serverbound::GamePacket;
     use pomme_protocol::wire;
 
     use super::*;
@@ -731,7 +754,7 @@ mod tests {
         assert!(matches!(
             out_rx.try_recv(),
             Ok(crate::net::sender::Outbound::Packet(packet))
-                if matches!(*packet, ServerboundGamePacket::ChunkBatchReceived(_))
+                if matches!(*packet, GamePacket::ChunkBatchReceived { .. })
         ));
     }
 
@@ -780,7 +803,7 @@ mod tests {
     fn raw_native_explosion_recovers_knockback_without_decoding_trailing_payload() {
         let expected = glam::DVec3::new(-0.3125, 0.4375, 0.0625);
         let mut raw = explosion_prefix(Some(expected));
-        // A tail azalea can't decode must not cost the knockback.
+        // A tail that can't be decoded must not cost the knockback.
         raw.extend_from_slice(&[0xff, 0x80]);
 
         let (tx, rx) = crossbeam_channel::bounded(1);

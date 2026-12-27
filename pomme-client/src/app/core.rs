@@ -1,55 +1,89 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Add;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use azalea_protocol::packets::game::s_player_input::ServerboundPlayerInput;
-use azalea_protocol::packets::game::{
-    ServerboundClientCommand, ServerboundGamePacket, s_client_command, s_client_tick_end,
-};
 use glam::{FloatExt, dvec3};
+use pomme_protocol::serverbound::{
+    ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
+};
+use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Fullscreen, Window};
 
 use crate::app::input::{Action, InputState, STICK_MOVEMENT_THRESHOLD};
 use crate::app::level_load::ReadyInputs;
-use crate::app::phases::in_game::GameState;
+use crate::app::phases::in_game::{GameState, root_vehicle};
 use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
-use crate::assets::AssetIndex;
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
+use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
+use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
+use crate::entity::minecart::is_minecart;
+use crate::entity::{living_entity_aabb, ravager};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
+use crate::particle::{ServerParticleKind, next_gaussian};
 use crate::physics::movement;
 use crate::player::LocalPlayer;
+use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
 use crate::renderer::Renderer;
 use crate::renderer::chunk::mesh_source::MeshSource;
 use crate::renderer::chunk::occlusion_graph::Update as VisUpdate;
-use crate::resource_pack::ResourcePackManager;
+use crate::resources::ResourceManager;
+use crate::resources::managers::ReloadableResourceManager;
+use crate::resources::pack_resources::{FileResourcesSupplier, PackType};
+use crate::resources::packs::{
+    BuiltinRepositorySource, FolderRepositorySource, Pack, PackEnablementConfig, PackId,
+    PackLocationInfo, PackPosition, PackRepository, PhysicalPack, RegisteredRepositorySource,
+    ServerPackRequest, SymlinkPolicy, ThemeSpecification, download_server_pack, pack_url,
+};
 use crate::ui::common::HeadProfile;
 use crate::ui::menu::{
     CREDITS_KEY_CTRL_L, CREDITS_KEY_CTRL_R, CREDITS_KEY_SPACE, CREDITS_KEY_UP, MainMenu, MenuInput,
+    PanoramaTheme,
 };
+use crate::ui::pack_prompt::PackPrompt;
+use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
+use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
-pub struct PendingPackDownload {
-    pub id: uuid::Uuid,
-    pub required: bool,
-    pub hash: String,
-    pub handle: std::thread::JoinHandle<PackDownloadResult>,
+/// A server pack's status, as `ServerboundResourcePackPacket`.
+fn send_pack_status(connection: &ConnectionHandle, id: uuid::Uuid, action: ResourcePackAction) {
+    connection.packet_tx.send(GamePacket::ResourcePack {
+        id: id.as_u128(),
+        action,
+    });
 }
 
-pub type PackDownloadResult = Result<std::path::PathBuf, crate::resource_pack::PackError>;
+/// Vanilla `ServerPackManager.PackPromptStatus`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PackPromptStatus {
+    Pending,
+    Allowed,
+    Declined,
+}
+
+struct PendingPackDownload {
+    id: uuid::Uuid,
+    hash: String,
+    // A popped, replaced or disconnected pack cannot mount, but keeps the
+    // worker slot until it finishes.
+    cancelled: bool,
+    handle: std::thread::JoinHandle<PackDownloadResult>,
+}
+
+type PackDownloadResult = Result<std::path::PathBuf, crate::resources::packs::PackDownloadError>;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum PlayerSkinSource {
@@ -63,15 +97,15 @@ enum PlayerSkinSource {
 async fn fetch_skin(
     source: &PlayerSkinSource,
     uuid: Option<uuid::Uuid>,
-) -> Result<crate::renderer::SkinData, String> {
+) -> Result<SkinData, String> {
     match source {
         PlayerSkinSource::Textures(textures) => {
-            crate::renderer::fetch_skin_texture_from_profile_property(textures).await
+            skin::fetch_skin_texture_from_profile_property(textures).await
         }
-        PlayerSkinSource::Name(name) => crate::renderer::fetch_skin_texture_by_name(name).await,
+        PlayerSkinSource::Name(name) => skin::fetch_skin_texture_by_name(name).await,
         PlayerSkinSource::Uuid => {
             let uuid = uuid.unwrap_or_default().to_string().replace('-', "");
-            crate::renderer::fetch_skin_texture(&uuid).await
+            skin::fetch_skin_texture(&uuid).await
         }
     }
 }
@@ -79,7 +113,7 @@ async fn fetch_skin(
 struct PlayerSkinResult {
     uuid: uuid::Uuid,
     source: PlayerSkinSource,
-    result: Result<crate::renderer::SkinData, String>,
+    result: Result<SkinData, String>,
 }
 
 enum HeadState {
@@ -92,9 +126,6 @@ enum HeadState {
     },
     /// No skin to show: a static profile with no textures, or a lookup that
     /// failed. Cached so it isn't retried (and re-logged) every frame.
-    // TODO: vanilla falls back to `DefaultPlayerSkin.get(uuid)`, which head
-    // items draw (`HeadProfile::asset_skin`); chat head glyphs and entities
-    // still draw wide Steve.
     Fallback,
 }
 
@@ -105,7 +136,7 @@ struct HeadEntry {
 
 struct HeadResult {
     profile: HeadProfile,
-    result: Result<crate::renderer::SkinData, String>,
+    result: Result<SkinData, String>,
 }
 
 /// A glyph the text drew: its tile (or an animated sprite's frames), and when
@@ -131,6 +162,14 @@ const GLYPH_CACHE_DURATION: std::time::Duration = std::time::Duration::from_secs
 /// next.
 const CHUNK_PACKET_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
 
+/// Whether vanilla makes a new `ClientLevel`: `handleLogin` always does,
+/// `handleRespawn` only when the dimension changes. A server need not remove
+/// the old level's entities itself, and a proxy moving the player between
+/// servers doesn't.
+fn starts_new_level(login: bool, old_dimension: &str, dimension: &str) -> bool {
+    login || old_dimension != dimension
+}
+
 /// Whether the rest of the queue may wait for the next frame: only once the
 /// chunk budget is spent and while this frame owes no tick, so every packet
 /// received before a tick is handled before it runs.
@@ -147,7 +186,7 @@ fn apply_server_block(
     game: &mut GameState,
     priority_remesh: &mut Vec<(crate::position::ChunkPos, i32)>,
     pos: crate::position::BlockPos,
-    state: azalea_block::BlockState,
+    state: pomme_block::BlockState,
 ) {
     sync_block_entities(game, pos, state);
     if game.interaction.update_known_server_state(&pos, state) {
@@ -162,7 +201,7 @@ fn set_client_block(
     game: &mut GameState,
     priority_remesh: &mut Vec<(crate::position::ChunkPos, i32)>,
     pos: crate::position::BlockPos,
-    state: azalea_block::BlockState,
+    state: pomme_block::BlockState,
 ) {
     sync_block_entities(game, pos, state);
     write_block(game, priority_remesh, pos, state);
@@ -171,7 +210,7 @@ fn set_client_block(
 fn sync_block_entities(
     game: &mut GameState,
     pos: crate::position::BlockPos,
-    state: azalea_block::BlockState,
+    state: pomme_block::BlockState,
 ) {
     let block_state_data = game.block_registry.block_state_data(state);
     // Vanilla drops a moving block's entity once its cell holds anything else.
@@ -190,7 +229,7 @@ fn write_block(
     game: &mut GameState,
     priority_remesh: &mut Vec<(crate::position::ChunkPos, i32)>,
     pos: crate::position::BlockPos,
-    state: azalea_block::BlockState,
+    state: pomme_block::BlockState,
 ) {
     crate::world::light::set_block_and_light(
         &game.chunk_store,
@@ -218,7 +257,7 @@ fn write_block(
 struct ClientPistonLevel<'a> {
     game: &'a mut GameState,
     remesh: &'a mut Vec<(crate::position::ChunkPos, i32)>,
-    destroyed: Vec<(crate::position::BlockPos, azalea_block::BlockState)>,
+    destroyed: Vec<(crate::position::BlockPos, pomme_block::BlockState)>,
 }
 
 impl<'a> ClientPistonLevel<'a> {
@@ -236,11 +275,11 @@ impl crate::world::piston::PistonLevel for ClientPistonLevel<'_> {
         &self.game.block_registry
     }
 
-    fn block(&self, pos: crate::position::BlockPos) -> azalea_block::BlockState {
+    fn block(&self, pos: crate::position::BlockPos) -> pomme_block::BlockState {
         self.game.chunk_store.get_block_state(pos.x, pos.y, pos.z)
     }
 
-    fn set_block(&mut self, pos: crate::position::BlockPos, state: azalea_block::BlockState) {
+    fn set_block(&mut self, pos: crate::position::BlockPos, state: pomme_block::BlockState) {
         set_client_block(self.game, self.remesh, pos, state);
     }
 
@@ -261,7 +300,7 @@ impl crate::world::piston::PistonLevel for ClientPistonLevel<'_> {
         &mut self.game.block_entity_anim.pistons
     }
 
-    fn destroy_effect(&mut self, pos: crate::position::BlockPos, state: azalea_block::BlockState) {
+    fn destroy_effect(&mut self, pos: crate::position::BlockPos, state: pomme_block::BlockState) {
         self.destroyed.push((pos, state));
     }
 }
@@ -278,11 +317,13 @@ pub(crate) fn tick_moving_pistons(game: &mut GameState) {
         if game.position_set && game.riding_vehicle_id.is_none() {
             // TODO: vanilla's client also moves other entities in the way;
             // the server's position updates do it here.
+            let extra_boxes = game.collidable_player_boxes();
             let world = crate::physics::collision::CollisionWorld::with_block_entities(
                 &game.chunk_store,
                 game.block_registry.block_state_table(),
                 &game.block_entity_anim,
-            );
+            )
+            .with_extra_boxes(&extra_boxes);
             movement::push_by_moving_piston(
                 &mut game.player,
                 world,
@@ -306,22 +347,43 @@ fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i
 
 /// The texture of what `e` holds in its main hand, for its eating crumbs.
 fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
-    let azalea_inventory::ItemStack::Present(held) =
-        e.equipment(azalea_inventory::components::EquipmentSlot::Mainhand)?
+    let pomme_item::ItemStack::Present(held) =
+        e.equipment(pomme_item::components::EquipmentSlot::Mainhand)?
     else {
         return None;
     };
-    Some(format!(
-        "item/{}",
-        crate::player::inventory::item_resource_name(held.kind)
-    ))
+    Some(crate::particle::item_particle_texture(held.kind))
+}
+
+/// `ThrownEgg` and `Snowball`'s `handleEntityEvent(3)`: the item-break puff.
+/// An egg without an item draws none; a snowball without one draws
+/// `ITEM_SNOWBALL`.
+fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
+    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak, item_particle_texture};
+
+    let Some(e) = game.non_living_store.get(id) else {
+        return;
+    };
+    let held = e.item.as_ref().map(|item| item.kind);
+    let (item, kind) = match (e.kind, held) {
+        (EntityKind::Egg, Some(item)) => (item, ItemBreak::Item(EGG_BREAK_SPREAD)),
+        (EntityKind::Snowball, Some(item)) => (item, ItemBreak::Item(0.0)),
+        (EntityKind::Snowball, None) => (ItemKind::Snowball, ItemBreak::Snowball),
+        _ => return,
+    };
+    game.particle_store.add_thrown_item_break_particles(
+        &item_particle_texture(item),
+        e.position.into(),
+        kind,
+        camera_pos,
+    );
 }
 
 /// The client half of `Panda.addEatingParticles`, flagged by the entity tick
 /// (the sound is the server's broadcast).
 fn panda_eating_particles(game: &mut GameState, camera_pos: glam::DVec3) {
     for e in game.entity_store.living.values() {
-        if e.entity_type != azalea_registry::builtin::EntityKind::Panda || !e.panda.eat_particles {
+        if e.entity_type != pomme_registry::builtin::EntityKind::Panda || !e.panda.eat_particles {
             continue;
         }
         let Some(texture) = mouth_item_texture(e) else {
@@ -336,6 +398,44 @@ fn panda_eating_particles(game: &mut GameState, camera_pos: glam::DVec3) {
             e.body_y_rot_deg,
             camera_pos,
         );
+    }
+}
+
+/// `Ravager.handleEntityEvent(69)`: the roar's poof cloud at the ravager's
+/// centre and `applyRoarKnockbackClient` on the local player, the one entity
+/// the client is authoritative for.
+// TODO: a boat or mount the local player rides is authoritative too
+// (`LivingEntity.isLocalInstanceAuthoritative`).
+fn ravager_roar(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
+    let Some(ravager) = game.entity_store.living.get(&id) else {
+        return;
+    };
+    let pos = glam::DVec3::from(ravager.position);
+    let hull = living_entity_aabb(ravager);
+    let center = hull.center();
+    for _ in 0..ravager::ROAR_PARTICLES {
+        let vel = dvec3(
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+        );
+        game.particle_store.add_server_particle(
+            ServerParticleKind::Poof,
+            false,
+            center,
+            vel,
+            camera_pos,
+        );
+    }
+    if game.player.health > 0.0
+        && let Some(kick) = ravager::roar_knockback(
+            pos,
+            hull,
+            game.player.position.into(),
+            &game.player.bounding_box(),
+        )
+    {
+        *game.player.velocity += kick;
     }
 }
 
@@ -389,13 +489,74 @@ pub(crate) fn play_movement_sounds(audio: &crate::audio::AudioEngine, game: &mut
     }
 }
 
+/// Starts the wind of a glide that began since the last tick, then ticks
+/// every wind playing (`SoundEngine.tick`).
+pub(crate) fn tick_elytra_winds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
+    let player = &mut game.player;
+    if std::mem::take(&mut player.start_elytra_wind)
+        && let Some(wind) = crate::audio::elytra_wind::ElytraWind::start(audio, player.position)
+    {
+        game.elytra_winds.push(wind);
+    }
+    let (pos, fall_flying, velocity) = (player.position, player.fall_flying, *player.velocity);
+    game.elytra_winds
+        .retain_mut(|wind| wind.tick(audio, pos, fall_flying, velocity));
+}
+
+/// Ticks every minecart's rumble and the inside ones of the cart the local
+/// player rides (`SoundEngine.tick`), stopping those whose cart is gone or
+/// silent (`canPlaySound`) or whose rider left.
+pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
+    // A cart off its rails is silent under `NewMinecartBehavior`.
+    let speed_of = |id: i32| {
+        let silent = game.silent_entities.contains(&id);
+        game.non_living_store
+            .get(id)
+            .filter(|_| !silent)
+            .map(|cart| {
+                let plays = cart.minecart.on_rails || cart.minecart.lerp.is_none();
+                (
+                    cart.position,
+                    cart.velocity.x.hypot(cart.velocity.z) as f32,
+                    plays,
+                )
+            })
+    };
+    let runs_normally = game.tick_rate.runs_normally();
+    game.minecart_sounds.retain(|&id, sound| {
+        let Some((pos, speed, plays)) = speed_of(id) else {
+            sound.stop(audio);
+            return false;
+        };
+        sound.tick(audio, pos, speed, runs_normally && plays);
+        true
+    });
+    let (riding, underwater) = (game.riding_vehicle_id, game.player.eyes_in_water);
+    game.riding_minecart_sounds.retain(|sound| {
+        let Some((pos, speed, plays)) =
+            speed_of(sound.vehicle).filter(|_| riding == Some(sound.vehicle))
+        else {
+            sound.stop(audio);
+            return false;
+        };
+        sound.tick(audio, pos, if plays { speed } else { 0.0 }, underwater);
+        true
+    });
+}
+
+/// `LevelEvent.SOUND_EXTINGUISH_FIRE`.
+const EXTINGUISH_FIRE_EVENT: u32 = 1009;
+/// `LevelEventHandler` case 2004, a spawner's spawn.
+const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
+const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
+
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
 fn block_break_effect(
     audio: &crate::audio::AudioEngine,
     game: &mut GameState,
     pos: crate::position::BlockPos,
-    state: azalea_block::BlockState,
+    state: pomme_block::BlockState,
 ) {
     let block_state_data = game.block_registry.block_state_data(state);
     if !block_state_data.is_air() {
@@ -434,6 +595,9 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
 fn hurt_entity(game: &mut GameState, id: i32, dir: Option<f32>) {
     if id != game.player.entity_id {
         game.entity_store.mark_hurt(id);
+        if dir.is_some() {
+            game.non_living_store.animate_hurt(id);
+        }
     } else if let Some(yaw) = dir {
         game.player.animate_hurt(yaw);
     } else {
@@ -499,6 +663,17 @@ impl GameState {
         }
     }
 
+    /// The server's block tags, for the game and the mesher alike; `None`
+    /// clears them.
+    pub fn set_block_tags(&mut self, tags: Option<Vec<(String, Vec<i32>)>>) {
+        match tags {
+            Some(tags) => self.block_registry.replace_tags(tags),
+            None => self.block_registry.clear_tags(),
+        }
+        self.mesh_dispatcher
+            .set_block_tags(Arc::clone(self.block_registry.tags()));
+    }
+
     pub fn set_biome_climate(
         &mut self,
         colors: HashMap<u32, crate::renderer::chunk::mesher::BiomeClimate>,
@@ -510,6 +685,18 @@ impl GameState {
         self.sync_distant_colors();
     }
 
+    /// Drops every entity, as a level going away takes its own with it.
+    fn clear_entities(&mut self) {
+        self.entity_store = crate::entity::EntityStore::new();
+        self.item_entity_store = crate::entity::ItemEntityStore::new();
+        self.non_living_store.clear();
+        self.entity_positions.clear();
+        self.entity_kinds.clear();
+        self.vehicle_passengers.clear();
+        self.leash_holders.clear();
+        self.silent_entities.clear();
+    }
+
     /// Resets the level for a new dimension, with a mesh dispatcher for its
     /// shading. The caller clears the old meshes.
     pub fn enter_dimension(
@@ -517,6 +704,7 @@ impl GameState {
         dim: DimensionInfo,
         render_distance: u32,
         mesh_source: &impl MeshSource,
+        resources: &dyn ResourceManager,
     ) {
         let DimensionInfo {
             height,
@@ -539,6 +727,7 @@ impl GameState {
         // Vanilla `EnvironmentAttributeProbe.reset`: no biomes until the
         // next tick samples the new level's.
         self.biome_weights = Default::default();
+        self.sky_flash_time = 0;
         self.environment_probe = EnvironmentProbe::new(self.resolve_environment());
         // The old level's columns stay as its distant terrain; the name
         // still names it until `DimensionName`.
@@ -565,7 +754,7 @@ impl GameState {
         self.mesh_dispatcher = mesh_source.create_mesh_dispatcher(
             self.block_registry.owned_render_view(),
             Arc::clone(&self.biome_climate),
-            None,
+            resources,
             cardinal_light,
         );
         self.sync_distant_colors();
@@ -681,20 +870,14 @@ impl GameState {
             }
         }
 
-        // Vanilla `handleMovePlayer` acks and echoes the pose even
-        // when mounted (a 26.3 wire folds the two).
-        connection.packet_tx.send(ServerboundGamePacket::AcceptTeleportation(
-            azalea_protocol::packets::game::s_accept_teleportation::ServerboundAcceptTeleportation { id },
-        ));
-        connection
-            .packet_tx
-            .send(ServerboundGamePacket::MovePlayerPosRot(
-            azalea_protocol::packets::game::s_move_player_pos_rot::ServerboundMovePlayerPosRot {
-                pos: self.player.position.into(),
-                look_direction: self.player.look_dir.into(),
-                flags: Default::default(),
-            },
-        ));
+        // Vanilla `handleMovePlayer` accepts with the pose it took, even
+        // when mounted, and sends no move packet after it.
+        connection.packet_tx.send(GamePacket::AcceptTeleportation {
+            id: id as i32,
+            position: self.player.position.into(),
+            y_rot: self.player.look_dir.y_rot_deg(),
+            x_rot: self.player.look_dir.x_rot_deg(),
+        });
         self.interaction.on_teleport();
         correction.is_some()
     }
@@ -937,8 +1120,8 @@ fn resolve_player_position_correction(
     })
 }
 
-fn serverbound_player_input(state: &PlayerInputState) -> ServerboundPlayerInput {
-    ServerboundPlayerInput {
+fn serverbound_player_input(state: &PlayerInputState) -> Input {
+    Input {
         forward: state.forward,
         backward: state.backward,
         left: state.left,
@@ -997,10 +1180,29 @@ pub struct AppCore {
     pub tokio_rt: Arc<tokio::runtime::Runtime>,
     pub data_dirs: DataDirs,
     pub version: String,
-    pub resource_packs: ResourcePackManager,
+    builtin_resources: BuiltinRepositorySource,
+    folder_resources: FolderRepositorySource,
+    registered_resources: RegisteredRepositorySource,
+    resource_repository: PackRepository,
+    resources: ReloadableResourceManager,
+    // The active view can advance before GPU refresh fails. Cache eligibility
+    // follows this view, not the last completed consumer refresh.
+    active_resource_ids: Vec<PackId>,
+    active_custom_resource_ids: Vec<PackId>,
+    // Unlike the manager's active IDs, these advance only after asset refresh
+    // succeeds.
+    completed_custom_resource_ids: Vec<PackId>,
+    completed_resource_packs: Vec<crate::resources::packs::Pack>,
+    completed_server_resource_ids: HashSet<PackId>,
+    resource_completion_revision: u64,
+    asset_reload_revision: u64,
+    server_resource_ids: HashMap<uuid::Uuid, PackId>,
     pub(crate) block_definitions: Rc<BlockDefinitions>,
-    pub pending_pack_download: Option<PendingPackDownload>,
-    pub asset_index: Option<AssetIndex>,
+    pending_pack_download: Option<PendingPackDownload>,
+    server_pack_queue: VecDeque<ServerPackRequest>,
+    /// Vanilla `ClientCommonPacketListenerImpl.serverData`; `None` in a world.
+    joined_server: Option<JoinedServer>,
+    pack_prompt_status: PackPromptStatus,
     pub audio: crate::audio::AudioEngine,
     pub tick_accumulator: f32,
     pub time_tick_accumulator: f32,
@@ -1041,6 +1243,7 @@ pub struct AppCore {
     /// The skins from the game's assets heads draw (`HeadProfile::asset_skin`),
     /// by texture; `None` when the asset is missing or isn't a 64x64 skin.
     asset_head_skins: HashMap<String, Option<Vec<u8>>>,
+    asset_head_skins_stale: bool,
     head_tx: crossbeam_channel::Sender<HeadResult>,
     head_rx: crossbeam_channel::Receiver<HeadResult>,
     /// A packed glyph's pixels changed (a head arrived), so the atlas needs
@@ -1056,7 +1259,7 @@ pub struct AppCore {
 /// keys count separately in vanilla's `speedupModifiers`, so this can't go
 /// through `InputState::ctrl_held`, which folds them into one winit modifier
 /// bit.
-fn credits_key_mask(mut is_set: impl FnMut(KeyCode) -> bool) -> u8 {
+pub(crate) fn credits_key_mask(mut is_set: impl FnMut(KeyCode) -> bool) -> u8 {
     [
         (KeyCode::ArrowUp, CREDITS_KEY_UP),
         (KeyCode::Space, CREDITS_KEY_SPACE),
@@ -1094,25 +1297,6 @@ fn cursor_step(grabbed: bool, stale: bool, want: bool, focused: bool) -> (Cursor
     }
 }
 
-/// The asset index, the menu's splash and the audio engine, which `AppCore`
-/// builds from the version's assets.
-fn load_assets(
-    data_dirs: &DataDirs,
-    version: &str,
-    resource_packs: &ResourcePackManager,
-    menu: &mut MainMenu,
-) -> (Option<AssetIndex>, crate::audio::AudioEngine) {
-    let asset_index = AssetIndex::load(&data_dirs.indexes_dir, &data_dirs.objects_dir, version);
-    menu.load_splash(&data_dirs.jar_assets_dir, &asset_index);
-    let audio = crate::audio::AudioEngine::new(
-        &data_dirs.jar_assets_dir,
-        asset_index.clone(),
-        resource_packs,
-        menu.category_volumes(),
-    );
-    (asset_index, audio)
-}
-
 /// `LocalPlayerResolver`: a `Dynamic` profile resolves through the tab list
 /// first (by name, ignoring case), and only then through the Mojang API. A
 /// `Static` profile resolves to itself.
@@ -1148,10 +1332,19 @@ impl AppCore {
         user: UserData,
         window_size: winit::dpi::LogicalSize<u32>,
     ) -> Self {
-        let resource_packs = ResourcePackManager::new(&data_dirs.game_dir);
+        let pack_type = PackType::ClientResources;
+        let builtin_resources = BuiltinRepositorySource::new(None);
+        let folder_resources = FolderRepositorySource::new(Vec::new(), None, pack_type, None);
+        let registered_resources = RegisteredRepositorySource::new(pack_type, None);
+        let resource_repository = PackRepository::new(vec![
+            Box::new(builtin_resources.clone()),
+            Box::new(folder_resources.clone()),
+            Box::new(registered_resources.clone()),
+        ]);
+        let resources = ReloadableResourceManager::new(pack_type);
 
         let mut input = InputState::new();
-        let mut menu = MainMenu::new(
+        let menu = MainMenu::new(
             &data_dirs.game_dir,
             data_dirs.bedrock_assets_dir.clone(),
             Arc::clone(&tokio_rt),
@@ -1163,11 +1356,11 @@ impl AppCore {
 
         let display_mode = menu.options.display_mode;
 
-        let (asset_index, audio) = load_assets(&data_dirs, &version, &resource_packs, &mut menu);
+        let audio = crate::audio::AudioEngine::new(&resources, menu.category_volumes());
         let (player_skin_tx, player_skin_rx) = crossbeam_channel::unbounded();
         let (head_tx, head_rx) = crossbeam_channel::unbounded();
 
-        Self {
+        let mut core = Self {
             user,
             presence,
             display_mode,
@@ -1178,10 +1371,24 @@ impl AppCore {
             tokio_rt,
             data_dirs,
             version,
-            resource_packs,
+            builtin_resources,
+            folder_resources,
+            registered_resources,
+            active_resource_ids: resource_repository.enabled_ids().to_vec(),
+            active_custom_resource_ids: Vec::new(),
+            completed_custom_resource_ids: Vec::new(),
+            completed_resource_packs: Vec::new(),
+            completed_server_resource_ids: HashSet::new(),
+            resource_completion_revision: 0,
+            asset_reload_revision: 0,
+            server_resource_ids: HashMap::new(),
+            resource_repository,
+            resources,
             block_definitions: Rc::new(BlockDefinitions::new()),
             pending_pack_download: None,
-            asset_index,
+            server_pack_queue: VecDeque::new(),
+            joined_server: None,
+            pack_prompt_status: PackPromptStatus::Pending,
             audio,
             tick_accumulator: 0.0,
             time_tick_accumulator: 0.0,
@@ -1202,12 +1409,191 @@ impl AppCore {
             player_heads: HashMap::new(),
             head_skins_dirty: false,
             asset_head_skins: HashMap::new(),
+            asset_head_skins_stale: false,
             head_tx,
             head_rx,
             inline_atlas_dirty: false,
             player_faces_packed: false,
             game_dynamic_atlas_keys: HashSet::new(),
+        };
+        core.configure_resources();
+        core
+    }
+
+    fn configure_resources(&mut self) {
+        let policy_path = self.data_dirs.game_dir.join("allowed_symlinks.txt");
+        let policy = SymlinkPolicy::load(&policy_path);
+        self.folder_resources.set_symlink_policy(policy.clone());
+        self.registered_resources.set_symlink_policy(policy);
+
+        let root = self.data_dirs.game_dir.join("resourcepacks");
+        if !root.is_dir()
+            && let Err(error) = std::fs::create_dir_all(&root)
+        {
+            tracing::warn!(path = %root.display(), %error, "Cannot create resource pack directory");
         }
+        let cache = root.join(".server_cache");
+        self.folder_resources.set_paths(vec![root], Some(cache));
+        self.set_resource_theme(self.menu.theme());
+        self.set_resource_installation();
+        self.reload_resources();
+        self.complete_resource_selection();
+        self.menu.pick_splash();
+    }
+
+    /// Points the vanilla pack at the version's install, once it's complete.
+    fn set_resource_installation(&self) {
+        let installation = self
+            .data_dirs
+            .is_installed(&self.version)
+            .then(|| self.data_dirs.installation_location(&self.version));
+        self.builtin_resources.set_installation(installation);
+        let target = self.builtin_resources.target_format();
+        self.folder_resources.set_target_format(target);
+        self.registered_resources.set_target_format(target);
+    }
+
+    fn set_resource_theme(&self, theme: PanoramaTheme) {
+        self.builtin_resources.set_bedrock_ui(
+            self.data_dirs.bedrock_ui_dir(),
+            crate::renderer::pipelines::menu_overlay::bedrock_ui_aliases(),
+        );
+        self.builtin_resources.set_theme(match theme {
+            PanoramaTheme::Java => None,
+            PanoramaTheme::Pomme => Some(ThemeSpecification::Pomme {
+                root: self.data_dirs.pomme_assets_dir.clone(),
+            }),
+            PanoramaTheme::Bedrock => Some(ThemeSpecification::Bedrock {
+                root: pomme_install::bedrock::dir(&self.data_dirs.bedrock_assets_dir)
+                    .join("resource_pack"),
+            }),
+        });
+    }
+
+    pub(crate) fn resources(&self) -> &dyn crate::resources::ResourceManager {
+        &self.resources
+    }
+
+    pub(crate) fn update_menu_music(&mut self, dt: f32) {
+        self.audio.update_menu_music(dt);
+    }
+
+    pub(crate) fn reload_resource_theme(&mut self, theme: PanoramaTheme, renderer: &mut Renderer) {
+        self.set_resource_theme(theme);
+        self.reload_resources();
+        renderer.reload_theme_assets(&self.resources);
+        self.complete_resource_selection();
+    }
+
+    /// Activates the selection with nothing to prepare.
+    fn reload_resources(&mut self) {
+        self.activate_resource_selection(None, |_| Ok(()))
+            .expect("activation with nothing to prepare can't fail");
+    }
+
+    /// Catalog/source changes are not rolled back. Manager preparation retains
+    /// its old view on failure.
+    fn activate_resource_selection<T>(
+        &mut self,
+        toggle: Option<(PackId, bool)>,
+        prepare: impl FnOnce(&dyn crate::resources::ResourceManager) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        self.resource_repository.reload();
+        self.resource_repository
+            .set_enabled(&self.active_resource_ids);
+        if let Some((id, enable)) = toggle {
+            if enable {
+                self.resource_repository.select_pack(&id);
+            } else {
+                self.resource_repository.disable_pack(&id);
+            }
+        }
+        let opened = self.resource_repository.open_all_enabled();
+        let menu = &mut self.menu;
+        let audio = &mut self.audio;
+        let prepared = self
+            .resources
+            .reload_with_preparation(opened, prepare, |resources| {
+                crate::lang::load(resources);
+                menu.load_splashes(resources);
+                audio.reload_assets(resources);
+            })?;
+        self.asset_head_skins.clear();
+        self.asset_head_skins_stale = true;
+        self.head_skins_dirty = true;
+        self.active_resource_ids = self.resource_repository.enabled_ids().to_vec();
+        // Server packs are required like vanilla's, but still not the stock
+        // assets the block cache was built from.
+        let server_ids = &self.server_resource_ids;
+        self.active_custom_resource_ids = self
+            .resource_repository
+            .enabled_packs()
+            .filter(|pack| {
+                !pack.enablement_config().required || server_ids.values().any(|id| id == pack.id())
+            })
+            .map(|pack| pack.id().clone())
+            .collect();
+        Ok(prepared)
+    }
+
+    pub(crate) fn resource_catalog(&self) -> &PackRepository {
+        &self.resource_repository
+    }
+
+    pub(crate) fn completed_resource_packs(&self) -> &[crate::resources::packs::Pack] {
+        &self.completed_resource_packs
+    }
+
+    pub(crate) fn completed_resource_ids(&self) -> &[PackId] {
+        &self.completed_custom_resource_ids
+    }
+
+    pub(crate) fn is_server_resource_pack(&self, id: &PackId) -> bool {
+        self.server_resource_ids.values().any(|server| server == id)
+    }
+
+    pub(crate) fn is_completed_server_resource_pack(&self, id: &PackId) -> bool {
+        self.completed_server_resource_ids.contains(id)
+    }
+
+    pub(crate) fn resource_completion_revision(&self) -> u64 {
+        self.resource_completion_revision
+    }
+
+    pub(crate) fn asset_reload_revision(&self) -> u64 {
+        self.asset_reload_revision
+    }
+
+    pub(crate) fn rescan_resource_packs(&mut self) {
+        self.resource_repository.reload();
+    }
+
+    fn complete_resource_selection(&mut self) {
+        self.completed_custom_resource_ids
+            .clone_from(&self.active_custom_resource_ids);
+        // Network draining can complete one reload and then fail another before
+        // consumers observe it. Keep the successful catalog and classification.
+        self.completed_resource_packs = self
+            .resource_repository
+            .available_packs()
+            .cloned()
+            .collect();
+        self.completed_server_resource_ids = self.server_resource_ids.values().cloned().collect();
+        self.resource_completion_revision = self.resource_completion_revision.wrapping_add(1);
+    }
+
+    pub(crate) fn reload_resource_selection(
+        &mut self,
+        toggle: Option<(PackId, bool)>,
+        renderer: &mut Renderer,
+        game: Option<&mut GameState>,
+    ) -> std::io::Result<()> {
+        let prepared = self.activate_resource_selection(toggle, Renderer::prepare_resources)?;
+        match game {
+            Some(game) => self.reload_live_resource_assets(game, renderer, prepared),
+            None => self.reload_pack_assets(renderer, prepared),
+        }
+        Ok(())
     }
 
     pub fn build_menu_input(&mut self, dt: f32) -> MenuInput {
@@ -1339,14 +1725,15 @@ impl AppCore {
     pub fn return_to_menu(&mut self, gfx: &mut Gfx) {
         self.menu.restore_bench_render_distance();
         self.clear_server_resource_packs(&mut gfx.renderer);
+        // Leaving the world still retires it if resource preparation failed.
         gfx.renderer.clear_chunk_meshes();
         gfx.renderer.reset_distant();
         if let Some(p) = &mut self.presence {
             p.set_in_menu(&self.version);
         }
         self.apply_cursor_grab(&gfx.window, None);
-        self.menu
-            .load_splash(&self.data_dirs.jar_assets_dir, &self.asset_index);
+        self.menu.splash = None;
+        self.menu.pick_splash();
     }
 
     /// Releases the cursor, warping it to the window center only when it was
@@ -1391,6 +1778,9 @@ impl AppCore {
     /// `Gui.setScreen` with a new screen: whatever is up goes, running its
     /// `removed()`, so an options screen saves and chat keeps its draft.
     fn replace_screen(&mut self, connection: &ConnectionHandle, game: &mut GameState) {
+        // Also when one menu replaces another, which `update_game` doesn't
+        // see as a screen opening.
+        self.input.screen_opened();
         game.close_sign_editor(&connection.packet_tx);
         game.paused = false;
         self.menu
@@ -1404,6 +1794,21 @@ impl AppCore {
         game.server_dialog = None;
     }
 
+    /// `Minecraft.setScreen` for a screen over the whole game: whatever was
+    /// open closes, any block breaking stops and the cursor comes free.
+    fn open_full_screen(
+        &mut self,
+        connection: &ConnectionHandle,
+        window: &Window,
+        game: &mut GameState,
+    ) {
+        game.interaction
+            .stop_destroying_for_screen(&connection.packet_tx);
+        self.replace_screen(connection, game);
+        game.close_menu();
+        self.release_cursor(window);
+    }
+
     pub(crate) fn open_death_screen(
         &mut self,
         connection: &ConnectionHandle,
@@ -1411,17 +1816,27 @@ impl AppCore {
         game: &mut GameState,
         message: Option<String>,
     ) {
-        game.interaction
-            .stop_destroying_for_screen(&connection.packet_tx);
-        self.replace_screen(connection, game);
-        game.close_menu();
-
+        self.open_full_screen(connection, window, game);
         if let Some(message) = message {
             game.death_message = message;
         }
         game.reset_death_screen();
         game.death_screen_open = true;
-        self.release_cursor(window);
+    }
+
+    /// Vanilla `ClientPacketListener.handleGameEvent`'s `WIN_GAME`.
+    fn open_win_screen(
+        &mut self,
+        connection: &ConnectionHandle,
+        window: &Window,
+        game: &mut GameState,
+    ) {
+        self.open_full_screen(connection, window, game);
+        game.respawn_sent = false;
+        game.win_screen = Some(crate::ui::win_screen::WinScreen::new(
+            &self.resources,
+            &self.user.username,
+        ));
     }
 
     pub fn send_respawn(&mut self, connection: &ConnectionHandle, game: &mut GameState) {
@@ -1430,11 +1845,8 @@ impl AppCore {
         }
         connection
             .packet_tx
-            .send(ServerboundGamePacket::ClientCommand(
-                ServerboundClientCommand {
-                    action: s_client_command::Action::PerformRespawn,
-                },
-            ));
+            .send(GamePacket::ClientCommand(ClientCommand::PerformRespawn));
+        self.input.reset_toggle_keys();
 
         game.death_confirm = false;
         game.respawn_sent = true;
@@ -1540,20 +1952,17 @@ impl AppCore {
             for profile in self.player_heads.keys() {
                 let texture = profile.asset_skin();
                 if !self.asset_head_skins.contains_key(texture.as_ref()) {
-                    let (namespace, path) = texture.split_once('/').unwrap_or_default();
-                    let file = crate::assets::resolve_asset_path(
-                        &self.data_dirs.jar_assets_dir,
-                        &self.asset_index,
-                        &format!("{namespace}/textures/{path}.png"),
-                    );
-                    let skin = crate::renderer::util::load_png(&file)
+                    let skin = crate::assets::AssetId::parse(&texture)
+                        .resource_id("textures", ".png")
+                        .ok()
+                        .and_then(|id| crate::renderer::util::load_asset_png(&self.resources, &id))
                         .filter(|&(_, width, height)| (width, height) == (64, 64))
                         .map(|(pixels, ..)| pixels);
                     self.asset_head_skins.insert(texture.into_owned(), skin);
                 }
             }
-            // The asset skins stay until disconnect, so a head's own skin
-            // arriving frees nothing the GPU may still read.
+            // Asset skins stay until disconnect or resource-view replacement;
+            // downloaded profile skins survive resource reloads.
             let own = self
                 .player_heads
                 .iter()
@@ -1563,11 +1972,16 @@ impl AppCore {
                     }
                     _ => None,
                 });
+            let mut skins: Vec<(String, &[u8])> = own.collect();
+            if std::mem::take(&mut self.asset_head_skins_stale) {
+                renderer
+                    .sync_head_skins(skins.iter().map(|(key, skin)| (key.as_str(), *skin)), true);
+            }
             let assets = self.asset_head_skins.iter().filter_map(|(texture, skin)| {
                 Some((HeadProfile::asset_skin_key(texture), skin.as_deref()?))
             });
-            let skins: Vec<(String, &[u8])> = own.chain(assets).collect();
-            renderer.sync_head_skins(skins.iter().map(|(key, skin)| (key.as_str(), *skin)));
+            skins.extend(assets);
+            renderer.sync_head_skins(skins.iter().map(|(key, skin)| (key.as_str(), *skin)), false);
         }
         for entry in self.inline_objects.values() {
             if let InlineObjectContent::Head { profile, .. } = &entry.content
@@ -1682,19 +2096,14 @@ impl AppCore {
     ) -> InlineObjectContent {
         match object {
             InlineObject::AtlasSprite { atlas, sprite } => {
-                let frames = crate::ui::object_glyph::load_atlas_sprite(
-                    &self.data_dirs.jar_assets_dir,
-                    &self.asset_index,
-                    &self.resource_packs,
-                    atlas,
-                    sprite,
-                )
-                .unwrap_or_else(|| {
-                    // A sprite the atlas doesn't have keeps the missing
-                    // texture, as `TextureAtlas.missingSprite` does.
-                    let (pixels, size) = crate::ui::object_glyph::missing_tile();
-                    crate::ui::object_glyph::SpriteFrames::still(pixels, size)
-                });
+                let frames =
+                    crate::ui::object_glyph::load_atlas_sprite(&self.resources, atlas, sprite)
+                        .unwrap_or_else(|| {
+                            // A sprite the atlas doesn't have keeps the missing
+                            // texture, as `TextureAtlas.missingSprite` does.
+                            let (pixels, size) = crate::ui::object_glyph::missing_tile();
+                            crate::ui::object_glyph::SpriteFrames::still(pixels, size)
+                        });
                 InlineObjectContent::Sprite { frames, frame: 0 }
             }
             InlineObject::Player {
@@ -1712,15 +2121,15 @@ impl AppCore {
                     },
                     &game.tab_list,
                 );
-                self.request_head(profile.clone());
+                self.request_head(&profile);
                 InlineObjectContent::Head { profile, hat: *hat }
             }
         }
     }
 
     /// Starts the one fetch a profile needs; its hat and base glyphs share it.
-    pub(crate) fn request_head(&mut self, profile: HeadProfile) {
-        if let Some(entry) = self.player_heads.get_mut(&profile) {
+    pub(crate) fn request_head(&mut self, profile: &HeadProfile) {
+        if let Some(entry) = self.player_heads.get_mut(profile) {
             entry.last_used = Instant::now();
             return;
         }
@@ -1740,7 +2149,7 @@ impl AppCore {
         };
         let Some(source) = source else {
             self.player_heads.insert(
-                profile,
+                profile.clone(),
                 HeadEntry {
                     state: HeadState::Fallback,
                     last_used: Instant::now(),
@@ -1755,10 +2164,10 @@ impl AppCore {
                 last_used: Instant::now(),
             },
         );
-        let id = profile.id;
+        let profile = profile.clone();
         let tx = self.head_tx.clone();
         self.tokio_rt.spawn(async move {
-            let result = fetch_skin(&source, id).await;
+            let result = fetch_skin(&source, profile.id).await;
             let _ = tx.send(HeadResult { profile, result });
         });
     }
@@ -1797,6 +2206,67 @@ impl AppCore {
         }
     }
 
+    /// Drops `ids` from every entity store and the state keyed by them, for a
+    /// server's `remove_entities` and for what the client discards itself.
+    pub(crate) fn remove_entities(
+        &mut self,
+        renderer: &mut Renderer,
+        game: &mut GameState,
+        ids: &[i32],
+    ) {
+        for id in ids {
+            if let Some(entity) = game.entity_store.remove_living(*id)
+                && let Some(uuid) = entity.player_uuid
+                && !game.entity_store.has_player_uuid(&uuid)
+            {
+                self.remove_player_skin(renderer, &uuid);
+            }
+            game.entity_positions.remove(id);
+            game.entity_kinds.remove(id);
+            game.silent_entities.remove(id);
+            self.audio.stop_entity_sounds(*id);
+        }
+        game.item_entity_store.remove(ids);
+        game.non_living_store.remove(ids);
+        if game.controlled_vehicle_id.is_some_and(|v| ids.contains(&v)) {
+            game.controlled_vehicle_id = None;
+        }
+        if game.riding_vehicle_id.is_some_and(|v| ids.contains(&v)) {
+            game.riding_vehicle_id = None;
+        }
+        for id in ids {
+            game.vehicle_passengers.remove(id);
+            game.leash_holders.remove(id);
+        }
+        for (vehicle, passengers) in &mut game.vehicle_passengers {
+            passengers.retain(|p| !ids.contains(p));
+            if passengers.is_empty()
+                && let Some(e) = game.entity_store.living.get_mut(vehicle)
+            {
+                e.is_vehicle = false;
+            }
+        }
+    }
+
+    /// A server move's delta for the non-living store and `entity_positions`;
+    /// a hanging entity's position re-derives from its block.
+    fn move_tracked_entity(
+        &mut self,
+        game: &mut GameState,
+        id: i32,
+        delta: glam::DVec3,
+        on_ground: bool,
+    ) {
+        game.non_living_store.move_delta(id, delta, on_ground);
+        if let Some(pos) = game.entity_positions.get_mut(&id) {
+            *pos += delta;
+        }
+        sync_hanging_position(game, id);
+        if let Some(pos) = game.entity_positions.get(&id) {
+            self.audio.update_entity_sound_position(id, *pos);
+        }
+    }
+
     fn remove_player_skin(&mut self, renderer: &mut Renderer, uuid: &uuid::Uuid) {
         self.requested_player_skins.remove(uuid);
         let removed = self.player_faces.remove(uuid).is_some();
@@ -1806,20 +2276,25 @@ impl AppCore {
         renderer.remove_player_entity_skin(uuid);
     }
 
-    fn reload_live_resource_assets(&mut self, game: &mut GameState, renderer: &mut Renderer) {
+    fn reload_live_resource_assets(
+        &mut self,
+        game: &mut GameState,
+        renderer: &mut Renderer,
+        prepared: crate::renderer::PreparedResources,
+    ) {
         // The shared atlas bakes UVs into chunk vertices, so a live pack swap
         // must retire chunk geometry before repacking the atlas. Recreate the
         // CPU mesher and particle atlas state from the same freshly-reloaded
         // registry/UV map, then let the normal rescan rebuild loaded columns.
         renderer.clear_chunk_meshes();
-        self.reload_pack_assets(renderer);
+        self.reload_pack_assets(renderer, prepared);
         game.block_registry
             .replace_render_assets(renderer.shared_render_assets());
 
         let mesh_dispatcher = renderer.create_mesh_dispatcher(
             game.block_registry.owned_render_view(),
             Arc::clone(&game.biome_climate),
-            Some(&self.resource_packs),
+            self.resources(),
             game.cardinal_light,
         );
         let (grass, foliage, dry_foliage) = mesh_dispatcher.colormaps();
@@ -1856,55 +2331,288 @@ impl AppCore {
     }
 
     pub fn clear_server_resource_packs(&mut self, renderer: &mut Renderer) {
-        if self.resource_packs.clear_server_packs() {
-            self.reload_pack_assets(renderer);
+        match self.remove_server_resource_packs(None, Renderer::prepare_resources) {
+            Ok(Some(prepared)) => {
+                renderer.clear_chunk_meshes();
+                self.reload_pack_assets(renderer, prepared);
+            }
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "Failed to clear server resource assets"),
         }
     }
 
-    /// Rebuilds every asset a pack can override. Only call this once the
-    /// active stack has really changed: it waits for device idle and rebuilds
-    /// the texture atlas. Clearing
-    /// `menu.reload_assets` and `menu.reload_fonts` is safe here because the
-    /// pending toggles they stand for are covered by the reload we just did.
+    /// Vanilla `DownloadedPackSource.configureForServerControl` from
+    /// `ConnectScreen`. A world keeps `cleanupAfterDisconnect`'s state, as
+    /// one without a `resources.zip` does.
+    pub(crate) fn begin_server_packs(&mut self, server: Option<JoinedServer>) {
+        self.pack_prompt_status = match server.as_ref().map(|server| server.pack_status) {
+            Some(ServerPackStatus::Enabled) => PackPromptStatus::Allowed,
+            Some(ServerPackStatus::Disabled) => PackPromptStatus::Declined,
+            None | Some(ServerPackStatus::Prompt) => PackPromptStatus::Pending,
+        };
+        self.joined_server = server;
+    }
+
+    /// Vanilla `DownloadedPackSource.packFeedback`: sent to a server, only
+    /// logged in a world.
+    fn report_pack_status(
+        &self,
+        connection: &ConnectionHandle,
+        id: uuid::Uuid,
+        action: ResourcePackAction,
+    ) {
+        if self.joined_server.is_some() {
+            send_pack_status(connection, id, action);
+        } else {
+            tracing::debug!("Downloaded pack {id} changed state to {action:?}");
+        }
+    }
+
+    /// Vanilla `ServerPackManager.pushPack`. A prompting server's pushes wait
+    /// in the prompt, so they only arrive here once it's answered.
+    fn push_server_pack(&mut self, connection: &ConnectionHandle, request: ServerPackRequest) {
+        if self.pack_prompt_status == PackPromptStatus::Declined {
+            self.report_pack_status(connection, request.id, ResourcePackAction::Declined);
+            return;
+        }
+        // `markExistingPacksAsRemoved`: a pending pack with this id is
+        // replaced and never reports.
+        self.cancel_server_pack_requests(Some(request.id));
+        self.report_pack_status(connection, request.id, ResourcePackAction::Accepted);
+        self.server_pack_queue.push_back(request);
+    }
+
+    /// Vanilla `PackConfirmScreen`'s callback: the reason to disconnect when a
+    /// required pack is turned down.
+    fn answer_pack_prompt(
+        &mut self,
+        connection: &ConnectionHandle,
+        prompt: PackPrompt,
+    ) -> Option<String> {
+        let status = if prompt.answer == Some(true) {
+            self.pack_prompt_status = PackPromptStatus::Allowed;
+            ServerPackStatus::Enabled
+        } else {
+            self.pack_prompt_status = PackPromptStatus::Declined;
+            if prompt.required {
+                // The connection closes before the requests could answer.
+                let key = "multiplayer.requiredTexturePrompt.disconnect";
+                return Some(crate::lang::translate(key).unwrap_or(key).to_owned());
+            }
+            ServerPackStatus::Disabled
+        };
+        for request in prompt.requests {
+            self.push_server_pack(connection, request);
+        }
+        if let Some(server) = &mut self.joined_server {
+            server.pack_status = status;
+            self.menu.save_pack_status(server);
+        }
+        None
+    }
+
+    /// Drops requests for a popped or replaced pack and prevents a running
+    /// download from mounting it. With no UUID, cancels all requests for this
+    /// connection.
+    fn cancel_server_pack_requests(&mut self, uuid: Option<uuid::Uuid>) {
+        self.server_pack_queue
+            .retain(|request| uuid.is_some_and(|id| request.id != id));
+        if let Some(pending) = &mut self.pending_pack_download
+            && uuid.is_none_or(|id| pending.id == id)
+        {
+            pending.cancelled = true;
+        }
+    }
+
+    /// Starts the oldest queued request once the previous worker has finished.
+    fn start_next_server_pack(&mut self) {
+        if self.pending_pack_download.is_some() {
+            return;
+        }
+        let Some(ServerPackRequest { id, url, hash }) = self.server_pack_queue.pop_front() else {
+            return;
+        };
+        // Vanilla `DownloadQueue.runDownload`: `downloads/<pack id>/<sha1>`.
+        let cache_dir = self
+            .data_dirs
+            .game_dir
+            .join("downloads")
+            .join(id.to_string());
+        let download_hash = hash.clone();
+        self.pending_pack_download = Some(PendingPackDownload {
+            id,
+            hash,
+            cancelled: false,
+            handle: std::thread::spawn(move || {
+                download_server_pack(&cache_dir, &url, &download_hash)
+            }),
+        });
+    }
+
+    /// Cancels pending requests and atomically removes the affected active
+    /// packs, restoring their registrations if resource preparation fails.
+    fn remove_server_resource_packs<T>(
+        &mut self,
+        uuid: Option<uuid::Uuid>,
+        prepare: impl FnOnce(&dyn crate::resources::ResourceManager) -> std::io::Result<T>,
+    ) -> std::io::Result<Option<T>> {
+        self.cancel_server_pack_requests(uuid);
+        let ids: Vec<_> = match uuid {
+            Some(uuid) => self
+                .server_resource_ids
+                .remove(&uuid)
+                .map(|id| (uuid, id))
+                .into_iter()
+                .collect(),
+            None => self.server_resource_ids.drain().collect(),
+        };
+        if ids.is_empty() {
+            return Ok(None);
+        }
+        let removed: Vec<_> = ids
+            .into_iter()
+            .map(|(uuid, id)| {
+                let registration = self.registered_resources.take_registration(&id);
+                (uuid, id, registration)
+            })
+            .collect();
+        match self.activate_resource_selection(None, prepare) {
+            Ok(prepared) => Ok(Some(prepared)),
+            Err(error) => {
+                // Positions were captured as each definition was removed.
+                for (uuid, id, registration) in removed.into_iter().rev() {
+                    if let Some(registration) = registration {
+                        self.registered_resources.restore_registration(registration);
+                    }
+                    self.server_resource_ids.insert(uuid, id);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Vanilla `handleResourcePackPop`, or every pack without an id.
+    fn pop_server_packs(
+        &mut self,
+        uuid: Option<uuid::Uuid>,
+        game: &mut GameState,
+        renderer: &mut Renderer,
+    ) {
+        match self.remove_server_resource_packs(uuid, Renderer::prepare_resources) {
+            Ok(Some(prepared)) => self.reload_live_resource_assets(game, renderer, prepared),
+            Ok(None) => {}
+            Err(error) => tracing::warn!(%error, "Failed to pop server resource assets"),
+        }
+    }
+
+    fn activate_server_resource_pack<T>(
+        &mut self,
+        uuid: uuid::Uuid,
+        hash: &str,
+        path: std::path::PathBuf,
+        prepare: impl FnOnce(&dyn crate::resources::ResourceManager) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let location = PackLocationInfo {
+            id: uuid.to_string(),
+            title: crate::chat_component::Component::text(hash),
+            known_pack_info: None,
+        };
+        // Vanilla `DownloadedPackSource.loadRequestedPacks`: a pack without
+        // valid metadata fails the reload before anything changes.
+        let metadata = Pack::read_metadata(
+            &location,
+            &FileResourcesSupplier::new(path.clone()),
+            PackType::ClientResources,
+            self.builtin_resources.target_format(),
+        )?;
+        if metadata.is_none() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("Invalid pack metadata in {}, ignoring all", path.display()),
+            ));
+        }
+        let previous = self
+            .server_resource_ids
+            .get(&uuid)
+            .and_then(|id| self.registered_resources.take_registration(id));
+        let id = self.registered_resources.register(
+            location,
+            PhysicalPack::Zip(path),
+            // Vanilla `DownloadedPackSource.DOWNLOADED_PACK_SELECTION`: pinned
+            // above the player's packs, so one enabled later can't cover it.
+            PackEnablementConfig {
+                required: true,
+                default_position: PackPosition::Top,
+                fixed_position: true,
+            },
+        );
+        let previous_id = self.server_resource_ids.insert(uuid, id.clone());
+        let prepared = match self.activate_resource_selection(Some((id.clone(), true)), prepare) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.registered_resources.unregister(&id);
+                if let Some(previous) = previous {
+                    self.registered_resources.restore_registration(previous);
+                }
+                if self.server_resource_ids.get(&uuid) == Some(&id) {
+                    match previous_id {
+                        Some(previous_id) => {
+                            self.server_resource_ids.insert(uuid, previous_id);
+                        }
+                        None => {
+                            self.server_resource_ids.remove(&uuid);
+                        }
+                    }
+                }
+                return Err(error);
+            }
+        };
+        Ok(prepared)
+    }
+
     pub(crate) fn font_sources(&self) -> crate::ui::font::FontSources<'_> {
         crate::ui::font::FontSources {
-            jar_assets_dir: &self.data_dirs.jar_assets_dir,
-            asset_index: &self.asset_index,
-            packs: &self.resource_packs,
+            resources: &self.resources,
             options: self.menu.font_options(),
         }
     }
 
     /// Rebuilds what was built from assets that didn't exist yet, once the
-    /// first-run download has put them on disk.
+    /// first-run download has put them on disk. Only the install boot screen
+    /// exists here; it is discarded before constructing the new Renderer.
     pub(crate) fn reload_installed_assets(&mut self) {
-        let (asset_index, audio) = load_assets(
-            &self.data_dirs,
-            &self.version,
-            &self.resource_packs,
-            &mut self.menu,
-        );
-        self.asset_index = asset_index;
-        self.audio = audio;
+        self.set_resource_installation();
+        self.set_resource_theme(self.menu.theme());
+        self.reload_resources();
+        self.menu.pick_splash();
+        self.audio
+            .restart(&self.resources, self.menu.category_volumes());
+        self.complete_resource_selection();
     }
 
-    pub(crate) fn reload_pack_assets(&mut self, renderer: &mut Renderer) {
-        self.menu.active_packs = self.resource_packs.active_pack_info();
-        renderer.reload_assets(&self.resource_packs, self.menu.font_options());
-        self.audio.reload_assets(&self.resource_packs);
+    pub(crate) fn use_vanilla_block_cache(&self) -> bool {
+        self.active_custom_resource_ids.is_empty()
+    }
+
+    fn reload_pack_assets(
+        &mut self,
+        renderer: &mut Renderer,
+        prepared: crate::renderer::PreparedResources,
+    ) {
+        renderer.reload_assets(self.font_sources(), prepared);
         // A pack swap changes what the sprites look like, so they reload.
         self.inline_objects
             .retain(|_, entry| matches!(entry.content, InlineObjectContent::Head { .. }));
         self.game_dynamic_atlas_keys.clear();
-        self.menu.reload_assets = false;
-        self.menu.reload_fonts = false;
+        self.asset_reload_revision = self.asset_reload_revision.wrapping_add(1);
+        self.complete_resource_selection();
     }
 
     /// Vanilla `Options.updateFontOptions`: a Font Settings toggle applies at
     /// once, from the title screen or in game.
     pub fn apply_font_options(&mut self, renderer: &mut Renderer) {
         if std::mem::take(&mut self.menu.reload_fonts) {
-            renderer.reload_fonts(&self.resource_packs, self.menu.font_options());
+            renderer.reload_fonts(self.font_sources());
         }
     }
 
@@ -1921,11 +2629,14 @@ impl AppCore {
         // Phase timers for the chunk-load benchmark's worst-frame breakdown.
         let t_net = std::time::Instant::now();
 
-        // Block edits go on the priority lane so they apply instantly even while
-        // chunks stream in, instead of starving behind the load backlog.
+        // Block edits go on the priority lane so they apply instantly even
+        // while chunks stream in, instead of starving behind the load backlog.
         let mut priority_remesh: Vec<(crate::position::ChunkPos, i32)> = Vec::new();
         let mut disconnect_reason: Option<String> = None;
         self.drain_player_skin_results(renderer);
+        if let Some(prompt) = game.pack_prompt.take_if(|prompt| prompt.answer.is_some()) {
+            disconnect_reason = self.answer_pack_prompt(connection, prompt);
+        }
 
         // Vanilla `PacketProcessor.processQueuedPackets` drains everything
         // before this frame's ticks. A departure: after `CHUNK_PACKET_BUDGET`
@@ -1936,7 +2647,9 @@ impl AppCore {
         // `ChunkBatchReceived` is answered on the network thread as vanilla
         // does, so this doesn't pace the server.
         let mut chunk_work = std::time::Duration::ZERO;
-        while !game.hold_packets
+        // Vanilla `Connection.disconnect` stops handling at once.
+        while disconnect_reason.is_none()
+            && !game.hold_packets
             && !defer_packets(chunk_work, self.tick_accumulator)
             && let Ok(event) = rx.try_recv()
         {
@@ -1950,6 +2663,11 @@ impl AppCore {
             .then(std::time::Instant::now);
             match event {
                 NetworkEvent::ProtocolSelected { protocol } => game.select_protocol(protocol),
+                NetworkEvent::LoggedIn => {
+                    if let Some(state) = connect_phase.as_deref_mut() {
+                        state.login_finished();
+                    }
+                }
                 NetworkEvent::Connected => {
                     if let Some(state) = connect_phase.as_deref_mut() {
                         tracing::info!("Connected to server");
@@ -1966,13 +2684,22 @@ impl AppCore {
                         tracker.loading_packets_received();
                     }
                 }
+                NetworkEvent::WinGame => self.open_win_screen(connection, window, game),
                 NetworkEvent::BiomeColors { colors } => game.set_biome_climate(colors),
                 NetworkEvent::DimensionInfo(dim) => {
-                    game.enter_dimension(dim, self.menu.options.render_distance, &*renderer);
+                    game.enter_dimension(
+                        dim,
+                        self.menu.options.render_distance,
+                        &*renderer,
+                        self.resources(),
+                    );
                     renderer.clear_chunk_meshes();
                     renderer.reset_distant();
                 }
-                NetworkEvent::DimensionName { name } => {
+                NetworkEvent::DimensionName { name, login } => {
+                    if starts_new_level(login, &game.dimension, &name) {
+                        game.clear_entities();
+                    }
                     game.dimension = name;
                 }
                 NetworkEvent::ChunkLoaded {
@@ -2003,8 +2730,8 @@ impl AppCore {
                 } => {
                     if game.apply_player_position(connection, id, &change, &relative) {
                         // The camera is the eye, as `sync_camera_pos` keeps it
-                        // every frame; the feet would seed it a block and a half
-                        // low until the first in-game frame.
+                        // every frame; the feet would seed it a block and a
+                        // half low until the first in-game frame.
                         renderer.reset_camera(game.player.eye_pos(), game.player.look_dir);
                     }
                 }
@@ -2026,12 +2753,11 @@ impl AppCore {
                     game.player.look_dir = new_look_dir;
                     game.player.prev_look_dir = new_look_dir;
                     renderer.reset_camera(game.player.eye_pos(), new_look_dir);
-                    connection.packet_tx.send(ServerboundGamePacket::MovePlayerRot(
-                        azalea_protocol::packets::game::s_move_player_rot::ServerboundMovePlayerRot {
-                            look_direction: new_look_dir.into(),
-                            flags: Default::default(),
-                        },
-                    ));
+                    connection.packet_tx.send(GamePacket::MovePlayerRot {
+                        y_rot: new_look_dir.y_rot_deg(),
+                        x_rot: new_look_dir.x_rot_deg(),
+                        flags: Default::default(),
+                    });
                 }
                 NetworkEvent::PlayerHealth {
                     health,
@@ -2064,9 +2790,9 @@ impl AppCore {
                 } => {
                     let me = game.player.entity_id;
                     if passengers.contains(&me) {
-                        // Vanilla `handleSetEntityPassengersPacket` on boarding:
-                        // a boat turns the player its way, and the dismount
-                        // hint shows.
+                        // Vanilla `handleSetEntityPassengersPacket` on
+                        // boarding: a boat turns the player its way, and the
+                        // dismount hint shows.
                         if game.riding_vehicle_id != Some(vehicle) {
                             if let Some(boat) = game
                                 .entity_store
@@ -2081,6 +2807,23 @@ impl AppCore {
                                 game.player.look_dir = look;
                                 game.player.prev_look_dir = look;
                                 renderer.set_camera_look_dir(look);
+                            }
+                            if game
+                                .non_living_store
+                                .get(vehicle)
+                                .is_some_and(|cart| is_minecart(cart.kind))
+                            {
+                                let pos = game.player.position;
+                                game.riding_minecart_sounds.extend(
+                                    [true, false].into_iter().filter_map(|underwater| {
+                                        RidingMinecartSound::start(
+                                            &self.audio,
+                                            pos,
+                                            vehicle,
+                                            underwater,
+                                        )
+                                    }),
+                                );
                             }
                             let key = self.input.key_bindings.key_name(Action::Sneak);
                             let hint = crate::lang::translate("mount.onboard")
@@ -2105,7 +2848,19 @@ impl AppCore {
                             game.controlled_vehicle_id = None;
                         }
                     }
+                    if let Some(e) = game.entity_store.living.get_mut(&vehicle) {
+                        e.is_vehicle = !passengers.is_empty();
+                    }
                     game.vehicle_passengers.insert(vehicle, passengers);
+                }
+                NetworkEvent::EntityLeashed { source, holder } => {
+                    if game.entity_store.living.contains_key(&source) {
+                        if holder == 0 {
+                            game.leash_holders.remove(&source);
+                        } else {
+                            game.leash_holders.insert(source, holder);
+                        }
+                    }
                 }
                 NetworkEvent::EntityEquipment { entity_id, slots } => {
                     if let Some(e) = game.entity_store.living.get_mut(&entity_id) {
@@ -2218,8 +2973,11 @@ impl AppCore {
                 NetworkEvent::ItemTags(tags) => {
                     game.recipe_book.set_item_tags(tags);
                 }
+                NetworkEvent::PlaceablePaintings(paintings) => {
+                    game.placeable_paintings = paintings;
+                }
                 NetworkEvent::BlockTags { tags } => {
-                    game.block_registry.replace_tags(tags);
+                    game.set_block_tags(Some(tags));
                 }
                 NetworkEvent::ContainerSlot {
                     container_id,
@@ -2266,8 +3024,8 @@ impl AppCore {
                     menu_type,
                     title,
                 } => {
-                    use azalea_inventory::ItemStack;
-                    use azalea_registry::builtin::MenuKind;
+                    use pomme_item::ItemStack;
+                    use pomme_registry::builtin::MenuKind;
 
                     use crate::app::phases::in_game::ContainerScreen;
                     use crate::ui::furnace::FurnaceVariant;
@@ -2293,8 +3051,12 @@ impl AppCore {
                         MenuKind::Generic3x3 => Some(ContainerScreen::Dispenser),
                         MenuKind::BrewingStand => Some(ContainerScreen::BrewingStand),
                         MenuKind::Crafter3x3 => Some(ContainerScreen::Crafter),
+                        MenuKind::Smithing => Some(ContainerScreen::Smithing),
+                        MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
+                        MenuKind::Merchant => Some(ContainerScreen::Merchant),
                         _ => None,
                     };
+                    tracing::info!("The server opened menu {container_id}");
                     if let Some(screen) = screen {
                         if game.inventory_open || game.recipe_book_ui.captures_typing() {
                             game.recipe_book_ui
@@ -2316,6 +3078,12 @@ impl AppCore {
                                 .then(crate::ui::anvil::AnvilState::new),
                             enchant: (screen == ContainerScreen::Enchantment)
                                 .then(crate::ui::enchantment::EnchantState::new),
+                            smithing: (screen == ContainerScreen::Smithing)
+                                .then(crate::ui::smithing::SmithingState::default),
+                            stonecutter: (screen == ContainerScreen::Stonecutter)
+                                .then(crate::ui::stonecutter::StonecutterState::default),
+                            merchant: (screen == ContainerScreen::Merchant)
+                                .then(crate::ui::merchant::MerchantState::default),
                             state_id: 0,
                         });
                         game.sync_container_from_inventory();
@@ -2329,12 +3097,9 @@ impl AppCore {
                         // loom, ...). Until then tell the server we
                         // closed the menu so its container state stays
                         // consistent.
-                        use azalea_protocol::packets::game::s_container_close::ServerboundContainerClose;
                         connection
                             .packet_tx
-                            .send(ServerboundGamePacket::ContainerClose(
-                                ServerboundContainerClose { container_id },
-                            ));
+                            .send(GamePacket::ContainerClose { container_id });
                     }
                 }
                 // Vanilla `handleMoveVehicle`: the vehicle this client moves
@@ -2361,9 +3126,26 @@ impl AppCore {
                         connection.packet_tx.send_raw(move_vehicle_packet(boat));
                     }
                 }
+                // `handleMerchantOffers`: for the open merchant menu only.
+                NetworkEvent::MerchantOffers {
+                    container_id,
+                    offers,
+                    level,
+                    xp,
+                    show_progress,
+                    can_restock,
+                } => {
+                    if let Some(open) = &mut game.open_container
+                        && open.id == container_id
+                        && let Some(merchant) = &mut open.merchant
+                    {
+                        merchant.set_offers(offers, level, xp, show_progress, can_restock);
+                    }
+                }
                 NetworkEvent::ContainerClosed => {
                     // Vanilla closes whatever menu is open regardless of the
                     // packet's container id, and with it any screen.
+                    tracing::info!("The server closed the open menu");
                     game.close_sign_editor(&connection.packet_tx);
                     game.close_menu();
                     // The server initiated the close; don't echo one back.
@@ -2417,8 +3199,8 @@ impl AppCore {
                                 }
                             }
                             Some(validation) => {
-                                // An accepted unsigned message loses its signature
-                                // (vanilla `removeSignature`).
+                                // An accepted unsigned message loses its
+                                // signature (vanilla `removeSignature`).
                                 let signed = validation == PlayerChatValidation::Signed;
                                 let signature = signature.filter(|_| signed);
                                 if body.fully_filtered {
@@ -2458,7 +3240,7 @@ impl AppCore {
                     game.server_links = links;
                 }
                 NetworkEvent::OpenSignEditor { pos, is_front_text } => {
-                    if let Some(editor) = game.sign_editor_for(pos.into(), is_front_text) {
+                    if let Some(editor) = game.sign_editor_for(pos, is_front_text) {
                         self.replace_screen(connection, game);
                         game.close_menu();
                         game.sign_editor = Some(editor);
@@ -2466,9 +3248,9 @@ impl AppCore {
                     }
                 }
                 NetworkEvent::ShowDialog { dialog } => {
-                    // The screen under the dialog is vanilla's `previousScreen`:
-                    // it keeps its state (an open container included) and comes
-                    // back when the dialog closes.
+                    // The screen under the dialog is vanilla's
+                    // `previousScreen`: it keeps its state (an open container
+                    // included) and comes back when the dialog closes.
                     // TODO: a sign editor under it sends its lines here, as
                     // `setScreen` runs its `removed()`, and again on closing.
                     if game.open_server_dialog(dialog) {
@@ -2574,7 +3356,7 @@ impl AppCore {
                     fill_color,
                     collision_rule,
                     name_tag_visibility,
-                    see_friendly_invisibles,
+                    options,
                     members,
                 } => {
                     game.scoreboard.set_team(
@@ -2586,7 +3368,7 @@ impl AppCore {
                         fill_color,
                         collision_rule,
                         name_tag_visibility,
-                        see_friendly_invisibles,
+                        options,
                         members,
                     );
                 }
@@ -2620,12 +3402,10 @@ impl AppCore {
                     }
                 }
                 NetworkEvent::BlockEntitySync { chunk_pos, entries } => {
-                    game.chunk_store.block_entities.retain(|p, _| {
-                        p.x.div_euclid(16) != chunk_pos.x || p.z.div_euclid(16) != chunk_pos.z
-                    });
+                    game.chunk_store.block_entities.remove_column(chunk_pos);
                     game.block_entity_anim.drop_chunk(chunk_pos.x, chunk_pos.z);
                     for (pos, kind, nbt) in entries {
-                        if kind == azalea_registry::builtin::BlockEntityKind::Piston {
+                        if kind == pomme_registry::builtin::BlockEntityKind::Piston {
                             let piston = crate::world::piston::MovingPiston::from_nbt(
                                 &nbt,
                                 game.block_registry.block_state_table(),
@@ -2634,17 +3414,24 @@ impl AppCore {
                         }
                         game.chunk_store.block_entities.insert(
                             pos,
-                            crate::world::block_entity::StoredBlockEntity::new(kind, nbt),
+                            crate::world::block_entity::StoredBlockEntity::loaded(
+                                kind,
+                                nbt,
+                                &game.registries,
+                            ),
                         );
                     }
                 }
                 NetworkEvent::BlockEntityUpdate { pos, kind, nbt } => {
                     let chunk_pos = crate::position::ChunkPos::containing(pos);
                     if game.chunk_store.get_chunk(&chunk_pos).is_some() {
-                        game.chunk_store.block_entities.insert(
-                            pos,
-                            crate::world::block_entity::StoredBlockEntity::new(kind, nbt),
-                        );
+                        let entity = crate::world::block_entity::StoredBlockEntity::loaded(
+                            kind,
+                            nbt,
+                            &game.registries,
+                        )
+                        .load_over(game.chunk_store.block_entities.get(&pos));
+                        game.chunk_store.block_entities.insert(pos, entity);
                     }
                 }
                 NetworkEvent::BlockEvent {
@@ -2669,6 +3456,32 @@ impl AppCore {
                         for (pos, state) in std::mem::take(&mut level.destroyed) {
                             block_break_effect(&self.audio, game, pos, state);
                         }
+                    } else if let Some(gateway) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .and_then(|entity| entity.gateway.as_mut())
+                    {
+                        gateway.trigger_event(action_id);
+                    } else if let Some(spawner) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .and_then(|entity| entity.spawner.as_mut())
+                    {
+                        spawner.trigger_event(action_id);
+                    } else if let Some(entity) = game
+                        .chunk_store
+                        .block_entities
+                        .get_mut(&pos)
+                        .filter(|entity| entity.kind == BlockEntityKind::DecoratedPot)
+                    {
+                        entity.pot_wobble = PotWobble::from_event(
+                            action_id,
+                            action_parameter,
+                            game.sky_state.game_time as i64,
+                        )
+                        .or(entity.pot_wobble);
                     } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);
@@ -2722,8 +3535,8 @@ impl AppCore {
                         None => {}
                     }
                     game.player.game_mode = game_mode;
-                    // Vanilla GameType.updatePlayerAbilities, applied locally on
-                    // setLocalMode (no packet).
+                    // Vanilla GameType.updatePlayerAbilities, applied locally
+                    // on setLocalMode (no packet).
                     // TODO: the instabuild/invulnerable/may_build halves
                     match game_mode {
                         // Creative grants flight but leaves `flying` untouched.
@@ -2738,26 +3551,21 @@ impl AppCore {
                         }
                     }
                     if game.inventory_open || game.creative_inventory_open {
-                        if game.inventory_open && matches!(game_mode, 1 | 3) {
-                            game.recipe_book_ui
-                                .reset_for_closed_screen(&mut game.recipe_book);
-                        }
-                        match game_mode {
-                            1 => {
-                                game.inventory_open = false;
-                                if !game.creative_inventory_open {
-                                    game.open_creative_inventory();
-                                }
+                        // Vanilla's two inventory screens swap on
+                        // `hasInfiniteMaterials` alone, so a spectator keeps
+                        // the survival one.
+                        if game_mode == 1 {
+                            if game.inventory_open {
+                                game.recipe_book_ui
+                                    .reset_for_closed_screen(&mut game.recipe_book);
                             }
-                            3 => {
-                                game.inventory_open = false;
-                                game.close_creative_inventory();
-                                self.apply_cursor_grab(window, Some(game));
+                            game.inventory_open = false;
+                            if !game.creative_inventory_open {
+                                game.open_creative_inventory();
                             }
-                            _ => {
-                                game.inventory_open = true;
-                                game.close_creative_inventory();
-                            }
+                        } else {
+                            game.inventory_open = true;
+                            game.close_creative_inventory();
                         }
                     }
                 }
@@ -2774,6 +3582,21 @@ impl AppCore {
                 }
                 NetworkEvent::ServerViewDistance { distance } => {
                     game.set_server_view_distance(distance)
+                }
+                NetworkEvent::TickingState { tick_rate, frozen } => {
+                    game.tick_rate.set_state(tick_rate, frozen);
+                }
+                NetworkEvent::EnabledFeatures {
+                    minecart_improvements,
+                } => {
+                    game.non_living_store
+                        .set_experimental_minecarts(minecart_improvements);
+                }
+                NetworkEvent::MinecartSteps { id, steps } => {
+                    game.non_living_store.add_minecart_steps(id, &steps);
+                }
+                NetworkEvent::TickingStep { ticks } => {
+                    game.tick_rate.set_frozen_ticks_to_run(ticks);
                 }
                 NetworkEvent::ServerSimulationDistance { distance } => {
                     tracing::info!("Server simulation distance: {distance}");
@@ -2816,6 +3639,25 @@ impl AppCore {
                         Weather::ThunderLevel(level) => game.sky_state.thunder_level = level,
                     }
                 }
+                NetworkEvent::InitializeBorder(init) => game.world_border.initialize(init),
+                NetworkEvent::SetBorderCenter { center_x, center_z } => {
+                    game.world_border.set_center(center_x, center_z);
+                }
+                NetworkEvent::SetBorderLerpSize {
+                    old_size,
+                    new_size,
+                    lerp_ticks,
+                } => {
+                    game.world_border
+                        .lerp_size_between(old_size, new_size, lerp_ticks);
+                }
+                NetworkEvent::SetBorderSize { size } => game.world_border.set_size(size),
+                NetworkEvent::SetBorderWarningDelay { warning_time } => {
+                    game.world_border.set_warning_time(warning_time);
+                }
+                NetworkEvent::SetBorderWarningDistance { warning_blocks } => {
+                    game.world_border.set_warning_blocks(warning_blocks);
+                }
                 NetworkEvent::EntitySpawned {
                     id,
                     uuid,
@@ -2825,12 +3667,18 @@ impl AppCore {
                     x_rot_deg,
                     y_rot_deg,
                     head_y_rot_deg,
+                    data,
                 } => {
+                    // `ClientLevel.addEntity` drops whatever held the id.
+                    if game.entity_kinds.contains_key(&id) {
+                        self.remove_entities(renderer, game, &[id]);
+                    }
                     game.entity_positions.insert(id, position);
                     game.entity_kinds.insert(id, entity_type);
                     game.silent_entities.remove(&id);
                     if crate::entity::is_living_mob(&entity_type) {
-                        // A boat isn't living: it has no head yaw, only its own.
+                        // A boat isn't living: it has no head yaw, only its
+                        // own.
                         let y_rot = if crate::entity::is_boat(entity_type) {
                             y_rot_deg
                         } else {
@@ -2843,18 +3691,53 @@ impl AppCore {
                             LookDirection::new(y_rot, x_rot_deg),
                             uuid,
                         );
-                        if entity_type == azalea_registry::builtin::EntityKind::Player {
-                            let textures = game
-                                .tab_list
-                                .players
-                                .get(&uuid)
-                                .and_then(|p| p.textures.clone());
-                            self.queue_player_skin(uuid, textures);
+                        if entity_type == pomme_registry::builtin::EntityKind::Player {
+                            let info = game.tab_list.players.get(&uuid);
+                            if let Some(entity) = game.entity_store.living.get_mut(&id) {
+                                entity.profile_name = info.map(|p| p.name.clone());
+                            }
+                            self.queue_player_skin(uuid, info.and_then(|p| p.textures.clone()));
+                        }
+                        // `Warden.recreateFromPacket`: data 1 spawns it
+                        // emerging.
+                        if entity_type == pomme_registry::builtin::EntityKind::Warden && data == 1 {
+                            game.entity_store
+                                .set_pose(id, crate::entity::warden::POSE_EMERGING);
                         }
                     }
-                    if entity_type == azalea_registry::builtin::EntityKind::Item {
+                    if entity_type == pomme_registry::builtin::EntityKind::Item {
                         game.item_entity_store
                             .spawn_item(id, uuid, position, velocity);
+                    }
+                    if crate::entity::non_living::is_non_living(entity_type) {
+                        game.non_living_store.spawn(
+                            id,
+                            entity_type,
+                            uuid,
+                            position,
+                            velocity,
+                            y_rot_deg,
+                            x_rot_deg,
+                            data,
+                        );
+                        if is_minecart(entity_type)
+                            && let Some(sound) = MinecartSound::start(&self.audio, position)
+                            && let Some(replaced) = game.minecart_sounds.insert(id, sound)
+                        {
+                            replaced.stop(&self.audio);
+                        }
+                        if data == game.player.entity_id
+                            || game.entity_store.living.contains_key(&data)
+                        {
+                            game.non_living_store.set_owner(id, data);
+                        }
+                        // `Painting.defineSynchedData`'s default, registry
+                        // entry 0, which the server never sends.
+                        if entity_type == pomme_registry::builtin::EntityKind::Painting {
+                            let shape = painting_shape(&game.registries, &DEFAULT_PAINTING);
+                            game.non_living_store.set_painting(id, shape);
+                        }
+                        sync_hanging_position(game, id);
                     }
                 }
                 NetworkEvent::EntityMoved {
@@ -2873,10 +3756,7 @@ impl AppCore {
                         game.entity_store
                             .move_living_delta(id, dx, dy, dz, on_ground);
                         game.item_entity_store.move_delta(id, dx, dy, dz, on_ground);
-                        if let Some(pos) = game.entity_positions.get_mut(&id) {
-                            *pos += dvec3(dx, dy, dz);
-                            self.audio.update_entity_sound_position(id, *pos);
-                        }
+                        self.move_tracked_entity(game, id, dvec3(dx, dy, dz), on_ground);
                     }
                 }
                 NetworkEvent::EntityMovedRotated {
@@ -2895,11 +3775,10 @@ impl AppCore {
                             .move_living_delta(id, dx, dy, dz, on_ground);
                         game.entity_store
                             .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
+                        game.non_living_store
+                            .rotate(id, y_rot_deg, x_rot_deg, on_ground);
                         game.item_entity_store.move_delta(id, dx, dy, dz, on_ground);
-                        if let Some(pos) = game.entity_positions.get_mut(&id) {
-                            *pos += dvec3(dx, dy, dz);
-                            self.audio.update_entity_sound_position(id, *pos);
-                        }
+                        self.move_tracked_entity(game, id, dvec3(dx, dy, dz), on_ground);
                     }
                 }
                 NetworkEvent::EntityRotated {
@@ -2911,6 +3790,8 @@ impl AppCore {
                     if game.steered_boat() != Some(id) {
                         game.entity_store
                             .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
+                        game.non_living_store
+                            .rotate(id, y_rot_deg, x_rot_deg, on_ground);
                     }
                 }
                 NetworkEvent::EntityMotion { id, velocity } => {
@@ -2921,11 +3802,16 @@ impl AppCore {
                     } else {
                         game.item_entity_store.set_motion(id, velocity);
                         game.entity_store.set_living_motion(id, velocity);
+                        game.non_living_store.set_motion(id, velocity);
                     }
                 }
                 NetworkEvent::PlayerKnockback { delta } => {
-                    // Vanilla `handleExplosion`: `LocalPlayer.addDeltaMovement`.
+                    // Vanilla `handleExplosion`:
+                    // `LocalPlayer.addDeltaMovement`.
                     *game.player.velocity += delta;
+                }
+                NetworkEvent::ItemCooldown { group, duration } => {
+                    game.interaction.item_cooldowns.set(group, duration);
                 }
                 NetworkEvent::EntityTeleported {
                     id,
@@ -2949,8 +3835,13 @@ impl AppCore {
                         }
                         game.item_entity_store
                             .teleport(id, position, velocity, on_ground);
+                        game.non_living_store.teleport(id, position, velocity);
+                        game.non_living_store
+                            .rotate(id, y_rot_deg, x_rot_deg, on_ground);
                         game.entity_positions.insert(id, position);
-                        self.audio.update_entity_sound_position(id, position);
+                        sync_hanging_position(game, id);
+                        self.audio
+                            .update_entity_sound_position(id, game.entity_positions[&id]);
                     }
                 }
                 NetworkEvent::LevelEvent {
@@ -2968,6 +3859,21 @@ impl AppCore {
                     if event_type == 1010 || event_type == 1011 {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
+                    }
+                    if event_type == MOB_SPAWN_PARTICLES_EVENT {
+                        for _ in 0..MOB_SPAWN_PARTICLE_PAIRS {
+                            let offset = || (fastrand::f64() - 0.5) * 2.0;
+                            let at = pos.center() + dvec3(offset(), offset(), offset());
+                            game.particle_store
+                                .add_spawner_particles(at, renderer.camera_render_position());
+                        }
+                    }
+                    if event_type == EXTINGUISH_FIRE_EVENT {
+                        crate::player::interaction::play_fire_extinguish_sound(
+                            &self.audio,
+                            pos,
+                            data,
+                        );
                     }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)
@@ -2995,32 +3901,11 @@ impl AppCore {
                         renderer.camera_render_position(),
                     );
                 }
+                NetworkEvent::TrackExplosion(explosion) => {
+                    game.particle_store.track_explosion(explosion);
+                }
                 NetworkEvent::EntitiesRemoved { ids } => {
-                    for id in &ids {
-                        if let Some(entity) = game.entity_store.remove_living(*id)
-                            && let Some(uuid) = entity.player_uuid
-                            && !game.entity_store.has_player_uuid(&uuid)
-                        {
-                            self.remove_player_skin(renderer, &uuid);
-                        }
-                        game.entity_positions.remove(id);
-                        game.entity_kinds.remove(id);
-                        game.silent_entities.remove(id);
-                        self.audio.stop_entity_sounds(*id);
-                    }
-                    game.item_entity_store.remove(&ids);
-                    if game.controlled_vehicle_id.is_some_and(|v| ids.contains(&v)) {
-                        game.controlled_vehicle_id = None;
-                    }
-                    if game.riding_vehicle_id.is_some_and(|v| ids.contains(&v)) {
-                        game.riding_vehicle_id = None;
-                    }
-                    for id in &ids {
-                        game.vehicle_passengers.remove(id);
-                    }
-                    for passengers in game.vehicle_passengers.values_mut() {
-                        passengers.retain(|p| !ids.contains(p));
-                    }
+                    self.remove_entities(renderer, game, &ids);
                 }
                 NetworkEvent::EntityHeadRotation {
                     id,
@@ -3030,15 +3915,33 @@ impl AppCore {
                 }
                 NetworkEvent::EntityItemData {
                     id,
+                    index,
                     item_name,
                     item_id,
                     damage,
                     count,
                     stack,
                 } => {
-                    renderer.ensure_item_mesh(&item_name);
-                    game.item_entity_store
-                        .set_item_data(id, item_name, item_id, damage, count, stack);
+                    if game.non_living_store.contains(id) {
+                        game.non_living_store.set_item(id, index, Some(stack));
+                        sync_hanging_position(game, id);
+                    } else if index == 8 {
+                        // `ItemEntity.DATA_ITEM`.
+                        game.item_entity_store
+                            .set_item_data(id, item_name, item_id, damage, count, stack);
+                    }
+                }
+                NetworkEvent::EntityItemCleared { id, index } => {
+                    if index == 8 {
+                        game.item_entity_store.clear_item(id);
+                    }
+                    game.non_living_store.set_item(id, index, None);
+                    sync_hanging_position(game, id);
+                }
+                NetworkEvent::PaintingVariant { id, variant } => {
+                    let shape = painting_shape(&game.registries, &variant);
+                    game.non_living_store.set_painting(id, shape);
+                    sync_hanging_position(game, id);
                 }
                 NetworkEvent::EntityData { id, index, value } => {
                     if index == 4
@@ -3051,22 +3954,33 @@ impl AppCore {
                             game.silent_entities.remove(&id);
                         }
                     }
-                    if let crate::entity::MetaValue::Byte(flags) = value {
-                        if id == game.player.entity_id {
-                            match index {
-                                0 => game.player.sync_shared_flags(flags),
-                                8 => game.interaction.sync_using_item_flag(flags & 1 != 0),
-                                _ => {}
+                    if id == game.player.entity_id {
+                        use crate::entity::MetaValue::{Byte, Int};
+                        let player_index = crate::entity::normalize_player_index(
+                            pomme_registry::builtin::EntityKind::Player,
+                            index,
+                        );
+                        match (index, &value) {
+                            (0, Byte(flags)) => game.player.sync_shared_flags(*flags),
+                            (1, Int(air)) => game.player.air_supply = *air,
+                            (8, Byte(flags)) => {
+                                game.interaction.sync_using_item_flag(flags & 1 != 0)
                             }
-                        }
-                        if index == 0 {
-                            game.item_entity_store.set_shared_flags(id, flags);
+                            (_, Byte(parts)) if player_index == 16 => {
+                                game.player.skin_parts = *parts
+                            }
+                            _ => {}
                         }
                     }
+                    game.item_entity_store.apply_entity_data(id, index, value);
                     game.entity_store.apply_entity_data(id, index, value);
+                    game.non_living_store.apply_entity_data(id, index, value);
+                    // `HangingEntity.DATA_DIRECTION` moves its centre.
+                    sync_hanging_position(game, id);
                 }
-                NetworkEvent::EntityPose { id, is_crouching } => {
-                    game.entity_store.set_crouching(id, is_crouching);
+                NetworkEvent::EntityPose { id, pose } => {
+                    game.entity_store.set_pose(id, pose);
+                    game.non_living_store.set_pose(id);
                 }
                 NetworkEvent::SetCamera { id } => {
                     if id == game.player.entity_id {
@@ -3118,6 +4032,12 @@ impl AppCore {
                 NetworkEvent::SnifferDigging { id } => {
                     super::sniffer::start_digging_sound(&mut self.audio, game, id);
                 }
+                // `LocalPlayer.handleEntityEvent`.
+                NetworkEvent::PermissionLevel { id, level } => {
+                    if id == game.player.entity_id {
+                        game.player.permission_level = level;
+                    }
+                }
                 NetworkEvent::FoxEat { id } => {
                     if let Some(fox) = game.entity_store.living.get(&id)
                         && let Some(texture) = mouth_item_texture(fox)
@@ -3149,8 +4069,32 @@ impl AppCore {
                 NetworkEvent::SquidTentacleReset { id } => {
                     game.entity_store.squid_tentacle_reset(id);
                 }
+                // `ArmorStand.handleEntityEvent` plays it even for a silent
+                // stand.
+                NetworkEvent::ArmorStandHit { id } => {
+                    let game_time = game.sky_state.game_time as i64;
+                    if let Some(pos) = game.entity_store.armor_stand_hit(id, game_time) {
+                        self.audio.play_world_sound(
+                            &crate::audio::SoundRef::event("entity.armor_stand.hit"),
+                            crate::audio::CATEGORY_NEUTRAL,
+                            pos,
+                            0.3,
+                            1.0,
+                            fastrand::u64(..),
+                        );
+                    }
+                }
+                NetworkEvent::DisplayText { id, spans } => {
+                    game.non_living_store.set_display_text(id, spans);
+                }
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
+                    self.mob_event(game, id, 4);
+                    self.start_fangs_attack(game, id);
+                }
+                NetworkEvent::MobEvent { id, event } => self.mob_event(game, id, event),
+                NetworkEvent::RavagerRoar { id } => {
+                    ravager_roar(game, id, renderer.camera_render_position());
                 }
                 NetworkEvent::GolemOfferFlower { id, offering } => {
                     game.entity_store.set_golem_offering_flower(id, offering);
@@ -3167,8 +4111,12 @@ impl AppCore {
                 NetworkEvent::EntityCustomName { id, name, spans } => {
                     game.entity_store.set_custom_name(id, name, spans);
                 }
-                NetworkEvent::EntitySwing { id } => {
-                    game.entity_store.start_swing(id);
+                NetworkEvent::EntitySwing { id, hand } => {
+                    if id == game.player.entity_id {
+                        game.interaction.start_swing(hand);
+                    } else {
+                        game.entity_store.start_swing(id);
+                    }
                 }
                 NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
@@ -3188,36 +4136,54 @@ impl AppCore {
                         );
                     }
                     game.entity_store.mark_dead(id);
+                    thrown_item_break(game, id, renderer.camera_render_position());
                 }
                 NetworkEvent::ItemPickedUp {
                     item_id,
                     collector_id,
                     amount,
                 } => {
-                    let target_pos = game
-                        .entity_store
-                        .living
-                        .get(&collector_id)
-                        .map(|e| e.position + dvec3(0.0, 0.81, 0.0))
-                        .unwrap_or_else(|| {
-                            Position::new(
-                                game.player.position.x,
-                                game.player.position.y + 0.81,
-                                game.player.position.z,
-                            )
-                        });
-                    if let Some(item_pos) =
-                        game.item_entity_store.pickup(item_id, target_pos, amount)
+                    // No flight when the client lacks the collector.
+                    let target_pos = super::phases::in_game::pickup_target(
+                        &game.player,
+                        &game.entity_store,
+                        collector_id,
+                    );
+                    // An orb or arrow here, else an item entity.
+                    let orb = game
+                        .non_living_store
+                        .get(item_id)
+                        .map(|e| e.kind == pomme_registry::builtin::EntityKind::ExperienceOrb);
+                    let from = match orb {
+                        Some(_) => game
+                            .non_living_store
+                            .pickup(item_id, target_pos.map(|target| (collector_id, target))),
+                        None => game.item_entity_store.pickup(item_id, target_pos, amount),
+                    };
+                    // `handleTakeItemEntity` plays these client-side: an orb's,
+                    // else the item one.
+                    if let Some(from) = from
+                        && !game.silent_entities.contains(&item_id)
                     {
-                        // Vanilla plays this client-side in handleTakeItemEntity.
+                        let (sound, volume, spread, pitch) = if orb == Some(true) {
+                            ("entity.experience_orb.pickup", 0.1, 0.35, 0.9)
+                        } else {
+                            ("entity.item.pickup", 0.2, 1.4, 2.0)
+                        };
+                        let pitch = (fastrand::f32() - fastrand::f32()) * spread + pitch;
                         self.audio.play_world_sound(
-                            &crate::audio::SoundRef::event("entity.item.pickup"),
+                            &crate::audio::SoundRef::event(sound),
                             crate::audio::CATEGORY_PLAYERS,
-                            item_pos,
-                            0.2,
-                            (fastrand::f32() - fastrand::f32()) * 1.4 + 2.0,
+                            from,
+                            volume,
+                            pitch,
                             fastrand::u64(..),
                         );
+                    }
+                    // Picking an arrow up removes it; an orb waits for the
+                    // server.
+                    if orb == Some(false) {
+                        self.remove_entities(renderer, game, &[item_id]);
                     }
                 }
                 NetworkEvent::PlayerLogin {
@@ -3239,8 +4205,8 @@ impl AppCore {
                     game.player.attributes = AttributeMap::player();
                     sync_player_attribute_mirrors(&mut game.player, |_| false);
                     // Vanilla `handleLogin` builds a new LocalPlayer on slot 0,
-                    // with the server's SetHeldSlot to follow. Ours lives in the
-                    // app-wide input state, so a reconnect would otherwise
+                    // with the server's SetHeldSlot to follow. Ours lives in
+                    // the app-wide input state, so a reconnect would otherwise
                     // report the last session's slot.
                     self.input.set_selected_slot(0);
                     game.start_level_load();
@@ -3279,15 +4245,24 @@ impl AppCore {
                     }
                     game.dead = false;
                     game.set_camera(None);
-                    // `startWaitingForNewLevel` replaces an open dialog here too.
+                    // `startWaitingForNewLevel` replaces an open dialog here
+                    // too.
                     game.server_dialog = None;
                     game.start_level_load();
                     game.player.reset_for_respawn(keep_entity_data);
+                    // The old player is gone, and its glide's wind with it.
+                    for wind in game.elytra_winds.drain(..) {
+                        wind.stop(&self.audio);
+                    }
+                    for sound in game.riding_minecart_sounds.drain(..) {
+                        sound.stop(&self.audio);
+                    }
                     sync_respawn_attributes(&mut game.player, keep_attribute_modifiers);
                     game.interaction.reset_player_transients_for_respawn();
                     // A fresh LocalPlayer gets a fresh KeyboardInput and packet
-                    // baselines even when bit 2 keeps its entity data, so a kept
-                    // sprint flag re-sends START_SPRINTING next tick as vanilla does.
+                    // baselines even when bit 2 keeps its entity data, so a
+                    // kept sprint flag re-sends START_SPRINTING next tick as
+                    // vanilla does.
                     game.last_sent_input = PlayerInputState::default();
                     game.was_sprinting = false;
                     game.last_sent_pos = Position::default();
@@ -3313,48 +4288,50 @@ impl AppCore {
                         }
                     }
                 }
+                // Vanilla `ClientCommonPacketListenerImpl.
+                // handleResourcePackPush`.
                 NetworkEvent::ResourcePackPush {
                     id,
                     url,
                     hash,
                     required,
+                    prompt,
                 } => {
-                    tracing::info!("Resource pack push: {id} url={url} required={required}");
-                    let cache_dir = self.resource_packs.server_cache_dir().to_path_buf();
-                    self.pending_pack_download = Some(PendingPackDownload {
-                        id,
-                        required,
-                        hash: hash.clone(),
-                        handle: std::thread::spawn(move || {
-                            ResourcePackManager::download_server_pack(&cache_dir, &url, &hash)
-                        }),
-                    });
-                }
-                NetworkEvent::ResourcePackPop { id } => {
-                    // A server may pop an id it already popped, or never pushed.
-                    let removed = match id {
-                        Some(id) => self.resource_packs.remove_server_pack(&id),
-                        None => self.resource_packs.clear_server_packs(),
+                    let Some(url) = pack_url(&url) else {
+                        send_pack_status(connection, id, ResourcePackAction::InvalidUrl);
+                        continue;
                     };
-                    if removed {
-                        self.reload_live_resource_assets(game, renderer);
+                    let request = ServerPackRequest {
+                        id,
+                        url: url.to_owned(),
+                        hash,
+                    };
+                    let status = self
+                        .joined_server
+                        .as_ref()
+                        .map_or(ServerPackStatus::Prompt, |server| server.pack_status);
+                    if status == ServerPackStatus::Prompt
+                        || required && status == ServerPackStatus::Disabled
+                    {
+                        PackPrompt::add_or_update(&mut game.pack_prompt, request, required, prompt);
+                    } else {
+                        self.push_server_pack(connection, request);
                     }
                 }
+                // A server may pop an id it already popped, or never pushed.
+                NetworkEvent::ResourcePackPop { id } => self.pop_server_packs(id, game, renderer),
                 NetworkEvent::Reconfiguring => {
                     tracing::info!("Server re-entered configuration");
-                    game.block_registry.clear_tags();
+                    game.set_block_tags(None);
                     self.audio.stop_all_sounds();
-                    game.entity_store = crate::entity::EntityStore::new();
-                    game.item_entity_store = crate::entity::ItemEntityStore::new();
-                    game.entity_positions.clear();
-                    game.entity_kinds.clear();
-                    game.vehicle_passengers.clear();
-                    game.silent_entities.clear();
+                    game.clear_entities();
                     game.action_bar = None;
                     game.waypoints = crate::world::waypoints::WaypointMap::default();
-                    // `ServerReconfigScreen` replaces any dialog; the server
-                    // links carry over.
+                    // `ServerReconfigScreen` replaces any dialog or pack
+                    // prompt, whose packs go unanswered; the server links carry
+                    // over.
                     game.server_dialog = None;
+                    game.pack_prompt = None;
                     game.configuring = true;
                     game.reset_sleep_for_level_teardown();
                     self.clear_server_ui(game, renderer);
@@ -3394,62 +4371,74 @@ impl AppCore {
             }
         }
 
-        if let Some(pending) = &self.pending_pack_download
-            && pending.handle.is_finished()
+        if let Some(pending) = self
+            .pending_pack_download
+            .take_if(|pending| pending.handle.is_finished())
+            && !pending.cancelled
+            && disconnect_reason.is_none()
         {
-            let pending = self.pending_pack_download.take().unwrap();
             let result = pending.handle.join();
-
-            use azalea_protocol::packets::game::s_resource_pack;
+            // A failed required pack is left to the server: vanilla only
+            // disconnects when the player declines its prompt.
             let action = match result {
                 Err(_) => {
                     tracing::error!("Resource pack {} thread panicked", pending.id);
-                    if pending.required {
-                        disconnect_reason = Some(
-                            "Required resource pack failed: thread panicked (internal error)"
-                                .into(),
-                        );
-                    }
-                    s_resource_pack::Action::FailedDownload
+                    ResourcePackAction::FailedDownload
                 }
                 Ok(Err(e)) => {
                     tracing::error!("Resource pack {} failed: {e}", pending.id);
-                    if pending.required {
-                        disconnect_reason = Some(format!("Required resource pack failed: {e}"));
-                    }
-                    s_resource_pack::Action::FailedDownload
+                    ResourcePackAction::FailedDownload
                 }
-                Ok(Ok(_path)) => {
-                    self.resource_packs
-                        .apply_server_pack(pending.id, &pending.hash);
+                Ok(Ok(path)) => {
+                    // Vanilla `ServerPackManager.onDownload`.
+                    self.report_pack_status(connection, pending.id, ResourcePackAction::Downloaded);
                     // Vanilla acknowledges SuccessfullyLoaded only after the
                     // resources have been applied. Rebuild the live renderer
                     // (including shared-atlas chunk geometry) before replying.
-                    self.reload_live_resource_assets(game, renderer);
-                    tracing::info!("Resource pack {} loaded successfully", pending.id);
-                    s_resource_pack::Action::SuccessfullyLoaded
+                    // A failed preflight leaves the pack unregistered, as
+                    // vanilla's `onFailure` drops it.
+                    let reload = self
+                        .activate_server_resource_pack(
+                            pending.id,
+                            &pending.hash,
+                            path,
+                            Renderer::prepare_resources,
+                        )
+                        .map(|prepared| {
+                            self.reload_live_resource_assets(game, renderer, prepared);
+                        });
+                    match reload {
+                        Ok(()) => {
+                            tracing::info!("Resource pack {} loaded successfully", pending.id);
+                            ResourcePackAction::SuccessfullyLoaded
+                        }
+                        Err(error) => {
+                            tracing::error!(%error, id = %pending.id, "Resource pack reload failed");
+                            ResourcePackAction::FailedReload
+                        }
+                    }
                 }
             };
+            self.report_pack_status(connection, pending.id, action);
+            // `markExistingPacksAsRemoved`: the pack this one replaced goes
+            // even when its replacement fails.
+            if action != ResourcePackAction::SuccessfullyLoaded {
+                self.pop_server_packs(Some(pending.id), game, renderer);
+            }
+        }
 
-            connection
-                .packet_tx
-                .send(ServerboundGamePacket::ResourcePack(
-                    s_resource_pack::ServerboundResourcePack {
-                        id: pending.id,
-                        action,
-                    },
-                ));
-            self.menu.active_packs = self.resource_packs.active_pack_info();
+        if disconnect_reason.is_none() {
+            self.start_next_server_pack();
         }
 
         let player_chunk = game.player_chunk();
         enqueue_edits(game, &priority_remesh);
 
         // Refresh the frustum tiers (throttled to camera movement / new loads),
-        // then enqueue everything that needs meshing — visible-first, with hidden
-        // columns backfilled at a bounded rate so the world still completes.
-        // New chunk loads mark themselves dirty when their queued light
-        // applies (GameState::update_light), which raises this flag.
+        // then enqueue everything that needs meshing — visible-first, with
+        // hidden columns backfilled at a bounded rate so the world still
+        // completes. New chunk loads mark themselves dirty when their queued
+        // light applies (GameState::update_light), which raises this flag.
         let loads_happened = std::mem::take(&mut game.pending_load_rescan);
         let ms = |t: std::time::Instant| t.elapsed().as_secs_f32() * 1000.0;
         game.last_update_phases.net_decode_ms = ms(t_net);
@@ -3510,17 +4499,13 @@ impl AppCore {
         }
 
         game.client_loaded = true;
-        connection
-            .packet_tx
-            .send(ServerboundGamePacket::PlayerLoaded(
-                azalea_protocol::packets::game::s_player_loaded::ServerboundPlayerLoaded,
-            ));
+        connection.packet_tx.send(GamePacket::PlayerLoaded);
     }
 
     pub fn send_pong(connection: &ConnectionHandle, id: u32) {
-        connection.packet_tx.send(ServerboundGamePacket::Pong(
-            azalea_protocol::packets::game::s_pong::ServerboundPong { id },
-        ));
+        connection
+            .packet_tx
+            .send(GamePacket::Pong { id: id as i32 });
     }
 
     /// Marks the end of the client tick (1.21.2+). Must be the last packet of
@@ -3529,11 +4514,7 @@ impl AppCore {
     /// Vanilla `Minecraft.tick` sends it for every tick a level exists,
     /// including the ones spent on the loading screen.
     pub fn send_client_tick_end(connection: &ConnectionHandle) {
-        connection
-            .packet_tx
-            .send(ServerboundGamePacket::ClientTickEnd(
-                s_client_tick_end::ServerboundClientTickEnd,
-            ));
+        connection.packet_tx.send(GamePacket::ClientTickEnd);
     }
 
     pub fn tick_physics(
@@ -3558,8 +4539,49 @@ impl AppCore {
         }
         game.position_remote_riders();
         super::sniffer::tick(&mut self.audio, game, renderer.camera_render_position());
+        super::ender_dragon::tick(&self.audio, game);
+        super::illusioner::tick(&self.audio, game);
+        super::phantom::tick(&self.audio, game);
+        super::guardian::tick(&self.audio, game);
+        super::warden::tick(&self.audio, game);
+        super::breeze::tick(&mut self.audio, game, renderer.camera_render_position());
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
+    }
+
+    /// `EvokerFangs.handleEntityEvent`'s event 4: the bite and its sound, a
+    /// local one at the fangs unless they're silent.
+    fn start_fangs_attack(&self, game: &mut GameState, id: i32) {
+        let Some(pos) = game.non_living_store.start_fangs_attack(id) else {
+            return;
+        };
+        if !game.silent_entities.contains(&id) {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event("entity.evoker_fangs.attack"),
+                crate::audio::CATEGORY_NEUTRAL,
+                pos,
+                1.0,
+                fastrand::f32() * 0.2 + 0.85,
+                fastrand::u64(..),
+            );
+        }
+    }
+
+    /// The creaking's and warden's entity `event`, and the sound the creaking
+    /// then makes (`Creaking.makeSound`).
+    fn mob_event(&self, game: &mut GameState, id: i32, event: i8) {
+        game.non_living_store.handle_event(id, event);
+        let silent = game.silent_entities.contains(&id);
+        if let Some((sound, pos)) = game.entity_store.mob_event(id, event, silent) {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event(sound),
+                crate::audio::CATEGORY_HOSTILE,
+                pos,
+                1.0,
+                crate::entity::voice_pitch(false),
+                fastrand::u64(..),
+            );
+        }
     }
 
     /// `LivingEntity.pushEntities` from every remote living entity's tick,
@@ -3574,19 +4596,13 @@ impl AppCore {
             if Some(id) == vehicle {
                 return false;
             }
-            let pusher_name = match entity.player_uuid {
-                Some(uuid) => match tab_list.players.get(&uuid) {
-                    // `Player.tick` sets `noPhysics` for spectators, so
-                    // `Entity.push` returns before any impulse.
-                    Some(info) if crate::player::is_spectator(info.game_mode) => return false,
-                    Some(info) => info.name.clone(),
-                    // TODO: keep the spawn-time profile name; a player
-                    // dropped from the tab list falls back to no team.
-                    None => return true,
-                },
-                None => entity.uuid.to_string(),
-            };
-            scoreboard.pushable_by(&pusher_name, local_name)
+            // `Player.tick` sets `noPhysics` for spectators, so `Entity.push`
+            // returns before any impulse.
+            let spectator = entity
+                .player_uuid
+                .and_then(|uuid| tab_list.players.get(&uuid))
+                .is_some_and(|info| crate::player::is_spectator(info.game_mode));
+            !spectator && scoreboard.pushable_by(&entity.scoreboard_name(tab_list), local_name)
         };
         // Vanilla `Level.isThundering`.
         game.entity_store.thundering =
@@ -3600,6 +4616,32 @@ impl AppCore {
             game.server_simulation_distance,
             game.controlled_vehicle_id,
         );
+        let (me, my_eye) = (game.player.entity_id, *game.player.eye_pos());
+        let (positions, kinds) = (&game.entity_positions, &game.entity_kinds);
+        game.entity_store.tick_wither_heads(|id| {
+            if id == me {
+                return Some(my_eye);
+            }
+            // TODO: kinds outside the living store have only their last
+            // server position, not the interpolated one vanilla aims at.
+            let eye_height =
+                crate::entity::dimensions::EntityDimensions::eye_height(*kinds.get(&id)?);
+            Some(**positions.get(&id)? + glam::DVec3::Y * f64::from(eye_height))
+        });
+    }
+
+    /// Vanilla `GameRenderer.tickFov`'s target.
+    fn update_fov_modifier(
+        renderer: &mut Renderer,
+        player: &LocalPlayer,
+        interaction: &crate::player::interaction::InteractionState,
+        effect_scale: f32,
+    ) {
+        renderer.update_fov_mod(compute_fov_modifier(
+            player,
+            interaction.bow_draw_ticks(),
+            effect_scale,
+        ));
     }
 
     fn tick_local_player(
@@ -3619,7 +4661,11 @@ impl AppCore {
         // Vanilla ticks the camera FOV interpolation even while dead.
         renderer.set_base_fov(self.menu.options.fov as f32);
         let fov_effect_scale = self.menu.fov_effect();
-        renderer.update_fov_mod(compute_fov_modifier(&game.player, fov_effect_scale));
+        // A live player's follows its use actions: `handleKeybinds` runs
+        // first and can end a draw.
+        if !game.client_loaded || game.dead {
+            Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
+        }
         // TODO: lava camera fluid (no eyes_in_lava).
         renderer.set_fluid_fov_factor(if game.player.eyes_in_water {
             1.0_f32.lerp(0.857_142_87, fov_effect_scale)
@@ -3668,12 +4714,12 @@ impl AppCore {
                 },
             );
 
-            // LocalPlayer.tickDeath marks the player removed at exactly tick 20.
-            // LivingEntity.tick then skips aiStep for that removal tick, while
-            // LocalPlayer.tick still executes its post-super player state and
-            // input/position packet tail once.
+            // LocalPlayer.tickDeath marks the player removed at exactly tick
+            // 20. LivingEntity.tick then skips aiStep for that removal tick,
+            // while LocalPlayer.tick still executes its post-super player state
+            // and input/position packet tail once.
             if !removed_this_tick {
-                let extra_boxes = game.collidable_entity_boxes();
+                let extra_boxes = game.collidable_player_boxes();
                 movement::tick_dead(
                     &mut game.player,
                     crate::physics::collision::CollisionWorld::with_block_entities(
@@ -3700,6 +4746,9 @@ impl AppCore {
                 .tick_dead_player_state(hand_stacks[0].as_ref(), !removed_this_tick);
 
             let neutral = InputState::released();
+            // Nothing ticks the jump an obstacle started, so it ends here.
+            game.player.auto_jump_time = 0;
+            game.player.auto_jumping = false;
             Self::send_abilities_packet(connection, game);
             Self::send_input_packet(&neutral, connection, game);
             self.send_sprint_command(connection, game);
@@ -3711,8 +4760,8 @@ impl AppCore {
         }
 
         // Open menus only release the keys; the simulation keeps ticking. The
-        // chunk-load benchmark also freezes the player so every run measures the
-        // same fixed origin.
+        // chunk-load benchmark also freezes the player so every run measures
+        // the same fixed origin.
         let input_live = game.input_live() && game.chunk_load_bench.is_none();
 
         // Vanilla Minecraft.handleKeybinds: the spectator-effect toggle,
@@ -3734,8 +4783,9 @@ impl AppCore {
             while self.input.consume_click(Action::DropItem) {
                 let whole_stack = self.input.ctrl_held();
                 if !spectator {
-                    // Vanilla `LocalPlayer.drop` always sends the action packet;
-                    // only the swing is gated on something actually dropping.
+                    // Vanilla `LocalPlayer.drop` always sends the action
+                    // packet; only the swing is gated on something actually
+                    // dropping.
                     crate::player::interaction::send_drop(&connection.packet_tx, whole_stack);
                     if game
                         .player
@@ -3769,10 +4819,22 @@ impl AppCore {
                 }
             }
         }
+        let clicks = if input_live {
+            crate::player::interaction::Clicks {
+                attack: self.input.take_clicks(Action::Destroy),
+                use_item: self.input.take_clicks(Action::Use),
+                pick: self.input.take_clicks(Action::PickBlock),
+            }
+        } else {
+            Default::default()
+        };
         // A press queued while a menu or chat was open must not fire later.
         self.input.clear_click_counts();
 
-        let neutral = InputState::released();
+        // A screen takes the keys, not the hotbar selection: a neutral input
+        // on slot 0 would tell the server the held item changed.
+        let mut neutral = InputState::released();
+        neutral.set_selected_slot(self.input.selected_slot());
         let input = if input_live { &self.input } else { &neutral };
 
         // Vanilla LocalPlayer.aiStep ride-jump charge. `was_jump_pressed`
@@ -3793,16 +4855,11 @@ impl AppCore {
                 p.jump_riding_ticks = -10;
                 // Vanilla also calls vehicle.onPlayerJump() for client horse
                 // physics; pomme has no vehicle physics, the server moves us.
-                use azalea_protocol::packets::game::s_player_command as cmd;
-                connection
-                    .packet_tx
-                    .send(ServerboundGamePacket::PlayerCommand(
-                        cmd::ServerboundPlayerCommand {
-                            id: azalea_core::entity_id::MinecraftEntityId(p.entity_id),
-                            action: cmd::Action::StartRidingJump,
-                            data: (p.jump_riding_scale * 100.0).floor() as u32,
-                        },
-                    ));
+                connection.packet_tx.send(GamePacket::PlayerCommand {
+                    entity: p.entity_id,
+                    action: PlayerCommand::StartRidingJump,
+                    data: (p.jump_riding_scale * 100.0).floor() as i32,
+                });
             } else if !p.was_jump_pressed && jump_held {
                 p.jump_riding_ticks = 0;
                 p.jump_riding_scale = 0.0;
@@ -3840,12 +4897,17 @@ impl AppCore {
         let held_item = held_stack
             .as_ref()
             .map(|data| crate::player::inventory::item_resource_name(data.kind));
+        let vehicle_of = game.every_rider_vehicle();
+        let player_root = root_vehicle(&vehicle_of, game.player.entity_id);
         game.interaction.update_target(
             &game.block_registry,
             game.player.eye_pos(),
             game.player.look_dir,
             &game.chunk_store,
             &game.entity_store,
+            &game.non_living_store,
+            &|e| game.tab_list.is_spectator(e),
+            &|id| root_vehicle(&vehicle_of, id) == player_root,
             &game.player.attributes,
             creative,
             held_item.as_deref(),
@@ -3859,8 +4921,18 @@ impl AppCore {
                 .filter_map(|stack| stack.as_present()),
             game.block_registry.protocol(),
         );
+        // Only a bow searches for ammo.
+        let arrows = hand_stacks
+            .iter()
+            .flatten()
+            .any(|s| s.kind == pomme_registry::builtin::ItemKind::Bow)
+            && game
+                .player
+                .inventory
+                .has_arrows(game.recipe_book.item_tags());
         let hands = hand_stacks.map(|stack| crate::player::interaction::HandItem {
             stack,
+            projectile: arrows,
             place_block: stack.and_then(|s| {
                 game.block_registry
                     .placeable_block_for_item(&crate::player::inventory::item_resource_name(s.kind))
@@ -3879,9 +4951,11 @@ impl AppCore {
             registry: game.block_registry.render_view(),
             biome_climate: &game.biome_climate,
         };
+        game.interaction.world_border = game.world_border;
         let dirty = game.interaction.tick_actions(
             &game.block_registry,
             input,
+            clicks,
             &game.chunk_store,
             &connection.packet_tx,
             &self.audio,
@@ -3898,8 +4972,34 @@ impl AppCore {
             &game.player.effects,
             game.player.eyes_in_water,
             legacy_mining,
+            crate::player::interaction::EntityUse {
+                spectator: crate::player::is_spectator(game.player.game_mode),
+                game_master: game.player.can_use_game_master_blocks(),
+                entities: &game.entity_store,
+                non_living: &game.non_living_store,
+                passengers: &game.vehicle_passengers,
+                leash_holders: &game.leash_holders,
+                player_id: game.player.entity_id,
+                item_tags: game.recipe_book.item_tags(),
+                is_spectator: &|e| game.tab_list.is_spectator(e),
+            },
             &mut effects,
         );
+        // `Entity.dropAllLeashConnections`, which the client runs too.
+        for cut in game.interaction.take_leads_cut() {
+            game.leash_holders
+                .retain(|&leashed, &mut holder| leashed != cut && holder != cut);
+        }
+        for click in game.interaction.take_fuel_clicks() {
+            game.non_living_store.add_fuel(click.entity_id);
+            if !creative {
+                game.player.inventory.consume_from_hand(
+                    input.selected_slot(),
+                    click.hand == InteractionHand::OffHand,
+                );
+            }
+        }
+        Self::update_fov_modifier(renderer, &game.player, &game.interaction, fov_effect_scale);
         game.interaction.tick_using_item(
             hand_stacks,
             &connection.packet_tx,
@@ -3918,7 +5018,7 @@ impl AppCore {
         let vehicle = game.riding_vehicle_id.map(|_| movement::Vehicle {
             jumpable: game.riding_jumpable_vehicle(),
         });
-        let extra_boxes = game.collidable_entity_boxes();
+        let extra_boxes = game.collidable_player_boxes();
         movement::tick(
             &mut game.player,
             input,
@@ -3936,6 +5036,7 @@ impl AppCore {
         let dx = game.player.position.x - game.player.prev_position.x;
         let dz = game.player.position.z - game.player.prev_position.z;
         crate::entity::update_walk_animation(
+            pomme_registry::builtin::EntityKind::Player,
             dx,
             0.0,
             dz,
@@ -3971,6 +5072,9 @@ impl AppCore {
             .tick_player_state(input.is_cursor_captured(), held_stack);
 
         Self::send_abilities_packet(connection, game);
+        if std::mem::take(&mut game.player.start_fall_flying) {
+            self.send_player_command(connection, game, PlayerCommand::StartFallFlying);
+        }
         Self::send_input_packet(input, connection, game);
         if game.riding_vehicle_id.is_some() {
             self.send_passenger_packets(connection, game);
@@ -4018,13 +5122,9 @@ impl AppCore {
     // abilities packet if rejected.
     fn send_abilities_packet(connection: &ConnectionHandle, game: &mut GameState) {
         if game.player.abilities_dirty {
-            connection
-                .packet_tx
-                .send(ServerboundGamePacket::PlayerAbilities(
-                azalea_protocol::packets::game::s_player_abilities::ServerboundPlayerAbilities {
-                    is_flying: game.player.flying,
-                },
-            ));
+            connection.packet_tx.send(GamePacket::PlayerAbilities {
+                flying: game.player.flying,
+            });
             game.player.abilities_dirty = false;
         }
     }
@@ -4034,13 +5134,12 @@ impl AppCore {
 
         let analog_move = input.analog_movement_axes().unwrap_or(glam::Vec2::ZERO);
 
-        let current =
+        let mut current =
             player_input_state(input, analog_move, input.performing_action(Action::Sprint));
+        current.jump |= game.player.auto_jumping;
 
         if current != game.last_sent_input {
-            sender.send(ServerboundGamePacket::PlayerInput(
-                serverbound_player_input(&current),
-            ));
+            sender.send(GamePacket::PlayerInput(serverbound_player_input(&current)));
             game.last_sent_input = current;
         }
     }
@@ -4050,26 +5149,22 @@ impl AppCore {
         &self,
         connection: &ConnectionHandle,
         game: &GameState,
-        action: azalea_protocol::packets::game::s_player_command::Action,
+        action: PlayerCommand,
     ) {
-        connection
-            .packet_tx
-            .send(ServerboundGamePacket::PlayerCommand(
-                azalea_protocol::packets::game::s_player_command::ServerboundPlayerCommand {
-                    id: azalea_core::entity_id::MinecraftEntityId(game.player.entity_id),
-                    action,
-                    data: 0,
-                },
-            ));
+        connection.packet_tx.send(GamePacket::PlayerCommand {
+            entity: game.player.entity_id,
+            action,
+            data: 0,
+        });
     }
 
     pub fn send_sprint_command(&self, connection: &ConnectionHandle, game: &mut GameState) {
         let sprinting = game.player.sprinting;
         if sprinting != game.was_sprinting {
             let action = if sprinting {
-                azalea_protocol::packets::game::s_player_command::Action::StartSprinting
+                PlayerCommand::StartSprinting
             } else {
-                azalea_protocol::packets::game::s_player_command::Action::StopSprinting
+                PlayerCommand::StopSprinting
             };
             self.send_player_command(connection, game, action);
             game.was_sprinting = sprinting;
@@ -4078,11 +5173,7 @@ impl AppCore {
 
     /// Vanilla InBedChatScreen: leaving bed sends PlayerCommand STOP_SLEEPING.
     pub fn send_stop_sleeping(&self, connection: &ConnectionHandle, game: &GameState) {
-        self.send_player_command(
-            connection,
-            game,
-            azalea_protocol::packets::game::s_player_command::Action::StopSleeping,
-        );
+        self.send_player_command(connection, game, PlayerCommand::StopSleeping);
     }
 
     /// Vanilla `AbstractBoat.tick` for the boat the player steers, which
@@ -4110,19 +5201,14 @@ impl AppCore {
     /// `LocalPlayer.sendChanges` for a passenger: its look, then the vehicle
     /// it moves and its sprint.
     fn send_passenger_packets(&self, connection: &ConnectionHandle, game: &mut GameState) {
-        use azalea_protocol::common::movements::MoveFlags;
-        use azalea_protocol::packets::game::*;
-        connection
-            .packet_tx
-            .send(ServerboundGamePacket::MovePlayerRot(
-                ServerboundMovePlayerRot {
-                    look_direction: game.player.look_dir.into(),
-                    flags: MoveFlags {
-                        on_ground: game.player.on_ground,
-                        horizontal_collision: game.player.horizontal_collision,
-                    },
-                },
-            ));
+        connection.packet_tx.send(GamePacket::MovePlayerRot {
+            y_rot: game.player.look_dir.y_rot_deg(),
+            x_rot: game.player.look_dir.x_rot_deg(),
+            flags: MoveFlags {
+                on_ground: game.player.on_ground,
+                horizontal_collision: game.player.horizontal_collision,
+            },
+        });
         if let Some(boat) = game
             .steered_boat()
             .and_then(|id| game.entity_store.living.get(&id))
@@ -4134,8 +5220,6 @@ impl AppCore {
 
     pub fn send_position_packet(&self, connection: &ConnectionHandle, game: &mut GameState) {
         let sender = &connection.packet_tx;
-        use azalea_protocol::common::movements::MoveFlags;
-        use azalea_protocol::packets::game::*;
 
         let pos = game.player.position;
         let look_dir = game.player.look_dir;
@@ -4155,33 +5239,27 @@ impl AppCore {
         };
 
         if pos_changed && rot_changed {
-            sender.send(ServerboundGamePacket::MovePlayerPosRot(
-                ServerboundMovePlayerPosRot {
-                    pos: pos.into(),
-                    look_direction: look_dir.into(),
-                    flags,
-                },
-            ));
+            sender.send(GamePacket::MovePlayerPosRot {
+                pos: pos.into(),
+                y_rot: look_dir.y_rot_deg(),
+                x_rot: look_dir.x_rot_deg(),
+                flags,
+            });
         } else if pos_changed {
-            sender.send(ServerboundGamePacket::MovePlayerPos(
-                ServerboundMovePlayerPos {
-                    pos: pos.into(),
-                    flags,
-                },
-            ));
+            sender.send(GamePacket::MovePlayerPos {
+                pos: pos.into(),
+                flags,
+            });
         } else if rot_changed {
-            sender.send(ServerboundGamePacket::MovePlayerRot(
-                ServerboundMovePlayerRot {
-                    look_direction: look_dir.into(),
-                    flags,
-                },
-            ));
+            sender.send(GamePacket::MovePlayerRot {
+                y_rot: look_dir.y_rot_deg(),
+                x_rot: look_dir.x_rot_deg(),
+                flags,
+            });
         } else if game.player.on_ground != game.last_sent_on_ground
             || game.player.horizontal_collision != game.last_sent_horizontal_collision
         {
-            sender.send(ServerboundGamePacket::MovePlayerStatusOnly(
-                ServerboundMovePlayerStatusOnly { flags },
-            ));
+            sender.send(GamePacket::MovePlayerStatusOnly { flags });
         }
 
         if pos_changed {
@@ -4193,6 +5271,7 @@ impl AppCore {
         }
         game.last_sent_on_ground = game.player.on_ground;
         game.last_sent_horizontal_collision = game.player.horizontal_collision;
+        game.player.auto_jump_enabled = self.menu.options.controls.auto_jump;
     }
 }
 
@@ -4333,18 +5412,17 @@ pub(crate) fn chunk_lod(
 /// The [`Worn`](crate::player::interaction::Worn) for `stack`, if it's a
 /// swappable equippable.
 fn worn_for<'a>(
-    stack: Option<&azalea_inventory::ItemStackData>,
+    stack: Option<&pomme_item::ItemStackData>,
     inventory: &'a crate::player::inventory::Inventory,
     selected: u8,
     creative: bool,
-    registries: &azalea_core::registry_holder::RegistryHolder,
+    registries: &crate::net::registry_holder::RegistryHolder,
 ) -> crate::player::interaction::Worn<'a> {
-    use azalea_core::registry_holder::components::PreventArmorChange;
-    use azalea_inventory::components::{Enchantments, Equippable};
-    use azalea_registry::DataRegistry;
+    use pomme_item::components::{Enchantments, Equippable};
+    use pomme_registry::DataRegistry;
 
     let Some(equippable) = stack
-        .and_then(|s| s.get_component::<Equippable>())
+        .and_then(|s| s.component::<Equippable>())
         .filter(|e| e.swappable)
     else {
         return Default::default();
@@ -4352,14 +5430,17 @@ fn worn_for<'a>(
     let worn = inventory.equipped(equippable.slot, selected);
     let locked = !creative
         && worn
-            .and_then(|w| w.get_component::<Enchantments>())
+            .and_then(|w| w.component::<Enchantments>())
             .is_some_and(|e| {
-                e.levels.keys().any(|enchantment| {
+                e.levels.iter().any(|(enchantment, _)| {
+                    // `EnchantmentEffectComponents.PREVENT_ARMOR_CHANGE`.
                     registries
-                        .enchantment
-                        .map
-                        .get_index(enchantment.protocol_id() as usize)
-                        .is_some_and(|(_, data)| data.get::<PreventArmorChange>().is_some())
+                        .entry(
+                            &crate::net::ENCHANTMENT_REGISTRY.into(),
+                            enchantment.protocol_id(),
+                        )
+                        .and_then(|(_, data)| data.compound("effects"))
+                        .is_some_and(|effects| effects.contains("minecraft:prevent_armor_change"))
                 })
             });
     crate::player::interaction::Worn {
@@ -4368,21 +5449,79 @@ fn worn_for<'a>(
     }
 }
 
-/// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`. `effect_scale` is the
-/// `fovEffectScale` accessibility value (1.0 = full effect).
-fn compute_fov_modifier(player: &LocalPlayer, effect_scale: f32) -> f32 {
+/// Vanilla `AbstractClientPlayer.getFieldOfViewModifier`, narrowed over the
+/// first second of `bow_draw_ticks`. `effect_scale` is the `fovEffectScale`
+/// accessibility value (1.0 = full effect).
+fn compute_fov_modifier(
+    player: &LocalPlayer,
+    bow_draw_ticks: Option<i32>,
+    effect_scale: f32,
+) -> f32 {
     let mut modifier = 1.0;
     if player.flying {
         modifier *= 1.1;
     }
-    // Vanilla's speedFactor is MOVEMENT_SPEED / walkingSpeed; with Pomme's
-    // client-side speed model that reduces to sprint ? 1.3 : 1.0.
-    // TODO: drive from the MOVEMENT_SPEED attribute so Speed/Slowness potions
-    // and gear modifiers affect FOV too.
-    // TODO: bow-draw narrowing and spyglass scoping (need item-use-duration state).
-    let speed_factor: f32 = if player.sprinting { 1.3 } else { 1.0 };
-    modifier *= (speed_factor + 1.0) / 2.0;
+    if player.walk_speed != 0.0 {
+        let speed_factor =
+            player.attribute(AttributeKind::MovementSpeed) as f32 / player.walk_speed;
+        modifier *= (speed_factor + 1.0) / 2.0;
+    }
+    if let Some(ticks) = bow_draw_ticks {
+        let scale = (ticks as f32 / 20.0).min(1.0);
+        modifier *= 1.0 - scale * scale * 0.15;
+    }
+    // TODO: spyglass scoping.
     1.0_f32.lerp(modifier, effect_scale)
+}
+
+const DEFAULT_PAINTING: pomme_protocol::entity_data::PaintingVariant =
+    pomme_protocol::entity_data::PaintingVariant::Registered(0);
+
+/// The shared position map takes a painting's or frame's centre, which its
+/// block, facing and contents set.
+fn sync_hanging_position(game: &mut GameState, id: i32) {
+    if let Some(e) = game.non_living_store.get(id)
+        && e.is_block_anchored()
+    {
+        game.entity_positions.insert(id, e.position);
+    }
+}
+
+/// A painting's `Holder<PaintingVariant>`: a synced `painting_variant` entry
+/// by id, or the variant sent inline.
+fn painting_shape(
+    registries: &crate::net::registry_holder::RegistryHolder,
+    variant: &pomme_protocol::entity_data::PaintingVariant,
+) -> Option<crate::entity::non_living::PaintingShape> {
+    use pomme_protocol::entity_data::PaintingVariant;
+
+    use crate::entity::non_living::PaintingShape;
+    match variant {
+        PaintingVariant::Registered(id) => {
+            let (_, entry) =
+                registries.entry(&crate::net::PAINTING_VARIANT_REGISTRY.into(), *id)?;
+            Some(PaintingShape {
+                width: entry.int("width")?,
+                height: entry.int("height")?,
+                asset_id: full_identifier(&entry.string("asset_id")?.to_str()),
+            })
+        }
+        PaintingVariant::Direct {
+            width,
+            height,
+            asset_id,
+        } => Some(PaintingShape {
+            width: *width,
+            height: *height,
+            asset_id: full_identifier(asset_id),
+        }),
+    }
+}
+
+/// An asset id as the painting textures key it: namespace and path in full.
+fn full_identifier(id: &str) -> String {
+    let id = pomme_registry::Identifier::new(id);
+    format!("{}:{}", id.namespace(), id.path())
 }
 
 #[cfg(test)]
@@ -4435,6 +5574,70 @@ mod tests {
         assert!(super::defer_packets(spent, 0.9 * TICK_RATE));
         assert!(!super::defer_packets(spent, TICK_RATE));
         assert!(!super::defer_packets(spent * 10, 3.0 * TICK_RATE));
+    }
+
+    #[test]
+    fn the_fov_follows_the_movement_speed_attribute() {
+        let mut player = LocalPlayer::new();
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+        player.set_sprinting(true);
+        assert!((super::compute_fov_modifier(&player, None, 1.0) - 1.15).abs() < 1.0e-6);
+        // A server that raises the walking speed with the attribute's base
+        // leaves the ratio, and the FOV, where it was.
+        player.set_sprinting(false);
+        player.walk_speed = 0.2;
+        player
+            .attributes
+            .apply_snapshot(&crate::attribute::AttributeSnapshot {
+                attribute: AttributeKind::MovementSpeed,
+                base: f64::from(0.2_f32),
+                modifiers: Vec::new(),
+            });
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+        // `walkingSpeed` 0 skips the term rather than dividing by it.
+        player.walk_speed = 0.0;
+        assert_eq!(super::compute_fov_modifier(&player, None, 1.0), 1.0);
+    }
+
+    /// A drawn bow narrows the FOV by up to 15% over its first second.
+    #[test]
+    fn drawing_a_bow_narrows_the_fov() {
+        let player = LocalPlayer::new();
+        let fov = |ticks| super::compute_fov_modifier(&player, Some(ticks), 1.0);
+        assert!((fov(10) - (1.0 - 0.25 * 0.15)).abs() < 1.0e-6);
+        assert!((fov(40) - 0.85).abs() < 1.0e-6);
+        assert!((super::compute_fov_modifier(&player, Some(40), 0.0) - 1.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn a_player_goes_by_the_name_it_spawned_with() {
+        use pomme_registry::builtin::EntityKind;
+
+        let uuid = uuid::Uuid::from_u128(7);
+        let mut npc = crate::entity::LivingEntity::new(
+            EntityKind::Player,
+            Default::default(),
+            Default::default(),
+            uuid,
+        );
+        // Without one it reads the tab list, and its UUID outside it.
+        let listed = tab_list_with(uuid, "Listed", None);
+        assert_eq!(npc.scoreboard_name(&listed), "Listed");
+        assert_eq!(npc.scoreboard_name(&TabList::new()), uuid.to_string());
+        // The name outlives the entry, and a rename in the list.
+        npc.profile_name = Some("Npc".into());
+        assert_eq!(npc.scoreboard_name(&TabList::new()), "Npc");
+        assert_eq!(npc.scoreboard_name(&listed), "Npc");
+    }
+
+    #[test]
+    fn a_login_or_another_dimension_starts_a_new_level() {
+        let (overworld, nether) = ("minecraft:overworld", "minecraft:the_nether");
+        // A proxy moving the player to another server logs them in again.
+        assert!(super::starts_new_level(true, overworld, overworld));
+        assert!(super::starts_new_level(false, overworld, nether));
+        // A respawn after dying keeps the level and what is in it.
+        assert!(!super::starts_new_level(false, overworld, overworld));
     }
 
     #[test]

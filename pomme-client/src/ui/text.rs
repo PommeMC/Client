@@ -1,18 +1,9 @@
-pub(crate) mod layout;
-mod legacy;
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::sync::Arc;
-
-use azalea_chat::FormattedText;
-use azalea_chat::style::Style;
-pub(crate) use legacy::{
-    PREFIX_CODE, font_spans, legacy_format_spans, legacy_rgb, strip_formatting,
-};
 
 use super::common;
 use crate::app::input::KeyBindings;
-use crate::chat_component::{Component, ResolvedStyle};
+use crate::chat_component::{Component, ComponentText, ResolvedStyle};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum InlineObject {
@@ -138,8 +129,8 @@ pub struct TextSpan {
     pub font: Option<String>,
     /// Object glyph drawn for this span's U+FFFC.
     pub inline_object: Option<InlineObject>,
-    /// Resolved component style (click, hover, insertion) of native chat
-    /// text; `None` for azalea-decoded text.
+    /// Resolved component style (click, hover, insertion) of a component's
+    /// text; `None` for a plain string's.
     pub component_style: Option<Arc<ResolvedStyle>>,
 }
 
@@ -167,6 +158,33 @@ impl TextSpan {
             text,
             ..self.clone()
         }
+    }
+
+    /// Whether `other` is formatted as this span is, whatever their text.
+    pub fn same_style(&self, other: &Self) -> bool {
+        let Self {
+            text: _,
+            color,
+            bold,
+            italic,
+            strikethrough,
+            underline,
+            obfuscated,
+            shadow_color,
+            font,
+            inline_object,
+            component_style,
+        } = self;
+        *color == other.color
+            && *bold == other.bold
+            && *italic == other.italic
+            && *strikethrough == other.strikethrough
+            && *underline == other.underline
+            && *obfuscated == other.obfuscated
+            && *shadow_color == other.shadow_color
+            && *font == other.font
+            && *inline_object == other.inline_object
+            && *component_style == other.component_style
     }
 }
 
@@ -251,61 +269,10 @@ pub fn format_component_spans_with_parent_and_bindings(
     spans
 }
 
-/// Flatten an azalea `FormattedText` component into styled spans for rendering.
-///
-/// `base_color` applies wherever the component carries no explicit color,
-/// mirroring vanilla `drawString`'s color argument.
-pub fn format_text_spans(text: &FormattedText, base_color: [f32; 4]) -> Vec<TextSpan> {
-    let spans: RefCell<Vec<TextSpan>> = RefCell::new(Vec::new());
-    let current_style: RefCell<Option<Style>> = RefCell::new(None);
-
-    text.to_custom_format(
-        |_running, new| {
-            *current_style.borrow_mut() = Some(new.clone());
-            (String::new(), String::new())
-        },
-        |t| {
-            if !t.is_empty() {
-                let style = current_style.borrow();
-                let s = style.as_ref();
-                let color = s
-                    .map(|s| style_to_rgba(s, base_color))
-                    .unwrap_or(base_color);
-                let bold = s.and_then(|s| s.bold).unwrap_or(false);
-                let italic = s.and_then(|s| s.italic).unwrap_or(false);
-                let strikethrough = s.and_then(|s| s.strikethrough).unwrap_or(false);
-                let underline = s.and_then(|s| s.underlined).unwrap_or(false);
-                let obfuscated = s.and_then(|s| s.obfuscated).unwrap_or(false);
-
-                spans.borrow_mut().push(TextSpan {
-                    text: t.to_string(),
-                    color,
-                    bold,
-                    italic,
-                    strikethrough,
-                    underline,
-                    obfuscated,
-                    shadow_color: s.and_then(|s| s.shadow_color).map(argb32),
-                    font: s.and_then(|s| s.font.as_deref()).map(font_id),
-                    inline_object: None,
-                    component_style: None,
-                });
-            }
-            String::new()
-        },
-        |_| String::new(),
-        &Style::default(),
-    );
-
-    let result = spans.into_inner();
-    if result.is_empty() {
-        let plain = format!("{text}");
-        if !plain.is_empty() {
-            return vec![TextSpan::new(plain, base_color)];
-        }
-    }
-
-    result
+/// A text component sent as JSON (a server's MOTD, a login kick); empty when
+/// it isn't one.
+pub fn component_from_json(json: &serde_json::Value) -> Component {
+    Component::from_value(json).unwrap_or_else(|_| Component::text(""))
 }
 
 fn parse_inline_object(value: &serde_json::Value) -> Option<InlineObject> {
@@ -419,18 +386,127 @@ pub(crate) fn argb32(value: u32) -> [f32; 4] {
     ]
 }
 
-fn style_to_rgba(style: &Style, base_color: [f32; 4]) -> [f32; 4] {
-    if let Some(color) = &style.color {
-        let v = color.value;
-        rgb24(v)
-    } else {
-        base_color
+/// Vanilla `ChatFormatting.PREFIX_CODE`, the section sign that starts a
+/// legacy formatting code.
+pub(crate) const PREFIX_CODE: char = '\u{00a7}';
+
+fn legacy_color(code: char) -> Option<[f32; 4]> {
+    legacy_rgb(code).map(common::rgb)
+}
+
+/// The color of legacy formatting code `code` (`ChatFormatting`'s `0`-`f`).
+pub(crate) fn legacy_rgb(code: char) -> Option<u32> {
+    Some(match code.to_ascii_lowercase() {
+        '0' => 0x000000,
+        '1' => 0x0000aa,
+        '2' => 0x00aa00,
+        '3' => 0x00aaaa,
+        '4' => 0xaa0000,
+        '5' => 0xaa00aa,
+        '6' => 0xffaa00,
+        '7' => 0xaaaaaa,
+        '8' => 0x555555,
+        '9' => 0x5555ff,
+        'a' => 0x55ff55,
+        'b' => 0x55ffff,
+        'c' => 0xff5555,
+        'd' => 0xff55ff,
+        'e' => 0xffff55,
+        'f' => 0xffffff,
+        _ => return None,
+    })
+}
+
+/// Vanilla `ChatFormatting.stripFormatting`: drops `§` codes.
+pub(crate) fn strip_formatting(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '§'
+            && chars.peek().is_some_and(
+                |code| matches!(code.to_ascii_lowercase(), '0'..='9' | 'a'..='f' | 'k'..='o' | 'r'),
+            )
+        {
+            chars.next();
+            continue;
+        }
+        out.push(c);
     }
+    out
+}
+
+/// The spans as vanilla's `Font` draws them: legacy codes are decomposed in
+/// every string it renders, not only chat. Borrows when there are none.
+pub(crate) fn font_spans(spans: &[TextSpan]) -> Cow<'_, [TextSpan]> {
+    if spans.iter().any(|span| span.text.contains(PREFIX_CODE)) {
+        Cow::Owned(legacy_format_spans(spans, true))
+    } else {
+        Cow::Borrowed(spans)
+    }
+}
+
+/// Vanilla `StringDecomposer.iterateFormatted` over each span: legacy codes
+/// never carry into the next span, whose own style is both the current and
+/// the reset style.
+pub(crate) fn legacy_format_spans(spans: &[TextSpan], colors_enabled: bool) -> Vec<TextSpan> {
+    let mut out = Vec::new();
+    for base in spans {
+        let mut current = base.with_text(String::new());
+        let mut buffer = String::new();
+        let flush = |out: &mut Vec<TextSpan>, current: &TextSpan, buffer: &mut String| {
+            if !buffer.is_empty() {
+                out.push(current.with_text(std::mem::take(buffer)));
+            }
+        };
+
+        let mut chars = base.text.chars();
+        while let Some(ch) = chars.next() {
+            if ch != PREFIX_CODE {
+                buffer.push(ch);
+                continue;
+            }
+            let Some(code) = chars.next() else {
+                // A trailing section sign ends the iteration, unemitted.
+                break;
+            };
+            let lower = code.to_ascii_lowercase();
+            let recognized =
+                legacy_color(lower).is_some() || matches!(lower, 'k' | 'l' | 'm' | 'n' | 'o' | 'r');
+            if !recognized {
+                // StringDecomposer consumes even an unknown code pair.
+                continue;
+            }
+            flush(&mut out, &current, &mut buffer);
+            if !colors_enabled {
+                // Chat Colors off strips the code but keeps the base style.
+                continue;
+            }
+            if let Some(color) = legacy_color(lower) {
+                current.color = color;
+                current.bold = false;
+                current.italic = false;
+                current.strikethrough = false;
+                current.underline = false;
+                current.obfuscated = false;
+                continue;
+            }
+            match lower {
+                'k' => current.obfuscated = true,
+                'l' => current.bold = true,
+                'm' => current.strikethrough = true,
+                'n' => current.underline = true,
+                'o' => current.italic = true,
+                'r' => current = base.with_text(String::new()),
+                _ => unreachable!(),
+            }
+        }
+        flush(&mut out, &current, &mut buffer);
+    }
+    out
 }
 
 #[cfg(test)]
 mod tests {
-    use serde::Deserialize;
 
     use super::*;
     use crate::chat_component::{ClickEvent, HoverEvent};
@@ -540,18 +616,27 @@ two"
     }
 
     #[test]
-    fn azalea_spans_keep_obfuscated_shadow_and_font() {
-        let text = FormattedText::deserialize(&serde_json::json!({
+    fn json_spans_keep_obfuscated_shadow_and_font() {
+        let component = component_from_json(&serde_json::json!({
             "text": "abc",
             "obfuscated": true,
             "shadow_color": 0x80ff_0000_u32,
             "font": "alt"
-        }))
-        .unwrap();
-        let span = &format_text_spans(&text, [1.0; 4])[0];
+        }));
+        let span = &format_component_spans(&component, [1.0; 4])[0];
         assert!(span.obfuscated);
         assert_eq!(span.shadow_color, Some([1.0, 0.0, 0.0, 128.0 / 255.0]));
         assert_eq!(span.font.as_deref(), Some("minecraft:alt"));
+    }
+
+    #[test]
+    fn json_that_isnt_a_component_is_empty() {
+        let component = component_from_json(&serde_json::json!({"no": "content"}));
+        assert!(format_component_spans(&component, [1.0; 4]).is_empty());
+        assert_eq!(
+            component_from_json(&serde_json::json!("hi")).plain_text(),
+            "hi"
+        );
     }
 
     #[test]

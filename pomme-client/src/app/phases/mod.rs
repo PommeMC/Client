@@ -14,18 +14,28 @@ use crate::renderer::pipelines::menu_overlay::MenuElement;
 use crate::singleplayer::World;
 use crate::ui::common;
 
+pub mod beacon_beam;
 pub mod connecting;
+pub mod display;
+pub mod end_crystal;
+pub mod end_portal;
+pub mod flame;
+pub mod guardian_beam;
 pub mod in_game;
 pub mod in_menu;
+pub mod leash;
+pub mod lightning;
+pub mod non_living;
 pub mod saving;
+pub mod spawner;
 
 pub struct Gfx {
-    // Renderer must be dropped before window, as it holds Vulkan resources that require the window
-    // surface to still be alive during cleanup. We do that manually in the `Drop` impl of this
-    // struct.
+    // Renderer must be dropped before window, as it holds Vulkan resources that
+    // require the window surface to still be alive during cleanup. We do that
+    // manually in the `Drop` impl of this struct.
     pub renderer: ManuallyDrop<Renderer>,
-    // Window does not require `ManuallyDrop` because it is dropped normally after the renderer by
-    // the compiler.
+    // Window does not require `ManuallyDrop` because it is dropped normally
+    // after the renderer by the compiler.
     pub window: Arc<Window>,
     pub last_frame: Instant,
     pub fps_counter: FpsCounter,
@@ -33,7 +43,8 @@ pub struct Gfx {
 
 impl Drop for Gfx {
     fn drop(&mut self) {
-        // SAFETY: called inside `drop`, so no code can access `renderer` after this.
+        // SAFETY: called inside `drop`, so no code can access `renderer` after
+        // this.
         unsafe {
             ManuallyDrop::drop(&mut self.renderer);
         }
@@ -138,13 +149,33 @@ pub enum ConnectionPhase {
     /// Waiting on the integrated server. Singleplayer only.
     StartingWorld,
     Connecting,
+    /// Logged in and not yet in play; `world` when it began as
+    /// `StartingWorld`.
+    Configuring {
+        world: bool,
+    },
     Loading,
+}
+
+impl ConnectionPhase {
+    pub fn login_finished(&mut self) {
+        match self {
+            Self::StartingWorld => *self = Self::Configuring { world: true },
+            Self::Connecting => *self = Self::Configuring { world: false },
+            Self::Configuring { .. } | Self::Loading => {}
+        }
+    }
+
+    /// Login is done: vanilla's login listener titles a disconnect
+    /// `connect.failed`, its common listener `disconnect.lost`.
+    pub fn logged_in(&self) -> bool {
+        matches!(self, Self::Configuring { .. } | Self::Loading)
+    }
 }
 
 pub enum AppPhase {
     Setup {
         quick_play: Option<crate::app::QuickPlay>,
-        pending_skin_uuid: Option<uuid::Uuid>,
         /// The window and its renderer, once `resumed` has started loading
         /// them.
         loading: Option<Box<Loading>>,
@@ -280,6 +311,27 @@ pub fn draw_status(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_connection_is_logged_in_from_configuration_on() {
+        use ConnectionPhase::*;
+        for (phase, logged_in) in [
+            (StartingWorld, false),
+            (Connecting, false),
+            (Configuring { world: false }, true),
+            (Configuring { world: true }, true),
+            (Loading, true),
+        ] {
+            assert_eq!(phase.logged_in(), logged_in);
+        }
+
+        let after_login = |mut phase: ConnectionPhase| {
+            phase.login_finished();
+            phase
+        };
+        assert!(after_login(Connecting) == Configuring { world: false });
+        assert!(after_login(StartingWorld) == Configuring { world: true });
+    }
 
     #[test]
     fn one_slow_frame_sets_both_lows() {

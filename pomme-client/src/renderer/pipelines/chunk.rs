@@ -17,9 +17,9 @@ pub struct ChunkPipeline {
     pub pipeline_solid: rhi::backend::RenderPipeline,
     /// Cutout terrain: alpha-test discard. Drawn after solid.
     pub pipeline_cutout: rhi::backend::RenderPipeline,
-    /// Translucent water: alpha blending on, depth write off. Shares the
+    /// Translucent terrain: alpha blending on, depth write off. Shares the
     /// terrain pipelines' layout and bind groups.
-    pub water_pipeline: rhi::backend::RenderPipeline,
+    pub translucent_pipeline: rhi::backend::RenderPipeline,
     pub pipeline_layout: rhi::backend::PipelineLayout,
     pub camera_layout: rhi::backend::BindGroupLayout,
     pub atlas_layout: rhi::backend::BindGroupLayout,
@@ -45,7 +45,7 @@ impl ChunkPipeline {
             None,
         );
 
-        let [pipeline_solid, pipeline_cutout, water_pipeline] =
+        let [pipeline_solid, pipeline_cutout, translucent_pipeline] =
             create_pipelines(device, targets, pipeline_layout);
 
         let (camera_sets, camera_buffers) = util::create_uniform_sets(
@@ -58,7 +58,7 @@ impl ChunkPipeline {
         let mut pipeline = Self {
             pipeline_solid,
             pipeline_cutout,
-            water_pipeline,
+            translucent_pipeline,
             pipeline_layout,
             camera_layout,
             atlas_layout,
@@ -104,9 +104,9 @@ impl ChunkPipeline {
         self.bind_with(pass, pipeline, frame);
     }
 
-    /// Bind the translucent water pipeline (same bind groups as `bind`).
-    pub fn bind_water(&self, pass: &mut rhi::backend::RenderPassEncoder, frame: usize) {
-        self.bind_with(pass, self.water_pipeline, frame);
+    /// Bind the translucent pipeline (same bind groups as `bind`).
+    pub fn bind_translucent(&self, pass: &mut rhi::backend::RenderPassEncoder, frame: usize) {
+        self.bind_with(pass, self.translucent_pipeline, frame);
     }
 
     fn bind_with(
@@ -127,7 +127,7 @@ impl ChunkPipeline {
 
         self.pipeline_solid.destroy(device);
         self.pipeline_cutout.destroy(device);
-        self.water_pipeline.destroy(device);
+        self.translucent_pipeline.destroy(device);
         self.pipeline_layout.destroy(device);
         util::destroy_bind_groups(device, self.camera_sets.drain(..));
         self.atlas_set.destroy(device);
@@ -137,8 +137,8 @@ impl ChunkPipeline {
 }
 
 /// Builds the chunk pipelines: `solid` (chunk_solid.frag, no discard,
-/// early-Z), `cutout` (chunk.frag, alpha-test discard) and translucent
-/// `water`, all over the packed vertices and the per-instance meta.
+/// early-Z), `cutout` (chunk.frag, alpha-test discard) and `translucent`,
+/// all over the packed vertices and the per-instance meta.
 fn create_pipelines(
     device: &rhi::backend::Device,
     targets: rhi::backend::PipelineTargets,
@@ -154,15 +154,18 @@ fn create_pipelines(
             &CHUNK_VERTEX_BUFFERS,
         )
     };
-    let water = rhi::RenderPipelineDesc {
+    let translucent = rhi::RenderPipelineDesc {
         depth: Some(rhi::DepthState::READ_ONLY),
         blend: Some(rhi::BlendState::TRANSLUCENT),
-        ..terrain("water", shader::include_shader!("water.frag"))
+        ..terrain(
+            "translucent chunk",
+            shader::include_shader!("translucent.frag"),
+        )
     };
     [
         terrain("solid chunk", shader::include_shader!("chunk_solid.frag")),
         terrain("cutout chunk", shader::include_shader!("chunk.frag")),
-        water,
+        translucent,
     ]
     .map(|desc| rhi::backend::create_render_pipeline(device, targets, layout, &desc))
 }

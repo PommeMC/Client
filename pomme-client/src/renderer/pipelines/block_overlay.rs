@@ -1,17 +1,17 @@
 use std::f32::consts::{FRAC_PI_2, PI};
-use std::path::Path;
 
-use azalea_block::BlockState;
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
+use pomme_block::BlockState;
 
-use crate::assets::{AssetIndex, resolve_asset_path};
 use crate::position::BlockPos;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::mesher::{CUBE_FACE_DIRS, cube_face_geometry};
+use crate::renderer::entity_model::EntityVertex;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
+use crate::resources::{ResourceId, ResourceManager, resource_id};
 use crate::world::block::BlockStateData;
 use crate::world::block::model::{BakedQuad, Direction, direction_from_positions};
-use crate::world::block::render_assets::BlockRenderView;
+use crate::world::block::render_assets::{BlockRenderView, ModelSeed};
 
 const STAGE_COUNT: u32 = 10;
 /// Vertex-buffer capacity (a multiple of 6). Block models stay well under this;
@@ -20,7 +20,7 @@ const MAX_OVERLAY_VERTS: usize = 1536;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct OverlayVertex {
+pub(crate) struct OverlayVertex {
     position: [f32; 3],
     uv: [f32; 2],
 }
@@ -50,8 +50,7 @@ impl BlockOverlayPipeline {
     pub fn new(
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
-        jar_assets_dir: &Path,
-        asset_index: &Option<AssetIndex>,
+        resources: &dyn ResourceManager,
     ) -> Self {
         let camera_layout = rhi::backend::create_bind_group_layout(device, util::VERTEX_UNIFORM);
         let texture_layout = rhi::backend::create_bind_group_layout(device, util::FRAGMENT_TEXTURE);
@@ -73,7 +72,7 @@ impl BlockOverlayPipeline {
             "block_overlay_camera",
         );
 
-        let atlas = load_destroy_atlas(device, jar_assets_dir, asset_index);
+        let atlas = load_destroy_atlas(device, resources);
 
         let atlas_sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST);
 
@@ -128,12 +127,18 @@ impl BlockOverlayPipeline {
         block_pos: &BlockPos,
         anchor: glam::DVec3,
         stage: u32,
+        block_entity_vertices: Vec<OverlayVertex>,
     ) {
-        let vertices = build_overlay_vertices(registry, state, block_pos, anchor);
+        let vertices = if block_entity_vertices.is_empty() {
+            build_overlay_vertices(registry, state, block_pos, anchor)
+        } else {
+            block_entity_vertices
+        };
         if vertices.is_empty() {
             return;
         }
-        // TODO: one overlay per frame; multiple draws would need a write cursor.
+        // TODO: one overlay per frame; multiple draws would need a write
+        // cursor.
         let bytes = bytemuck::cast_slice::<OverlayVertex, u8>(&vertices);
         self.vertex_buffers[frame].write(bytes);
 
@@ -204,16 +209,14 @@ fn build_overlay_vertices(
     );
     let mut verts = Vec::new();
 
-    if let Some(model) = registry.get_baked_model(state) {
-        for quad in &model.quads {
-            push_quad(&mut verts, origin, quad);
-        }
-    } else if let Some(quads) = registry.get_multipart_quads(state) {
+    let seed = ModelSeed::At([pos.x, pos.y, pos.z]);
+    if let Some(quads) = registry.model_quads(state, seed) {
         for quad in quads {
             push_quad(&mut verts, origin, quad);
         }
     } else if registry.get_textures(state).is_some() {
-        // Blocks rendered as a plain opaque cube (no baked model): crack a unit cube.
+        // Blocks rendered as a plain opaque cube (no baked model): crack a unit
+        // cube.
         for dir in CUBE_FACE_DIRS {
             let (positions, _) = cube_face_geometry(dir);
             push_face(&mut verts, origin, &positions, dir);
@@ -228,6 +231,30 @@ fn build_overlay_vertices(
         verts.truncate(MAX_OVERLAY_VERTS);
     }
     verts
+}
+
+/// A block entity's model triangles, `matrix` placing them in the block, as
+/// `ModelFeatureRenderer` hands them to `SheetedDecalTextureGenerator`: the
+/// crack projects from the block-local position, on the face the placed
+/// normal is nearest to.
+pub(crate) fn push_model_triangles(
+    verts: &mut Vec<OverlayVertex>,
+    model: &[EntityVertex],
+    matrix: Mat4,
+    origin: [f32; 3],
+) {
+    for triangle in model.as_chunks::<3>().0 {
+        let [x, y, z, _] = triangle[0].normal;
+        let normal = Vec3::new(f32::from(x), f32::from(y), f32::from(z)) / 127.0;
+        let dir = Direction::approximate_nearest(matrix.transform_vector3(normal).as_dvec3());
+        for vertex in triangle {
+            let local = matrix.transform_point3(Vec3::from_array(vertex.position));
+            verts.push(OverlayVertex {
+                position: (Vec3::from_array(origin) + local).to_array(),
+                uv: project_crack_uv(local, dir),
+            });
+        }
+    }
 }
 
 fn push_quad(verts: &mut Vec<OverlayVertex>, origin: [f32; 3], quad: &BakedQuad) {
@@ -287,16 +314,25 @@ fn face_rotation(dir: Direction) -> Quat {
 
 fn load_destroy_atlas(
     device: &rhi::backend::Device,
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
+    resources: &dyn ResourceManager,
 ) -> rhi::backend::Texture {
+    const STAGE_TEXTURES: [ResourceId; STAGE_COUNT as usize] = [
+        resource_id!("minecraft:textures/block/destroy_stage_0.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_1.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_2.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_3.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_4.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_5.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_6.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_7.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_8.png"),
+        resource_id!("minecraft:textures/block/destroy_stage_9.png"),
+    ];
     let mut atlas_pixels = Vec::new();
     let mut tile_size = 16u32;
 
-    for stage in 0..STAGE_COUNT {
-        let key = format!("minecraft/textures/block/destroy_stage_{stage}.png");
-        let path = resolve_asset_path(jar_assets_dir, asset_index, &key);
-        if let Some((pixels, w, _h)) = util::load_png(&path) {
+    for key in &STAGE_TEXTURES {
+        if let Some((pixels, w, _h)) = util::load_asset_png(resources, key) {
             tile_size = w;
             atlas_pixels.extend_from_slice(&pixels);
         } else {
@@ -372,6 +408,16 @@ mod tests {
         assert_ne!(offset, glam::DVec3::ZERO);
         let block = glam::DVec3::new(pos.x as f64, pos.y as f64, pos.z as f64);
         assert_eq!(origin, (block + offset).as_vec3().to_array());
+    }
+
+    #[test]
+    fn a_block_entity_model_cracks_where_its_triangles_are() {
+        let [shell, ..] = crate::renderer::block_entity_model::bake_conduit_models();
+        let mut verts = Vec::new();
+        push_model_triangles(&mut verts, &shell.vertices, Mat4::IDENTITY, [1.0, 2.0, 3.0]);
+        assert_eq!(verts.len(), shell.vertices.len());
+        let first = Vec3::from_array(shell.vertices[0].position) + Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(verts[0].position, first.to_array());
     }
 
     /// Each axis-aligned cube face must project to exactly one crack tile: its

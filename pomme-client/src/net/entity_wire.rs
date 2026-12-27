@@ -2,19 +2,19 @@
 //! every session: translated frames already carry the native layout, and
 //! only `add_entity`'s entity type needs a registry remap.
 
-use azalea_registry::Registry;
-use azalea_registry::builtin::EntityKind;
 use crossbeam_channel::Sender;
 use pomme_protocol::codec::DecodeResult;
 use pomme_protocol::entity::{self, EntityPacket};
+use pomme_protocol::serverbound::InteractionHand;
+use pomme_registry::Registry;
+use pomme_registry::builtin::EntityKind;
 
 use super::NetworkEvent;
 use super::handler::send_ordered;
+use crate::entity::ravager;
 
-/// `ClientboundAnimatePacket` actions.
-const SWING_MAIN_HAND: u8 = 0;
-const WAKE_UP: u8 = 2;
-const SWING_OFF_HAND: u8 = 3;
+/// `ClientboundAnimatePacket.WAKE_UP`.
+const WAKE_UP: u8 = 0;
 
 /// Decodes an entity packet; `None` for any other packet.
 pub(super) fn handle_raw_entity_packet(
@@ -43,7 +43,7 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             x_rot,
             y_rot,
             y_head_rot,
-            data: _,
+            data,
         } => {
             let Some(entity_type) = native_entity_type(entity_type) else {
                 tracing::debug!("Dropping entity {id} of an unknown type {entity_type}");
@@ -58,15 +58,19 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
                 x_rot_deg: x_rot,
                 y_rot_deg: y_rot,
                 head_y_rot_deg: y_head_rot,
+                data,
             }
         }
         EntityPacket::Remove { ids } => NetworkEvent::EntitiesRemoved { ids },
+        // TODO: a stepped delta is applied as one move, and a stepped path
+        // below jumps to its end; 26.3 walks the entity through the steps
+        // (`VecDelta.Stepped.decode`).
         EntityPacket::Move {
             id,
             delta,
             rotation,
             on_ground,
-        } => match (delta, rotation) {
+        } => match (delta.map(|delta| delta.total()), rotation) {
             (Some(d), Some((y_rot_deg, x_rot_deg))) => NetworkEvent::EntityMovedRotated {
                 id,
                 dx: d.x,
@@ -94,17 +98,20 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
         // Unlike a teleport, a position sync doesn't change velocity.
         EntityPacket::PositionSync {
             id,
-            values,
+            path,
+            y_rot,
+            x_rot,
             on_ground,
         } => NetworkEvent::EntityTeleported {
             id,
-            position: values.position.into(),
+            position: path.end()?.into(),
             velocity: None,
-            y_rot_deg: values.y_rot,
-            x_rot_deg: values.x_rot,
+            y_rot_deg: y_rot,
+            x_rot_deg: x_rot,
             on_ground,
         },
-        // TODO: apply `relative` (vanilla `PositionMoveRotation.calculateAbsolute`).
+        // TODO: apply `relative` (vanilla
+        // `PositionMoveRotation.calculateAbsolute`).
         EntityPacket::Teleport {
             id,
             change,
@@ -119,17 +126,24 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             on_ground,
         },
         EntityPacket::Motion { id, velocity } => NetworkEvent::EntityMotion { id, velocity },
+        EntityPacket::MoveMinecart { id, steps } => NetworkEvent::MinecartSteps { id, steps },
         EntityPacket::RotateHead { id, y_head_rot } => NetworkEvent::EntityHeadRotation {
             id,
             head_y_rot_deg: y_head_rot,
         },
-        // Either hand's swing drives the zombie attack swing (skeleton aim
-        // uses the aggressive flag instead); WAKE_UP is vanilla
-        // `handleAnimate`'s `stopSleepInBed(false, false)`.
+        // WAKE_UP is vanilla `handleAnimate`'s `stopSleepInBed(false, false)`.
+        // TODO: the two critical hit actions spawn particles.
         EntityPacket::Animate { id, action } => match action {
-            SWING_MAIN_HAND | SWING_OFF_HAND => NetworkEvent::EntitySwing { id },
             WAKE_UP => NetworkEvent::EntityWakeUp { id },
             _ => return None,
+        },
+        // Either hand's swing drives the zombie attack swing (skeleton aim
+        // uses the aggressive flag instead).
+        // TODO: the animation's type and length are unused; 26.3 swings
+        // through `SwingState.startIfAble` with them.
+        EntityPacket::Swing { id, hand, .. } => NetworkEvent::EntitySwing {
+            id,
+            hand: InteractionHand::from_ordinal(hand),
         },
         EntityPacket::Event { id, event } => entity_event(id, event)?,
         EntityPacket::HurtAnimation { id, yaw } => NetworkEvent::HurtAnimation { id, yaw },
@@ -150,11 +164,15 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             vehicle,
             passengers,
         },
+        EntityPacket::Link { source, holder } => NetworkEvent::EntityLeashed { source, holder },
     })
 }
 
 /// `Entity.handleEntityEvent`'s ids the client acts on.
 // TODO: event 60 (`makePoofParticles`) when a mob's death clock hits 20.
+// TODO: event 20 (`Mob.spawnAnim`), the poof around a mob a spawner made.
+// TODO: event 17, a firework's burst (`FireworkRocketEntity.handleEntityEvent`:
+// `createFireworks`' particles and blast sounds).
 fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
     Some(match event {
         1 => NetworkEvent::RabbitJump { id },
@@ -165,6 +183,11 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
         10 => NetworkEvent::SheepEatStart { id },
         11 => NetworkEvent::GolemOfferFlower { id, offering: true },
         19 => NetworkEvent::SquidTentacleReset { id },
+        32 => NetworkEvent::ArmorStandHit { id },
+        24..=28 => NetworkEvent::PermissionLevel {
+            id,
+            level: (event - 24) as u8,
+        },
         34 => NetworkEvent::GolemOfferFlower {
             id,
             offering: false,
@@ -178,6 +201,8 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
         },
         63 => NetworkEvent::SnifferDigging { id },
         64 => NetworkEvent::ArmadilloPeek { id },
+        61 | 62 | 66 | 70 | ravager::EVENT_STUNNED => NetworkEvent::MobEvent { id, event },
+        ravager::EVENT_ROAR => NetworkEvent::RavagerRoar { id },
         _ => return None,
     })
 }

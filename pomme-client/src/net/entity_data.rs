@@ -1,95 +1,93 @@
-//! `set_entity_data` values into the client's entity events. Native sessions
-//! decode the packet with pomme's grammar; translated ones map azalea's
-//! decode onto the same values.
+//! `set_entity_data`, decoded with pomme's grammar for every session:
+//! translated frames already carry the native layout.
 
-use azalea_buf::AzBuf;
-use azalea_core::registry_holder::RegistryHolder;
-use azalea_entity::EntityDataValue;
-use azalea_inventory::{ItemStack, ItemStackData};
-use azalea_protocol::packets::game::c_set_entity_data::ClientboundSetEntityData;
-use azalea_registry::builtin::EntityKind;
-use azalea_registry::{DataRegistry, Registry};
 use crossbeam_channel::Sender;
+use pomme_item::{ItemStack, ItemStackData};
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::entity_data::{DataValue, Value, Variant};
 use pomme_protocol::item::ItemCodec;
+use pomme_registry::Registry;
+use pomme_registry::builtin::EntityKind;
 
 use super::handler::{send_ordered, variant_index};
+use super::translate::Translation;
 use super::{NetworkEvent, item_codec};
+use crate::chat_component::ComponentText;
 use crate::entity::MetaValue;
 use crate::entity::villager::{VillagerKind, VillagerProfession};
+use crate::net::registry_holder::RegistryHolder;
 use crate::position::BlockPos;
 
-/// `ItemEntity.DATA_ITEM`.
-const ITEM_INDEX: u8 = 8;
-
-/// `Pose.CROUCHING`'s id.
-const CROUCHING: u32 = 5;
-
-/// Decodes a native `set_entity_data`; `None` for any other packet or a
-/// translated session.
+/// Decodes a `set_entity_data`; `None` for any other packet.
 pub(super) fn handle_raw_entity_data(
     packet_id: u32,
     payload: &[u8],
     registry_holder: &RegistryHolder,
     event_tx: &Sender<NetworkEvent>,
 ) -> Option<DecodeResult<()>> {
-    if packet_id != item_codec::item_packet_ids().set_entity_data || !item_codec::native_session() {
+    if packet_id != item_codec::item_packet_ids().set_entity_data {
         return None;
     }
-    Some(read_entity_data(payload).map(|(id, values)| {
-        for data in values {
-            match &data.value {
-                Value::Item(Some(stack)) if data.index == ITEM_INDEX => {
-                    if let ItemStack::Present(stack) = item_codec::to_azalea(stack) {
-                        send_item_data(id, &stack, event_tx);
-                    }
+    Some(
+        read_entity_data(payload, super::translate::active()).map(|(id, values)| {
+            for DataValue { index, value } in values {
+                match &value {
+                    // `ItemEntity.DATA_ITEM` and the thrown items' at 8,
+                    // `ItemFrame.DATA_ITEM` at 9; the store picks by kind.
+                    Value::Item(stack) => match stack.as_ref().map(ItemStack::from_wire) {
+                        Some(ItemStack::Present(stack)) => {
+                            send_item_data(id, index, &stack, event_tx);
+                        }
+                        _ => send_ordered(event_tx, NetworkEvent::EntityItemCleared { id, index }),
+                    },
+                    Value::PaintingVariant(variant) => send_ordered(
+                        event_tx,
+                        NetworkEvent::PaintingVariant {
+                            id,
+                            variant: variant.clone(),
+                        },
+                    ),
+                    value => send_data_value(id, index, value, registry_holder, event_tx),
                 }
-                value => send_data_value(id, data.index, value, registry_holder, event_tx),
             }
-        }
-    }))
+        }),
+    )
 }
 
 /// `ClientboundSetEntityDataPacket.java:39-44`: the entity id, then values.
-fn read_entity_data(payload: &[u8]) -> DecodeResult<(i32, Vec<DataValue>)> {
+/// Where `translation` left an item stack's id in the wire version's space,
+/// it becomes the native id, or an empty stack when there is none.
+pub(super) fn read_entity_data(
+    payload: &[u8],
+    translation: Option<&Translation>,
+) -> DecodeResult<(i32, Vec<DataValue>)> {
     let mut r = Reader::new(payload);
     let id = r.var_i32()?;
-    let values = ItemCodec::native().read_entity_data(&mut r)?;
+    let mut values = ItemCodec::native().read_entity_data(&mut r)?;
     r.ensure_eof()?;
-    Ok((id, values))
-}
-
-/// A translated session's `set_entity_data`, decoded by azalea.
-// TODO: drop once translated sessions decode it raw too.
-pub(super) fn handle_typed_entity_data(
-    p: &ClientboundSetEntityData,
-    registry_holder: &RegistryHolder,
-    event_tx: &Sender<NetworkEvent>,
-) {
-    for item in p.packed_items.iter() {
-        match &item.value {
-            EntityDataValue::ItemStack(ItemStack::Present(stack)) if item.index == ITEM_INDEX => {
-                send_item_data(p.id.0, stack, event_tx);
-            }
-            value => {
-                if let Some(value) = from_azalea(value) {
-                    send_data_value(p.id.0, item.index, &value, registry_holder, event_tx);
-                }
+    if let Some(translation) = translation.filter(|t| t.entity_data_items_in_wire_ids()) {
+        for data in &mut values {
+            if let Value::Item(stack) = &mut data.value {
+                *stack = stack.take().and_then(|mut stack| {
+                    stack.item = translation.remap_item_to_native(stack.item)?;
+                    Some(stack)
+                });
             }
         }
     }
+    Ok((id, values))
 }
 
-fn send_item_data(id: i32, stack: &ItemStackData, event_tx: &Sender<NetworkEvent>) {
+fn send_item_data(id: i32, index: u8, stack: &ItemStackData, event_tx: &Sender<NetworkEvent>) {
     let damage = stack
-        .get_component::<azalea_inventory::components::Damage>()
+        .component::<pomme_item::components::Damage>()
         .map(|component| component.amount)
         .unwrap_or(0);
     send_ordered(
         event_tx,
         NetworkEvent::EntityItemData {
             id,
+            index,
             item_name: crate::player::inventory::item_resource_name(stack.kind),
             item_id: stack.kind.to_u32(),
             damage,
@@ -120,10 +118,7 @@ fn send_data_value(
     };
     let event = match (index, value) {
         // Entity.DATA_POSE
-        (6, Value::Pose(pose)) => NetworkEvent::EntityPose {
-            id,
-            is_crouching: *pose == CROUCHING,
-        },
+        (6, Value::Pose(pose)) => NetworkEvent::EntityPose { id, pose: *pose },
         // LivingEntity.SLEEPING_POS_ID
         (14, Value::OptionalBlockPos(pos)) => NetworkEvent::EntitySleepingPos {
             id,
@@ -148,16 +143,8 @@ fn send_data_value(
         // Entity.DATA_CUSTOM_NAME; needed for jeb_ sheep detection.
         (2, Value::OptionalComponent(name)) => {
             let (name, spans) = match name {
-                Some(nbt) => match super::chat::read_component(nbt, &mut 0) {
-                    Ok(component) => {
-                        let plain = component.plain_text();
-                        let spans = crate::ui::text::format_component_spans(
-                            &component,
-                            [1.0, 1.0, 1.0, 1.0],
-                        );
-                        let spans = crate::ui::text::legacy_format_spans(&spans, true);
-                        (Some(plain), Some(spans))
-                    }
+                Some(nbt) => match styled_text(nbt) {
+                    Ok((plain, spans)) => (Some(plain), Some(spans)),
                     Err(e) => {
                         tracing::debug!("Skipping unreadable custom name: {e}");
                         return;
@@ -167,6 +154,14 @@ fn send_data_value(
             };
             NetworkEvent::EntityCustomName { id, name, spans }
         }
+        // `TextDisplay.DATA_TEXT_ID`.
+        (23, Value::Component(nbt)) => match styled_text(nbt) {
+            Ok((_, spans)) => NetworkEvent::DisplayText { id, spans },
+            Err(e) => {
+                tracing::debug!("Skipping unreadable display text: {e}");
+                return;
+            }
+        },
         (18, Value::Variant(Variant::Cow, v)) => variant(EntityKind::Cow, *v),
         (18, Value::Variant(Variant::Chicken, v)) => variant(EntityKind::Chicken, *v),
         // Cat / wolf variants: 20 / 23 on 26.x, one lower on 1.21.9-1.21.11
@@ -203,6 +198,17 @@ fn send_data_value(
     send_ordered(event_tx, event);
 }
 
+/// A text component's NBT as plain text and white-based styled spans, its
+/// legacy `§` codes applied as `Font` applies them.
+fn styled_text(nbt: &[u8]) -> Result<(String, Vec<crate::ui::text::TextSpan>), String> {
+    let component = super::chat::read_component(nbt, &mut 0)?;
+    let spans = crate::ui::text::format_component_spans(&component, [1.0, 1.0, 1.0, 1.0]);
+    Ok((
+        component.plain_text(),
+        crate::ui::text::legacy_format_spans(&spans, true),
+    ))
+}
+
 /// Scalar values are forwarded raw; the store resolves their meaning per
 /// (kind, index) like vanilla `onSyncedDataUpdated`
 /// (`EntityStore::apply_entity_data`).
@@ -213,48 +219,19 @@ fn send_scalar(id: i32, index: u8, value: &Value, event_tx: &Sender<NetworkEvent
         Value::Byte(v) => MetaValue::Byte(*v),
         Value::Float(v) => MetaValue::Float(*v),
         Value::Long(v) => MetaValue::Long(*v),
+        Value::Rotations(v) => MetaValue::Rotations(*v),
+        Value::Direction(v) => MetaValue::Direction(*v),
+        Value::OptionalUnsignedInt(v) => MetaValue::OptionalUnsignedInt(*v),
+        Value::BlockState(v) => MetaValue::BlockState(*v),
+        Value::OptionalBlockState(v) => MetaValue::OptionalBlockState(*v),
+        Value::Vector3(v) => MetaValue::Vector3(*v),
+        Value::Quaternion(v) => MetaValue::Quaternion(*v),
+        Value::OptionalBlockPos(v) => {
+            MetaValue::OptionalBlockPos(v.map(|(x, y, z)| crate::position::BlockPos::new(x, y, z)))
+        }
         _ => return,
     };
     send_ordered(event_tx, NetworkEvent::EntityData { id, index, value });
-}
-
-/// The values [`send_data_value`] reads, from azalea's decode.
-pub(super) fn from_azalea(value: &EntityDataValue) -> Option<Value> {
-    Some(match value {
-        EntityDataValue::Byte(v) => Value::Byte(*v),
-        EntityDataValue::Int(v) => Value::Int(*v),
-        EntityDataValue::Long(v) => Value::Long(*v),
-        EntityDataValue::Float(v) => Value::Float(*v),
-        EntityDataValue::Boolean(v) => Value::Bool(*v),
-        EntityDataValue::OptionalFormattedText(text) => Value::OptionalComponent(match text {
-            Some(text) => {
-                let mut nbt = Vec::new();
-                text.azalea_write(&mut nbt).ok()?;
-                Some(nbt.into())
-            }
-            None => None,
-        }),
-        EntityDataValue::OptionalBlockPos(pos) => {
-            Value::OptionalBlockPos(pos.map(|pos| (pos.x, pos.y, pos.z)))
-        }
-        EntityDataValue::Pose(pose) => Value::Pose(*pose as u32),
-        EntityDataValue::VillagerData(data) => Value::VillagerData {
-            kind: data.kind.to_u32(),
-            profession: data.profession.to_u32(),
-            level: data.level,
-        },
-        EntityDataValue::CatVariant(v) => Value::Variant(Variant::Cat, v.protocol_id()),
-        EntityDataValue::CowVariant(v) => Value::Variant(Variant::Cow, v.protocol_id()),
-        EntityDataValue::WolfVariant(v) => Value::Variant(Variant::Wolf, v.protocol_id()),
-        EntityDataValue::ChickenVariant(v) => Value::Variant(Variant::Chicken, v.protocol_id()),
-        EntityDataValue::SnifferState(state) => Value::Int(*state as i32),
-        EntityDataValue::CopperGolemState(state) => Value::Int(*state as i32),
-        EntityDataValue::WeatheringCopperState(state) => Value::Int(*state as i32),
-        // TODO: azalea's `ArmadilloStateKind` lacks UNROLLING (id 3), so a
-        // translated session fails to decode that state.
-        EntityDataValue::ArmadilloState(state) => Value::Int(*state as i32),
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
@@ -264,34 +241,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn copper_golem_states_map_to_their_ids() {
-        use azalea_entity::{CopperGolemStateKind, WeatheringCopperStateKind};
-        assert_eq!(
-            from_azalea(&EntityDataValue::CopperGolemState(
-                CopperGolemStateKind::DroppingItem
-            )),
-            Some(Value::Int(3))
-        );
-        assert_eq!(
-            from_azalea(&EntityDataValue::WeatheringCopperState(
-                WeatheringCopperStateKind::Weathered
-            )),
-            Some(Value::Int(2))
-        );
-    }
-
-    #[test]
     fn native_entity_data_becomes_events() {
         let stone = ItemCodec::native()
             .registries()
             .id_of(pomme_protocol::ClientRegistry::Item, "stone")
             .unwrap();
         let mut payload = vec![7];
-        payload.extend([ITEM_INDEX, 7, 2]);
+        payload.extend([8, 7, 2]);
         write_varint(&mut payload, stone);
         payload.extend([0, 0]);
         // Pose, then a byte the store resolves itself.
-        payload.extend([6, 20, CROUCHING as u8, 0, 0, 0x02, 0xFF]);
+        payload.extend([6, 20, crate::entity::POSE_CROUCHING as u8, 0, 0, 0x02, 0xFF]);
         let (tx, rx) = crossbeam_channel::unbounded();
         handle_raw_entity_data(
             item_codec::item_packet_ids().set_entity_data,
@@ -305,8 +265,8 @@ mod tests {
         assert!(matches!(
             &events[..],
             [
-                NetworkEvent::EntityItemData { id: 7, count: 2, item_name, .. },
-                NetworkEvent::EntityPose { id: 7, is_crouching: true },
+                NetworkEvent::EntityItemData { id: 7, index: 8, count: 2, item_name, .. },
+                NetworkEvent::EntityPose { id: 7, pose: crate::entity::POSE_CROUCHING },
                 NetworkEvent::EntityData { id: 7, index: 0, value: MetaValue::Byte(2) },
             ] if item_name == "stone"
         ));

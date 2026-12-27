@@ -211,7 +211,8 @@ impl Allocation {
             return None;
         }
 
-        // this will always succeed since size is <= isize::MAX which is < usize::MAX
+        // this will always succeed since size is <= isize::MAX which is <
+        // usize::MAX
         let size = self.size as usize;
 
         Some(MappedAllocationSlab {
@@ -523,8 +524,8 @@ impl MemoryType {
         let dedicated_allocation = desc.allocation_scheme != AllocationScheme::GpuAllocatorManaged;
         let requires_personal_block = size > memblock_size;
 
-        // Create a dedicated block for large memory allocations or allocations that
-        // require dedicated memory allocations.
+        // Create a dedicated block for large memory allocations or allocations
+        // that require dedicated memory allocations.
         if dedicated_allocation || requires_personal_block {
             let mem_block = MemoryBlock::new(
                 device,
@@ -598,8 +599,9 @@ impl MemoryType {
                     Ok((offset, chunk_id)) => {
                         let mapped_ptr = if let Some(SendSyncPtr(mapped_ptr)) = mem_block.mapped_ptr
                         {
-                            // SAFETY: `offset` is returned by the sub-allocator for this memory
-                            // block and is within the mapped block range.
+                            // SAFETY: `offset` is returned by the sub-allocator
+                            // for this memory block and is within the mapped
+                            // block range.
                             let offset_ptr = unsafe { mapped_ptr.as_ptr().add(offset as usize) };
                             core::ptr::NonNull::new(offset_ptr).map(SendSyncPtr)
                         } else {
@@ -873,8 +875,8 @@ impl Allocator {
             None => return Err(AllocationError::NoCompatibleMemoryTypeFound),
         };
 
-        //Do not try to create a block if the heap is smaller than the required size
-        // (avoids validation warnings).
+        //Do not try to create a block if the heap is smaller than the required
+        // size (avoids validation warnings).
         let memory_type = &mut self.memory_types[memory_type_index];
         let allocation = if size > self.memory_heaps[memory_type.heap_index].size {
             Err(AllocationError::OutOfMemory)

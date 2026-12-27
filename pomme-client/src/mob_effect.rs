@@ -21,6 +21,7 @@ const fn effect(name: &'static str, beneficial: bool, color: u32) -> MobEffectIn
 }
 
 pub const HASTE: u32 = 2;
+pub const JUMP_BOOST: u32 = 7;
 pub const MINING_FATIGUE: u32 = 3;
 pub const CONDUIT_POWER: u32 = 28;
 
@@ -185,10 +186,17 @@ impl ActiveMobEffects {
         }
     }
 
+    /// Vanilla `Ordering.natural().sortedCopy(activeEffects)`.
+    pub fn sorted(&self) -> Vec<MobEffectInstance> {
+        let mut sorted = self.0.clone();
+        sorted.sort_by(cmp_vanilla);
+        sorted
+    }
+
     /// Vanilla `Ordering.natural().reverse().sortedCopy(activeEffects)`.
     pub fn sorted_desc(&self) -> Vec<MobEffectInstance> {
-        let mut sorted = self.0.clone();
-        sorted.sort_by(|a, b| cmp_vanilla(b, a));
+        let mut sorted = self.sorted();
+        sorted.reverse();
         sorted
     }
 }

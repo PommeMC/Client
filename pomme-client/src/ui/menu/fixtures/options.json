@@ -169,12 +169,17 @@
   "invert_mouse_y": false,
   "view_bobbing": true,
   "menu_background_blurriness": 5,
+  "chunk_fade": 15,
   "show_subtitles": false,
+  "hide_lightning_flashes": false,
+  "advanced_item_tooltips": false,
   "vignette": true,
   "entity_shadows": true,
+  "nightly_builds": false,
   "show_autosave_indicator": true,
   "vsync": true,
   "max_framerate": 120,
+  "inactivity_fps_limit": "afk",
   "show_online_status": true,
   "show_current_server": true,
   "skin_cape": true,
@@ -218,6 +223,16 @@
     "only_secure": false,
     "save_drafts": false
   },
+  "controls": {
+    "toggle_crouch": false,
+    "toggle_sprint": false,
+    "toggle_attack": false,
+    "toggle_use": false,
+    "auto_jump": false,
+    "sprint_window": 7,
+    "operator_items_tab": false
+  },
   "force_unicode_font": false,
-  "japanese_glyph_variants": false
+  "japanese_glyph_variants": false,
+  "last_server": ""
 }

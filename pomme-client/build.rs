@@ -109,6 +109,8 @@ fn main() {
         "light.glsl",
         "distant_models.glsl",
         "distant_section.glsl",
+        "end_portal.glsl",
+        "world_text.glsl",
     ] {
         println!(
             "cargo:rerun-if-changed={}",
@@ -120,7 +122,7 @@ fn main() {
         ("chunk.vert", shaderc::ShaderKind::Vertex),
         ("chunk.frag", shaderc::ShaderKind::Fragment),
         ("chunk_solid.frag", shaderc::ShaderKind::Fragment),
-        ("water.frag", shaderc::ShaderKind::Fragment),
+        ("translucent.frag", shaderc::ShaderKind::Fragment),
         ("distant.vert", shaderc::ShaderKind::Vertex),
         ("distant.frag", shaderc::ShaderKind::Fragment),
         ("distant_bound.vert", shaderc::ShaderKind::Vertex),
@@ -158,6 +160,15 @@ fn main() {
         ("cull.comp", shaderc::ShaderKind::Compute),
         ("blur.vert", shaderc::ShaderKind::Vertex),
         ("entity.vert", shaderc::ShaderKind::Vertex),
+        ("custom_geometry.vert", shaderc::ShaderKind::Vertex),
+        ("custom_geometry.frag", shaderc::ShaderKind::Fragment),
+        ("lightning.frag", shaderc::ShaderKind::Fragment),
+        ("end_portal.vert", shaderc::ShaderKind::Vertex),
+        ("end_portal_screen.vert", shaderc::ShaderKind::Vertex),
+        ("end_portal.frag", shaderc::ShaderKind::Fragment),
+        ("end_gateway.frag", shaderc::ShaderKind::Fragment),
+        ("beacon_beam.vert", shaderc::ShaderKind::Vertex),
+        ("beacon_beam.frag", shaderc::ShaderKind::Fragment),
         ("entity.frag", shaderc::ShaderKind::Fragment),
         ("entity_outline.frag", shaderc::ShaderKind::Fragment),
         ("entity_sobel.frag", shaderc::ShaderKind::Fragment),
@@ -194,7 +205,10 @@ fn main() {
         ("entity_shadow.vert", shaderc::ShaderKind::Vertex),
         ("entity_shadow.frag", shaderc::ShaderKind::Fragment),
         ("world_text.vert", shaderc::ShaderKind::Vertex),
+        ("world_text_see_through.vert", shaderc::ShaderKind::Vertex),
         ("world_text.frag", shaderc::ShaderKind::Fragment),
+        ("world_border.vert", shaderc::ShaderKind::Vertex),
+        ("world_border.frag", shaderc::ShaderKind::Fragment),
     ];
 
     for (file, kind) in &shaders {

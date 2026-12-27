@@ -16,13 +16,8 @@ use std::f32::consts::TAU;
 
 use super::*;
 
-/// `LogoRenderer`
-const LOGO_W: f32 = 256.0;
-const LOGO_H: f32 = 44.0;
-const EDITION_W: f32 = 128.0;
-const EDITION_H: f32 = 14.0;
+/// `LogoRenderer`'s default height offset.
 const LOGO_HEIGHT_OFFSET: f32 = 30.0;
-const EDITION_LOGO_OVERLAP: f32 = 7.0;
 
 /// `SplashRenderer`
 const SPLASH_WIDTH_OFFSET: f32 = 123.0;
@@ -54,8 +49,9 @@ impl MainMenu {
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
         let gs = self.gui_scale(screen_w, screen_h);
-        let cursor = input.cursor;
-        let clicked = input.clicked;
+        let beneath = self.input_beneath_dropdown(input);
+        let cursor = beneath.cursor;
+        let clicked = beneath.clicked;
         let fs = common::FONT_SIZE * gs;
         let btn_h = common::BTN_H * gs;
 
@@ -67,32 +63,26 @@ impl MainMenu {
         self.focus_advance(input);
         let mut ctx = self.make_focus_ctx(input);
 
-        let cx = screen_w / 2.0;
+        let cx = common::gui_half_width(screen_w, gs);
         // `int topPos = this.height / 4 + 48`.
-        let base = screen_h / 4.0 + 48.0 * gs;
+        let base = common::gui_quarter_height(screen_h, gs) + 48.0 * gs;
         let col_x = cx - COL_W / 2.0 * gs;
         let col_w = COL_W * gs;
 
-        elements.push(MenuElement::Image {
-            x: cx - LOGO_W / 2.0 * gs,
-            y: LOGO_HEIGHT_OFFSET * gs,
-            w: LOGO_W * gs,
-            h: LOGO_H * gs,
-            sprite: SpriteId::MinecraftLogo,
-            tint: WHITE,
-        });
-        elements.push(MenuElement::Image {
-            x: cx - EDITION_W / 2.0 * gs,
-            y: (LOGO_HEIGHT_OFFSET + LOGO_H - EDITION_LOGO_OVERLAP) * gs,
-            w: EDITION_W * gs,
-            h: EDITION_H * gs,
-            sprite: SpriteId::MinecraftEdition,
-            tint: WHITE,
-        });
+        common::push_minecraft_logo(
+            &mut elements,
+            cx,
+            LOGO_HEIGHT_OFFSET * gs,
+            gs,
+            SpriteId::MinecraftEdition,
+        );
 
         self.push_splash(
             &mut elements,
-            (cx + SPLASH_WIDTH_OFFSET * gs, SPLASH_HEIGHT_OFFSET * gs),
+            (
+                common::gui_float_half_width(screen_w, gs) + SPLASH_WIDTH_OFFSET * gs,
+                SPLASH_HEIGHT_OFFSET * gs,
+            ),
             gs,
             &text_width_fn,
             true,
@@ -307,8 +297,8 @@ impl MainMenu {
         self.push_links_dropdown(
             &mut elements,
             &mut any_hovered,
-            cursor,
-            clicked,
+            input.cursor,
+            input.clicked,
             &drop_style,
             [links_x, extras_y, icon_size, icon_size],
             drop_right - links_w,
@@ -319,8 +309,8 @@ impl MainMenu {
         self.push_theme_dropdown(
             &mut elements,
             &mut any_hovered,
-            cursor,
-            clicked,
+            input.cursor,
+            input.clicked,
             &drop_style,
             [theme_x, extras_y, icon_size, icon_size],
             drop_right - theme_w,

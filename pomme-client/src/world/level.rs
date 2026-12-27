@@ -1,8 +1,8 @@
 //! Conceptual equivalent to Vanilla ClientLevel/Level.  Provides access to
 //! resources other game systems need, without exposing internals of GameState
 //! generally.
-use azalea_block::BlockState;
 use glam::DVec3;
+use pomme_block::BlockState;
 
 use super::block::block_registry::BlockRegistry;
 use super::chunk::ChunkStore;
@@ -113,7 +113,8 @@ mod tests {
             |pos| samples.push(pos),
         );
         assert_eq!(samples.len(), 667 * 2);
-        // Each sample draws x, y, then z, two draws apiece, at radius 16 then 32.
+        // Each sample draws x, y, then z, two draws apiece, at radius 16 then
+        // 32.
         assert_eq!(radii.len(), samples.len() * 6);
         for (i, sample) in radii.chunks(6).enumerate() {
             let radius = if i % 2 == 0 { 16 } else { 32 };

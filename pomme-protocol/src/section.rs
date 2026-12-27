@@ -483,7 +483,8 @@ mod tests {
             .is_err()
         );
 
-        // 9 bits for the 66 biomes still reads 7-bit storage: 9 per long, 8 longs.
+        // 9 bits for the 66 biomes still reads 7-bit storage: 9 per long, 8
+        // longs.
         let bytes = container_bytes(9, &[], &[0; 8]);
         let mut r = Reader::new(&bytes);
         let container = PalettedContainer::read(Strategy::Biomes, &mut r, biomes()).unwrap();
@@ -511,7 +512,7 @@ mod tests {
             container.get_and_set(x, y, z, i + 1, block_states());
         }
         assert_eq!(container.palette, Palette::Global);
-        assert_eq!(container.storage.bits, 15);
+        assert_eq!(container.storage.bits, ceil_log2(block_states()));
         for i in 0..300u32 {
             let (x, y, z) = (i % 16, i / 256, (i / 16) % 16);
             assert_eq!(container.get(x, y, z), i + 1);

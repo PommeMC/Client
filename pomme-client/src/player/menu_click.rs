@@ -4,19 +4,40 @@
 //! reconciles, so a wrong prediction only causes a self-correcting glitch,
 //! never item dup/loss.
 
-use azalea_inventory::components::{BundleContents, Equippable};
-use azalea_inventory::item::MaxStackSizeExt;
-use azalea_inventory::operations::{
-    ClickOperation, PickupClick, QuickCraftKind, QuickMoveClick, ThrowClick,
-};
-use azalea_inventory::{ItemStack, ItemStackData, Menu, Player, SlotList};
-use azalea_registry::builtin::ItemKind;
+use pomme_item::components::{BundleContents, EquipmentSlot, Equippable};
+use pomme_item::defaults::ItemKindExt;
+use pomme_item::{ItemStack, ItemStackData};
+use pomme_registry::builtin::ItemKind;
 
-use crate::player::inventory::{ARMOR_END, ARMOR_EQUIPMENT, ARMOR_START};
+use crate::player::click::{
+    ClickOperation, PickupAllClick, PickupClick, QuickCraftKind, QuickMoveClick, ThrowClick,
+};
+use crate::player::inventory::{
+    ARMOR_END, ARMOR_EQUIPMENT, ARMOR_START, CRAFT_INPUT_START, CRAFT_OUTPUT, MAIN_START, OFFHAND,
+};
 use crate::recipe::RecipeBookState;
+
+/// A menu's slots, in menu order.
+type Menu = Vec<ItemStack>;
+
+/// The crafting table's grid slots.
+const TABLE_GRID: std::ops::Range<usize> = 1..10;
 
 const BREWING_INPUT: &str = "minecraft:brewing_input";
 const BREWING_REAGENT: &str = "minecraft:brewing_reagent";
+/// `SmithingMenu`'s input slots' `RecipePropertySet`s: template, base,
+/// addition.
+const SMITHING_INPUTS: [&str; 3] = [
+    "minecraft:smithing_template",
+    "minecraft:smithing_base",
+    "minecraft:smithing_addition",
+];
+/// `SmithingMenu.RESULT_SLOT`.
+const SMITHING_RESULT_SLOT: usize = 3;
+/// `StonecutterMenu.RESULT_SLOT`.
+const STONECUTTER_RESULT_SLOT: usize = 1;
+/// `MerchantMenu.RESULT_SLOT`.
+const MERCHANT_RESULT_SLOT: usize = 2;
 const BREWING_POTION_INPUTS: &str = "minecraft:brewing_potion_inputs";
 const BREWING_FUEL: &str = "minecraft:brewing_fuel";
 
@@ -96,8 +117,8 @@ fn brewing_may_place(recipes: &RecipeBookState, s: usize, item: &ItemStackData) 
         // `FuelSlot`: 26.3's `brewing_fuel` component, which only blaze
         // powder has by default; before, the item tag, or blaze powder alone
         // on a server that sends no such tag.
-        // TODO: a stack's own `brewing_fuel` is dropped bridging into azalea's
-        // types, so only the default is seen.
+        // TODO: read a stack's own `brewing_fuel`; only the item's default
+        // is seen.
         BREWING_FUEL_SLOT => match reagents {
             Some(_) => item.kind == ItemKind::BlazePowder,
             None => recipes
@@ -113,7 +134,7 @@ fn brewing_may_place(recipes: &RecipeBookState, s: usize, item: &ItemStackData) 
 /// depends on what the item may go in; `false` where it returns `EMPTY`,
 /// which ends the click.
 fn brewing_quick_move_from_player(kind: ContainerKind, menu: &mut Menu, s: usize) -> bool {
-    let Some(ItemStack::Present(clicked)) = menu.slot(s).cloned() else {
+    let Some(ItemStack::Present(clicked)) = menu.get(s).cloned() else {
         return false;
     };
     let may_place = |slot| kind.may_place(slot, &clicked);
@@ -148,14 +169,26 @@ pub enum ContainerKind<'a> {
     Player,
     CraftingTable,
     Furnace,
-    Chest { rows: u8 },
+    Chest {
+        rows: u8,
+    },
     ShulkerBox,
     Anvil,
     Enchantment,
     Hopper,
     Dispenser,
     BrewingStand(Option<&'a RecipeBookState>),
-    Crafter { disabled: u16 },
+    Crafter {
+        disabled: u16,
+    },
+    /// The synced recipe property sets its input slots test against, or
+    /// `None` in a kind only used for its slot layout.
+    Smithing(Option<&'a RecipeBookState>),
+    /// The synced stonecutter recipes its input slot's quick moves test
+    /// against, or `None` in a kind only used for its slot layout.
+    Stonecutter(Option<&'a RecipeBookState>),
+    /// The trading menu: two payments, the result, then the inventory.
+    Merchant,
 }
 
 impl ContainerKind<'_> {
@@ -169,6 +202,9 @@ impl ContainerKind<'_> {
             Self::Hopper | Self::BrewingStand(_) => 41,
             Self::Dispenser => 45,
             Self::Crafter { .. } => 46,
+            Self::Smithing(_) => 40,
+            Self::Stonecutter(_) => 38,
+            Self::Merchant => 39,
         }
     }
 
@@ -183,6 +219,9 @@ impl ContainerKind<'_> {
             Self::Enchantment => 2,
             Self::Hopper | Self::BrewingStand(_) => 5,
             Self::Dispenser | Self::Crafter { .. } => 9,
+            Self::Smithing(_) => 4,
+            Self::Stonecutter(_) => 2,
+            Self::Merchant => 3,
         }
     }
 
@@ -192,20 +231,33 @@ impl ContainerKind<'_> {
         self.inv_start() + 36
     }
 
-    /// The result slot whose clicks we can't predict, if this menu has one:
-    /// crafting results need recipe logic, the anvil result costs XP and
-    /// materials. Vanilla excludes the crafting result from double-click
-    /// gathering (`canTakeItemForPickAll`) but not the anvil result; we skip
-    /// that one too since its take costs aren't modeled here. The crafter's
-    /// result (`NonInteractiveResultSlot`) ignores every click, so nothing
-    /// changes there either. The furnace result slot is neither: taking from
-    /// it is a plain pickup.
+    /// Vanilla `canTakeItemForPickAll` (`InventoryMenu`, `CraftingMenu`,
+    /// `StonecutterMenu`): a result is never gathered, so a double click on
+    /// it is two plain clicks. `MerchantMenu` gathers from no slot.
+    // TODO: `SmithingMenu` excludes its result too.
+    pub fn can_take_for_pick_all(self, slot: u16) -> bool {
+        !(matches!(self, Self::Player | Self::CraftingTable) && slot == 0
+            || matches!(self, Self::Stonecutter(_)) && usize::from(slot) == STONECUTTER_RESULT_SLOT
+            || matches!(self, Self::Merchant))
+    }
+
+    /// The result slot a double click never gathers from, if this menu has
+    /// one. Vanilla excludes the crafting result (`canTakeItemForPickAll`)
+    /// but not the anvil result; we skip that one too since its take costs
+    /// (XP and materials) aren't modeled here, which leaves its clicks
+    /// unpredicted. The crafter's result (`NonInteractiveResultSlot`) ignores
+    /// every click, so nothing changes there either. The furnace result slot
+    /// is none of these: taking from it is a plain pickup. Nor is the
+    /// merchant's, which `merchant_result_click` predicts.
     fn crafting_result_slot(self) -> Option<usize> {
         match self {
             Self::Player | Self::CraftingTable => Some(0),
             Self::Anvil => Some(2),
+            Self::Smithing(_) => Some(SMITHING_RESULT_SLOT),
+            Self::Stonecutter(_) => Some(STONECUTTER_RESULT_SLOT),
             Self::Crafter { .. } => Some(45),
             Self::Furnace
+            | Self::Merchant
             | Self::Chest { .. }
             | Self::ShulkerBox
             | Self::Enchantment
@@ -213,6 +265,21 @@ impl ContainerKind<'_> {
             | Self::Dispenser
             | Self::BrewingStand(_) => None,
         }
+    }
+
+    /// The grid a `ResultSlot` crafts from, in the menus whose slot 0 is one.
+    fn crafting_grid(self) -> Option<std::ops::Range<usize>> {
+        match self {
+            Self::Player => Some(CRAFT_INPUT_START..ARMOR_START),
+            Self::CraftingTable => Some(TABLE_GRID),
+            _ => None,
+        }
+    }
+
+    /// Whether slot `s` is a `ResultSlot`, which gives up its whole stack
+    /// whatever amount is asked for (`ResultContainer.removeItem`).
+    fn is_crafted_result(self, s: usize) -> bool {
+        s == CRAFT_OUTPUT && self.crafting_grid().is_some()
     }
 
     /// Menu slot holding hotbar index `i` (0-8), the SWAP click target.
@@ -259,83 +326,10 @@ impl ContainerKind<'_> {
         }
     }
 
+    /// `slots` as this menu's, padded or cut to its slot count.
     fn build_menu(self, slots: &[ItemStack]) -> Menu {
-        let mut menu = match self {
-            Self::Player => Menu::Player(Player::default()),
-            Self::CraftingTable => Menu::Crafting {
-                result: ItemStack::Empty,
-                grid: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Furnace => Menu::Furnace {
-                ingredient: ItemStack::Empty,
-                fuel: ItemStack::Empty,
-                result: ItemStack::Empty,
-                player: SlotList::default(),
-            },
-            Self::Chest { rows: 1 } => Menu::Generic9x1 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Chest { rows: 2 } => Menu::Generic9x2 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Chest { rows: 3 } => Menu::Generic9x3 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Chest { rows: 4 } => Menu::Generic9x4 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Chest { rows: 5 } => Menu::Generic9x5 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Chest { .. } => Menu::Generic9x6 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::ShulkerBox => Menu::ShulkerBox {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Anvil => Menu::Anvil {
-                first: ItemStack::Empty,
-                second: ItemStack::Empty,
-                result: ItemStack::Empty,
-                player: SlotList::default(),
-            },
-            Self::Enchantment => Menu::Enchantment {
-                item: ItemStack::Empty,
-                lapis: ItemStack::Empty,
-                player: SlotList::default(),
-            },
-            Self::Hopper => Menu::Hopper {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::Dispenser => Menu::Generic3x3 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-            Self::BrewingStand(_) => Menu::BrewingStand {
-                bottles: SlotList::default(),
-                ingredient: ItemStack::Empty,
-                fuel: ItemStack::Empty,
-                player: SlotList::default(),
-            },
-            Self::Crafter { .. } => Menu::Crafter3x3 {
-                contents: SlotList::default(),
-                player: SlotList::default(),
-            },
-        };
-        for (i, item) in slots.iter().enumerate() {
-            if let Some(s) = menu.slot_mut(i) {
-                *s = item.clone();
-            }
-        }
+        let mut menu = slots.to_vec();
+        menu.resize(self.slot_count(), ItemStack::Empty);
         menu
     }
 
@@ -354,9 +348,14 @@ impl ContainerKind<'_> {
             }
             (Self::Crafter { .. }, 0..=8) => !self.crafter_slot_disabled(s),
             (Self::Crafter { .. }, 45) => false,
+            (Self::Smithing(recipes), 0..SMITHING_RESULT_SLOT) => {
+                smithing_accepts(recipes, s, item)
+            }
+            (Self::Smithing(_), SMITHING_RESULT_SLOT) => false,
+            (Self::Stonecutter(_), STONECUTTER_RESULT_SLOT) => false,
+            (Self::Merchant, MERCHANT_RESULT_SLOT) => false,
             (Self::Player, ARMOR_START..ARMOR_END) => {
-                let want = ARMOR_EQUIPMENT[s - ARMOR_START];
-                item.get_component::<Equippable>().map(|c| c.slot) == Some(want)
+                worn_slot(item) == Some(ARMOR_EQUIPMENT[s - ARMOR_START])
             }
             (Self::ShulkerBox, 0..=26) => {
                 crate::player::inventory::can_fit_inside_container_items(item.kind)
@@ -383,6 +382,26 @@ pub struct BundleClick {
     pub sound: Option<crate::ui::bundle::Sound>,
 }
 
+/// Whether vanilla `doClick` drops an item for `op` (`player.drop`): a click
+/// outside the menu with a stack carried, or a throw from a filled slot with
+/// none carried. The client's `LivingEntity.drop` swings the arm for it.
+// TODO: a number-key swap whose stack overflows the target slot and the
+// inventory drops the rest too.
+pub fn drops_item(slots: &[ItemStack], cursor: &ItemStack, op: &ClickOperation) -> bool {
+    match op {
+        ClickOperation::Pickup(
+            PickupClick::Left { slot: None } | PickupClick::Right { slot: None },
+        ) => cursor.is_present(),
+        ClickOperation::Throw(ThrowClick::Single { slot } | ThrowClick::All { slot }) => {
+            cursor.is_empty()
+                && slots
+                    .get(usize::from(*slot))
+                    .is_some_and(ItemStack::is_present)
+        }
+        _ => false,
+    }
+}
+
 /// Predict a non-drag click against the given menu slots, returning the
 /// changed slots (the caller applies them). Returns empty for ops we don't
 /// predict, leaving those server-authoritative.
@@ -394,11 +413,10 @@ pub fn apply_click(
     creative: bool,
     bundle: &mut BundleClick,
 ) -> Vec<(u16, ItemStack)> {
-    // Crafting-result clicks need recipe logic; leave them to the server.
-    if op
-        .slot_num()
-        .is_some_and(|s| Some(s as usize) == kind.crafting_result_slot())
-    {
+    let clicked = op.slot_num().map(usize::from);
+    let grid = kind.crafting_grid();
+    // The anvil's result costs XP and materials; leave it to the server.
+    if grid.is_none() && clicked.is_some() && clicked == kind.crafting_result_slot() {
         return Vec::new();
     }
     // Vanilla routes a player-slot shift-click by whether the item is
@@ -414,19 +432,69 @@ pub fn apply_click(
     }
     let mut menu = kind.build_menu(slots);
     apply_op(kind, &mut menu, cursor, op, creative, bundle);
-
-    let mut changed = Vec::new();
-    for (i, before) in slots.iter().enumerate() {
-        // Slots past azalea's menu (the crafter result) are left as they are.
-        let Some(after) = menu.slot(i) else {
-            continue;
-        };
-        if after == before {
-            continue;
-        }
-        changed.push((i as u16, after.clone()));
+    // Every way a click takes from a `ResultSlot` ends in its `onTake`.
+    let count = |slots: &[ItemStack]| slots.get(CRAFT_OUTPUT).map_or(0, ItemStack::count);
+    if let Some(grid) = grid
+        && clicked == Some(CRAFT_OUTPUT)
+        && count(&menu) < count(slots)
+    {
+        take_crafted_result(&mut menu, grid);
     }
-    changed
+
+    changed_slots(slots, &menu)
+}
+
+/// Vanilla `handleContainerInput`'s diff: each slot of `before` whose
+/// stack differs in `after`, with its new stack. Slots past `after` (the
+/// crafter result) are left as they are.
+pub fn changed_slots(before: &[ItemStack], after: &[ItemStack]) -> Vec<(u16, ItemStack)> {
+    before
+        .iter()
+        .zip(after)
+        .enumerate()
+        .filter(|(_, (old, new))| old != new)
+        .map(|(i, (_, new))| (i as u16, new.clone()))
+        .collect()
+}
+
+/// A click's changed slots in the order vanilla writes them: it puts them in
+/// an `Int2ObjectOpenHashMap` by ascending slot, and the packet goes out in
+/// that map's iteration order, slot 0 first and then its table from the end.
+pub fn in_sent_order(mut changed: Vec<(u16, ItemStack)>) -> Vec<(u16, ItemStack)> {
+    type Table = Vec<Option<(u16, ItemStack)>>;
+    /// `HashCommon.mix`, then fastutil's linear probe.
+    fn place(table: &mut Table, entry: (u16, ItemStack)) {
+        let mask = table.len() - 1;
+        let hash = u32::from(entry.0).wrapping_mul(0x9E37_79B9);
+        let mut at = (hash ^ (hash >> 16)) as usize & mask;
+        while table[at].is_some() {
+            at = (at + 1) & mask;
+        }
+        table[at] = Some(entry);
+    }
+
+    changed.sort_by_key(|(slot, _)| *slot);
+    let mut zero = None;
+    // The default map: a table of 32, three quarters full at most.
+    let mut table: Table = vec![None; 32];
+    for (held, entry) in changed.into_iter().enumerate() {
+        if entry.0 == 0 {
+            zero = Some(entry);
+        } else {
+            place(&mut table, entry);
+        }
+        if held >= table.len() * 3 / 4 {
+            // `rehash(arraySize(size + 1, 0.75))`, old entries from the end.
+            let len = ((held + 2) * 4).div_ceil(3).next_power_of_two();
+            let old = std::mem::replace(&mut table, vec![None; len]);
+            for entry in old.into_iter().rev().flatten() {
+                place(&mut table, entry);
+            }
+        }
+    }
+    zero.into_iter()
+        .chain(table.into_iter().rev().flatten())
+        .collect()
 }
 
 /// Distribute the carried stack across the dragged slots (left = even split,
@@ -452,11 +520,9 @@ pub fn drag_distribution(
     if n == 0 {
         return (Vec::new(), cursor.clone());
     }
-    let max = carried.kind.max_stack_size();
     let place = match kind {
         QuickCraftKind::Left => carried.count / n,
         QuickCraftKind::Right => 1,
-        QuickCraftKind::Middle => max,
     };
     let mut remaining = carried.count;
     let mut changed = Vec::new();
@@ -507,10 +573,10 @@ fn apply_op(
             PickupClick::Right { slot: Some(s) } => {
                 pickup_click(kind, menu, cursor, *s as usize, false, bundle)
             }
-            PickupClick::Left { slot: None } | PickupClick::LeftOutside => {
+            PickupClick::Left { slot: None } => {
                 *cursor = ItemStack::Empty; // drop whole
             }
-            PickupClick::Right { slot: None } | PickupClick::RightOutside => shrink(cursor, 1),
+            PickupClick::Right { slot: None } => shrink(cursor, 1),
         },
         ClickOperation::QuickMove(q) => {
             let s = match q {
@@ -518,7 +584,9 @@ fn apply_op(
             };
             quick_move(kind, menu, s);
         }
-        ClickOperation::PickupAll(_) => pickup_all(kind, menu, cursor),
+        ClickOperation::PickupAll(PickupAllClick { slot }) => {
+            pickup_all(kind, menu, cursor, *slot as usize)
+        }
         ClickOperation::Swap(s) => {
             // Unmappable target (offhand outside the player menu): leave the
             // swap to the server.
@@ -533,19 +601,22 @@ fn apply_op(
                 return;
             }
             match t {
-                ThrowClick::Single { slot } => {
+                ThrowClick::Single { slot } if !kind.is_crafted_result(*slot as usize) => {
                     let mut item = take_slot(menu, *slot as usize);
                     shrink(&mut item, 1);
                     put_slot(menu, *slot as usize, item);
                 }
-                ThrowClick::All { slot } => put_slot(menu, *slot as usize, ItemStack::Empty),
+                ThrowClick::Single { slot } | ThrowClick::All { slot } => {
+                    put_slot(menu, *slot as usize, ItemStack::Empty);
+                }
             }
         }
         ClickOperation::Clone(c) => {
-            // Vanilla CLONE: creative only, empty cursor, fills to a full stack.
+            // Vanilla CLONE: creative only, empty cursor, fills to a full
+            // stack.
             if creative
                 && cursor.is_empty()
-                && let Some(ItemStack::Present(d)) = menu.slot(c.slot as usize)
+                && let Some(ItemStack::Present(d)) = menu.get(c.slot as usize)
             {
                 let mut full = d.clone();
                 full.count = full.kind.max_stack_size();
@@ -618,7 +689,8 @@ fn pickup_click(
         }
     } else if carried.is_empty() {
         let total = slot_item.count();
-        let amount = if primary { total } else { (total + 1) / 2 };
+        let whole = primary || kind.is_crafted_result(s);
+        let amount = if whole { total } else { (total + 1) / 2 };
         carried = slot_item.split(amount as u32);
     } else if carried.as_present().is_some_and(|c| kind.may_place(s, c)) {
         if same_item(&carried, &slot_item) {
@@ -632,8 +704,15 @@ fn pickup_click(
             std::mem::swap(&mut carried, &mut slot_item);
         }
     } else if same_item(&carried, &slot_item) {
-        // Slot won't accept a placement but holds the same item: pull it into hand.
-        merge_into(&mut carried, &mut slot_item);
+        // Slot won't accept a placement but holds the same item: pull it
+        // into hand, all of it or none (`Slot.tryRemove` without
+        // `allowModification`).
+        let room = carried
+            .as_present()
+            .map_or(0, |c| c.kind.max_stack_size() - c.count);
+        if room >= slot_item.count() {
+            merge_into(&mut carried, &mut slot_item);
+        }
     }
     put_slot(menu, s, slot_item);
     *cursor = carried;
@@ -644,7 +723,6 @@ fn bundle_contents(stack: &ItemStack) -> Option<BundleContents> {
         .as_present()
         .filter(|d| crate::ui::bundle::is_bundle(d))
         .and_then(crate::ui::bundle::contents)
-        .map(std::borrow::Cow::into_owned)
 }
 
 /// Vanilla `BundleItem.overrideStackedOnOther`: the carried bundle clicked on
@@ -757,6 +835,40 @@ fn try_transfer(
     try_insert(contents, &mut taken)
 }
 
+/// Vanilla `Item.getCraftingRemainder`: what `Items` gives `craftRemainder`.
+fn crafting_remainder(item: ItemKind) -> Option<ItemKind> {
+    match item {
+        ItemKind::WaterBucket | ItemKind::LavaBucket | ItemKind::MilkBucket => {
+            Some(ItemKind::Bucket)
+        }
+        ItemKind::DragonBreath | ItemKind::HoneyBottle => Some(ItemKind::GlassBottle),
+        _ => None,
+    }
+}
+
+/// Vanilla `ResultSlot.onTake` as the client runs it: each grid slot gives
+/// up one item and takes its remainder (`defaultCraftingReminder`). The
+/// result itself stays as the click left it until the server sends the next.
+// TODO: a remainder whose slot still holds another item goes to
+// `Inventory.add`, else is dropped; neither is predicted.
+fn take_crafted_result(menu: &mut Menu, grid: std::ops::Range<usize>) {
+    for s in grid {
+        let Some(input) = menu.get(s).and_then(ItemStack::as_present) else {
+            continue;
+        };
+        let remainder = crafting_remainder(input.kind).map(|kind| ItemStack::new(kind, 1));
+        shrink_slot(menu, s, 1);
+        let (Some(mut remainder), Some(slot)) = (remainder, menu.get_mut(s)) else {
+            continue;
+        };
+        if slot.is_empty() {
+            *slot = remainder;
+        } else if same_item(slot, &remainder) {
+            merge_into(slot, &mut remainder);
+        }
+    }
+}
+
 /// Move up to `amount` of `carried` into `slot` (empty or same item), capped to
 /// the item's max stack and the slot's own limit, like vanilla
 /// `Slot::safeInsert`.
@@ -789,20 +901,73 @@ fn safe_insert(
     shrink(carried, take);
 }
 
+/// Vanilla `Player.getEquipmentSlotForItem`: the slot the player wears
+/// `item` in, if it is something they can wear.
+fn worn_slot(item: &ItemStackData) -> Option<EquipmentSlot> {
+    item.component::<Equippable>()
+        .filter(crate::player::interaction::player_can_equip)
+        .map(|equippable| equippable.slot)
+}
+
+/// Vanilla `InventoryMenu.quickMoveStack`: the craft result goes to the
+/// inventory from its end, the craft grid and armor to its start, and an
+/// inventory slot to the item's free armor slot or the free offhand, else
+/// across between the main rows and the hotbar.
+fn player_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
+    const INVENTORY: std::ops::Range<usize> = MAIN_START..OFFHAND;
+    const HOTBAR_START: usize = 36;
+    let free = |menu: &Menu, slot: usize| menu.get(slot).is_some_and(ItemStack::is_empty);
+    let worn_in = menu
+        .get(s)
+        .and_then(ItemStack::as_present)
+        .and_then(worn_slot);
+    let armor = worn_in.and_then(|slot| {
+        let at = ARMOR_START + ARMOR_EQUIPMENT.iter().position(|e| *e == slot)?;
+        free(menu, at).then_some(at)
+    });
+    let range = match (s, armor) {
+        (CRAFT_OUTPUT, _) => {
+            move_item_stack_to(kind, menu, s, INVENTORY, true);
+            return;
+        }
+        (CRAFT_INPUT_START..ARMOR_END, _) => INVENTORY,
+        (_, Some(armor)) => armor..armor + 1,
+        _ if worn_in == Some(EquipmentSlot::Offhand) && free(menu, OFFHAND) => OFFHAND..OFFHAND + 1,
+        (MAIN_START..HOTBAR_START, _) => HOTBAR_START..OFFHAND,
+        (HOTBAR_START..OFFHAND, _) => MAIN_START..HOTBAR_START,
+        _ => INVENTORY,
+    };
+    move_item_stack_to(kind, menu, s, range, false);
+}
+
+/// Vanilla `CraftingMenu.quickMoveStack`: the result goes to the inventory
+/// from its end, the grid to its start, and an inventory slot to the grid,
+/// else across between the main rows and the hotbar.
+fn crafting_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
+    const INVENTORY: std::ops::Range<usize> = 10..46;
+    const HOTBAR_START: usize = 37;
+    match s {
+        0 => move_item_stack_to(kind, menu, s, INVENTORY, true),
+        _ if !INVENTORY.contains(&s) => move_item_stack_to(kind, menu, s, INVENTORY, false),
+        _ if move_item_stack_to(kind, menu, s, TABLE_GRID, false) => true,
+        _ if s < HOTBAR_START => move_item_stack_to(kind, menu, s, HOTBAR_START..46, false),
+        _ => move_item_stack_to(kind, menu, s, INVENTORY.start..HOTBAR_START, false),
+    };
+}
+
 /// Shift-click, repeating until it stops making progress (vanilla loops too).
 /// Chests move between the contents and player regions like `ChestMenu`
-/// (player-bound reversed); the anvil only ever tries the input slots
-/// (`canMoveIntoInputSlots` is true, making `ItemCombinerMenu`'s main/hotbar
-/// branches dead code); the furnace moves its own slots to the player region
-/// like `AbstractFurnaceMenu` (result reversed; player-slot clicks never get
-/// predicted); the brewing stand does too, player-bound reversed, and routes
-/// player slots by what each slot takes (`BrewingStandMenu`). The crafter
-/// routes like a chest (`CrafterMenu`). The player and crafting menus use
-/// azalea's `quick_move_stack`, whose routing matches vanilla closely enough
-/// for them.
+/// (player-bound reversed); the anvil and smithing table as
+/// [`item_combiner_quick_move`] does; the furnace moves its own slots to the
+/// player region like `AbstractFurnaceMenu` (result reversed; player-slot
+/// clicks never get predicted); the brewing stand does too, player-bound
+/// reversed, and routes player slots by what each slot takes
+/// (`BrewingStandMenu`). The crafter routes like a chest (`CrafterMenu`). The
+/// player and crafting menus route as [`player_quick_move`] and
+/// [`crafting_quick_move`] do.
 fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
     for _ in 0..menu.len() {
-        let before = menu.slot(s).map(ItemStack::count).unwrap_or(0);
+        let before = menu.get(s).map(ItemStack::count).unwrap_or(0);
         if before == 0 {
             break;
         }
@@ -819,13 +984,13 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
                     move_item_stack_to(kind, menu, s, 0..split, false);
                 }
             }
-            ContainerKind::Anvil => {
-                if s < 3 {
-                    move_item_stack_to(kind, menu, s, 3..menu.len(), false);
-                } else {
-                    move_item_stack_to(kind, menu, s, 0..2, false);
-                }
+            ContainerKind::Anvil => item_combiner_quick_move(kind, menu, s, true),
+            ContainerKind::Smithing(recipes) => {
+                let into_inputs = smithing_can_move_into_inputs(recipes, menu, s);
+                item_combiner_quick_move(kind, menu, s, into_inputs);
             }
+            ContainerKind::Stonecutter(recipes) => stonecutter_quick_move(kind, recipes, menu, s),
+            ContainerKind::Merchant => merchant_quick_move(kind, menu, s),
             ContainerKind::Furnace => {
                 move_item_stack_to(kind, menu, s, 3..menu.len(), s == 2);
             }
@@ -844,23 +1009,22 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
                 if s < 2 {
                     move_item_stack_to(kind, menu, s, 2..menu.len(), true);
                 } else if menu
-                    .slot(s)
+                    .get(s)
                     .and_then(ItemStack::as_present)
                     .is_some_and(|d| d.kind == ItemKind::LapisLazuli)
                 {
                     move_item_stack_to(kind, menu, s, 1..2, true);
-                } else if menu.slot(0).is_some_and(ItemStack::is_empty)
+                } else if menu.first().is_some_and(ItemStack::is_empty)
                     && let ItemStack::Present(d) = take_slot(menu, s)
                 {
                     put_slot(menu, s, with_count(d.clone(), d.count - 1));
                     put_slot(menu, 0, with_count(d, 1));
                 }
             }
-            _ => {
-                menu.quick_move_stack(s);
-            }
+            ContainerKind::Player => player_quick_move(kind, menu, s),
+            ContainerKind::CraftingTable => crafting_quick_move(kind, menu, s),
         }
-        if menu.slot(s).map(ItemStack::count).unwrap_or(0) == before {
+        if menu.get(s).map(ItemStack::count).unwrap_or(0) == before {
             break;
         }
     }
@@ -870,6 +1034,231 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
 /// stacks across `range` (back to front when `reverse`), then place what's
 /// left into the first empty slot that accepts it, each up to the slot's
 /// limit. Returns whether anything moved.
+/// Vanilla `ItemCombinerMenu.quickMoveStack`: the result goes to the player
+/// region from its end, the inputs to it from its start, and a player stack
+/// to the inputs when `into_inputs` (`canMoveIntoInputSlots`), else between
+/// the main inventory and the hotbar.
+fn item_combiner_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize, into_inputs: bool) {
+    let result = kind.inv_start() - 1;
+    let player = result + 1..kind.inv_end();
+    if s == result {
+        move_item_stack_to(kind, menu, s, player, true);
+    } else if s < result {
+        move_item_stack_to(kind, menu, s, player, false);
+    } else if into_inputs {
+        move_item_stack_to(kind, menu, s, 0..result, false);
+    } else {
+        move_within_player(kind, menu, s);
+    }
+}
+
+/// A player-region stack to the hotbar from the main inventory, or back:
+/// the last branch of most `quickMoveStack`s.
+fn move_within_player(kind: ContainerKind, menu: &mut Menu, s: usize) {
+    let hotbar = usize::from(kind.hotbar_menu_slot(0));
+    if s < hotbar {
+        move_item_stack_to(kind, menu, s, hotbar..kind.inv_end(), false);
+    } else {
+        move_item_stack_to(kind, menu, s, kind.inv_start()..hotbar, false);
+    }
+}
+
+/// Vanilla `StonecutterMenu.quickMoveStack`: the result and the input go to
+/// the player region, a player stack that some recipe takes to the input, and
+/// any other between the main inventory and the hotbar.
+fn stonecutter_quick_move(
+    kind: ContainerKind,
+    recipes: Option<&RecipeBookState>,
+    menu: &mut Menu,
+    s: usize,
+) {
+    let player = kind.inv_start()..kind.inv_end();
+    if s < player.start {
+        move_item_stack_to(kind, menu, s, player, s == STONECUTTER_RESULT_SLOT);
+        return;
+    }
+    let accepted = recipes.zip(menu.get(s)).is_some_and(|(recipes, stack)| {
+        stack
+            .as_present()
+            .is_some_and(|item| crate::ui::recipe_book::stonecutter_accepts(recipes, item))
+    });
+    if accepted {
+        move_item_stack_to(kind, menu, s, 0..1, false);
+    } else {
+        move_within_player(kind, menu, s);
+    }
+}
+
+/// Vanilla `MerchantResultSlot` under a click, which the generic paths
+/// don't cover: `mayPickup` wants the active offer paid for, the container
+/// hands over the whole result whatever the amount
+/// (`MerchantContainer.removeItem`), and every take ends in `onTake`, which
+/// pays and re-fills the result. `None` for a click elsewhere or one the
+/// generic paths predict (a creative clone).
+// TODO: a pickup with a bundle on the cursor or as the result is predicted
+// as changing nothing; vanilla still takes a bundle result with an empty
+// cursor.
+pub fn merchant_result_click(
+    trade: &mut crate::ui::merchant::MerchantState,
+    slots: &[ItemStack],
+    cursor: &mut ItemStack,
+    op: &ClickOperation,
+) -> Option<Vec<(u16, ItemStack)>> {
+    let kind = ContainerKind::Merchant;
+    let s = MERCHANT_RESULT_SLOT;
+    if op.slot_num().map(usize::from) != Some(s) {
+        return None;
+    }
+    let mut menu = kind.build_menu(slots);
+    // The result slot's `setChanged` re-fills it, then `onTake`.
+    let on_take = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
+        trade.update_sell_item(menu);
+        trade.on_take(menu);
+    };
+    // `Slot.tryRemove`: the whole result.
+    let take = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
+        let stack = take_slot(menu, s);
+        on_take(trade, menu);
+        stack
+    };
+    match op {
+        ClickOperation::Pickup(_) => {
+            if bundle_contents(cursor).is_some() || bundle_contents(&menu[s]).is_some() {
+                return Some(Vec::new());
+            }
+            if menu[s].is_present() && trade.may_pickup(&menu) {
+                if cursor.is_empty() {
+                    *cursor = take(trade, &mut menu);
+                } else if same_item(cursor, &menu[s])
+                    && cursor.count() + menu[s].count() <= cursor.kind().max_stack_size()
+                {
+                    let mut taken = take(trade, &mut menu);
+                    merge_into(cursor, &mut taken);
+                }
+            }
+            // `slot.setChanged`.
+            trade.update_sell_item(&mut menu);
+        }
+        // `doClick` QUICK_MOVE: `quickMoveStack` again while the result is
+        // the same item.
+        ClickOperation::QuickMove(_) if trade.may_pickup(&menu) => {
+            let player = kind.inv_start()..kind.inv_end();
+            while let Some(clicked) = menu[s].as_present().map(|stack| stack.kind)
+                && move_item_stack_to(kind, &mut menu, s, player.clone(), true)
+            {
+                on_take(trade, &mut menu);
+                if menu[s].kind() != clicked {
+                    break;
+                }
+            }
+        }
+        ClickOperation::QuickMove(_) => {}
+        // `doClick` THROW: one take, or for a stack throw again while the
+        // result is the same item.
+        ClickOperation::Throw(throw) if cursor.is_empty() => {
+            while menu[s].is_present() && trade.may_pickup(&menu) {
+                let thrown = take(trade, &mut menu);
+                if matches!(throw, ThrowClick::Single { .. }) || menu[s].kind() != thrown.kind() {
+                    break;
+                }
+            }
+        }
+        ClickOperation::Throw(_) => {}
+        // `doClick` SWAP: only into an empty slot.
+        // TODO: the offhand (button 40), which isn't one of this menu's
+        // slots.
+        ClickOperation::Swap(swap) => {
+            let target = usize::from(kind.swap_target_slot(swap.target_slot)?);
+            if menu[target].is_empty() && menu[s].is_present() && trade.may_pickup(&menu) {
+                let taken = take(trade, &mut menu);
+                put_slot(&mut menu, target, taken);
+            }
+        }
+        _ => return None,
+    }
+    Some(changed_slots(slots, &menu))
+}
+
+/// Vanilla `MerchantMenu.quickMoveStack` for every slot but the result
+/// (`merchant_result_click`): the payments go to the player region, a
+/// main-inventory stack to the hotbar and a hotbar stack to the main
+/// inventory. Nothing goes into the payments.
+fn merchant_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
+    if s < kind.inv_start() {
+        move_item_stack_to(kind, menu, s, kind.inv_start()..kind.inv_end(), false);
+    } else {
+        move_within_player(kind, menu, s);
+    }
+}
+
+/// Vanilla `MerchantMenu.tryMoveItems`, run when a trade is picked: the
+/// payments go back to the inventory, and if both slots are then empty the
+/// picked offer's costs are moved in from it.
+pub fn merchant_try_move_items(menu: &mut Menu, offers: &[crate::trade::Offer], selected: i32) {
+    let kind = ContainerKind::Merchant;
+    let Some(offer) = usize::try_from(selected).ok().and_then(|i| offers.get(i)) else {
+        return;
+    };
+    for payment in 0..MERCHANT_RESULT_SLOT {
+        if menu[payment].is_present()
+            && !move_item_stack_to(kind, menu, payment, kind.inv_start()..kind.inv_end(), true)
+        {
+            return;
+        }
+    }
+    if menu[0].is_empty() && menu[1].is_empty() {
+        merchant_fill_payment(menu, 0, &offer.cost_a);
+        if let Some(cost) = &offer.cost_b {
+            merchant_fill_payment(menu, 1, cost);
+        }
+    }
+}
+
+/// `MerchantMenu.moveFromInventoryToPaymentSlot`: stacks that pay `cost`,
+/// taken from the inventory in order until the payment slot is full.
+fn merchant_fill_payment(menu: &mut Menu, slot: usize, cost: &crate::trade::ItemCost) {
+    let kind = ContainerKind::Merchant;
+    for from in kind.inv_start()..kind.inv_end() {
+        let ItemStack::Present(held) = &menu[from] else {
+            continue;
+        };
+        if !cost.test(&menu[from]) {
+            continue;
+        }
+        let payment = menu[slot].clone();
+        if payment.is_present() && !same_item(&menu[from], &payment) {
+            continue;
+        }
+        let max = held.kind.max_stack_size();
+        let moved = (max - payment.count()).min(held.count);
+        let filled = with_count(held.clone(), payment.count() + moved);
+        shrink_slot(menu, from, moved);
+        put_slot(menu, slot, filled);
+        if menu[slot].count() >= max {
+            break;
+        }
+    }
+}
+
+/// Whether a smithing input slot takes `item`: its property set has it, or
+/// there's none to test with.
+fn smithing_accepts(recipes: Option<&RecipeBookState>, s: usize, item: &ItemStackData) -> bool {
+    recipes
+        .and_then(|recipes| recipes.data.item_sets.get(SMITHING_INPUTS[s]))
+        .is_none_or(|set| set.contains(&(item.kind as u32)))
+}
+
+/// `SmithingMenu.canMoveIntoInputSlots`: some empty input slot takes the
+/// stack in slot `s`.
+fn smithing_can_move_into_inputs(recipes: Option<&RecipeBookState>, menu: &Menu, s: usize) -> bool {
+    let Some(ItemStack::Present(item)) = menu.get(s) else {
+        return false;
+    };
+    (0..SMITHING_RESULT_SLOT).any(|slot| {
+        menu.get(slot).is_some_and(ItemStack::is_empty) && smithing_accepts(recipes, slot, item)
+    })
+}
+
 fn move_item_stack_to(
     kind: ContainerKind,
     menu: &mut Menu,
@@ -893,7 +1282,7 @@ fn move_item_stack_to(
             if moving.is_empty() {
                 break;
             }
-            if let Some(slot) = menu.slot_mut(i)
+            if let Some(slot) = menu.get_mut(i)
                 && same_item(slot, &moving)
                 && let ItemStack::Present(d) = slot
             {
@@ -911,7 +1300,7 @@ fn move_item_stack_to(
             if !kind.may_place(i, &data) {
                 continue;
             }
-            if let Some(slot) = menu.slot_mut(i)
+            if let Some(slot) = menu.get_mut(i)
                 && slot.is_empty()
             {
                 let placed = data.count.min(kind.max_stack_size(i, &data));
@@ -927,11 +1316,17 @@ fn move_item_stack_to(
     moved
 }
 
-/// Double-click: gather matching items from every slot but the crafting-result
-/// slot onto the cursor up to a full stack, partial stacks first (vanilla
-/// `PICKUP_ALL` + `canTakeItemForPickAll`).
-fn pickup_all(kind: ContainerKind, menu: &mut Menu, cursor: &mut ItemStack) {
+/// Double-click on `slot`: gather matching items from every slot but the
+/// crafting-result slot onto the cursor up to a full stack, partial stacks
+/// first (vanilla `PICKUP_ALL` + `canTakeItemForPickAll`), unless `slot`
+/// holds an item: the first click swapped it with the one carried.
+// TODO: vanilla still gathers over an item that `mayPickup` refuses
+// (binding-cursed armor outside creative), which isn't modelled.
+fn pickup_all(kind: ContainerKind, menu: &mut Menu, cursor: &mut ItemStack, slot: usize) {
     let ItemStack::Present(carried) = cursor else {
+        return;
+    };
+    let Some(ItemStack::Empty) = menu.get(slot) else {
         return;
     };
     let max = carried.kind.max_stack_size();
@@ -943,8 +1338,8 @@ fn pickup_all(kind: ContainerKind, menu: &mut Menu, cursor: &mut ItemStack) {
             if cursor.count() >= max {
                 break;
             }
-            let slot_count = menu.slot(s).map(ItemStack::count).unwrap_or(0);
-            if slot_count == 0 || !same_item(cursor, menu.slot(s).unwrap()) {
+            let slot_count = menu.get(s).map(ItemStack::count).unwrap_or(0);
+            if slot_count == 0 || !same_item(cursor, menu.get(s).unwrap()) {
                 continue;
             }
             if pass == 0 && slot_count >= max {
@@ -969,13 +1364,13 @@ fn merge_into(dst: &mut ItemStack, src: &mut ItemStack) {
 }
 
 fn take_slot(menu: &mut Menu, s: usize) -> ItemStack {
-    menu.slot_mut(s)
+    menu.get_mut(s)
         .map(std::mem::take)
         .unwrap_or(ItemStack::Empty)
 }
 
 fn put_slot(menu: &mut Menu, s: usize, item: ItemStack) {
-    if let Some(sl) = menu.slot_mut(s) {
+    if let Some(sl) = menu.get_mut(s) {
         *sl = item;
     }
 }
@@ -988,7 +1383,7 @@ fn shrink(item: &mut ItemStack, n: i32) {
 }
 
 fn shrink_slot(menu: &mut Menu, s: usize, n: i32) {
-    if let Some(sl) = menu.slot_mut(s) {
+    if let Some(sl) = menu.get_mut(s) {
         shrink(sl, n);
     }
 }
@@ -1015,7 +1410,7 @@ mod bundle_tests {
     use crate::ui::bundle::Sound;
 
     fn bundle(items: Vec<ItemStack>) -> ItemStack {
-        ItemStack::new(ItemKind::Bundle, 1).with_component(BundleContents { items })
+        ItemStack::new(ItemKind::Bundle, 1).with(&BundleContents { items })
     }
 
     /// A right-click on a player-inventory bundle, with the hovered selection.
@@ -1065,6 +1460,40 @@ mod bundle_tests {
 }
 
 #[cfg(test)]
+mod drop_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_click_that_drops_an_item_swings() {
+        let stone = ItemStack::new(ItemKind::Stone, 5);
+        let slots = [stone.clone(), ItemStack::Empty];
+        let throw = |slot| ClickOperation::Throw(ThrowClick::Single { slot });
+        let outside = ClickOperation::Pickup(PickupClick::Left { slot: None });
+
+        assert!(drops_item(&slots, &ItemStack::Empty, &throw(0)));
+        assert!(drops_item(
+            &slots,
+            &ItemStack::Empty,
+            &ClickOperation::Throw(ThrowClick::All { slot: 0 })
+        ));
+        assert!(!drops_item(&slots, &ItemStack::Empty, &throw(1)));
+        // A throw does nothing with a stack carried.
+        assert!(!drops_item(&slots, &stone, &throw(0)));
+
+        assert!(drops_item(&slots, &stone, &outside));
+        assert!(drops_item(
+            &slots,
+            &stone,
+            &ClickOperation::Pickup(PickupClick::Right { slot: None })
+        ));
+        assert!(!drops_item(&slots, &ItemStack::Empty, &outside));
+
+        let pickup = ClickOperation::Pickup(PickupClick::Left { slot: Some(0) });
+        assert!(!drops_item(&slots, &ItemStack::Empty, &pickup));
+    }
+}
+
+#[cfg(test)]
 mod quick_move_tests {
     use super::*;
 
@@ -1078,13 +1507,135 @@ mod quick_move_tests {
 
             // Contents fill the player inventory from the end of the hotbar.
             quick_move(kind, &mut menu, 0);
-            assert!(menu.slot(0).is_some_and(ItemStack::is_empty));
-            assert_eq!(menu.slot(last).map(ItemStack::count), Some(5));
+            assert!(menu.first().is_some_and(ItemStack::is_empty));
+            assert_eq!(menu.get(last).map(ItemStack::count), Some(5));
 
             // The player inventory fills the contents from the first slot.
             quick_move(kind, &mut menu, last);
-            assert_eq!(menu.slot(0).map(ItemStack::count), Some(5));
+            assert_eq!(menu.first().map(ItemStack::count), Some(5));
         }
+    }
+
+    /// A `kind` menu holding `slots`.
+    fn menu_with(kind: ContainerKind, slots: &[(usize, ItemStack)]) -> Menu {
+        let mut menu = vec![ItemStack::Empty; kind.slot_count()];
+        for (slot, stack) in slots {
+            menu[*slot] = stack.clone();
+        }
+        menu
+    }
+
+    /// The menu after shift-clicking slot `s` of `kind` holding `slots`.
+    fn shift_clicked(kind: ContainerKind, slots: &[(usize, ItemStack)], s: usize) -> Menu {
+        let mut menu = menu_with(kind, slots);
+        quick_move(kind, &mut menu, s);
+        menu
+    }
+
+    /// The menu and cursor after double-clicking slot `s` of the player
+    /// menu holding `slots`, with `cursor` carried.
+    fn double_clicked(
+        slots: &[(usize, ItemStack)],
+        mut cursor: ItemStack,
+        s: usize,
+    ) -> (Menu, ItemStack) {
+        let kind = ContainerKind::Player;
+        let mut menu = menu_with(kind, slots);
+        pickup_all(kind, &mut menu, &mut cursor, s);
+        (menu, cursor)
+    }
+
+    #[test]
+    fn a_double_click_gathers_only_over_an_empty_slot() {
+        let sticks = |count| ItemStack::new(ItemKind::Stick, count);
+        let rows = [(10, sticks(3)), (11, sticks(4))];
+
+        // Over an empty slot, even one the carried item can't go in.
+        for clicked in [9, 5] {
+            let (menu, cursor) = double_clicked(&rows, sticks(1), clicked);
+            assert_eq!(cursor.count(), 8);
+            assert!(filled(&menu).is_empty());
+        }
+
+        // The first click swapped the sticks with the cobblestone carried.
+        let mut swapped = rows.to_vec();
+        swapped.push((9, ItemStack::new(ItemKind::Cobblestone, 1)));
+        let (menu, cursor) = double_clicked(&swapped, sticks(1), 9);
+        assert_eq!(cursor.count(), 1);
+        assert_eq!(filled(&menu).len(), 3);
+
+        // A click outside the menu.
+        let (_, cursor) = double_clicked(&rows, sticks(1), -999i16 as usize);
+        assert_eq!(cursor.count(), 1);
+    }
+
+    /// The slots of `menu` that hold something.
+    fn filled(menu: &Menu) -> Vec<(usize, ItemKind, i32)> {
+        let held = menu
+            .iter()
+            .enumerate()
+            .filter(|(_, stack)| stack.is_present());
+        held.map(|(slot, stack)| (slot, stack.kind(), stack.count()))
+            .collect()
+    }
+
+    #[test]
+    fn player_shift_clicks_equip_armor_and_cross_between_rows_and_hotbar() {
+        let kind = ContainerKind::Player;
+        let helmet = ItemStack::new(ItemKind::IronHelmet, 1);
+        let stone = ItemStack::new(ItemKind::Stone, 5);
+
+        // An armor piece goes to its own free slot, from the rows or the
+        // hotbar.
+        for from in [9, 36] {
+            let menu = shift_clicked(kind, &[(from, helmet.clone())], from);
+            assert_eq!(filled(&menu), [(5, ItemKind::IronHelmet, 1)]);
+        }
+        // With that slot taken it crosses like anything else.
+        let worn = (5, ItemStack::new(ItemKind::GoldenHelmet, 1));
+        let menu = shift_clicked(kind, &[worn, (9, helmet.clone())], 9);
+        assert_eq!(filled(&menu)[1], (36, ItemKind::IronHelmet, 1));
+        // A shield goes to the free offhand.
+        let shield = ItemStack::new(ItemKind::Shield, 1);
+        let menu = shift_clicked(kind, &[(9, shield)], 9);
+        assert_eq!(filled(&menu), [(45, ItemKind::Shield, 1)]);
+
+        let menu = shift_clicked(kind, &[(9, stone.clone())], 9);
+        assert_eq!(filled(&menu), [(36, ItemKind::Stone, 5)]);
+        let menu = shift_clicked(kind, &[(36, stone.clone())], 36);
+        assert_eq!(filled(&menu), [(9, ItemKind::Stone, 5)]);
+        // Worn armor and the craft grid go to the first free inventory slot.
+        for from in [1, 5] {
+            let menu = shift_clicked(kind, &[(from, helmet.clone())], from);
+            assert_eq!(filled(&menu), [(9, ItemKind::IronHelmet, 1)]);
+        }
+        let menu = shift_clicked(kind, &[(45, stone)], 45);
+        assert_eq!(filled(&menu), [(9, ItemKind::Stone, 5)]);
+    }
+
+    #[test]
+    fn crafting_table_shift_clicks_fill_the_grid_then_cross() {
+        let kind = ContainerKind::CraftingTable;
+        let stone = ItemStack::new(ItemKind::Stone, 5);
+
+        let menu = shift_clicked(kind, &[(10, stone.clone())], 10);
+        assert_eq!(filled(&menu), [(1, ItemKind::Stone, 5)]);
+        let menu = shift_clicked(kind, &[(1, stone.clone())], 1);
+        assert_eq!(filled(&menu), [(10, ItemKind::Stone, 5)]);
+
+        // With the grid full, the rows and the hotbar swap.
+        let wood = ItemStack::new(ItemKind::OakPlanks, 64);
+        let grid = (1..10).map(|slot| (slot, wood.clone()));
+        let from_rows: Vec<_> = grid.clone().chain([(10, stone.clone())]).collect();
+        assert_eq!(
+            filled(&shift_clicked(kind, &from_rows, 10))[9],
+            (37, ItemKind::Stone, 5)
+        );
+        let from_hotbar: Vec<_> = grid.chain([(37, stone)]).collect();
+        assert_eq!(
+            filled(&shift_clicked(kind, &from_hotbar, 37))[9],
+            (10, ItemKind::Stone, 5)
+        );
     }
 
     /// A predicted left click on `slot`.
@@ -1095,7 +1646,115 @@ mod quick_move_tests {
         slot: u16,
     ) -> Vec<(u16, ItemStack)> {
         let op = ClickOperation::Pickup(PickupClick::Left { slot: Some(slot) });
+        click(kind, slots, cursor, op)
+    }
+
+    fn click(
+        kind: ContainerKind,
+        slots: &[ItemStack],
+        cursor: &mut ItemStack,
+        op: ClickOperation,
+    ) -> Vec<(u16, ItemStack)> {
         apply_click(kind, slots, cursor, &op, false, &mut BundleClick::default())
+    }
+
+    /// Planks crafted from the logs in the player's own grid.
+    fn crafted(logs: i32) -> Vec<ItemStack> {
+        let mut slots = vec![ItemStack::Empty; ContainerKind::Player.slot_count()];
+        slots[0] = ItemStack::new(ItemKind::OakPlanks, 4);
+        slots[1] = ItemStack::new(ItemKind::OakLog, logs);
+        slots
+    }
+
+    #[test]
+    fn taking_a_crafted_result_uses_up_the_grid() {
+        let kind = ContainerKind::Player;
+        let logs = |count| ItemStack::new(ItemKind::OakLog, count);
+        let planks = |count| ItemStack::new(ItemKind::OakPlanks, count);
+
+        let mut cursor = ItemStack::Empty;
+        let changed = left_click(kind, &crafted(3), &mut cursor, 0);
+        assert_eq!(changed, vec![(0, ItemStack::Empty), (1, logs(2))]);
+        assert_eq!(cursor, planks(4));
+
+        // The next result stacks onto the carried one, and the last log goes.
+        let changed = left_click(kind, &crafted(1), &mut cursor, 0);
+        assert_eq!(changed, vec![(0, ItemStack::Empty), (1, ItemStack::Empty)]);
+        assert_eq!(cursor, planks(8));
+
+        // One that would not all fit is not taken.
+        let mut cursor = planks(61);
+        assert!(left_click(kind, &crafted(3), &mut cursor, 0).is_empty());
+        assert_eq!(cursor, planks(61));
+
+        // A right click and a single throw take the whole result too.
+        let mut cursor = ItemStack::Empty;
+        let right = ClickOperation::Pickup(PickupClick::Right { slot: Some(0) });
+        let changed = click(kind, &crafted(3), &mut cursor, right);
+        assert_eq!(changed, vec![(0, ItemStack::Empty), (1, logs(2))]);
+        assert_eq!(cursor, planks(4));
+        let mut cursor = ItemStack::Empty;
+        let throw = ClickOperation::Throw(ThrowClick::Single { slot: 0 });
+        let changed = click(kind, &crafted(3), &mut cursor, throw);
+        assert_eq!(changed, vec![(0, ItemStack::Empty), (1, logs(2))]);
+
+        // A shift-click sends it to the end of the inventory.
+        let mut cursor = ItemStack::Empty;
+        let shift = ClickOperation::QuickMove(QuickMoveClick::Left { slot: 0 });
+        let changed = click(kind, &crafted(3), &mut cursor, shift);
+        assert_eq!(
+            changed,
+            vec![(0, ItemStack::Empty), (1, logs(2)), (44, planks(4))]
+        );
+    }
+
+    /// Each case is what fastutil 8.5.18's map gives for the same slots.
+    #[test]
+    fn changed_slots_go_out_in_the_hash_maps_order() {
+        let sent = |slots: &[u16]| -> Vec<u16> {
+            let changed = slots.iter().map(|slot| (*slot, ItemStack::Empty)).collect();
+            in_sent_order(changed)
+                .into_iter()
+                .map(|(slot, _)| slot)
+                .collect()
+        };
+        assert_eq!(sent(&[6, 39]), [39, 6]);
+        assert_eq!(sent(&[44, 1, 0]), [0, 1, 44]);
+        assert_eq!(
+            sent(&[1, 2, 3, 4, 9, 10, 36, 45]),
+            [2, 4, 9, 10, 1, 3, 36, 45]
+        );
+        // Enough slots that the table grows.
+        let all: Vec<u16> = (0..46).collect();
+        assert_eq!(
+            sent(&all),
+            [
+                0, 33, 29, 25, 37, 4, 12, 13, 8, 9, 30, 28, 24, 26, 18, 16, 17, 19, 23, 20, 22, 21,
+                35, 39, 2, 27, 6, 15, 14, 31, 11, 10, 32, 1, 3, 34, 7, 38, 36, 5, 45, 44, 42, 41,
+                40, 43
+            ]
+        );
+    }
+
+    #[test]
+    fn a_crafted_result_leaves_its_inputs_remainders() {
+        let kind = ContainerKind::CraftingTable;
+        let mut slots = vec![ItemStack::Empty; kind.slot_count()];
+        slots[0] = ItemStack::new(ItemKind::Cake, 1);
+        slots[1] = ItemStack::new(ItemKind::MilkBucket, 1);
+        slots[5] = ItemStack::new(ItemKind::HoneyBottle, 2);
+        slots[9] = ItemStack::new(ItemKind::Wheat, 1);
+        let mut cursor = ItemStack::Empty;
+        let changed = left_click(kind, &slots, &mut cursor, 0);
+        assert_eq!(
+            changed,
+            vec![
+                (0, ItemStack::Empty),
+                (1, ItemStack::new(ItemKind::Bucket, 1)),
+                (5, ItemStack::new(ItemKind::HoneyBottle, 1)),
+                (9, ItemStack::Empty),
+            ]
+        );
     }
 
     #[test]
@@ -1128,8 +1787,8 @@ mod quick_move_tests {
 
         // A shift-click from the hotbar skips the disabled first slot.
         quick_move(kind, &mut menu, 36);
-        assert!(menu.slot(0).is_some_and(ItemStack::is_empty));
-        assert_eq!(menu.slot(1).map(ItemStack::count), Some(5));
+        assert!(menu.first().is_some_and(ItemStack::is_empty));
+        assert_eq!(menu.get(1).map(ItemStack::count), Some(5));
 
         let mut cursor = ItemStack::new(ItemKind::Stone, 5);
         let empty = vec![ItemStack::Empty; kind.slot_count()];
@@ -1191,7 +1850,7 @@ mod quick_move_tests {
         slots[3] = ItemStack::new(ItemKind::NetherWart, 4);
         let mut menu = kind.build_menu(&slots);
         quick_move(kind, &mut menu, 3);
-        assert_eq!(menu.slot(40).map(ItemStack::count), Some(4));
+        assert_eq!(menu.get(40).map(ItemStack::count), Some(4));
     }
 
     #[test]
@@ -1272,6 +1931,145 @@ mod quick_move_tests {
         )
     }
 
+    /// 26.3's smithing property sets, a few items each.
+    fn smithing_recipes() -> RecipeBookState {
+        let mut recipes = RecipeBookState::default();
+        let ids = |kinds: &[ItemKind]| kinds.iter().map(|&kind| kind as u32).collect();
+        recipes.data.item_sets = SMITHING_INPUTS
+            .into_iter()
+            .map(str::to_owned)
+            .zip([
+                ids(&[ItemKind::NetheriteUpgradeSmithingTemplate]),
+                ids(&[ItemKind::DiamondSword]),
+                ids(&[ItemKind::NetheriteIngot]),
+            ])
+            .collect();
+        recipes
+    }
+
+    #[test]
+    fn smithing_slots_take_what_their_property_sets_hold() {
+        let recipes = smithing_recipes();
+        let kind = ContainerKind::Smithing(Some(&recipes));
+        let item = |kind| ItemStackData::new(kind, 1);
+        assert!(kind.may_place(0, &item(ItemKind::NetheriteUpgradeSmithingTemplate)));
+        assert!(!kind.may_place(0, &item(ItemKind::DiamondSword)));
+        assert!(kind.may_place(1, &item(ItemKind::DiamondSword)));
+        assert!(kind.may_place(2, &item(ItemKind::NetheriteIngot)));
+        assert!(!kind.may_place(SMITHING_RESULT_SLOT, &item(ItemKind::NetheriteIngot)));
+        // With no sets synced, the server decides.
+        assert!(ContainerKind::Smithing(None).may_place(1, &item(ItemKind::Dirt)));
+    }
+
+    #[test]
+    fn smithing_shift_clicks_fill_the_inputs_or_cross_the_inventory() {
+        let recipes = smithing_recipes();
+        let kind = ContainerKind::Smithing(Some(&recipes));
+        let empty = vec![ItemStack::Empty; kind.slot_count()];
+        let hotbar = kind.hotbar_menu_slot(0);
+        let result = SMITHING_RESULT_SLOT as u16;
+        let sword = || ItemStack::new(ItemKind::DiamondSword, 1);
+
+        let mut slots = empty.clone();
+        slots[usize::from(hotbar)] = sword();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(1, sword()), (hotbar, ItemStack::Empty)]
+        );
+
+        // A full input slot takes no more, so it crosses to the main
+        // inventory instead.
+        let mut slots = empty.clone();
+        slots[1] = sword();
+        slots[usize::from(hotbar)] = sword();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(4, sword()), (hotbar, ItemStack::Empty)]
+        );
+
+        // Taking the result uses up the inputs, which is left to the server,
+        // as with the anvil's.
+        let mut slots = empty;
+        slots[SMITHING_RESULT_SLOT] = ItemStack::new(ItemKind::NetheriteSword, 1);
+        assert!(shift_click(kind, &slots, result).is_empty());
+    }
+
+    /// A stonecutter that cuts stone into stone bricks.
+    fn stonecutter_recipes() -> RecipeBookState {
+        let mut recipes = RecipeBookState::default();
+        recipes
+            .data
+            .stonecutter_recipes
+            .push(crate::recipe::StonecutterRecipe {
+                input: crate::recipe::Ingredient::Items(vec![ItemKind::Stone as u32]),
+                option_display: crate::recipe::SlotDisplay::Item(ItemKind::StoneBricks as u32),
+            });
+        recipes
+    }
+
+    /// Only the slots that differ go out, with their new stacks, and slots
+    /// past the shorter list are left out.
+    #[test]
+    fn changed_slots_are_the_ones_that_differ() {
+        let stone = ItemStack::new(ItemKind::Stone, 4);
+        let before = vec![stone.clone(), ItemStack::Empty, stone.clone()];
+        let after = vec![stone.clone(), stone.clone()];
+        assert_eq!(changed_slots(&before, &after), vec![(1, stone)]);
+    }
+
+    #[test]
+    fn a_double_click_never_gathers_from_the_stonecutter_result() {
+        let kind = ContainerKind::Stonecutter(None);
+        assert!(!kind.can_take_for_pick_all(1));
+        assert!(kind.can_take_for_pick_all(0));
+    }
+
+    #[test]
+    fn stonecutter_shift_clicks_fill_the_input_or_cross_the_inventory() {
+        let recipes = stonecutter_recipes();
+        let kind = ContainerKind::Stonecutter(Some(&recipes));
+        let empty = vec![ItemStack::Empty; kind.slot_count()];
+        let hotbar = kind.hotbar_menu_slot(0);
+        let stone = || ItemStack::new(ItemKind::Stone, 4);
+        let dirt = || ItemStack::new(ItemKind::Dirt, 4);
+
+        let mut slots = empty.clone();
+        slots[usize::from(hotbar)] = stone();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(0, stone()), (hotbar, ItemStack::Empty)]
+        );
+
+        // What no recipe takes crosses to the main inventory instead.
+        let mut slots = empty.clone();
+        slots[usize::from(hotbar)] = dirt();
+        assert_eq!(
+            shift_click(kind, &slots, hotbar),
+            vec![(2, dirt()), (hotbar, ItemStack::Empty)]
+        );
+
+        // The input goes back to the player region, the first slot first.
+        let mut slots = empty.clone();
+        slots[0] = stone();
+        assert_eq!(
+            shift_click(kind, &slots, 0),
+            vec![(0, ItemStack::Empty), (2, stone())]
+        );
+
+        // Taking the result uses up the input, which is left to the server.
+        let mut slots = empty;
+        slots[STONECUTTER_RESULT_SLOT] = ItemStack::new(ItemKind::StoneBricks, 1);
+        assert!(shift_click(kind, &slots, STONECUTTER_RESULT_SLOT as u16).is_empty());
+    }
+
+    #[test]
+    fn the_stonecutter_result_takes_nothing() {
+        let kind = ContainerKind::Stonecutter(None);
+        let stone = ItemStackData::new(ItemKind::Stone, 1);
+        assert!(kind.may_place(0, &stone));
+        assert!(!kind.may_place(STONECUTTER_RESULT_SLOT, &stone));
+    }
+
     #[test]
     fn brewing_player_shift_clicks_route_by_what_each_slot_takes() {
         let recipes = recipes_26_2();
@@ -1324,7 +2122,7 @@ mod quick_move_tests {
         let hotbar = kind.hotbar_menu_slot(0);
         let mut slots = vec![ItemStack::Empty; kind.slot_count()];
         slots[usize::from(hotbar)] = ItemStack::new(ItemKind::GlassBottle, 5);
-        let op = ClickOperation::Swap(azalea_inventory::operations::SwapClick {
+        let op = ClickOperation::Swap(crate::player::click::SwapClick {
             source_slot: 0,
             target_slot: 0,
         });

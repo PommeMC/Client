@@ -6,9 +6,8 @@
 
 use std::time::Instant;
 
-use azalea_core::registry_holder::RegistryHolder;
-use azalea_inventory::ItemStack;
 use glam::FloatExt;
+use pomme_item::ItemStack;
 
 use super::common::{FONT_SIZE, WHITE, hit_test, rgb};
 use super::container::{
@@ -16,6 +15,7 @@ use super::container::{
     resolve_gesture,
 };
 use super::text::TextSpan;
+use crate::net::registry_holder::RegistryHolder;
 use crate::player::menu_click::ContainerKind;
 use crate::renderer::BookPreview;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
@@ -227,6 +227,7 @@ pub fn build_enchantment(
         166.0,
         SpriteId::EnchantingTableBackground,
     );
+    elements.push(MenuElement::PictureInPicture);
     panel.label(elements, 8.0, 6.0, title);
     panel.inventory_label(elements, 72.0);
 
@@ -561,7 +562,7 @@ fn clue_spans(registries: &RegistryHolder, clue: i16, level: i16) -> Option<Vec<
     if clue < 0 {
         return None;
     }
-    let (id, _) = registries.enchantment.map.get_index(clue as usize)?;
+    let id = registries.name(&crate::net::ENCHANTMENT_REGISTRY.into(), clue as u32)?;
     let path = id.path();
 
     let key = format!("enchantment.{}.{}", id.namespace(), path);

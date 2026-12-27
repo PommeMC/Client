@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::exec::{self, Outcome};
-use super::protocol::{self, Click, Command, CreativeSetSlot, Mouse};
+use super::protocol::{self, Click, Command, CreativeSetSlot, Mouse, OptionSet};
 use crate::app::core::AppCore;
 use crate::app::phases::AppPhase;
 
@@ -24,12 +24,36 @@ const MATCH_TOLERANCE: u8 = 1;
 struct ScriptFile {
     #[serde(rename = "step")]
     steps: Vec<StepFile>,
+    /// Whether the script starts under the `deterministic` step; a script
+    /// about that noise itself turns it off.
+    #[serde(default = "starts_deterministic")]
+    deterministic: bool,
+    /// Whether the steps start on the connect screen rather than in the
+    /// world, for a screen the join raises (a server pack's prompt).
+    #[serde(default)]
+    starts_connecting: bool,
     /// The versions the script is valid on; `tools/ingame-test` reads them
     /// to skip it elsewhere.
     #[serde(default, rename = "min_version")]
     _min_version: Option<String>,
     #[serde(default, rename = "max_version")]
     _max_version: Option<String>,
+    /// Marks a script about a Pomme extension, which the vanilla harness
+    /// skips.
+    #[serde(default, rename = "pomme_only")]
+    _pomme_only: bool,
+    /// The resource pack the script's own server pushes, a fixture's name or
+    /// a table; `tools/ingame-test` reads it.
+    #[serde(default, rename = "server_resource_pack")]
+    _server_resource_pack: Option<toml::Value>,
+    /// The `server.properties` keys the script's own server sets;
+    /// `tools/ingame-test` reads them.
+    #[serde(default, rename = "server_properties")]
+    _server_properties: Option<toml::Value>,
+    /// The singleplayer save the script opens; `tools/ingame-test` copies it
+    /// in.
+    #[serde(default, rename = "save")]
+    _save: Option<String>,
 }
 
 /// One `[[step]]` table: exactly one action, plus an optional timeout.
@@ -48,6 +72,7 @@ struct StepFile {
     press: Option<protocol::Press>,
     key_down: Option<protocol::Key>,
     key_up: Option<protocol::Key>,
+    focus: Option<bool>,
     bind: Option<protocol::Bind>,
     option: Option<protocol::OptionSet>,
     deterministic: Option<bool>,
@@ -55,11 +80,15 @@ struct StepFile {
     chunk_arenas: Option<protocol::ChunkArenas>,
     hover: Option<protocol::Hover>,
     cursor: Option<[f32; 2]>,
+    cursor_to_button: Option<String>,
     scroll: Option<f32>,
     text: Option<String>,
     wait_ms: Option<u64>,
+    wait_ticks: Option<u64>,
     frame_times: Option<FrameTimes>,
     screenshot: Option<String>,
+    /// Leaves chat in a `screenshot`, which otherwise clears it first.
+    keep_chat: Option<bool>,
     match_screenshots: Option<[String; 2]>,
     expect: Option<Expect>,
     timeout_ms: Option<u64>,
@@ -91,9 +120,14 @@ enum Expect {
     Biome(BiomeExpect),
     Terrain(TerrainExpect),
     Distant(DistantExpect),
+    FontAtlas(FontAtlasExpect),
     Menu(MenuExpect),
+    Screen(ScreenExpect),
+    Button(ButtonExpect),
+    List(ListExpect),
     Advancement(AdvancementExpect),
     Chat(ChatExpect),
+    Recipes(RecipesExpect),
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -124,6 +158,8 @@ struct EntityExpect {
     /// A villager's type, e.g. `desert`.
     villager_type: Option<String>,
     profession: Option<String>,
+    /// What a non-living entity shows: an item frame's item, a thrown one's.
+    item: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -154,11 +190,13 @@ struct PlayerExpect {
     player: PlayerFields,
 }
 
-/// A sound event the client played recently, e.g. `block.note_block.harp`.
+/// A sound event the client played recently, e.g. `block.note_block.harp`, or
+/// with `played = false` one it didn't.
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SoundExpect {
     sound: String,
+    played: Option<bool>,
 }
 
 /// The HUD text; each field is checked when given.
@@ -183,6 +221,8 @@ struct HudFields {
     /// Every listed player, in the tab overlay's order.
     tab_list: Option<Vec<TabEntryExpect>>,
     chat_open: Option<bool>,
+    /// The action bar's text; `""` when none shows.
+    action_bar: Option<String>,
 }
 
 /// A tab list player; `game_mode` is checked when given.
@@ -199,6 +239,7 @@ struct PlayerFields {
     /// Within half a health point.
     health: Option<f32>,
     food: Option<u32>,
+    air: Option<i32>,
     level: Option<i32>,
     game_mode: Option<u8>,
     /// An active effect, by registry path.
@@ -207,6 +248,7 @@ struct PlayerFields {
     no_effect: Option<String>,
     max_health: Option<f64>,
     raining: Option<bool>,
+    sky_flash: Option<bool>,
     hand: Option<bool>,
     dimension: Option<String>,
     day_time: Option<u64>,
@@ -216,6 +258,9 @@ struct PlayerFields {
     y_rot: Option<f32>,
     spectating: Option<String>,
     post_effect: Option<String>,
+    using_item: Option<bool>,
+    fall_flying: Option<bool>,
+    swinging: Option<bool>,
 }
 
 /// The block state name the client holds at `at`, e.g. `air`.
@@ -263,6 +308,35 @@ struct DistantAt {
     gone: bool,
 }
 
+/// The grayscale glyph atlas holds at least `at_least` pages (Pomme-only).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontAtlasExpect {
+    font_atlas: FontAtlasFields,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FontAtlasFields {
+    at_least: u32,
+}
+
+/// A button with this label drawn on the last frame, in a world or not.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ButtonExpect {
+    button: String,
+}
+
+/// The screen open outside a world (`title`, `server_list`,
+/// `direct_connect`), and optionally the Direct Connect address field's text.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScreenExpect {
+    screen: String,
+    address: Option<String>,
+}
+
 /// The open menu: a container's menu type (`generic_9x3`), `inventory`,
 /// `creative`, `pause` or `none`, and optionally its title.
 #[derive(Debug, PartialEq, Deserialize)]
@@ -278,6 +352,12 @@ struct MenuExpect {
 
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ListExpect {
+    list: String,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AdvancementExpect {
     advancement: String,
 }
@@ -288,16 +368,51 @@ struct ChatExpect {
     chat: String,
 }
 
+/// The recipe book; each field is checked when given.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipesExpect {
+    recipes: RecipesFields,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipesFields {
+    /// At least this many recipes known.
+    at_least: Option<usize>,
+    /// This many still highlighted as new.
+    highlighted: Option<usize>,
+}
+
 #[derive(Debug, PartialEq)]
 enum Step {
     Run(Command),
     Wait(Duration),
+    /// Game ticks, counted from the step's first frame. The commands after
+    /// it run on the frame it ends, so each reaches the same tick every run.
+    WaitTicks(u64),
     FrameTimes(Duration),
-    Screenshot(String),
+    Screenshot {
+        name: String,
+        keep_chat: bool,
+    },
     /// Two of the script's screenshots, which must match pixel for pixel to
     /// within [`MATCH_TOLERANCE`], but for at most this many pixels.
     MatchScreenshots([String; 2], usize),
     Expect(Expect, Duration),
+}
+
+impl Step {
+    /// Whether the step works outside a world, once a script has left it.
+    fn runs_anywhere(&self) -> bool {
+        match self {
+            Step::Run(command) => exec::runs_anywhere(command),
+            Step::Wait(_)
+            | Step::Screenshot { .. }
+            | Step::Expect(Expect::Screen(_) | Expect::Button(_), _) => true,
+            _ => false,
+        }
+    }
 }
 
 impl StepFile {
@@ -340,6 +455,9 @@ impl StepFile {
         if let Some(key) = self.key_up {
             steps.push(Step::Run(Command::KeyUp(key)));
         }
+        if let Some(focused) = self.focus {
+            steps.push(Step::Run(Command::Focus { focused }));
+        }
         if let Some(bind) = self.bind {
             steps.push(Step::Run(Command::Bind(bind)));
         }
@@ -361,6 +479,9 @@ impl StepFile {
         if let Some(at) = self.cursor {
             steps.push(Step::Run(Command::Cursor { at }));
         }
+        if let Some(label) = self.cursor_to_button {
+            steps.push(Step::Run(Command::CursorToButton { label }));
+        }
         if let Some(y) = self.scroll {
             steps.push(Step::Run(Command::Scroll { y }));
         }
@@ -370,11 +491,17 @@ impl StepFile {
         if let Some(ms) = self.wait_ms {
             steps.push(Step::Wait(Duration::from_millis(ms)));
         }
+        if let Some(ticks) = self.wait_ticks {
+            steps.push(Step::WaitTicks(ticks));
+        }
         if let Some(FrameTimes { ms }) = self.frame_times {
             steps.push(Step::FrameTimes(Duration::from_millis(ms)));
         }
         if let Some(name) = self.screenshot {
-            steps.push(Step::Screenshot(name));
+            steps.push(Step::Screenshot {
+                name,
+                keep_chat: self.keep_chat.unwrap_or(false),
+            });
         }
         if let Some(names) = self.match_screenshots {
             steps.push(Step::MatchScreenshots(
@@ -392,13 +519,44 @@ impl StepFile {
     }
 }
 
-fn parse(source: &str) -> Result<Vec<Step>, String> {
+fn starts_deterministic() -> bool {
+    true
+}
+
+/// A script's steps and its top-level switches.
+#[derive(Debug)]
+struct Parsed {
+    steps: Vec<Step>,
+    deterministic: bool,
+    starts_connecting: bool,
+}
+
+fn parse(source: &str) -> Result<Parsed, String> {
     let file: ScriptFile = toml::from_str(source).map_err(|e| e.to_string())?;
-    file.steps
+    let steps = file
+        .steps
         .into_iter()
         .enumerate()
         .map(|(i, step)| step.into_step().map_err(|e| format!("step {}: {e}", i + 1)))
-        .collect()
+        .collect::<Result<_, _>>()?;
+    Ok(Parsed {
+        steps,
+        deterministic: file.deterministic,
+        starts_connecting: file.starts_connecting,
+    })
+}
+
+/// What a script runs on its first frame in game: no chunk fade-in (a script
+/// about it sets one), then `deterministic` unless the script turns it off.
+fn start_commands(deterministic: bool) -> Vec<Command> {
+    let mut start = vec![Command::Option(OptionSet {
+        chunk_fade: Some(0.0),
+        ..OptionSet::default()
+    })];
+    if deterministic {
+        start.push(Command::Deterministic);
+    }
+    start
 }
 
 #[derive(Serialize)]
@@ -483,10 +641,15 @@ struct Report<'a> {
 pub struct Script {
     name: String,
     steps: Vec<Step>,
+    /// [`start_commands`], run on the first frame in game.
+    start: Vec<Command>,
+    starts_connecting: bool,
     out_dir: PathBuf,
     started: Instant,
     next: usize,
     step_started: Option<Instant>,
+    /// The game tick a `wait_ticks` step started on.
+    tick_started: Option<u64>,
     /// The screenshot the current step is waiting on.
     pending_shot: Option<PathBuf>,
     /// The frames a `frame_times` step has seen, and when the last was.
@@ -499,7 +662,11 @@ impl Script {
     pub fn load(path: &Path, out_dir: Option<PathBuf>) -> Result<Self, String> {
         let source =
             std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let steps = parse(&source).map_err(|e| format!("{}: {e}", path.display()))?;
+        let Parsed {
+            steps,
+            deterministic,
+            starts_connecting,
+        } = parse(&source).map_err(|e| format!("{}: {e}", path.display()))?;
         let name = path
             .file_stem()
             .map_or("script".into(), |s| s.to_string_lossy().into_owned());
@@ -507,10 +674,13 @@ impl Script {
         Ok(Self {
             name,
             steps,
+            start: start_commands(deterministic),
+            starts_connecting,
             out_dir,
             started: Instant::now(),
             next: 0,
             step_started: None,
+            tick_started: None,
             pending_shot: None,
             samples: Vec::new(),
             last_frame: None,
@@ -520,15 +690,57 @@ impl Script {
 
     /// Advances the script by one frame; `Some(exit code)` once it's done.
     pub fn tick(&mut self, core: &mut AppCore, phase: &mut AppPhase) -> Option<i32> {
+        let mut on_tick = false;
+        loop {
+            let step = self.next;
+            if let Some(code) = self.advance(core, phase) {
+                return Some(code);
+            }
+            let finished = self.next > step;
+            on_tick |= finished && matches!(self.steps[step], Step::WaitTicks(_));
+            // What follows a `wait_ticks` shares its frame: commands, and the
+            // next `wait_ticks`, which counts from the tick this one ended on.
+            let follows = matches!(
+                self.steps.get(self.next),
+                Some(Step::Run(_) | Step::WaitTicks(_))
+            );
+            if !(on_tick && finished && follows) {
+                return None;
+            }
+        }
+    }
+
+    /// Runs the current step; `Some(exit code)` once the script is done.
+    fn advance(&mut self, core: &mut AppCore, phase: &mut AppPhase) -> Option<i32> {
         if !matches!(phase, AppPhase::InGame { .. }) {
-            let joined = self.next > 0 || self.step_started.is_some();
+            let connecting = matches!(phase, AppPhase::Connecting { .. });
+            let joined = self.next > 0
+                || self.step_started.is_some()
+                || (self.starts_connecting && connecting);
             if joined {
-                return Some(self.fail(format!("left the game ({})", exec::phase_name(phase))));
-            }
-            if self.started.elapsed() > JOIN_TIMEOUT {
+                match self.steps.get(self.next) {
+                    None => return Some(self.finish(true)),
+                    Some(step) if step.runs_anywhere() => {}
+                    // A step that needs the world waits for the join to end.
+                    Some(_) if connecting && self.started.elapsed() <= JOIN_TIMEOUT => {
+                        return None;
+                    }
+                    Some(_) => {
+                        return Some(
+                            self.fail(format!("left the game ({})", exec::phase_name(phase))),
+                        );
+                    }
+                }
+            } else if self.started.elapsed() > JOIN_TIMEOUT {
                 return Some(self.fail("timed out joining".into()));
+            } else {
+                return None;
             }
-            return None;
+        }
+        if matches!(phase, AppPhase::InGame { .. }) {
+            for command in std::mem::take(&mut self.start) {
+                exec::run(&command, core, phase);
+            }
         }
         let Some(step) = self.steps.get(self.next) else {
             return Some(self.finish(true));
@@ -540,6 +752,13 @@ impl Script {
                 Outcome::Screenshot(_) => unreachable!("screenshots are their own step"),
             },
             Step::Wait(duration) => (started.elapsed() >= *duration).then_some(Ok(())),
+            Step::WaitTicks(ticks) => match &*phase {
+                AppPhase::InGame { game, .. } => {
+                    let from = *self.tick_started.get_or_insert(game.tick_count);
+                    (game.tick_count.wrapping_sub(from) >= *ticks).then_some(Ok(()))
+                }
+                _ => unreachable!("wait_ticks doesn't run outside a world"),
+            },
             Step::FrameTimes(duration) => {
                 let now = Instant::now();
                 if let (Some(last), AppPhase::InGame { gfx, .. }) = (self.last_frame, &*phase) {
@@ -556,12 +775,16 @@ impl Script {
                 self.last_frame = Some(now);
                 (started.elapsed() >= *duration && !self.samples.is_empty()).then_some(Ok(()))
             }
-            Step::Screenshot(name) => {
+            Step::Screenshot { name, keep_chat } => {
                 let path = match &self.pending_shot {
                     Some(path) => path.clone(),
                     None => {
                         let path = self.shot_path(name);
-                        exec::run(&Command::Screenshot { path: path.clone() }, core, phase);
+                        let shot = Command::Screenshot {
+                            path: path.clone(),
+                            keep_chat: *keep_chat,
+                        };
+                        exec::run(&shot, core, phase);
                         self.pending_shot = Some(path.clone());
                         path
                     }
@@ -587,6 +810,7 @@ impl Script {
         });
         self.next += 1;
         self.step_started = None;
+        self.tick_started = None;
         self.pending_shot = None;
         self.samples.clear();
         self.last_frame = None;
@@ -674,10 +898,27 @@ impl Script {
 
 /// Whether `expect` holds now; the error describes what was seen instead.
 fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String> {
+    if let Expect::Screen(ScreenExpect { screen, address }) = expect {
+        let (seen, field) = (core.menu.harness_screen(), core.menu.harness_address());
+        return ensure(
+            matches!(phase, AppPhase::InMenu { .. })
+                && seen == *screen
+                && address.as_ref().is_none_or(|address| address == field),
+            || format!("{} on {seen}, address {field:?}", exec::phase_name(phase)),
+        );
+    }
+    if let Expect::Button(ButtonExpect { button }) = expect {
+        return ensure(super::buttons::find(button).is_some(), || {
+            format!("no button {button:?} on screen")
+        });
+    }
     let AppPhase::InGame { gfx, game, .. } = phase else {
         return Err(format!("not in game ({})", exec::phase_name(phase)));
     };
     match expect {
+        Expect::Screen(_) | Expect::Button(_) => {
+            unreachable!("checked before the in-game gate")
+        }
         Expect::Slot(SlotExpect {
             slot,
             item,
@@ -708,6 +949,7 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
             glowing,
             villager_type,
             profession,
+            item,
         }) => {
             let living = protocol::entities(game).living;
             let villager = |e: &protocol::LivingInfo,
@@ -723,7 +965,10 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                             e.position.iter().zip(at).all(|(p, a)| (p - a).abs() <= 0.5)
                         })
                         && y_rot.is_none_or(|y| angle_between(e.y_rot, y) <= 1.0)
-                        && variant.as_deref().is_none_or(|v| e.variant_name == Some(v))
+                        && variant
+                            .as_deref()
+                            .is_none_or(|v| e.variant_name.as_deref() == Some(v))
+                        && item.as_deref().is_none_or(|i| e.item.as_deref() == Some(i))
                         && name
                             .as_deref()
                             .is_none_or(|n| e.custom_name.as_deref() == Some(n))
@@ -763,12 +1008,14 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
             ensure(
                 want.health.is_none_or(|h| (seen.health - h).abs() <= 0.5)
                     && want.food.is_none_or(|f| seen.food == f)
+                    && want.air.is_none_or(|a| seen.air == a)
                     && want.level.is_none_or(|l| seen.level == l)
                     && want.game_mode.is_none_or(|m| seen.game_mode == m)
                     && want.effect.as_deref().is_none_or(has)
                     && !want.no_effect.as_deref().is_some_and(has)
                     && want.max_health.is_none_or(|m| seen.max_health == Some(m))
                     && want.raining.is_none_or(|r| seen.raining == r)
+                    && want.sky_flash.is_none_or(|f| seen.sky_flash == f)
                     && want.hand.is_none_or(|h| seen.hand == h)
                     && want.dimension.as_ref().is_none_or(|d| seen.dimension == *d)
                     && want.day_time.is_none_or(|t| seen.day_time == t)
@@ -787,14 +1034,18 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                     && want
                         .post_effect
                         .as_ref()
-                        .is_none_or(|e| seen.post_effect == e),
+                        .is_none_or(|e| seen.post_effect == e)
+                    && want.using_item.is_none_or(|u| seen.using_item == u)
+                    && want.fall_flying.is_none_or(|f| seen.fall_flying == f)
+                    && want.swinging.is_none_or(|s| seen.swinging == s),
                 || format!("player is {seen:?}"),
             )
         }
-        Expect::Sound(SoundExpect { sound }) => {
+        Expect::Sound(SoundExpect { sound, played }) => {
             let recent = core.audio.recent_sounds();
-            ensure(recent.contains(sound), || {
-                format!("{sound} not played; recent: {recent:?}")
+            let played = played.unwrap_or(true);
+            ensure(recent.contains(sound) == played, || {
+                format!("expected {sound} played = {played}; recent: {recent:?}")
             })
         }
         Expect::Hud(HudExpect { hud: want }) => {
@@ -820,7 +1071,11 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                                     && want.game_mode.is_none_or(|m| m == seen.game_mode)
                             })
                     })
-                    && want.chat_open.is_none_or(|open| open == seen.chat_open),
+                    && want.chat_open.is_none_or(|open| open == seen.chat_open)
+                    && want
+                        .action_bar
+                        .as_ref()
+                        .is_none_or(|t| *t == shown(&seen.action_bar)),
                 || format!("hud is {seen:?}"),
             )
         }
@@ -869,6 +1124,14 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
             let state = if *gone { "still" } else { "no" };
             format!("{state} distant terrain at {x}, {z}")
         }),
+        Expect::FontAtlas(FontAtlasExpect {
+            font_atlas: FontAtlasFields { at_least },
+        }) => {
+            let layers = gfx.renderer.font_atlas_layers();
+            ensure(layers >= *at_least, || {
+                format!("the glyph atlas has {layers} pages")
+            })
+        }
         Expect::Biome(BiomeExpect { biome, at }) => {
             let seen = protocol::biome(game, *at);
             ensure(seen == *biome, || format!("{at:?} is in {seen}"))
@@ -903,6 +1166,10 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                 },
             )
         }
+        Expect::List(ListExpect { list }) => {
+            let seen = core.menu.list_scroll();
+            ensure(seen == list, || format!("list is at the {seen}"))
+        }
         Expect::Advancement(AdvancementExpect { advancement }) => ensure(
             game.toasts.advancement_ids().any(|id| id == advancement),
             || format!("{advancement} not received"),
@@ -913,6 +1180,15 @@ fn check(expect: &Expect, core: &AppCore, phase: &AppPhase) -> Result<(), String
                 .any(|line| line.contains(chat.as_str())),
             || format!("no chat line containing {chat:?}"),
         ),
+        Expect::Recipes(RecipesExpect { recipes: want }) => {
+            let known = game.recipe_book.known_in_vanilla_order().len();
+            let highlighted = game.recipe_book.highlight.len();
+            ensure(
+                want.at_least.is_none_or(|n| known >= n)
+                    && want.highlighted.is_none_or(|n| highlighted == n),
+                || format!("{known} recipes known, {highlighted} highlighted"),
+            )
+        }
     }
 }
 
@@ -932,8 +1208,37 @@ mod tests {
     use crate::harness::protocol::{Bind, ClickKind, Hand, OptionSet, Press};
 
     #[test]
+    fn parses_a_tick_wait() {
+        let steps = parse("[[step]]\nwait_ticks = 20").unwrap().steps;
+        assert_eq!(steps, [Step::WaitTicks(20)]);
+        assert!(!steps[0].runs_anywhere());
+    }
+
+    /// A script about a screen the join raises starts on the connect screen,
+    /// and waiting for a button works there.
+    #[test]
+    fn a_script_can_start_while_connecting() {
+        let parsed = parse(
+            "starts_connecting = true
+[[step]]
+expect = { button = \"Proceed\" }",
+        )
+        .unwrap();
+        assert!(parsed.starts_connecting);
+        assert!(parsed.steps[0].runs_anywhere());
+        assert!(
+            !parse(
+                "[[step]]
+wait_ms = 1"
+            )
+            .unwrap()
+            .starts_connecting
+        );
+    }
+
+    #[test]
     fn parses_every_step_kind() {
-        let steps = parse(
+        let Parsed { steps, .. } = parse(
             r#"
             [[step]]
             chat = "/give @s stone"
@@ -983,10 +1288,27 @@ mod tests {
             max_differing_pixels = 64
             [[step]]
             hold_packets = true
+            [[step]]
+            focus = false
+            [[step]]
+            screenshot = "chat"
+            keep_chat = true
             "#,
         )
         .unwrap();
-        assert_eq!(steps.len(), 23);
+        assert_eq!(steps.len(), 25);
+        assert_eq!(steps[23], Step::Run(Command::Focus { focused: false }));
+        assert!(steps.contains(&Step::Screenshot {
+            name: "inventory".into(),
+            keep_chat: false,
+        }));
+        assert_eq!(
+            steps[24],
+            Step::Screenshot {
+                name: "chat".into(),
+                keep_chat: true,
+            }
+        );
         assert_eq!(steps[20], Step::Run(Command::Deterministic));
         assert_eq!(
             steps[21],
@@ -1002,6 +1324,12 @@ mod tests {
                 shader_pack: None,
                 render_distance: None,
                 distant_terrain: None,
+                resource_pack: None,
+                show_subtitles: None,
+                chunk_fade: None,
+                inactivity_fps_limit: None,
+                skin_parts: None,
+                gui_scale: None,
             }))
         );
         assert_eq!(
@@ -1079,8 +1407,35 @@ mod tests {
     }
 
     #[test]
+    fn scripts_start_deterministic_unless_turned_off() {
+        assert!(parse("[[step]]\nwait_ms = 1").unwrap().deterministic);
+        assert!(
+            !parse("deterministic = false\n[[step]]\nwait_ms = 1")
+                .unwrap()
+                .deterministic
+        );
+    }
+
+    #[test]
+    fn scripts_start_without_chunk_fade() {
+        assert!(matches!(
+            start_commands(true).as_slice(),
+            [
+                Command::Option(OptionSet {
+                    chunk_fade: Some(0.0),
+                    ..
+                }),
+                Command::Deterministic
+            ]
+        ));
+        assert_eq!(start_commands(false).len(), 1);
+    }
+
+    #[test]
     fn frame_times_parse_and_sum_up_with_the_slowest_hundredth() {
-        let steps = parse("[[step]]\nframe_times = { ms = 5000 }").unwrap();
+        let steps = parse("[[step]]\nframe_times = { ms = 5000 }")
+            .unwrap()
+            .steps;
         assert_eq!(steps, [Step::FrameTimes(Duration::from_secs(5))]);
         // 198 frames of 10 ms and 2 of 50 ms: the 1% low is the slowest 2.
         let samples: Vec<FrameSample> = (0..200)

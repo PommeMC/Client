@@ -1,0 +1,45 @@
+# A baby villager is 0.49 wide (`Villager.BABY_DIMENSIONS`), not half the
+# adult's 0.6: a right click 0.2 off its centre reaches it, and it shakes its
+# head.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 1270.5 -60 0.5 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1270, -61, -2] }
+
+[[step]]
+chat = "/summon villager 1270.5 -60 -1.5 {Age:-24000,NoAI:1b,Tags:[\"baby_sizes\"]}"
+
+[[step]]
+expect = { entity = "villager", baby = true }
+
+[[step]]
+look_at = [1270.7, -59.5, -1.5]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { sound = "entity.villager.no" }
+
+[[step]]
+chat = "/kill @e[tag=baby_sizes]"

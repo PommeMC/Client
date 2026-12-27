@@ -1,60 +1,111 @@
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::f32::consts::{FRAC_PI_2, PI};
+use std::io::{self, Read};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
+use pomme_item::components::PotDecorations;
+use pomme_registry::DataRegistryKey;
+use pomme_registry::data::DecoratedPotPatternKey;
 use serde::Deserialize;
 
 use super::json_bundle::JsonBundle;
 use super::render_assets::{FaceTextures, LoadProgress, Tint};
-use crate::assets::{AssetId, AssetIndex, resolve_asset_path_with_packs};
-use crate::renderer::block_entity_model::{SkullKind, bake_skull_model};
+use crate::assets::AssetId;
+use crate::renderer::block_entity_model::{
+    POT_BASE_PARTS, SkullKind, bake_conduit_models, bake_decorated_pot_model, bake_shield_model,
+    bake_skull_model,
+};
 use crate::renderer::chunk::mesher::Colormap;
 use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
+use crate::resources::managers::ResourceManager;
+use crate::resources::{ResourceContent, ResourceId};
+use crate::world::block_entity::pottery_pattern;
 
-#[derive(Deserialize)]
-struct BlockstateFile {
-    variants: Option<HashMap<String, VariantEntry>>,
-    multipart: Option<Vec<MultipartCase>>,
+/// Source-pinned selections prepared before the model worker starts. Only
+/// content suppliers cross the thread boundary; parsing and baking stay there.
+pub(crate) struct ModelInputs {
+    pub(super) blockstates: BTreeMap<ResourceId, Vec<ResourceContent>>,
+    pub(crate) models: BTreeMap<ResourceId, ResourceContent>,
+    pub(crate) items: BTreeMap<ResourceId, ResourceContent>,
+    grass_colormap: Option<ResourceContent>,
+}
+
+impl ModelInputs {
+    pub(crate) fn prepare(resources: &dyn ResourceManager) -> io::Result<Self> {
+        // COMPAT: retain the existing shallow Minecraft blockstate scope;
+        // item definitions and models may use any namespace and folder.
+        let shallow_minecraft_json = |id: &ResourceId| {
+            id.namespace() == "minecraft"
+                && id.path().ends_with(".json")
+                && id
+                    .path()
+                    .split_once('/')
+                    .is_some_and(|(_, path)| !path.contains('/'))
+        };
+        let blockstates = resources
+            .list_resource_stacks("blockstates", &shallow_minecraft_json)?
+            .into_iter()
+            .map(|(id, stack)| (id, stack.into_iter().map(|r| r.content().clone()).collect()))
+            .collect();
+        let models = resources
+            .list_resources("models", &|id| id.path().ends_with(".json"))?
+            .into_iter()
+            .map(|(id, resource)| (id, resource.content().clone()))
+            .collect();
+        let items = resources
+            .list_resources("items", &|id| id.path().ends_with(".json"))?
+            .into_iter()
+            .map(|(id, resource)| (id, resource.content().clone()))
+            .collect();
+        let grass_colormap = resources
+            .get_resource(&crate::resources::resource_id!(
+                "minecraft:textures/colormap/grass.png"
+            ))?
+            .map(|resource| resource.content().clone());
+        Ok(Self {
+            blockstates,
+            models,
+            items,
+            grass_colormap,
+        })
+    }
+}
+
+pub(crate) fn read_model_json(content: &ResourceContent) -> Option<String> {
+    let mut text = String::new();
+    content.open().ok()?.read_to_string(&mut text).ok()?;
+    Some(text)
 }
 
 #[derive(Deserialize)]
+struct BlockstateFile {
+    variants: Option<HashMap<String, ModelRefs>>,
+    multipart: Option<Vec<MultipartCase>>,
+}
+
+/// A variant's or multipart case's model: one, or a weighted list.
+#[derive(Deserialize)]
 #[serde(untagged)]
-enum VariantEntry {
+enum ModelRefs {
     Single(ModelRef),
     Array(Vec<ModelRef>),
 }
 
-impl VariantEntry {
-    fn first(&self) -> Option<&ModelRef> {
+impl ModelRefs {
+    fn refs(&self) -> &[ModelRef] {
         match self {
-            VariantEntry::Single(r) => Some(r),
-            VariantEntry::Array(arr) => arr.first(),
+            ModelRefs::Single(r) => std::slice::from_ref(r),
+            ModelRefs::Array(arr) => arr,
         }
     }
 }
 
 #[derive(Deserialize)]
 struct MultipartCase {
-    apply: MultipartApply,
+    apply: ModelRefs,
     #[allow(dead_code)]
     when: Option<serde_json::Value>,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum MultipartApply {
-    Single(ModelRef),
-    Array(Vec<ModelRef>),
-}
-
-impl MultipartApply {
-    fn first(&self) -> Option<&ModelRef> {
-        match self {
-            MultipartApply::Single(r) => Some(r),
-            MultipartApply::Array(arr) => arr.first(),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -66,6 +117,12 @@ struct ModelRef {
     y: i32,
     #[serde(default)]
     uvlock: bool,
+    #[serde(default = "default_weight")]
+    weight: u32,
+}
+
+fn default_weight() -> u32 {
+    1
 }
 
 #[derive(Deserialize, Default, Clone)]
@@ -279,6 +336,37 @@ impl Direction {
         }
     }
 
+    /// Vanilla `Direction.from3DDataValue`: `abs(id % 6)`, Java's remainder.
+    pub fn from_3d(id: i32) -> Self {
+        Self::VALUES[(id % 6).unsigned_abs() as usize]
+    }
+
+    pub fn is_horizontal(self) -> bool {
+        self.axis() != 1
+    }
+
+    /// Vanilla `Direction.get2DDataValue`; -1 for up and down.
+    pub fn data_2d(self) -> i32 {
+        match self {
+            Direction::South => 0,
+            Direction::West => 1,
+            Direction::North => 2,
+            Direction::East => 3,
+            Direction::Down | Direction::Up => -1,
+        }
+    }
+
+    /// Vanilla `Direction.getCounterClockWise` about Y; up and down stay.
+    pub fn counter_clockwise(self) -> Self {
+        match self {
+            Direction::North => Direction::West,
+            Direction::West => Direction::South,
+            Direction::South => Direction::East,
+            Direction::East => Direction::North,
+            vertical => vertical,
+        }
+    }
+
     /// The index of the direction's axis: 0 for X, 1 for Y, 2 for Z.
     pub fn axis(self) -> usize {
         match self {
@@ -318,36 +406,6 @@ impl Direction {
         }
     }
 
-    fn rotate_y(self, degrees: i32) -> Self {
-        let steps = degrees.rem_euclid(360) / 90;
-        let mut d = self;
-        for _ in 0..steps {
-            d = match d {
-                Direction::North => Direction::East,
-                Direction::East => Direction::South,
-                Direction::South => Direction::West,
-                Direction::West => Direction::North,
-                other => other,
-            };
-        }
-        d
-    }
-
-    fn rotate_x(self, degrees: i32) -> Self {
-        let steps = degrees.rem_euclid(360) / 90;
-        let mut d = self;
-        for _ in 0..steps {
-            d = match d {
-                Direction::North => Direction::Down,
-                Direction::Down => Direction::South,
-                Direction::South => Direction::Up,
-                Direction::Up => Direction::North,
-                other => other,
-            };
-        }
-        d
-    }
-
     /// The default table's shade, for the item paths that bake it in; terrain
     /// looks its dimension's table up at mesh time instead.
     pub(crate) fn shade_light(&self) -> f32 {
@@ -381,9 +439,7 @@ impl Direction {
     }
 }
 
-// TODO: drop this once the serverbound packets carrying a face are
-// pomme-encoded.
-impl From<Direction> for azalea_core::direction::Direction {
+impl From<Direction> for pomme_protocol::serverbound::Direction {
     fn from(direction: Direction) -> Self {
         match direction {
             Direction::Down => Self::Down,
@@ -527,40 +583,82 @@ pub struct BakedModel {
     pub is_full_cube: bool,
 }
 
-#[derive(Clone)]
+/// Vanilla `WeightedVariants`: a state's models, one picked per block by
+/// weight (a single model is vanilla's `SingleVariant`).
+pub struct WeightedModels {
+    entries: Vec<(Arc<BakedModel>, u32)>,
+    total_weight: u32,
+}
+
+impl WeightedModels {
+    /// `None` for an empty list, as vanilla's codec refuses one.
+    fn new(entries: Vec<(Arc<BakedModel>, u32)>) -> Option<Self> {
+        let total_weight = entries.iter().map(|(_, weight)| weight).sum();
+        (!entries.is_empty()).then_some(Self {
+            entries,
+            total_weight,
+        })
+    }
+
+    /// The first model: vanilla's particle source, and what a caller with no
+    /// block position draws.
+    pub fn first(&self) -> &BakedModel {
+        &self.entries[0].0
+    }
+
+    /// The model `random` draws, asked for only when there's a choice; the
+    /// first without one.
+    pub fn pick_with(
+        &self,
+        random: impl FnOnce() -> Option<crate::util::JavaRandom>,
+    ) -> &BakedModel {
+        if self.entries.len() > 1
+            && let Some(mut random) = random()
+        {
+            self.pick(&mut random)
+        } else {
+            self.first()
+        }
+    }
+
+    /// `WeightedList.getRandomOrThrow` (its `Compact` selector; `Flat` picks
+    /// the same entry).
+    #[inline]
+    pub fn pick(&self, random: &mut crate::util::JavaRandom) -> &BakedModel {
+        let mut selection = random.next_int(self.total_weight as i32) as u32;
+        for (model, weight) in &self.entries {
+            if selection < *weight {
+                return model;
+            }
+            selection -= weight;
+        }
+        unreachable!("selection is below the total weight")
+    }
+
+    pub fn models(&self) -> impl Iterator<Item = &BakedModel> {
+        self.entries.iter().map(|(model, _)| &**model)
+    }
+}
+
 pub struct MultipartEntry {
     pub when: super::condition::Condition,
-    pub model: Arc<BakedModel>,
+    pub models: WeightedModels,
 }
 
 pub fn load_all_block_textures(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-    bundle: Option<&JsonBundle>,
+    inputs: &ModelInputs,
+    bundle: &JsonBundle,
 ) -> HashMap<String, FaceTextures> {
     let mut results = HashMap::new();
-    let mut model_cache = ModelLoader::new(bundle);
+    let mut model_cache = ModelLoader::new(Some(bundle));
 
-    for_each_blockstate(
-        jar_assets_dir,
-        asset_index,
-        packs,
-        bundle,
-        |block_name, blockstate| {
-            let model_ref = extract_default_model_ref(blockstate)?;
-            let resolved = resolve_model(
-                &model_ref.model,
-                jar_assets_dir,
-                asset_index,
-                &mut model_cache,
-                packs,
-            );
-            let face_textures = build_face_textures(block_name, &resolved.textures)?;
-            results.insert(block_name.to_string(), face_textures);
-            Some(())
-        },
-    );
+    for_each_blockstate(bundle, |block_name, blockstate| {
+        let model_ref = extract_default_model_ref(blockstate)?;
+        let resolved = resolve_model(&model_ref.model, inputs, &mut model_cache);
+        let face_textures = build_face_textures(block_name, &resolved.textures)?;
+        results.insert(block_name.to_string(), face_textures);
+        Some(())
+    });
 
     tracing::info!(
         "Loaded {} block texture mappings from vanilla assets",
@@ -569,107 +667,108 @@ pub fn load_all_block_textures(
     results
 }
 
-type BakedModelMap = HashMap<String, HashMap<String, Arc<BakedModel>>>;
-type MultipartMap = HashMap<String, Vec<MultipartEntry>>;
+pub(crate) struct BakedBlockstate {
+    pub(crate) variants: HashMap<String, Arc<WeightedModels>>,
+    pub(crate) multipart: Vec<MultipartEntry>,
+}
+
+pub(crate) type BakedModelMap = HashMap<String, Vec<BakedBlockstate>>;
 
 pub fn bake_all_models(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-    bundle: Option<&JsonBundle>,
+    inputs: &ModelInputs,
+    bundle: &JsonBundle,
     progress: Option<&LoadProgress>,
-) -> (BakedModelMap, MultipartMap) {
+) -> BakedModelMap {
     let mut results: BakedModelMap = HashMap::new();
-    let mut multipart_results: HashMap<String, Vec<MultipartEntry>> = HashMap::new();
-    let mut model_cache = ModelLoader::new(bundle);
+    let mut model_cache = ModelLoader::new(Some(bundle));
     let mut total = 0u32;
 
-    for_each_blockstate(
-        jar_assets_dir,
-        asset_index,
-        packs,
-        bundle,
-        |block_name, blockstate| {
-            total += 1;
-            LoadProgress::step(progress);
-            let mut variants_map: HashMap<String, Arc<BakedModel>> = HashMap::new();
-            // Variants (and multipart cases) naming the same model, rotation
-            // and uvlock share one bake. Per block, since tints are.
-            let mut shared: HashMap<(String, i32, i32, bool), Arc<BakedModel>> = HashMap::new();
-            let mut bake = |model_ref: &ModelRef| {
-                let key = (
-                    model_ref.model.clone(),
-                    model_ref.x,
-                    model_ref.y,
-                    model_ref.uvlock,
-                );
-                if let Some(baked) = shared.get(&key) {
-                    return Some(Arc::clone(baked));
-                }
-                let resolved = resolve_model(
-                    &model_ref.model,
-                    jar_assets_dir,
-                    asset_index,
-                    &mut model_cache,
-                    packs,
-                );
-                let mut baked =
-                    bake_resolved_model(&resolved, model_ref.x, model_ref.y, Tint::None)?;
-                apply_block_tints(&mut baked, block_name);
-                let baked = Arc::new(baked);
-                shared.insert(key, Arc::clone(&baked));
-                Some(baked)
-            };
+    for_each_blockstate(bundle, |block_name, blockstate| {
+        total += 1;
+        LoadProgress::step(progress);
+        let mut variants_map: HashMap<String, Arc<WeightedModels>> = HashMap::new();
+        let mut multipart_entries = Vec::new();
+        // Variants (and multipart cases) naming the same model, rotation
+        // and uvlock share one bake. Per block, since tints are.
+        let mut shared: HashMap<(String, i32, i32, bool), Arc<BakedModel>> = HashMap::new();
+        let mut bake = |model_ref: &ModelRef| {
+            let key = (
+                model_ref.model.clone(),
+                model_ref.x,
+                model_ref.y,
+                model_ref.uvlock,
+            );
+            if let Some(baked) = shared.get(&key) {
+                return Some(Arc::clone(baked));
+            }
+            let resolved = resolve_model(&model_ref.model, inputs, &mut model_cache);
+            let mut baked = bake_resolved_model(
+                &resolved,
+                model_ref.x,
+                model_ref.y,
+                model_ref.uvlock,
+                Tint::None,
+            )?;
+            apply_block_tints(&mut baked, block_name);
+            let baked = Arc::new(baked);
+            shared.insert(key, Arc::clone(&baked));
+            Some(baked)
+        };
 
-            if let Some(variants) = &blockstate.variants {
-                for (variant_key, variant_entry) in variants {
-                    if let Some(baked) = bake(variant_entry.first()?) {
-                        variants_map.insert(variant_key.clone(), baked);
-                    }
+        let mut bake_weighted = |refs: &ModelRefs| {
+            WeightedModels::new(
+                refs.refs()
+                    .iter()
+                    .filter_map(|model_ref| Some((bake(model_ref)?, model_ref.weight)))
+                    .collect(),
+            )
+        };
+
+        if let Some(variants) = &blockstate.variants {
+            for (variant_key, variant_entry) in variants {
+                if let Some(models) = bake_weighted(variant_entry) {
+                    variants_map.insert(variant_key.clone(), Arc::new(models));
                 }
-            } else if let Some(multipart) = &blockstate.multipart {
-                let mut entries = Vec::new();
-                for case in multipart {
-                    if let Some(baked) = bake(case.apply.first()?) {
-                        match super::condition::Condition::parse(case.when.as_ref()) {
-                            Ok(when) => entries.push(MultipartEntry { when, model: baked }),
-                            Err(error) => {
-                                tracing::warn!(block_name, %error, "Invalid multipart selector")
-                            }
+            }
+        } else if let Some(multipart) = &blockstate.multipart {
+            let mut entries = Vec::new();
+            for case in multipart {
+                if let Some(models) = bake_weighted(&case.apply) {
+                    match super::condition::Condition::parse(case.when.as_ref()) {
+                        Ok(when) => entries.push(MultipartEntry { when, models }),
+                        Err(error) => {
+                            tracing::warn!(block_name, %error, "Invalid multipart selector")
                         }
                     }
                 }
-                if !entries.is_empty() {
-                    multipart_results.insert(block_name.to_string(), entries);
-                }
             }
+            multipart_entries = entries;
+        }
 
-            if !variants_map.is_empty() {
-                results.insert(block_name.to_string(), variants_map);
-            }
-            Some(())
-        },
-    );
+        if !variants_map.is_empty() || !multipart_entries.is_empty() {
+            results
+                .entry(block_name.to_string())
+                .or_default()
+                .push(BakedBlockstate {
+                    variants: variants_map,
+                    multipart: multipart_entries,
+                });
+        }
+        Some(())
+    });
 
     let mut missing_names: Vec<String> = Vec::new();
-    for_each_blockstate(
-        jar_assets_dir,
-        asset_index,
-        packs,
-        bundle,
-        |block_name, _| {
-            if !results.contains_key(block_name)
-                && !multipart_results.contains_key(block_name)
-                && !crate::world::block_entity::is_block_entity_block(block_name)
-                && !crate::world::block_entity::is_invisible_block(block_name)
-            {
-                missing_names.push(block_name.to_string());
-            }
-            Some(())
-        },
-    );
+    for_each_blockstate(bundle, |block_name, _| {
+        if !results.contains_key(block_name)
+            && !crate::world::block_entity::is_block_entity_block(block_name)
+            && !crate::world::block_entity::is_invisible_block(block_name)
+        {
+            missing_names.push(block_name.to_string());
+        }
+        Some(())
+    });
     missing_names.sort();
-    let baked_count = results.len() + multipart_results.len();
+    let baked_count = results.len();
     tracing::info!(
         "Baked models for {}/{} blocks ({} unhandled)",
         baked_count,
@@ -679,7 +778,7 @@ pub fn bake_all_models(
     if !missing_names.is_empty() {
         tracing::warn!("Unhandled baked models: {}", missing_names.join(", "));
     }
-    (results, multipart_results)
+    results
 }
 
 pub struct BakedItemModels {
@@ -689,6 +788,13 @@ pub struct BakedItemModels {
     pub(crate) gui_transforms: HashMap<String, DisplayTransform>,
     pub ground_transforms: HashMap<String, Mat4>,
     pub tint_sources: HashMap<String, Vec<ItemTintSource>>,
+    /// Each decoded item definition's model tree, by its key.
+    pub trees: HashMap<String, super::item_model::ItemModelTree>,
+    /// The definitions whose `bundle/has_selected_item` composes the selected
+    /// stack, with layers baked under `selected_bundle_layer_key`.
+    pub bundle_selections: HashSet<String>,
+    /// Vanilla `GrassColor.getDefaultColor`, as ARGB.
+    pub default_grass_color: u32,
 }
 
 /// Vanilla 26.2 item-model tint sources. Colors keep the codec's full packed
@@ -702,35 +808,8 @@ pub enum ItemTintSource {
     Dye { default: u32 },
     Firework { default: u32 },
     Potion { default: u32 },
-    MapColor { default: u32 },
     CustomModelData { index: usize, default: u32 },
     Team { default: u32 },
-}
-
-/// Every `minecraft/items/*.json` name across the jar and the active packs,
-/// so a pack can add an item, not only replace one. Vanilla walks every pack
-/// in `FallbackResourceManager`.
-pub(super) fn item_definition_names(
-    jar_assets_dir: &Path,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-) -> std::collections::BTreeSet<String> {
-    let pack_dirs = packs
-        .into_iter()
-        .flat_map(|packs| packs.active_pack_dirs())
-        .map(|dir| dir.join("assets"));
-    std::iter::once(jar_assets_dir.to_path_buf())
-        .chain(pack_dirs)
-        .filter_map(|root| std::fs::read_dir(root.join("minecraft").join("items")).ok())
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            entry
-                .file_name()
-                .to_str()?
-                .strip_suffix(".json")
-                .map(str::to_owned)
-        })
-        .collect()
 }
 
 fn opaque(color: u32) -> u32 {
@@ -799,6 +878,11 @@ fn parse_item_tint_sources(
                 "constant" => Ok(ItemTintSource::Constant(opaque(required_color(
                     value, "value",
                 )?))),
+                // Assets through 26.2: the `map_color` component this read left
+                // the game in 26.3, so the tint is always its default.
+                "map_color" => Ok(ItemTintSource::Constant(opaque(required_color(
+                    value, "default",
+                )?))),
                 "grass" => Ok(ItemTintSource::Grass {
                     color: opaque(grass_colormap.rgb(
                         required_unit_float(value, "temperature")?,
@@ -812,9 +896,6 @@ fn parse_item_tint_sources(
                     default: required_color(value, "default")?,
                 }),
                 "potion" => Ok(ItemTintSource::Potion {
-                    default: required_color(value, "default")?,
-                }),
-                "map_color" => Ok(ItemTintSource::MapColor {
                     default: required_color(value, "default")?,
                 }),
                 "custom_model_data" => {
@@ -842,10 +923,18 @@ fn parse_item_tint_sources(
         .collect()
 }
 
+/// The key `blockstates/(glow_)item_frame.json`'s model for `map=false`
+/// bakes under: its path behind a `#`, which no item definition's id holds.
+pub fn item_frame_model_key(glow: bool) -> &'static str {
+    if glow {
+        "#block/glow_item_frame"
+    } else {
+        "#block/item_frame"
+    }
+}
+
 pub fn bake_item_models(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
+    inputs: &ModelInputs,
     bundle: Option<&JsonBundle>,
     progress: Option<&LoadProgress>,
 ) -> BakedItemModels {
@@ -855,14 +944,17 @@ pub fn bake_item_models(
     let mut gui_transforms: HashMap<String, DisplayTransform> = HashMap::new();
     let mut ground_transforms: HashMap<String, Mat4> = HashMap::new();
     let mut tint_sources: HashMap<String, Vec<ItemTintSource>> = HashMap::new();
-    let grass_colormap = Colormap::load(
-        jar_assets_dir,
-        asset_index,
-        "minecraft/textures/colormap/grass.png",
-        packs,
-    );
+    let mut trees = HashMap::new();
+    let mut bundle_selections = HashSet::new();
+    let grass_colormap = Colormap::from_content(inputs.grass_colormap.as_ref());
     let mut model_cache = ModelLoader::new(bundle);
+    model_cache.models.insert(
+        MISSING_MODEL.to_owned(),
+        serde_json::from_str(MISSING_MODEL_JSON).ok(),
+    );
 
+    // TODO: a part whose model no pack has bakes nothing; vanilla swaps in
+    // the missing model (`ModelDiscovery.getReferencedModel`).
     let mut bake = |name: &str, parts: &[ModelPart]| {
         let mut merged: Option<BakedModel> = None;
         let mut item_tints = Vec::new();
@@ -874,13 +966,7 @@ pub fn bake_item_models(
         let mut gui_transform: Option<DisplayTransform> = None;
         let mut gui_light: Option<GuiLight> = None;
         for part in parts {
-            let resolved = resolve_model(
-                &part.path,
-                jar_assets_dir,
-                asset_index,
-                &mut model_cache,
-                packs,
-            );
+            let resolved = resolve_model(&part.path, inputs, &mut model_cache);
             match ground_transform {
                 None => ground_transform = Some(resolved.ground_transform),
                 Some(existing) if existing.abs_diff_eq(resolved.ground_transform, 1.0e-6) => {}
@@ -905,13 +991,9 @@ pub fn bake_item_models(
                     part.path
                 ),
             }
-            let part_tints = match parse_item_tint_sources(&part.tints, &grass_colormap) {
-                Ok(tints) => tints,
-                Err(error) => {
-                    tracing::error!("Couldn't parse item model '{name}': {error}");
-                    return;
-                }
-            };
+            // Checked when the definition decoded.
+            let part_tints =
+                parse_item_tint_sources(&part.tints, &grass_colormap).unwrap_or_default();
             let tint_base = item_tints.len() as u32;
             // A generated flat item may have several layers. Vanilla assigns
             // tint index N to layerN, so keep every layer in order instead of
@@ -934,7 +1016,7 @@ pub fn bake_item_models(
                 item_tints.extend(part_tints);
                 break;
             }
-            let Some(mut baked) = bake_resolved_model(&resolved, 0, 0, Tint::None) else {
+            let Some(mut baked) = bake_resolved_model(&resolved, 0, 0, false, Tint::None) else {
                 continue;
             };
             for quad in &mut baked.quads {
@@ -978,82 +1060,155 @@ pub fn bake_item_models(
         }
     };
 
-    let item_names = match bundle {
-        Some(bundle) => bundle.item_names().to_vec(),
-        None => item_definition_names(jar_assets_dir, packs)
-            .into_iter()
-            .collect(),
-    };
-    for item_name in &item_names {
+    for (id, content) in &inputs.items {
         LoadProgress::step(progress);
+        let Some(item_name) = item_definition_key(id) else {
+            continue;
+        };
         let item_name = item_name.as_str();
-        let item_asset_key = format!("minecraft/items/{item_name}.json");
-        let Some(contents) = read_json(bundle, &item_asset_key, || {
-            Some(resolve_asset_path_with_packs(
-                jar_assets_dir,
-                asset_index,
-                &item_asset_key,
-                packs,
-            ))
-        }) else {
+        let Some(contents) = read_json(bundle, id, || Some(content)) else {
             continue;
         };
         let Ok(json): Result<serde_json::Value, _> = serde_json::from_str(&contents) else {
             continue;
         };
 
-        let parts = collect_model_parts(&json);
-        if parts.is_empty() {
-            continue;
-        }
-        bake(item_name, &parts);
-        for (charge, node) in charge_type_cases(&json) {
-            let mut parts = Vec::new();
-            collect_parts_from_node(node, None, &mut parts);
-            bake(&charge_model_key(item_name, charge), &parts);
+        // `ClientItemInfoLoader` drops a definition that doesn't decode, which
+        // then draws the missing model.
+        // TODO: its `ClientItem.Properties` (`hand_animation_on_swap`,
+        // `swap_animation_scale`, `oversized_in_gui`).
+        let tree = super::item_model::ItemModelTree::parse(item_name, &json).and_then(|tree| {
+            tree.parts()
+                .iter()
+                .try_for_each(|part| {
+                    parse_item_tint_sources(&part.tints, &grass_colormap).map(drop)
+                })
+                .map(|()| tree)
+        });
+        let mut tree = match tree {
+            Ok(tree) => tree,
+            Err(error) => {
+                tracing::error!("Couldn't parse item definition '{item_name}': {error}");
+                continue;
+            }
+        };
+        for (key, parts) in tree.meshes() {
+            if !parts.is_empty() {
+                bake(&key, &parts);
+            }
         }
         // The bundle's selected-item model composes these around the
         // selected stack at draw time.
-        if let Some(layers) = selected_bundle_layers(&json) {
+        if let Some(layers) = tree.selected_bundle_layers() {
             for (front, parts) in [false, true].into_iter().zip(&layers) {
-                bake(&selected_bundle_layer_key(item_name, front), parts);
+                if !parts.is_empty() {
+                    bake(&selected_bundle_layer_key(item_name, front), parts);
+                }
             }
+            bundle_selections.insert(item_name.to_owned());
         }
+        trees.insert(item_name.to_string(), tree);
     }
 
-    // The mesh comes from the special renderer, but the chest's display
-    // transforms live in `item/template_chest` like any other item's.
-    let chest = resolve_model(
-        "item/template_chest",
-        jar_assets_dir,
-        asset_index,
-        &mut model_cache,
-        packs,
+    bake(
+        MISSING_ITEM,
+        &[ModelPart {
+            path: MISSING_MODEL.to_owned(),
+            transform: None,
+            tints: Vec::new(),
+        }],
     );
-    item_models.insert(
-        "chest".to_string(),
+
+    // Special renderers' meshes, with their display transforms from the
+    // item's `base` model like any other item's.
+    let mut register_special = |name: &str, base: &ResolvedModel, model: BakedModel| {
+        item_models.insert(name.to_string(), model);
+        gui_transforms.insert(name.to_string(), base.gui_transform);
+        ground_transforms.insert(name.to_string(), base.ground_transform);
+        flat_keys.remove(name);
+    };
+
+    let chest = resolve_model("item/template_chest", inputs, &mut model_cache);
+    register_special(
+        "chest",
+        &chest,
         bake_chest_item_model(chest.gui_transform, chest.gui_light),
     );
-    gui_transforms.insert("chest".to_string(), chest.gui_transform);
-    ground_transforms.insert("chest".to_string(), chest.ground_transform);
-    flat_keys.remove("chest");
 
     for kind in SkullKind::ALL {
-        let (name, _) = kind.item_and_texture();
+        let name = kind.item_name();
+        let texture = kind.texture();
+        let texture = texture
+            .path()
+            .strip_prefix("textures/")
+            .and_then(|path| path.strip_suffix(".png"))
+            .unwrap_or_default();
         // The item's `base` in `items/<name>.json`.
         let base = if kind == SkullKind::Dragon {
             "item/dragon_head"
         } else {
             "item/template_skull"
         };
-        let base = resolve_model(base, jar_assets_dir, asset_index, &mut model_cache, packs);
-        item_models.insert(
-            name.to_string(),
-            bake_skull_item_model(kind, base.gui_transform, base.gui_light),
+        let base = resolve_model(base, inputs, &mut model_cache);
+        // `SkullSpecialRenderer`'s transformation: translate (0.5, 0, 0.5),
+        // then 180 degrees about x.
+        let item = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5)) * Mat4::from_rotation_x(PI);
+        let model = bake_entity_item_model(
+            &bake_skull_model(kind),
+            item,
+            texture,
+            kind.texture_size(),
+            base.gui_transform,
+            base.gui_light,
         );
-        gui_transforms.insert(name.to_string(), base.gui_transform);
-        ground_transforms.insert(name.to_string(), base.ground_transform);
-        flat_keys.remove(name);
+        register_special(name, &base, model);
+    }
+
+    // `ShieldSpecialRenderer` with its default transformation, scale
+    // (1, -1, -1).
+    // TODO: banner patterns (`Sheets.SHIELD_BASE` under the pattern layers)
+    // and the enchantment glint.
+    let shield = resolve_model("item/shield", inputs, &mut model_cache);
+    let model = bake_entity_item_model(
+        &bake_shield_model(),
+        Mat4::from_scale(Vec3::new(1.0, -1.0, -1.0)),
+        "entity/shield/shield_base_nopattern",
+        (64, 64),
+        shield.gui_transform,
+        shield.gui_light,
+    );
+    register_special("shield", &shield, model);
+
+    // `ConduitSpecialRenderer`, under the item's own translation.
+    let conduit = resolve_model("item/conduit", inputs, &mut model_cache);
+    let [shell, ..] = bake_conduit_models();
+    let model = bake_entity_item_model(
+        &shell,
+        Mat4::from_translation(Vec3::splat(0.5)),
+        "entity/conduit/base",
+        (32, 16),
+        conduit.gui_transform,
+        conduit.gui_light,
+    );
+    register_special("conduit", &conduit, model);
+
+    // `DecoratedPotSpecialRenderer` with the blank sides; `pot_item_variant`
+    // gives the stacks with sherds theirs.
+    let pot = resolve_model("item/decorated_pot", inputs, &mut model_cache);
+    register_special(
+        "decorated_pot",
+        &pot,
+        bake_decorated_pot_item_model(pot.gui_transform, pot.gui_light),
+    );
+
+    // `BlockStateDefinitions.getItemFrameFakeState`'s models, which
+    // `ItemFrameRenderer` draws the frame with.
+    for glow in [false, true] {
+        let key = item_frame_model_key(glow);
+        let resolved = resolve_model(key.trim_start_matches('#'), inputs, &mut model_cache);
+        if let Some(baked) = bake_resolved_model(&resolved, 0, 0, false, Tint::None) {
+            item_models.insert(key.to_string(), baked);
+        }
     }
 
     tracing::info!(
@@ -1069,22 +1224,23 @@ pub fn bake_item_models(
         gui_transforms,
         ground_transforms,
         tint_sources,
+        trees,
+        bundle_selections,
+        default_grass_color: opaque(grass_colormap.rgb(0.5, 1.0)),
     }
 }
 
-/// `SkullSpecialRenderer` as a mesh: the skull model under the item's
-/// `transformation` (translate (0.5, 0, 0.5), then 180 degrees about x), each
-/// face lit by its own normal as the GUI's item lighting does.
-fn bake_skull_item_model(
-    kind: SkullKind,
+/// A special renderer's entity model as an item mesh: `model` under the
+/// item's `transformation`, each face lit by its own normal as the GUI's item
+/// lighting does.
+fn bake_entity_item_model(
+    model: &crate::renderer::entity_model::BakedEntityModel,
+    item: Mat4,
+    texture: &str,
+    (tex_w, tex_h): (u32, u32),
     gui: DisplayTransform,
     gui_light: GuiLight,
 ) -> BakedModel {
-    let model = bake_skull_model(kind);
-    let (_, texture) = kind.item_and_texture();
-    let (tex_w, tex_h) = kind.texture_size();
-    let item = Mat4::from_translation(Vec3::new(0.5, 0.0, 0.5))
-        * Mat4::from_rotation_x(std::f32::consts::PI);
     let (l0, l1) = gui_lights(gui_light);
     let transforms = model.compute_part_transforms(&PartAnim::default());
     let mut quads = Vec::new();
@@ -1121,6 +1277,131 @@ fn bake_skull_item_model(
                     ambient_occlusion: true,
                 });
             }
+        }
+    }
+    BakedModel {
+        quads,
+        is_full_cube: false,
+    }
+}
+
+/// The mesh key of a decorated pot item with sherds: each side's pattern
+/// name, back, left, right then front, or none. A pot with none is the
+/// plain item's.
+const POT_ITEM_VARIANT: &str = "decorated_pot#";
+
+const POT_SIDE_TEXTURE: &str = "entity/decorated_pot/decorated_pot_side";
+
+/// A side's pattern name, empty for none.
+fn side_pattern(item: &pomme_item::ItemStack) -> String {
+    item.as_present()
+        .and_then(pottery_pattern)
+        .map(|pattern| pattern.path().to_owned())
+        .unwrap_or_default()
+}
+
+/// `DecoratedPotPatterns.registerWithDefaultAsset`'s texture for `pattern`.
+fn pattern_texture(pattern: &str) -> String {
+    format!("entity/decorated_pot/{pattern}_pottery_pattern")
+}
+
+/// `DecoratedPotSpecialRenderer`'s mesh for `decorations`, if it isn't the
+/// plain pot's.
+// TODO: a server's own patterns and `asset_id`s, which item drawing has no
+// registries to read; each side takes its pattern's default asset.
+pub fn pot_item_key(decorations: &PotDecorations) -> Option<String> {
+    let patterns = decorations.sides.each_ref().map(side_pattern);
+    patterns
+        .iter()
+        .any(|pattern| !pattern.is_empty())
+        .then(|| format!("{POT_ITEM_VARIANT}{}", patterns.join(",")))
+}
+
+/// The pot item the mesh `name` is of, for what it shares with the plain
+/// pot's.
+pub fn pot_item_base(name: &str) -> &str {
+    if name.starts_with(POT_ITEM_VARIANT) {
+        "decorated_pot"
+    } else {
+        name
+    }
+}
+
+/// Every pattern texture a pot item's sides may take.
+pub static POT_PATTERN_TEXTURES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    DecoratedPotPatternKey::ALL
+        .iter()
+        .map(|pattern| pattern_texture(pattern.clone().into_ident().path()))
+        .collect()
+});
+
+/// The plain pot mesh with the sides of the variant `key`: its last four
+/// quads are the front, back, left and right sides.
+pub fn pot_item_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
+    let patterns: Vec<_> = key.strip_prefix(POT_ITEM_VARIANT)?.split(',').collect();
+    let [back, left, right, front] = patterns[..] else {
+        return None;
+    };
+    let mut model = plain.clone();
+    let sides = model.quads.len().checked_sub(4)?;
+    for (quad, pattern) in model.quads[sides..]
+        .iter_mut()
+        .zip([front, back, left, right])
+    {
+        quad.texture = TextureId::intern(&if pattern.is_empty() {
+            POT_SIDE_TEXTURE.to_owned()
+        } else {
+            pattern_texture(pattern)
+        });
+    }
+    Some(model)
+}
+
+/// `DecoratedPotRenderer`'s model as an item mesh, untransformed: the base
+/// parts in the base texture, the sides in the blank side's.
+fn bake_decorated_pot_item_model(gui: DisplayTransform, gui_light: GuiLight) -> BakedModel {
+    const BASE: &str = "entity/decorated_pot/decorated_pot_base";
+    const SIDE: &str = POT_SIDE_TEXTURE;
+    let (l0, l1) = gui_lights(gui_light);
+    let model = bake_decorated_pot_model();
+    let transforms = model.compute_part_transforms(&PartAnim::default());
+    let mut quads = Vec::new();
+    for (part, (&(start, count), transform)) in
+        model.part_ranges.iter().zip(&transforms).enumerate()
+    {
+        let texture = TextureId::intern(if part < POT_BASE_PARTS { BASE } else { SIDE });
+        let vertices = &model.vertices[start as usize..(start + count) as usize];
+        for face in vertices.as_chunks::<6>().0 {
+            // A face's triangles are corners 0, 1, 2 and 0, 2, 3.
+            let corners = [face[0], face[1], face[2], face[5]];
+            let mut positions =
+                corners.map(|vertex| transform.transform_point3(Vec3::from(vertex.position)));
+            let mut uvs = corners.map(|vertex| vertex.tex_coords.map(|uv| f32::from(uv) / 65535.0));
+            let outward = transform.transform_vector3(Vec3::new(
+                f32::from(face[0].normal[0]),
+                f32::from(face[0].normal[1]),
+                f32::from(face[0].normal[2]),
+            ));
+            let mut normal = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
+            // Item meshes cull back faces, so wind each face outward.
+            if normal.dot(outward) < 0.0 {
+                positions.reverse();
+                uvs.reverse();
+                normal = -normal;
+            }
+            let n_gui = transform_gui_normal(normal.normalize_or_zero().to_array(), gui);
+            quads.push(BakedQuad {
+                positions: positions.map(|p| p.to_array()),
+                uvs,
+                texture,
+                cullface: None,
+                tint: super::render_assets::Tint::None,
+                tint_index: None,
+                shade_light: lambert_shade(n_gui, l0, l1),
+                shade_face: None,
+                emission: 0,
+                ambient_occlusion: true,
+            });
         }
     }
     BakedModel {
@@ -1191,7 +1472,7 @@ fn items_3d_lights() -> ([f32; 3], [f32; 3]) {
     let pose = Mat4::from_scale(Vec3::new(1.0, -1.0, 1.0))
         * Mat4::from_rotation_y(1.0821041)
         * Mat4::from_rotation_x(3.2375858)
-        * Mat4::from_rotation_y(-std::f32::consts::PI / 8.0)
+        * Mat4::from_rotation_y(-PI / 8.0)
         * Mat4::from_rotation_x(2.3561945);
     let transform = |x: f32, y: f32, z: f32| {
         pose.transform_vector3(Vec3::new(x, y, z).normalize())
@@ -1201,8 +1482,7 @@ fn items_3d_lights() -> ([f32; 3], [f32; 3]) {
 }
 
 fn items_flat_lights() -> ([f32; 3], [f32; 3]) {
-    let pose =
-        Mat4::from_rotation_y(-std::f32::consts::PI / 8.0) * Mat4::from_rotation_x(2.3561945);
+    let pose = Mat4::from_rotation_y(-PI / 8.0) * Mat4::from_rotation_x(2.3561945);
     let transform = |x: f32, y: f32, z: f32| {
         pose.transform_vector3(Vec3::new(x, y, z).normalize())
             .to_array()
@@ -1367,152 +1647,64 @@ struct FaceSpec {
     shade: f32,
 }
 
-struct ModelPart {
-    path: String,
-    transform: Option<Mat4>,
-    tints: Vec<serde_json::Value>,
-}
-
-/// Model references to bake for one item. `minecraft:composite` contributes
-/// every child, with the children's `transformation`s composed parent-to-child
-/// (vanilla `CompositeModel.Unbaked.bake`); anything else keeps the old
-/// first-model-string heuristic, which for select/condition trees picks one
-/// representative state.
-fn collect_model_parts(json: &serde_json::Value) -> Vec<ModelPart> {
-    let mut parts = Vec::new();
-    let Some(root) = json.get("model").map(default_stack_branch) else {
-        return parts;
-    };
-    collect_parts_from_node(root, None, &mut parts);
-    if !parts.is_empty() {
-        return parts;
-    }
-    if let Some(node) = find_first_item_model_node(root)
-        && let Some(path) = node.get("model").and_then(|value| value.as_str())
-    {
-        parts.push(ModelPart {
-            path: strip_mc_prefix(path).to_string(),
-            transform: None,
-            tints: node
-                .get("tints")
-                .and_then(|value| value.as_array())
-                .cloned()
-                .unwrap_or_default(),
-        });
-    } else if let Some(path) = first_model_ref(root) {
-        // A special renderer's `base` carries its transforms but no tints.
-        parts.push(ModelPart {
-            path,
-            transform: None,
-            tints: Vec::new(),
-        });
-    }
-    parts
-}
-
-fn find_first_item_model_node(json: &serde_json::Value) -> Option<&serde_json::Value> {
-    match json {
-        serde_json::Value::Object(map) => {
-            if map
-                .get("type")
-                .and_then(serde_json::Value::as_str)
-                .map(strip_mc_prefix)
-                == Some("model")
-                && map
-                    .get("model")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some()
-            {
-                return Some(json);
-            }
-            map.values().find_map(find_first_item_model_node)
-        }
-        serde_json::Value::Array(values) => values.iter().find_map(find_first_item_model_node),
-        _ => None,
-    }
-}
-
-/// The branch of an item definition's `model` node that a stack without
-/// the components its `select`s read resolves to. Vanilla `SelectItemModel`
-/// takes the `fallback` when no case matches, and `TrimMaterialProperty`
-/// (no `trim`), `Charge` (no `charged_projectiles`, `NONE`) and
-/// `ItemBlockState` (no `block_state`) never match for a plain stack.
-///
-/// A loaded crossbow's `charge_type` cases bake separately (see
-/// [`charge_model_key`]).
-///
-/// TODO: this branch still draws for loaded crossbows outside first person
-/// and GUI icons (dropped items, third person, the bundle tooltip, chat
-/// hovers), and for trimmed armor, which also needs the
-/// `paletted_permutations` atlas source for its trim textures.
-fn default_stack_branch(mut node: &serde_json::Value) -> &serde_json::Value {
-    const COMPONENT_PROPERTIES: [&str; 3] = ["trim_material", "charge_type", "block_state"];
-    while node_type(node) == Some("select")
-        && node_property(node).is_some_and(|property| COMPONENT_PROPERTIES.contains(&property))
-        && let Some(fallback) = node.get("fallback")
-    {
-        node = fallback;
-    }
-    node
-}
-
-/// First `model` reference in an item definition, falling back to a special
-/// renderer's `base`.
-pub fn first_item_model_ref(json: &serde_json::Value) -> Option<String> {
-    first_model_ref(json.get("model").map_or(json, default_stack_branch))
-}
-
-fn first_model_ref(node: &serde_json::Value) -> Option<String> {
-    find_first_model_string(node)
-        .or_else(|| find_first_string_for_key(node, "base"))
-        .map(|path| strip_mc_prefix(&path).to_string())
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct ModelPart {
+    pub(super) path: String,
+    pub(super) transform: Option<Mat4>,
+    pub(super) tints: Vec<serde_json::Value>,
 }
 
 /// An item-model node's `type`, without the `minecraft:` prefix.
-fn node_type(node: &serde_json::Value) -> Option<&str> {
+pub(super) fn node_type(node: &serde_json::Value) -> Option<&str> {
     node.get("type")
         .and_then(|t| t.as_str())
         .map(strip_mc_prefix)
 }
 
-/// The item-model key a root `minecraft:charge_type` select's case bakes
-/// under, for a stack loaded with `charge` (vanilla `Charge`: `arrow` or
-/// `rocket`).
-pub fn charge_model_key(item_name: &str, charge: &str) -> String {
-    format!("__pomme_{item_name}_charge_{charge}")
-}
-
-/// Each `when` of an item definition's root `minecraft:charge_type` select,
-/// with its model node.
-fn charge_type_cases(json: &serde_json::Value) -> Vec<(&str, &serde_json::Value)> {
-    let Some(root) = json.get("model").filter(|root| {
-        node_type(root) == Some("select") && node_property(root) == Some("charge_type")
-    }) else {
-        return Vec::new();
-    };
-    let cases = root.get("cases").and_then(serde_json::Value::as_array);
-    cases
-        .into_iter()
-        .flatten()
-        .filter_map(|case| Some((case.get("when")?, case.get("model")?)))
-        .flat_map(|(when, model)| {
-            let whens = match when {
-                serde_json::Value::Array(whens) => whens.iter().collect(),
-                when => vec![when],
-            };
-            whens
-                .into_iter()
-                .filter_map(serde_json::Value::as_str)
-                .map(move |when| (when, model))
-        })
-        .collect()
-}
-
 /// A select or condition node's `property`, without the `minecraft:` prefix.
-fn node_property(node: &serde_json::Value) -> Option<&str> {
+pub(super) fn node_property(node: &serde_json::Value) -> Option<&str> {
     node.get("property")
         .and_then(serde_json::Value::as_str)
         .map(strip_mc_prefix)
+}
+
+/// The key the missing item model bakes under, drawn for an `item_model`
+/// no pack defines (`ModelManager.getItemModel`); no item definition's id
+/// starts with a `#`.
+pub const MISSING_ITEM: &str = "#missing";
+
+/// Vanilla `MissingCuboidModel.LOCATION`.
+pub const MISSING_MODEL: &str = "builtin/missing";
+
+/// Vanilla `MissingCuboidModel.missingModel`: a full cube with the missing
+/// texture on every face, and no display transforms.
+const MISSING_MODEL_JSON: &str = r##"{
+    "textures": {"particle": "#missingno", "missingno": "missingno"},
+    "elements": [{
+        "from": [0, 0, 0],
+        "to": [16, 16, 16],
+        "faces": {
+            "down": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "up": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "north": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "south": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "west": {"uv": [0, 0, 16, 16], "texture": "#missingno"},
+            "east": {"uv": [0, 0, 16, 16], "texture": "#missingno"}
+        }
+    }]
+}"##;
+
+/// An item definition's key: its id (`assets/<namespace>/items/<path>.json`)
+/// as `Identifier.toShortString` writes it, the path alone in `minecraft`.
+pub fn item_definition_key(id: &ResourceId) -> Option<String> {
+    let path = id.path().strip_prefix("items/")?.strip_suffix(".json")?;
+    Some(
+        crate::assets::AssetId {
+            namespace: id.namespace(),
+            path,
+        }
+        .canonical(),
+    )
 }
 
 /// The item-model key the bundle's selected layers bake under: behind the
@@ -1522,93 +1714,11 @@ pub fn selected_bundle_layer_key(item_name: &str, front: bool) -> String {
     format!("__pomme_{item_name}_selected_{side}")
 }
 
-/// The `on_true` of a `minecraft:bundle/has_selected_item` condition in an
-/// item definition, split around its `minecraft:bundle/selected_item`
-/// placeholder into the layers drawn behind and in front of the selected
-/// stack (vanilla `BundleSelectedItemSpecialRenderer`).
-fn selected_bundle_layers(json: &serde_json::Value) -> Option<[Vec<ModelPart>; 2]> {
-    fn find_condition(node: &serde_json::Value) -> Option<&serde_json::Value> {
-        let is_condition = node_type(node) == Some("condition")
-            && node_property(node) == Some("bundle/has_selected_item");
-        if is_condition {
-            return Some(node);
-        }
-        match node {
-            serde_json::Value::Object(map) => map.values().find_map(find_condition),
-            serde_json::Value::Array(items) => items.iter().find_map(find_condition),
-            _ => None,
-        }
-    }
-    let on_true = find_condition(json.get("model")?)?.get("on_true")?;
-    let children: Vec<&serde_json::Value> = match node_type(on_true) {
-        Some("composite") => on_true.get("models")?.as_array()?.iter().collect(),
-        _ => vec![on_true],
-    };
-    let split = children
-        .iter()
-        .position(|child| node_type(child) == Some("bundle/selected_item"))?;
-    let transform = on_true
-        .get("transformation")
-        .and_then(parse_item_transformation);
-    let mut layers = [Vec::new(), Vec::new()];
-    for (i, child) in children.iter().enumerate() {
-        if i != split {
-            collect_parts_from_node(child, transform, &mut layers[usize::from(i > split)]);
-        }
-    }
-    Some(layers)
-}
-
-fn collect_parts_from_node(
-    node: &serde_json::Value,
-    parent_transform: Option<Mat4>,
-    parts: &mut Vec<ModelPart>,
-) {
-    let own_transform = match node.get("transformation") {
-        Some(value) => match parse_item_transformation(value) {
-            Some(transform) => Some(transform),
-            None => {
-                tracing::warn!("Skipping item-model part with unsupported transformation encoding");
-                return;
-            }
-        },
-        None => None,
-    };
-    let transform = match (parent_transform, own_transform) {
-        (Some(parent), Some(own)) => Some(parent * own),
-        (parent, own) => parent.or(own),
-    };
-    match node_type(node) {
-        Some("composite") => {
-            if let Some(models) = node.get("models").and_then(|m| m.as_array()) {
-                for child in models {
-                    collect_parts_from_node(child, transform, parts);
-                }
-            }
-        }
-        Some("model") => {
-            if let Some(path) = node.get("model").and_then(|m| m.as_str()) {
-                parts.push(ModelPart {
-                    path: strip_mc_prefix(path).to_string(),
-                    transform,
-                    tints: node
-                        .get("tints")
-                        .and_then(|value| value.as_array())
-                        .cloned()
-                        .unwrap_or_default(),
-                });
-            }
-        }
-        // Other node types are left for the caller's whole-file fallback.
-        _ => {}
-    }
-}
-
 /// Vanilla `Transformation.compose` (Transformation.java:103): `translation ·
 /// leftRotation · scale · rightRotation`, translation in block units. Pomme
 /// currently supports the stock quaternion-array encoding. Other valid codec
 /// forms are rejected by the caller instead of silently becoming identity.
-fn parse_item_transformation(json: &serde_json::Value) -> Option<Mat4> {
+pub(super) fn parse_item_transformation(json: &serde_json::Value) -> Option<Mat4> {
     let object = json.as_object()?;
     let quat = |key: &str| -> Option<Quat> {
         let Some(value) = object.get(key) else {
@@ -1659,135 +1769,26 @@ pub fn strip_mc_prefix(s: &str) -> &str {
     s.strip_prefix("minecraft:").unwrap_or(s)
 }
 
-pub fn find_first_model_string(json: &serde_json::Value) -> Option<String> {
-    find_first_string_for_key(json, "model")
-}
-
-pub fn find_first_string_for_key(json: &serde_json::Value, key: &str) -> Option<String> {
-    match json {
-        serde_json::Value::Object(map) => {
-            if let Some(serde_json::Value::String(s)) = map.get(key) {
-                return Some(s.clone());
-            }
-            for v in map.values() {
-                if let Some(r) = find_first_string_for_key(v, key) {
-                    return Some(r);
-                }
-            }
-            None
-        }
-        serde_json::Value::Array(arr) => arr.iter().find_map(|v| find_first_string_for_key(v, key)),
-        _ => None,
-    }
-}
-
 fn for_each_blockstate(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-    bundle: Option<&JsonBundle>,
+    bundle: &JsonBundle,
     mut callback: impl FnMut(&str, &BlockstateFile) -> Option<()>,
 ) {
-    if let Some(bundle) = bundle {
-        for (name, contents) in bundle.blockstates() {
-            if let Ok(blockstate) = serde_json::from_str::<BlockstateFile>(contents) {
-                callback(name, &blockstate);
-            }
+    // Vanilla BlockStateModelLoader instantiates each definition low-to-high,
+    // replacing only states supplied by that layer. No native directory bypass.
+    for (name, contents) in bundle.blockstates() {
+        if let Ok(blockstate) = serde_json::from_str::<BlockstateFile>(contents) {
+            callback(name, &blockstate);
         }
-        return;
-    }
-    let Some(blockstates_dir) = resolve_blockstates_dir(jar_assets_dir, asset_index, packs) else {
-        tracing::warn!("Blockstates directory not found");
-        return;
-    };
-
-    let entries = match std::fs::read_dir(&blockstates_dir) {
-        Ok(e) => e,
-        Err(e) => {
-            tracing::warn!("Failed to read blockstates dir: {e}");
-            return;
-        }
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        if path.extension().and_then(|s| s.to_str()) != Some("json") {
-            continue;
-        }
-
-        let Ok(contents) = std::fs::read_to_string(&path) else {
-            continue;
-        };
-        let Ok(blockstate) = serde_json::from_str::<BlockstateFile>(&contents) else {
-            continue;
-        };
-
-        callback(name, &blockstate);
     }
 }
 
-pub(super) fn resolve_blockstates_dir(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-) -> Option<PathBuf> {
-    let candidates = [
-        jar_assets_dir.join("assets/minecraft/blockstates"),
-        jar_assets_dir.join("jar/assets/minecraft/blockstates"),
-        PathBuf::from("reference/assets/assets/minecraft/blockstates"),
-    ];
-
-    for c in &candidates {
-        if c.is_dir() {
-            return Some(c.clone());
-        }
-    }
-
-    // Also check the original simple path
-    let path = jar_assets_dir.join("minecraft/blockstates");
-    if path.is_dir() {
-        return Some(path);
-    }
-
-    if asset_index.is_some() {
-        let test_path = resolve_asset_path_with_packs(
-            jar_assets_dir,
-            asset_index,
-            "minecraft/blockstates/stone.json",
-            packs,
-        );
-        if test_path.exists() {
-            return test_path.parent().map(|p| p.to_path_buf());
-        }
-    }
-
-    None
-}
-
-fn extract_default_model_ref(blockstate: &BlockstateFile) -> Option<ModelRef> {
-    if let Some(variants) = &blockstate.variants {
-        let entry = variants.get("").or_else(|| variants.values().next())?;
-        let r = entry.first()?;
-        Some(ModelRef {
-            model: r.model.clone(),
-            x: r.x,
-            y: r.y,
-            uvlock: r.uvlock,
-        })
-    } else if let Some(multipart) = &blockstate.multipart {
-        let r = multipart.first()?.apply.first()?;
-        Some(ModelRef {
-            model: r.model.clone(),
-            x: r.x,
-            y: r.y,
-            uvlock: r.uvlock,
-        })
+fn extract_default_model_ref(blockstate: &BlockstateFile) -> Option<&ModelRef> {
+    let refs = if let Some(variants) = &blockstate.variants {
+        variants.get("").or_else(|| variants.values().next())?
     } else {
-        None
-    }
+        &blockstate.multipart.as_ref()?.first()?.apply
+    };
+    refs.refs().first()
 }
 
 struct ResolvedModel {
@@ -1803,10 +1804,8 @@ struct ResolvedModel {
 
 fn resolve_model(
     model_id: &str,
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
+    inputs: &ModelInputs,
     cache: &mut ModelLoader<'_>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
 ) -> ResolvedModel {
     let mut texture_map: HashMap<String, String> = HashMap::new();
     let mut elements: Option<Vec<ElementDef>> = None;
@@ -1817,7 +1816,7 @@ fn resolve_model(
     let mut current_id = model_id.to_string();
 
     for _ in 0..20 {
-        let Some(model) = load_model(&current_id, jar_assets_dir, asset_index, cache, packs) else {
+        let Some(model) = load_model(&current_id, inputs, cache) else {
             break;
         };
 
@@ -1885,13 +1884,11 @@ fn resolve_ref(value: &str, map: &HashMap<String, String>, depth: u32) -> String
 
 fn load_model<'a>(
     model_id: &str,
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
+    inputs: &ModelInputs,
     cache: &'a mut ModelLoader<'_>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
 ) -> Option<&'a ModelFile> {
     if !cache.models.contains_key(model_id) {
-        let model = read_model(model_id, jar_assets_dir, asset_index, cache.bundle, packs);
+        let model = read_model(model_id, inputs, cache.bundle);
         cache.models.insert(model_id.to_string(), model);
     }
     cache.models.get(model_id)?.as_ref()
@@ -1899,61 +1896,35 @@ fn load_model<'a>(
 
 fn read_model(
     model_id: &str,
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
+    inputs: &ModelInputs,
     bundle: Option<&JsonBundle>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
 ) -> Option<ModelFile> {
-    let asset_key = model_id_to_asset_key(model_id);
-    let contents = read_json(bundle, &asset_key, || {
-        resolve_model_path(jar_assets_dir, asset_index, &asset_key, packs)
-    })?;
+    let id = AssetId::parse(model_id)
+        .resource_id("models", ".json")
+        .ok()?;
+    let contents = read_json(bundle, &id, || inputs.models.get(&id))?;
     match serde_json::from_str(&contents) {
         Ok(model) => Some(model),
         Err(error) => {
-            // Vanilla rejects the model too, but it says so rather than going quiet.
+            // Vanilla rejects the model too, but it says so rather than going
+            // quiet.
             tracing::warn!("{model_id}: model JSON is invalid ({error}); skipping");
             None
         }
     }
 }
 
-/// `asset_key`'s contents from the bundle, else from `path` on disk.
-fn read_json<'b>(
+/// Contents from the selected bundle, else the same source-pinned input.
+fn read_json<'b, 'i>(
     bundle: Option<&'b JsonBundle>,
-    asset_key: &str,
-    path: impl FnOnce() -> Option<PathBuf>,
+    id: &ResourceId,
+    content: impl FnOnce() -> Option<&'i ResourceContent>,
 ) -> Option<std::borrow::Cow<'b, str>> {
-    if let Some(contents) = bundle.and_then(|bundle| bundle.get(asset_key)) {
+    let asset_key = format!("{}/{}", id.namespace(), id.path());
+    if let Some(contents) = bundle.and_then(|bundle| bundle.get(&asset_key)) {
         return Some(std::borrow::Cow::Borrowed(contents));
     }
-    std::fs::read_to_string(path()?)
-        .ok()
-        .map(std::borrow::Cow::Owned)
-}
-
-fn resolve_model_path(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    asset_key: &str,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-) -> Option<PathBuf> {
-    let primary = resolve_asset_path_with_packs(jar_assets_dir, asset_index, asset_key, packs);
-    if primary.exists() {
-        return Some(primary);
-    }
-
-    let ref_path = Path::new("reference/assets/assets")
-        .join(asset_key.strip_prefix("minecraft/").unwrap_or(asset_key));
-    if ref_path.exists() {
-        return Some(ref_path);
-    }
-
-    None
-}
-
-fn model_id_to_asset_key(model_id: &str) -> String {
-    AssetId::parse(model_id).asset_key("models", ".json")
+    read_model_json(content()?).map(std::borrow::Cow::Owned)
 }
 
 fn texture_to_name(texture_ref: &str) -> Option<String> {
@@ -1989,11 +1960,13 @@ fn bake_resolved_model(
     resolved: &ResolvedModel,
     rot_x: i32,
     rot_y: i32,
+    uvlock: bool,
     tint: super::render_assets::Tint,
 ) -> Option<BakedModel> {
     if resolved.elements.is_empty() {
         return None;
     }
+    let rotation = (rot_x != 0 || rot_y != 0).then(|| model_rotation(rot_x, rot_y));
 
     let mut quads = Vec::new();
 
@@ -2024,6 +1997,9 @@ fn bake_resolved_model(
 
             let positions = face_positions(dir, from, to);
             let mut uvs = face_uvs(dir, from, to, face_def.uv.as_ref(), face_def.rotation);
+            if uvlock && let Some(rotation) = rotation {
+                lock_uvs(&mut uvs, rotation, dir);
+            }
 
             let mut positions = apply_element_rotation(positions, &element.rotation);
 
@@ -2034,9 +2010,9 @@ fn bake_resolved_model(
                 super::render_assets::Tint::None
             };
 
-            if rot_x != 0 || rot_y != 0 {
-                positions = rotate_positions(positions, rot_x, rot_y);
-                cullface = cullface.map(|d| d.rotate_x(rot_x).rotate_y(rot_y));
+            if let Some(rotation) = rotation {
+                positions = rotate_positions(positions, rotation);
+                cullface = cullface.map(|d| rotate_direction(d, rotation));
             }
             if element.rotation.is_none()
                 && let Some(facing) = direction_from_positions(&positions)
@@ -2266,20 +2242,50 @@ fn recalculate_winding(positions: &mut [[f32; 3]; 4], uvs: &mut [[f32; 2]; 4], f
     }
 }
 
-/// A blockstate's `x` then `y` rotation, in exact quarter turns about the
-/// block centre (vanilla's are only ever multiples of 90), so corners on the
-/// block's edge stay exactly on it.
-fn rotate_positions(mut positions: [[f32; 3]; 4], rot_x: i32, rot_y: i32) -> [[f32; 3]; 4] {
-    let quarter_turns = |degrees: i32| degrees.rem_euclid(360) / 90;
-    for pos in &mut positions {
-        for _ in 0..quarter_turns(rot_x) {
-            *pos = [pos[0], pos[2], 1.0 - pos[1]];
-        }
-        for _ in 0..quarter_turns(rot_y) {
-            *pos = [1.0 - pos[2], pos[1], pos[0]];
-        }
+/// Vanilla `Quadrant.fromXYAngles(x, y).transformation()`, X first, each
+/// quarter turn -90 degrees. Rounded, as the group's matrices are exact, so
+/// corners on the block's edge stay on it.
+fn model_rotation(rot_x: i32, rot_y: i32) -> Mat3 {
+    let angle = |degrees: i32| -FRAC_PI_2 * (degrees.rem_euclid(360) / 90) as f32;
+    let matrix = Mat3::from_rotation_y(angle(rot_y)) * Mat3::from_rotation_x(angle(rot_x));
+    Mat3::from_cols_array(&matrix.to_cols_array().map(f32::round))
+}
+
+/// Vanilla `Direction.rotate`.
+fn rotate_direction(direction: Direction, rotation: Mat3) -> Direction {
+    let [x, y, z] = direction.offset().map(|c| c as f32);
+    Direction::approximate_nearest((rotation * Vec3::new(x, y, z)).as_dvec3())
+}
+
+/// Vanilla `BlockMath.VANILLA_UV_TRANSFORM_LOCAL_TO_GLOBAL`.
+fn uv_local_to_global(face: Direction) -> Mat3 {
+    match face {
+        Direction::South => Mat3::IDENTITY,
+        Direction::East => Mat3::from_quat(Quat::from_rotation_y(FRAC_PI_2)),
+        Direction::West => Mat3::from_quat(Quat::from_rotation_y(-FRAC_PI_2)),
+        Direction::North => Mat3::from_quat(Quat::from_rotation_y(PI)),
+        Direction::Up => Mat3::from_quat(Quat::from_rotation_x(-FRAC_PI_2)),
+        Direction::Down => Mat3::from_quat(Quat::from_rotation_x(FRAC_PI_2)),
     }
-    positions
+}
+
+/// Vanilla `uvlock`: `FaceBakery.bakeVertex` moves each UV through the
+/// inverse of `BlockMath.getFaceTransformation`, keeping the texture aligned
+/// to the world as the model turns.
+fn lock_uvs(uvs: &mut [[f32; 2]; 4], rotation: Mat3, face: Direction) {
+    let face_action = rotation * uv_local_to_global(face);
+    let normal = face_action * Vec3::Z;
+    let new_side = Direction::approximate_nearest(normal.as_dvec3());
+    let uv_transform = (uv_local_to_global(new_side).inverse() * face_action).inverse();
+    for uv in uvs {
+        let moved = uv_transform * Vec3::new(uv[0] - 0.5, uv[1] - 0.5, 0.0);
+        *uv = [moved.x + 0.5, moved.y + 0.5];
+    }
+}
+
+/// A blockstate's rotation about the block centre.
+fn rotate_positions(positions: [[f32; 3]; 4], rotation: Mat3) -> [[f32; 3]; 4] {
+    positions.map(|p| (rotation * (Vec3::from(p) - 0.5) + 0.5).to_array())
 }
 
 fn build_face_textures(
@@ -2423,6 +2429,48 @@ fn determine_tint(block_name: &str, tint_index: u32) -> Tint {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn weighted(weights: &[u32]) -> WeightedModels {
+        let model = || {
+            Arc::new(BakedModel {
+                quads: Vec::new(),
+                is_full_cube: true,
+            })
+        };
+        WeightedModels::new(weights.iter().map(|&weight| (model(), weight)).collect()).unwrap()
+    }
+
+    fn picked_index(models: &WeightedModels, random: &mut crate::util::JavaRandom) -> usize {
+        let picked = models.pick(random);
+        models
+            .models()
+            .position(|model| std::ptr::eq(model, picked))
+            .unwrap()
+    }
+
+    #[test]
+    fn weighted_models_pick_as_java_random_does() {
+        // Seeds and draws from `java.util.Random` on the JVM.
+        let four = weighted(&[1, 1, 1, 1]);
+        assert_eq!(
+            picked_index(&four, &mut crate::util::JavaRandom::new(2_402_721)),
+            3
+        );
+        assert_eq!(
+            picked_index(
+                &four,
+                &mut crate::util::JavaRandom::new(133_226_188_124_491)
+            ),
+            1
+        );
+        // nextLong reseeds each multipart case: nextInt(7) = 6 lands in the
+        // last entry of 1 + 4 + 2.
+        let mut random = crate::util::JavaRandom::new(132_190_812_565_532);
+        let seed = random.next_long();
+        assert_eq!(seed, -8_168_169_770_280_528_905);
+        random.set_seed(seed);
+        assert_eq!(picked_index(&weighted(&[1, 4, 2]), &mut random), 2);
+    }
 
     fn parse_tints(values: &[serde_json::Value]) -> Result<Vec<ItemTintSource>, String> {
         parse_item_tint_sources(values, &Colormap::fallback())
@@ -2632,9 +2680,83 @@ mod tests {
             ground_transform: Mat4::IDENTITY,
         };
 
-        let baked = bake_resolved_model(&resolved, 0, 270, Tint::None).unwrap();
+        let baked = bake_resolved_model(&resolved, 0, 270, false, Tint::None).unwrap();
         assert_eq!(baked.quads.len(), 1);
         assert!((baked.quads[0].shade_light - Direction::South.shade_light()).abs() < 1.0e-6);
+    }
+
+    /// A box with every face on default UVs.
+    fn uvlock_box(from: [f32; 3], to: [f32; 3]) -> ResolvedModel {
+        let face = || FaceDef {
+            uv: None,
+            texture: "all".to_string(),
+            cullface: None,
+            rotation: None,
+            tint_index: None,
+        };
+        ResolvedModel {
+            textures: HashMap::from([("all".to_string(), "block/birch_planks".to_string())]),
+            elements: vec![ElementDef {
+                from,
+                to,
+                rotation: None,
+                faces: Direction::VALUES
+                    .iter()
+                    .map(|d| (d.name().to_string(), face()))
+                    .collect(),
+                shade: true,
+                light_emission: 0,
+            }],
+            ambient_occlusion: true,
+            gui_transform: DisplayTransform::IDENTITY,
+            gui_light: GuiLight::default(),
+            ground_transform: Mat4::IDENTITY,
+        }
+    }
+
+    /// A quad's facing and its vertices as (position, uv) pairs, rounded so
+    /// float noise compares equal.
+    type FaceUvs = (Direction, Vec<([i32; 3], [i32; 2])>);
+
+    fn baked_uvs(model: &ResolvedModel, x: i32, y: i32, uvlock: bool) -> Vec<FaceUvs> {
+        let round = |v: f32| (v * 1024.0).round() as i32;
+        let mut faces: Vec<_> = bake_resolved_model(model, x, y, uvlock, Tint::None)
+            .unwrap()
+            .quads
+            .iter()
+            .map(|quad| {
+                let mut vertices: Vec<_> = quad
+                    .positions
+                    .iter()
+                    .zip(quad.uvs)
+                    .map(|(p, uv)| (p.map(round), uv.map(round)))
+                    .collect();
+                vertices.sort();
+                (direction_from_positions(&quad.positions).unwrap(), vertices)
+            })
+            .collect();
+        faces.sort_by_key(|(d, _)| *d as u8);
+        faces
+    }
+
+    #[test]
+    fn uvlock_keeps_a_turned_cube_textured_as_the_unturned_one() {
+        let cube = uvlock_box([0.0; 3], [16.0; 3]);
+        let unturned = baked_uvs(&cube, 0, 0, false);
+        for x in [0, 90, 180, 270] {
+            for y in [0, 90, 180, 270] {
+                assert_eq!(baked_uvs(&cube, x, y, true), unturned, "x {x} y {y}");
+            }
+        }
+    }
+
+    #[test]
+    fn uvlock_samples_the_texture_under_a_turned_slab_top() {
+        // The bottom half of `block/stairs`, as `birch_stairs` facing west.
+        let slab = uvlock_box([0.0; 3], [16.0, 8.0, 16.0]);
+        let unturned = baked_uvs(&slab, 0, 0, false);
+        assert_eq!(baked_uvs(&slab, 0, 180, true), unturned);
+        assert_ne!(baked_uvs(&slab, 0, 180, false), unturned);
     }
 
     #[test]
@@ -2661,7 +2783,7 @@ mod tests {
             gui_light: GuiLight::default(),
             ground_transform: Mat4::IDENTITY,
         };
-        let baked = bake_resolved_model(&resolved, 0, 0, Tint::None).unwrap();
+        let baked = bake_resolved_model(&resolved, 0, 0, false, Tint::None).unwrap();
         assert_eq!(baked.quads[0].tint_index, Some(1));
     }
 
@@ -2716,8 +2838,10 @@ mod tests {
     #[test]
     fn rotated_faces_wind_back_to_their_facings_vertex_order() {
         // A full cube's top turned on its side, as a sideways log's is.
-        let mut positions =
-            rotate_positions(face_positions(Direction::Up, [0.0; 3], [1.0; 3]), 90, 0);
+        let mut positions = rotate_positions(
+            face_positions(Direction::Up, [0.0; 3], [1.0; 3]),
+            model_rotation(90, 0),
+        );
         let mut uvs = [[0.0, 0.0], [0.0, 1.0], [1.0, 1.0], [1.0, 0.0]];
         let facing = direction_from_positions(&positions).unwrap();
         let before: Vec<([f32; 3], [f32; 2])> = positions.into_iter().zip(uvs).collect();
@@ -2814,13 +2938,54 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 2);
         assert_eq!(parts[0].path, "block/red_bed_head");
         assert!(parts[0].transform.is_none());
         assert_eq!(parts[1].path, "block/red_bed_foot");
         let moved = parts[1].transform.unwrap().transform_point3(Vec3::ZERO);
         assert!((moved - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-6);
+    }
+
+    /// A special renderer draws as the item's own mesh, placed by its
+    /// branch's `base`: a shield in use by `item/shield_blocking`.
+    #[test]
+    fn an_item_in_use_takes_its_using_item_model() {
+        use super::super::item_model::{
+            DisplayContext, ItemContext, ItemHolder, ItemModelTree, ItemUse,
+        };
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{"model":{
+                "type":"minecraft:condition",
+                "property":"minecraft:using_item",
+                "on_false":{"type":"minecraft:special","base":"minecraft:item/shield","model":{"type":"minecraft:shield"}},
+                "on_true":{"type":"minecraft:special","base":"minecraft:item/shield_blocking","model":{"type":"minecraft:shield"}}
+            }}"#,
+        )
+        .unwrap();
+        let mut tree = ItemModelTree::parse("shield", &json).unwrap();
+        tree.meshes();
+        let shield = pomme_item::ItemStackData::new(pomme_registry::builtin::ItemKind::Shield, 1);
+        let held = |using| {
+            let holder = ItemHolder {
+                using,
+                ..ItemHolder::RIGHT_HANDED
+            };
+            ItemContext::new(DisplayContext::FirstPersonRightHand, Some(holder))
+        };
+        let blocking = tree
+            .resolve(
+                &shield,
+                &held(Some(ItemUse {
+                    duration: 72000,
+                    remaining: 71990,
+                })),
+            )
+            .unwrap();
+        assert_eq!(blocking.model, "shield");
+        assert_eq!(blocking.display.as_deref(), Some("item/shield_blocking"));
+        let lowered = tree.resolve(&shield, &held(None)).unwrap();
+        assert_eq!(lowered.display.as_deref(), Some("item/shield"));
     }
 
     #[test]
@@ -2833,7 +2998,7 @@ mod tests {
             }}"#,
         )
         .unwrap();
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "item/template_shulker_box");
         assert!(parts[0].tints.is_empty());
@@ -2912,7 +3077,7 @@ mod tests {
                 ]
             }
         });
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "item/tinted");
         let tints = parse_tints(&parts[0].tints).unwrap();
@@ -2926,30 +3091,32 @@ mod tests {
     }
 
     #[test]
-    fn item_tint_parser_keeps_arbitrary_palette_length_and_all_26_2_codecs() {
+    fn item_tint_parser_keeps_arbitrary_palette_length_and_all_26_3_codecs() {
         let values = vec![
             serde_json::json!({"type": "minecraft:constant", "value": 0x010203}),
             serde_json::json!({"type": "minecraft:dye", "default": 0x111213}),
             serde_json::json!({"type": "minecraft:firework", "default": 0x212223}),
             serde_json::json!({"type": "minecraft:potion", "default": 0x313233}),
-            serde_json::json!({"type": "minecraft:map_color", "default": 0x414243}),
             serde_json::json!({
                 "type": "minecraft:custom_model_data",
                 "index": 7,
                 "default": 0x515253
             }),
             serde_json::json!({"type": "minecraft:team", "default": 0x616263}),
+            // 26.2's, which reads as its default.
+            serde_json::json!({"type": "minecraft:map_color", "default": 0x414243}),
         ];
         let tints = parse_tints(&values).unwrap();
         assert_eq!(tints.len(), values.len());
         assert_eq!(
-            tints[5],
+            tints[4],
             ItemTintSource::CustomModelData {
                 index: 7,
                 default: 0x515253
             }
         );
-        assert_eq!(tints[6], ItemTintSource::Team { default: 0x616263 });
+        assert_eq!(tints[5], ItemTintSource::Team { default: 0x616263 });
+        assert_eq!(tints[6], ItemTintSource::Constant(0xFF414243));
     }
 
     #[test]
@@ -2966,7 +3133,7 @@ mod tests {
                 }
             }
         });
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "item/plain");
         assert_eq!(
@@ -3036,35 +3203,29 @@ mod tests {
         assert!(parse_item_transformation(&axis_angle).is_none());
     }
 
-    /// Non-composite trees (bundles' select/condition) keep the old
-    /// first-model-string behavior.
-    #[test]
-    fn select_item_falls_back_to_first_model() {
-        let json: serde_json::Value = serde_json::from_str(
-            r#"{
-                "model": {
-                    "type": "minecraft:select",
-                    "cases": [
-                        {"model": {"type": "minecraft:model", "model": "minecraft:item/bundle_open"}}
-                    ],
-                    "fallback": {"type": "minecraft:model", "model": "minecraft:item/bundle"}
-                }
-            }"#,
-        )
-        .unwrap();
-        let parts = collect_model_parts(&json);
-        assert_eq!(parts.len(), 1);
-        assert!(parts[0].transform.is_none());
-        let legacy = find_first_model_string(&json).unwrap();
-        assert_eq!(parts[0].path, strip_mc_prefix(&legacy));
-    }
-
-    /// Both resolvers pick `path` for an item definition.
+    /// The mesh an item definition bakes by default is `path`.
     fn assert_resolves_to(json: &serde_json::Value, path: &str) {
-        let parts = collect_model_parts(json);
+        let parts = default_parts(json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, path);
-        assert_eq!(first_item_model_ref(json).as_deref(), Some(path));
+    }
+
+    /// The leaf model `json` resolves `stack` to, unheld in the GUI.
+    fn resolved_model(json: &serde_json::Value, stack: &pomme_item::ItemStackData) -> String {
+        use super::super::item_model::{DisplayContext, ItemContext, ItemModelTree};
+        let mut tree = ItemModelTree::parse("item", json).unwrap();
+        tree.meshes();
+        let context = ItemContext::new(DisplayContext::Gui, None);
+        tree.resolve(stack, &context).unwrap().display.unwrap()
+    }
+
+    /// Parts of the combination a stack with no context reaches.
+    fn default_parts(json: &serde_json::Value) -> Vec<ModelPart> {
+        let mut tree = super::super::item_model::ItemModelTree::parse("item", json).unwrap();
+        tree.meshes()
+            .into_iter()
+            .find_map(|(key, parts)| (key == "item").then_some(parts))
+            .unwrap_or_default()
     }
 
     #[test]
@@ -3106,31 +3267,56 @@ mod tests {
         assert_resolves_to(&json, "item/crossbow");
     }
 
+    /// A crossbow's `charge_type` select reads its loaded projectiles.
     #[test]
-    fn charge_type_cases_list_each_loaded_model() {
+    fn charge_type_selects_the_loaded_model() {
+        use pomme_item::components::ChargedProjectiles;
+        use pomme_registry::builtin::ItemKind;
         let json = serde_json::json!({"model": {
             "type": "minecraft:select",
             "property": "minecraft:charge_type",
             "cases": [
                 {"when": "arrow", "model": {"type": "minecraft:model", "model": "item/a"}},
-                {"when": ["rocket", "other"], "model": {"type": "minecraft:model", "model": "item/r"}}
+                {"when": ["rocket"], "model": {"type": "minecraft:model", "model": "item/r"}}
             ],
             "fallback": {"type": "minecraft:model", "model": "item/x"}
         }});
-        let cases: Vec<_> = charge_type_cases(&json)
-            .into_iter()
-            .map(|(when, node)| (when, node["model"].as_str().unwrap()))
-            .collect();
+        let crossbow = pomme_item::ItemStackData::new(ItemKind::Crossbow, 1);
+        assert_eq!(resolved_model(&json, &crossbow), "item/x");
+        let loaded = |item| {
+            crossbow.clone().with(&ChargedProjectiles {
+                items: vec![pomme_item::ItemStack::from(item)],
+            })
+        };
+        assert_eq!(resolved_model(&json, &loaded(ItemKind::Arrow)), "item/a");
         assert_eq!(
-            cases,
-            [
-                ("arrow", "item/a"),
-                ("rocket", "item/r"),
-                ("other", "item/r")
-            ]
+            resolved_model(&json, &loaded(ItemKind::FireworkRocket)),
+            "item/r"
         );
-        let trim = serde_json::json!({"model": {"type": "minecraft:select", "property": "minecraft:trim_material", "cases": []}});
-        assert!(charge_type_cases(&trim).is_empty());
+    }
+
+    /// A `block_state` select reads the property its definition names.
+    #[test]
+    fn block_state_selects_by_the_property_it_reads() {
+        use pomme_item::components::BlockItemStateProperties;
+        use pomme_registry::builtin::ItemKind;
+        let json = serde_json::json!({"model": {
+            "type": "minecraft:select",
+            "property": "minecraft:block_state",
+            "block_state_property": "level",
+            "cases": [
+                {"when": "0", "model": {"type": "minecraft:model", "model": "item/light_00"}},
+                {"when": "15", "model": {"type": "minecraft:model", "model": "item/light_15"}},
+            ],
+            "fallback": {"type": "minecraft:model", "model": "item/light"}
+        }});
+        // The item's default `block_state` sets level 15.
+        let light = pomme_item::ItemStackData::new(ItemKind::Light, 1);
+        assert_eq!(resolved_model(&json, &light), "item/light_15");
+        let level = light.with(&BlockItemStateProperties {
+            properties: vec![("level".into(), "0".into())],
+        });
+        assert_eq!(resolved_model(&json, &level), "item/light_00");
     }
 
     #[test]
@@ -3151,19 +3337,99 @@ mod tests {
             }}],
             "fallback": {"type": "minecraft:model", "model": "minecraft:item/bundle"}
         }});
-        let [back, front] = selected_bundle_layers(&json).unwrap();
+        let tree = |json| super::super::item_model::ItemModelTree::parse("bundle", json).unwrap();
+        let [back, front] = tree(&json).selected_bundle_layers().unwrap();
         let paths = |parts: &[ModelPart]| parts.iter().map(|p| p.path.clone()).collect::<Vec<_>>();
         assert_eq!(paths(&back), ["item/bundle_open_back"]);
         assert_eq!(paths(&front), ["item/bundle_open_front"]);
-        assert!(selected_bundle_layers(&serde_json::json!({"model": {}})).is_none());
+        let plain = serde_json::json!({"model": {"type": "model", "model": "item/bundle"}});
+        assert!(tree(&plain).selected_bundle_layers().is_none());
     }
 
     use crate::test_util::test_temp_dir;
 
+    /// A definition that doesn't decode is dropped, so it draws the missing
+    /// model; `minecraft:empty` decodes.
+    #[test]
+    fn definitions_that_fail_to_decode_are_dropped() {
+        let root = test_temp_dir("undecodable_item_definitions");
+        let pack = root.join("jar/assets/pack");
+        std::fs::create_dir_all(pack.join("items")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        let write = |path: &str, json: &str| std::fs::write(pack.join(path), json).unwrap();
+        write(
+            "models/item/gem.json",
+            r#"{"parent":"minecraft:item/generated","textures":{"layer0":"pack:item/gem"}}"#,
+        );
+        write(
+            "items/good.json",
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/gem"}}"#,
+        );
+        write(
+            "items/bad_tint.json",
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/gem","tints":[{"type":"pack:nope"}]}}"#,
+        );
+        write(
+            "items/nothing.json",
+            r#"{"model":{"type":"minecraft:empty"}}"#,
+        );
+
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert!(baked.trees.contains_key("pack:good"));
+        assert!(baked.trees.contains_key("pack:nothing"));
+        assert!(!baked.trees.contains_key("pack:bad_tint"));
+    }
+
+    /// The missing model bakes as a full cube.
+    #[test]
+    fn the_missing_item_model_bakes() {
+        let root = test_temp_dir("missing_item_model");
+        std::fs::create_dir_all(root.join("jar/assets/minecraft")).unwrap();
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert!(baked.models.contains_key(MISSING_ITEM));
+    }
+
+    /// A pack's item definitions load from its own namespace and folders,
+    /// keyed by their id without the default namespace.
+    #[test]
+    fn item_definitions_bake_under_their_namespaced_ids() {
+        let root = test_temp_dir("namespaced_item_definitions");
+        let pack = root.join("jar/assets/pack");
+        std::fs::create_dir_all(pack.join("items/gems")).unwrap();
+        std::fs::create_dir_all(pack.join("models/item")).unwrap();
+        std::fs::write(
+            pack.join("items/gems/ruby.json"),
+            r#"{"model":{"type":"minecraft:model","model":"pack:item/ruby"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack.join("models/item/ruby.json"),
+            r#"{"parent":"minecraft:item/generated","textures":{"layer0":"pack:item/ruby"}}"#,
+        )
+        .unwrap();
+
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
+        assert_eq!(
+            baked
+                .flat_texture_keys
+                .get("pack:gems/ruby")
+                .map(Vec::as_slice),
+            Some([Some("pack:item/ruby".to_string())].as_slice())
+        );
+        let id = ResourceId::from_parts("minecraft", "items/stone.json").unwrap();
+        assert_eq!(item_definition_key(&id).as_deref(), Some("stone"));
+    }
+
     #[test]
     fn generated_item_layers_keep_their_layer_positions() {
         let root = test_temp_dir("generated_layer_gap");
-        let jar = root.join("jar");
+        let jar = root.join("jar/assets");
         let items = jar.join("minecraft/items");
         let models = jar.join("minecraft/models/item");
         std::fs::create_dir_all(&items).unwrap();
@@ -3203,14 +3469,16 @@ mod tests {
         .unwrap();
         std::fs::write(models.join("generated.json"), r#"{}"#).unwrap();
 
-        let baked = bake_item_models(&jar, &None, None, None, None);
+        let resources = crate::test_util::test_resources(&[root.join("jar")]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
         assert_eq!(
             baked.flat_texture_keys.get("holey").map(Vec::as_slice),
             Some([Some("item/zero".to_string())].as_slice())
         );
         // Read through the bundle, the same files bake the same.
-        let bundle = JsonBundle::load(&jar, &None, None, None);
-        let from_bundle = bake_item_models(&jar, &None, None, Some(&bundle), None);
+        let bundle = JsonBundle::load(&inputs, None, None);
+        let from_bundle = bake_item_models(&inputs, Some(&bundle), None);
         assert_eq!(from_bundle.flat_texture_keys, baked.flat_texture_keys);
         assert_eq!(
             baked.flat_texture_keys.get("unresolved").map(Vec::as_slice),
@@ -3230,7 +3498,7 @@ mod tests {
     #[test]
     fn resolved_model_inherits_gui_transform() {
         let root = test_temp_dir("item_gui_transform");
-        let models = root.join("minecraft/models/block");
+        let models = root.join("assets/minecraft/models/block");
         std::fs::create_dir_all(&models).unwrap();
         std::fs::write(
             models.join("child.json"),
@@ -3244,7 +3512,9 @@ mod tests {
         .unwrap();
 
         let mut cache = ModelLoader::new(None);
-        let resolved = resolve_model("block/child", &root, &None, &mut cache, None);
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&root));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let resolved = resolve_model("block/child", &inputs, &mut cache);
         assert_eq!(resolved.gui_transform, gui_transform(135.0));
         assert_eq!(resolved.gui_light, GuiLight::Front);
 
@@ -3254,7 +3524,7 @@ mod tests {
     #[test]
     fn item_definition_and_display_transforms_follow_resource_pack_override() {
         let root = test_temp_dir("item_model_pack");
-        let jar = root.join("jar");
+        let jar = root.join("jar/assets");
         let instance = root.join("instance");
         let items = jar.join("minecraft/items");
         let models = jar.join("minecraft/models/item");
@@ -3301,9 +3571,12 @@ mod tests {
         )
         .unwrap();
 
-        let mut packs = crate::resource_pack::ResourcePackManager::new(&instance);
-        packs.enable_local_pack("test_pack");
-        let baked = bake_item_models(&jar, &None, Some(&packs), None, None);
+        let resources = crate::test_util::test_resources(&[
+            root.join("jar"),
+            instance.join("resourcepacks/test_pack"),
+        ]);
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let baked = bake_item_models(&inputs, None, None);
         assert_eq!(
             baked.flat_texture_keys.get("test_item").map(Vec::as_slice),
             Some([Some("other:item/replacement".to_string())].as_slice())
@@ -3330,7 +3603,7 @@ mod tests {
     #[test]
     fn bare_face_texture_slot_matches_vanilla_texture_slots() {
         let root = test_temp_dir("bare_texture_slot");
-        let models = root.join("minecraft/models/block");
+        let models = root.join("assets/minecraft/models/block");
         std::fs::create_dir_all(&models).unwrap();
         std::fs::write(
             models.join("test_core.json"),
@@ -3349,8 +3622,10 @@ mod tests {
         .unwrap();
 
         let mut cache = ModelLoader::new(None);
-        let resolved = resolve_model("block/test_core", &root, &None, &mut cache, None);
-        let baked = bake_resolved_model(&resolved, 0, 0, Tint::None).unwrap();
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&root));
+        let inputs = ModelInputs::prepare(&resources).unwrap();
+        let resolved = resolve_model("block/test_core", &inputs, &mut cache);
+        let baked = bake_resolved_model(&resolved, 0, 0, false, Tint::None).unwrap();
         assert_eq!(baked.quads.len(), 6);
         assert!(
             baked
@@ -3386,9 +3661,46 @@ mod tests {
             r#"{"model": {"type": "minecraft:model", "model": "minecraft:block/oak_stairs"}}"#,
         )
         .unwrap();
-        let parts = collect_model_parts(&json);
+        let parts = default_parts(&json);
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].path, "block/oak_stairs");
         assert!(parts[0].transform.is_none());
+    }
+
+    #[test]
+    fn a_pot_item_with_sherds_takes_their_patterns_on_its_sides() {
+        use pomme_item::{ItemStack, ItemStackData};
+        use pomme_registry::builtin::ItemKind;
+
+        let side = |kind| ItemStack::from(ItemStackData::new(kind, 1));
+        let decorations = PotDecorations {
+            sides: [
+                side(ItemKind::AnglerPotterySherd),
+                ItemStack::Empty,
+                side(ItemKind::Brick),
+                side(ItemKind::HeartPotterySherd),
+            ],
+        };
+        assert_eq!(pot_item_key(&PotDecorations::default()), None);
+        let key = pot_item_key(&decorations).unwrap();
+        assert_eq!(key, "decorated_pot#angler,,,heart");
+        assert_eq!(pot_item_base(&key), "decorated_pot");
+
+        let plain = bake_decorated_pot_item_model(DisplayTransform::IDENTITY, GuiLight::Front);
+        let variant = pot_item_variant(&plain, &key).unwrap();
+        let sides: Vec<_> = variant.quads[variant.quads.len() - 4..]
+            .iter()
+            .map(|quad| quad.texture.name())
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                "entity/decorated_pot/heart_pottery_pattern",
+                "entity/decorated_pot/angler_pottery_pattern",
+                POT_SIDE_TEXTURE,
+                POT_SIDE_TEXTURE,
+            ]
+        );
+        assert_eq!(variant.quads.len(), plain.quads.len());
     }
 }

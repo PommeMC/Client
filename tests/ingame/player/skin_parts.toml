@@ -1,0 +1,39 @@
+# The Skin Customization toggles hide their layer on your own model and hand
+# once the server echoes them back: the jacket, the right sleeve and the left
+# pants leg come off, the rest stay.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/tp @s 91.5 -60 8.5 180 20"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+option = { skin_parts = { jacket = false, right_sleeve = false, left_pants_leg = false } }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "hand"
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "front"
+
+[[step]]
+press = { action = "key.togglePerspective" }
+
+[[step]]
+option = { skin_parts = { jacket = true, right_sleeve = true, left_pants_leg = true } }

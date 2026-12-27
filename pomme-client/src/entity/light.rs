@@ -1,7 +1,7 @@
 //! Vanilla `EntityRenderer.getPackedLightCoords`: an entity's light, read at
 //! its light probe (the eye), with each renderer's `getBlockLightLevel`.
 
-use azalea_registry::builtin::EntityKind;
+use pomme_registry::builtin::EntityKind;
 
 use crate::entity::components::Position;
 use crate::renderer::chunk::block_lighter::{LightLevels, LightSource};
@@ -19,12 +19,21 @@ pub fn entity_light(
     dark_ticks: i32,
 ) -> LightLevels {
     let levels = world.levels(eye.floor().as_ivec3().to_array());
-    let block = if on_fire && !fire_immune(kind) {
+    let block = if is_on_fire(kind, on_fire) {
         15
     } else {
         levels.block()
     };
     LightLevels::new(levels.sky(), block_light_level(kind, block, dark_ticks))
+}
+
+/// The client's `Entity.isOnFire`: the shared fire flag, on a kind that
+/// isn't fire immune. A blaze's flag is its charge, which `Blaze.isOnFire`
+/// reads regardless, and a wither skull never burns (`WitherSkull.isOnFire`).
+pub fn is_on_fire(kind: EntityKind, on_fire_flag: bool) -> bool {
+    on_fire_flag
+        && kind != EntityKind::WitherSkull
+        && (kind == EntityKind::Blaze || !fire_immune(kind))
 }
 
 /// `EntityType.Builder.fireImmune` in `EntityTypes`: these never show as on
@@ -58,7 +67,10 @@ fn block_light_level(kind: EntityKind, block: u8, dark_ticks: i32) -> u8 {
         Allay | Blaze | DragonFireball | MagmaCube | ShulkerBullet | Vex | Wither | WitherSkull => {
             15
         }
+        kind if super::non_living::thrown_item_style(kind).is_some_and(|s| s.full_bright) => 15,
         ExperienceOrb => (block + 7).min(15),
+        // `ItemFrameRenderer.GLOW_FRAME_BRIGHTNESS`.
+        GlowItemFrame => block.max(5),
         // `Mth.clampedLerp` truncated to an int.
         GlowSquid => match ((1.0 - dark_ticks as f32 / 10.0).clamp(0.0, 1.0) * 15.0) as u8 {
             15 => 15,
@@ -126,6 +138,7 @@ mod tests {
             light(EntityKind::Ghast, 1.5, true, 0),
             LightLevels::new(12, 3)
         );
+        assert!(!is_on_fire(EntityKind::WitherSkull, true));
     }
 
     #[test]
@@ -137,6 +150,18 @@ mod tests {
         assert_eq!(
             light(EntityKind::ExperienceOrb, 1.5, false, 0),
             LightLevels::new(12, 10)
+        );
+        assert_eq!(
+            light(EntityKind::Fireball, 1.5, false, 0),
+            LightLevels::new(12, 15)
+        );
+        assert_eq!(
+            light(EntityKind::GlowItemFrame, 1.5, false, 0),
+            LightLevels::new(12, 5)
+        );
+        assert_eq!(
+            light(EntityKind::GlowItemFrame, 0.5, false, 0),
+            LightLevels::new(0, 9)
         );
         assert_eq!(
             light(EntityKind::ExperienceOrb, 0.5, false, 0),

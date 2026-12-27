@@ -594,6 +594,7 @@ pub enum VertexFormat {
     Float32x4,
     Sint32x3,
     Uint32,
+    Uint32x2,
     Sint16x2,
     Uint16,
     Unorm16,
@@ -613,7 +614,7 @@ impl VertexFormat {
             | Self::Unorm16x2
             | Self::Unorm8x4
             | Self::Snorm8x4 => 4,
-            Self::Float32x2 => 8,
+            Self::Float32x2 | Self::Uint32x2 => 8,
             Self::Float32x3 | Self::Sint32x3 => 12,
             Self::Float32x4 => 16,
         }
@@ -763,6 +764,10 @@ impl BlendComponent {
         src: BlendFactor::SrcAlpha,
         dst: BlendFactor::OneMinusSrcAlpha,
     };
+    const ADDITIVE: Self = Self {
+        src: BlendFactor::SrcAlpha,
+        dst: BlendFactor::One,
+    };
     const PREMULTIPLIED_OVER: Self = Self {
         src: BlendFactor::One,
         dst: BlendFactor::OneMinusSrcAlpha,
@@ -785,11 +790,12 @@ impl BlendState {
         color: BlendComponent::PREMULTIPLIED_OVER,
         alpha: BlendComponent::PREMULTIPLIED_OVER,
     };
+    pub const LIGHTNING: Self = Self {
+        color: BlendComponent::ADDITIVE,
+        alpha: BlendComponent::ADDITIVE,
+    };
     pub const OVERLAY: Self = Self {
-        color: BlendComponent {
-            src: BlendFactor::SrcAlpha,
-            dst: BlendFactor::One,
-        },
+        color: BlendComponent::ADDITIVE,
         alpha: BlendComponent::REPLACE,
     };
     pub const INVERT: Self = Self {
@@ -798,6 +804,18 @@ impl BlendState {
             dst: BlendFactor::OneMinusSrcColor,
         },
         alpha: BlendComponent::REPLACE,
+    };
+    /// Vanilla `RenderPipelines.VIGNETTE`: each channel of the target is
+    /// scaled by one minus the source's, and its alpha is kept.
+    pub const VIGNETTE: Self = Self {
+        color: BlendComponent {
+            src: BlendFactor::Zero,
+            dst: BlendFactor::OneMinusSrcColor,
+        },
+        alpha: BlendComponent {
+            src: BlendFactor::Zero,
+            dst: BlendFactor::One,
+        },
     };
     /// Not one of vanilla's: the color blends over, the source alpha is
     /// written as is.

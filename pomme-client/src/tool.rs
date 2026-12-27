@@ -2,12 +2,12 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-use azalea_inventory::ItemStackData;
-use azalea_inventory::components::{CustomData, Tool as WireTool};
-use azalea_registry::builtin::{BlockKind, DataComponentKind, ItemKind};
-use azalea_registry::identifier::Identifier;
-use azalea_registry::{HolderSet, Registry};
+use pomme_item::ItemStackData;
+use pomme_item::components::{CustomData, Tool as WireTool};
 use pomme_protocol::version::NATIVE;
+use pomme_registry::builtin::{BlockKind, DataComponentKind, ItemKind};
+use pomme_registry::identifier::Identifier;
+use pomme_registry::{HolderSet, Registry};
 
 use crate::world::block::{BlockStateTable, BlockTags};
 
@@ -29,24 +29,23 @@ fn legacy_mining_enchantments(stack: &ItemStackData, protocol: i32) -> LegacyMin
     if protocol > 766 {
         return LegacyMiningEnchantments::default();
     }
-    let Some(custom) = stack.component_patch.get::<CustomData>() else {
+    let Some(custom) = stack
+        .component_patch
+        .read::<CustomData>()
+        .and_then(|custom| custom.nbt.compound())
+    else {
         return LegacyMiningEnchantments::default();
     };
 
     if protocol == 766 {
         return LegacyMiningEnchantments {
-            efficiency: custom.nbt.int(LEGACY_EFFICIENCY_KEY).unwrap_or_default(),
-            aqua_affinity: custom
-                .nbt
-                .byte(LEGACY_AQUA_AFFINITY_KEY)
-                .unwrap_or_default()
-                != 0,
+            efficiency: custom.int(LEGACY_EFFICIENCY_KEY).unwrap_or_default(),
+            aqua_affinity: custom.byte(LEGACY_AQUA_AFFINITY_KEY).unwrap_or_default() != 0,
         };
     }
 
     let mut result = LegacyMiningEnchantments::default();
     let Some(enchantments) = custom
-        .nbt
         .list("Enchantments")
         .and_then(|list| list.compounds())
     else {
@@ -365,8 +364,8 @@ fn wire_blocks(blocks: &HolderSet<BlockKind, Identifier>, protocol: i32) -> Tool
                     if protocol == NATIVE.protocol {
                         block_name(kind)
                     } else {
-                        // azalea decoded the raw id as a native BlockKind;
-                        // map it through that protocol's block registry.
+                        // The raw id was read as a native BlockKind; map it
+                        // through that protocol's block registry.
                         BlockStateTable::for_protocol(protocol)
                             .registry_name(kind.to_u32())
                             .map(str::to_owned)
@@ -411,8 +410,8 @@ pub fn stack_tool(stack: &ItemStackData, protocol: i32) -> Option<Cow<'static, T
         if protocol >= 774 {
             return stack
                 .component_patch
-                .get::<WireTool>()
-                .map(|tool| Cow::Owned(from_wire(tool, protocol)));
+                .read::<WireTool>()
+                .map(|tool| Cow::Owned(from_wire(&tool, protocol)));
         }
     }
 
@@ -421,7 +420,7 @@ pub fn stack_tool(stack: &ItemStackData, protocol: i32) -> Option<Cow<'static, T
 
 #[cfg(test)]
 mod tests {
-    use azalea_inventory::components::{DataComponentUnion, ToolRule as WireToolRule};
+    use pomme_item::components::ToolRule as WireToolRule;
 
     use super::*;
 
@@ -500,7 +499,8 @@ mod tests {
 
     /// A pre-1.20.5 stack with its `Enchantments` NBT list in CustomData.
     fn enchanted_stack(kind: ItemKind, enchantments: &[(&str, i16)]) -> ItemStackData {
-        use simdnbt::owned::{Nbt, NbtCompound, NbtList, NbtTag};
+        use pomme_item::components::Nbt;
+        use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 
         let list = enchantments
             .iter()
@@ -520,15 +520,9 @@ mod tests {
         )]);
         let mut stack = ItemStackData::new(kind, 1);
         let custom = CustomData {
-            nbt: Nbt::new("".into(), root),
+            nbt: Nbt::new(&NbtTag::Compound(root)),
         };
-        // SAFETY: the union variant matches DataComponentKind::CustomData.
-        unsafe {
-            stack.component_patch.unchecked_insert_component(
-                DataComponentKind::CustomData,
-                Some(DataComponentUnion::from(custom)),
-            );
-        }
+        stack.component_patch.write(&custom);
         stack
     }
 
@@ -614,11 +608,7 @@ mod tests {
     #[test]
     fn translated_protocols_only_trust_layout_compatible_tool_patches() {
         let mut stack = ItemStackData::new(ItemKind::IronPickaxe, 1);
-        unsafe {
-            stack
-                .component_patch
-                .unchecked_insert_component(DataComponentKind::Tool, None);
-        }
+        stack.component_patch.remove(DataComponentKind::Tool);
         assert!(stack_tool(&stack, NATIVE.protocol).is_none());
         assert!(stack_tool(&stack, 775).is_none());
         assert!(stack_tool(&stack, 774).is_none());
@@ -634,8 +624,10 @@ mod tests {
             BlockStateTable::for_protocol(775).registry_name(raw_old_id),
             Some("calcite")
         );
+        // The same number names another block in the native registry.
         let latest_interpretation = BlockKind::from_u32(raw_old_id).expect("latest block id");
-        assert_eq!(block_name(latest_interpretation), "sulfur");
+        let latest_name = block_name(latest_interpretation);
+        assert_ne!(latest_name, "calcite");
 
         let mut stack = ItemStackData::new(ItemKind::IronPickaxe, 1);
         let wire = WireTool {
@@ -650,28 +642,18 @@ mod tests {
             damage_per_block: 1,
             can_destroy_blocks_in_creative: true,
         };
-        unsafe {
-            stack.component_patch.unchecked_insert_component(
-                DataComponentKind::Tool,
-                Some(DataComponentUnion::from(wire)),
-            );
-        }
+        stack.component_patch.write(&wire);
 
         let tool = stack_tool(&stack, 775).expect("26.1 Tool patch");
         let tags = test_tags();
         assert_eq!(tool.mining_speed("calcite", &tags), 17.0);
-        assert_eq!(tool.mining_speed("sulfur", &tags), 1.0);
+        assert_eq!(tool.mining_speed(&latest_name, &tags), 1.0);
     }
 
     #[test]
     fn explicit_tool_removal_suppresses_native_default() {
         let mut stack = ItemStackData::new(ItemKind::IronPickaxe, 1);
-        // SAFETY: a None payload represents removal and carries no union value.
-        unsafe {
-            stack
-                .component_patch
-                .unchecked_insert_component(DataComponentKind::Tool, None);
-        }
+        stack.component_patch.remove(DataComponentKind::Tool);
         assert!(stack_tool(&stack, NATIVE.protocol).is_none());
     }
 
@@ -691,13 +673,7 @@ mod tests {
             damage_per_block: 7,
             can_destroy_blocks_in_creative: false,
         };
-        // SAFETY: the union variant matches DataComponentKind::Tool.
-        unsafe {
-            stack.component_patch.unchecked_insert_component(
-                DataComponentKind::Tool,
-                Some(DataComponentUnion::from(wire)),
-            );
-        }
+        stack.component_patch.write(&wire);
 
         let tool = stack_tool(&stack, NATIVE.protocol).expect("explicit tool override");
         let tags = test_tags();

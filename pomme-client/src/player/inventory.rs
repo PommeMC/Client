@@ -1,6 +1,6 @@
-use azalea_inventory::components::EquipmentSlot;
-use azalea_inventory::{ItemStack, ItemStackData};
-use azalea_registry::builtin::ItemKind;
+use pomme_item::components::EquipmentSlot;
+use pomme_item::{ItemStack, ItemStackData};
+use pomme_registry::builtin::ItemKind;
 
 pub const PLAYER_SLOTS: usize = 46;
 pub const HOTBAR_START: usize = 36;
@@ -35,12 +35,36 @@ pub fn menu_slot_for_inventory_index(index: u32) -> Option<usize> {
 
 pub struct Inventory {
     slots: Vec<ItemStack>,
+    /// Vanilla `AbstractContainerMenu.lastSlots` of the inventory menu: each
+    /// slot as its listener, the creative screen, was last told of it.
+    last_slots: Vec<ItemStack>,
 }
 
 impl Inventory {
     pub fn new() -> Self {
         Self {
             slots: vec![ItemStack::Empty; PLAYER_SLOTS],
+            last_slots: vec![ItemStack::Empty; PLAYER_SLOTS],
+        }
+    }
+
+    /// Vanilla `broadcastChanges` for the slot listener: the slots that
+    /// differ from what it was last told, in order, which it now knows.
+    pub fn take_changed_slots(&mut self) -> Vec<(u16, ItemStack)> {
+        let mut changed = Vec::new();
+        for (index, (slot, last)) in self.slots.iter().zip(&mut self.last_slots).enumerate() {
+            if slot != last {
+                last.clone_from(slot);
+                changed.push((index as u16, slot.clone()));
+            }
+        }
+        changed
+    }
+
+    /// The listener has been told of `index` as it now is.
+    pub fn mark_slot_told(&mut self, index: usize) {
+        if let (Some(slot), Some(last)) = (self.slots.get(index), self.last_slots.get_mut(index)) {
+            last.clone_from(slot);
         }
     }
 
@@ -87,6 +111,18 @@ impl Inventory {
         )
     }
 
+    /// Vanilla `Player.getProjectile`'s search for a bow's ammo: an arrow in
+    /// the hands or anywhere in the inventory.
+    pub fn has_arrows(&self, item_tags: &crate::recipe::ItemTags) -> bool {
+        self.main_slots()
+            .iter()
+            .chain(self.hotbar_slots())
+            .chain(self.armor_slots())
+            .chain([self.offhand()])
+            .filter_map(ItemStack::as_present)
+            .any(|stack| item_tags.is_tagged("arrows", stack.kind))
+    }
+
     pub fn offhand(&self) -> &ItemStack {
         self.slot(OFFHAND)
     }
@@ -118,11 +154,26 @@ impl Inventory {
         }
     }
 
+    /// `ItemStack.consume(1, player)` on a hand's stack.
+    pub fn consume_from_hand(&mut self, selected: u8, offhand: bool) {
+        let index = if offhand {
+            OFFHAND
+        } else {
+            selected_index(selected)
+        };
+        self.take_from(index, false);
+    }
+
     /// Remove one item (or the whole stack) from the selected hotbar slot,
     /// vanilla `Inventory.removeFromSelected`. Returns whether anything was
     /// removed; the server spawns the dropped item entity.
     pub fn remove_from_selected(&mut self, selected: u8, whole_stack: bool) -> bool {
-        let index = HOTBAR_START + (selected as usize).min(8);
+        self.take_from(selected_index(selected), whole_stack)
+    }
+
+    /// Takes one item, or the whole stack, from slot `index`; whether it
+    /// held any.
+    fn take_from(&mut self, index: usize, whole_stack: bool) -> bool {
         match &mut self.slots[index] {
             ItemStack::Present(data) if data.count > 0 => {
                 if whole_stack || data.count == 1 {
@@ -137,16 +188,24 @@ impl Inventory {
     }
 }
 
+/// The slot index of hotbar slot `selected`.
+fn selected_index(selected: u8) -> usize {
+    HOTBAR_START + (selected as usize).min(8)
+}
+
+/// The stack unless it's empty (vanilla `ItemStack.isEmpty`).
 fn non_empty(stack: &ItemStack) -> Option<&ItemStackData> {
-    match stack {
-        ItemStack::Present(data) if data.count > 0 => Some(data),
-        _ => None,
-    }
+    stack.as_present().filter(|data| !data.is_empty())
 }
 
 /// Vanilla `Item.canFitInsideContainerItems`: false only for shulker boxes.
 pub fn can_fit_inside_container_items(kind: ItemKind) -> bool {
-    !azalea_registry::tags::items::SHULKER_BOXES.contains(&kind)
+    !pomme_registry::tags::items::SHULKER_BOXES.contains(&kind)
+}
+
+/// A stack as an entity holds it for drawing, or `None` for an empty hand.
+pub fn held_stack(stack: &ItemStack) -> Option<ItemStackData> {
+    non_empty(stack).cloned()
 }
 
 pub fn item_resource_name(kind: ItemKind) -> String {
@@ -159,6 +218,62 @@ pub fn item_resource_name(kind: ItemKind) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Any `#arrows` item, in any slot but the crafting grid, is a bow's ammo.
+    #[test]
+    fn a_bow_finds_arrows_anywhere_in_the_inventory() {
+        use pomme_registry::builtin::ItemKind as I;
+        let tags = crate::recipe::ItemTags::default();
+        let with = |slot, kind| {
+            let mut inventory = Inventory::new();
+            inventory.set_slot(slot, ItemStack::new(kind, 1));
+            inventory.has_arrows(&tags)
+        };
+        assert!(!Inventory::new().has_arrows(&tags));
+        assert!(with(MAIN_START, I::Arrow));
+        assert!(with(HOTBAR_START, I::TippedArrow));
+        assert!(with(OFFHAND, I::SpectralArrow));
+        assert!(with(ARMOR_START, I::Arrow));
+        assert!(!with(MAIN_START, I::FireworkRocket));
+        assert!(!with(1, I::Arrow));
+    }
+
+    /// `ItemStack.consume(1, player)`: a hand loses one item, and its stack
+    /// when that was the last.
+    #[test]
+    fn consuming_from_a_hand_takes_one_item() {
+        use pomme_registry::builtin::ItemKind as I;
+        let mut inventory = Inventory::new();
+        inventory.set_slot(HOTBAR_START + 2, ItemStack::new(I::Coal, 2));
+        inventory.set_slot(OFFHAND, ItemStack::new(I::Charcoal, 1));
+        inventory.consume_from_hand(2, false);
+        assert_eq!(inventory.held_stack(2).map(|s| s.count), Some(1));
+        inventory.consume_from_hand(2, false);
+        assert!(inventory.held_stack(2).is_none());
+        inventory.consume_from_hand(2, true);
+        assert!(inventory.offhand().as_present().is_none());
+    }
+
+    #[test]
+    fn the_listener_hears_of_each_changed_slot_once() {
+        let mut inventory = Inventory::new();
+        assert!(inventory.take_changed_slots().is_empty());
+
+        let dirt = ItemStack::new(pomme_registry::builtin::ItemKind::Dirt, 3);
+        inventory.set_slot(40, dirt.clone());
+        inventory.set_slot(36, dirt.clone());
+        // Lowest slot first, then nothing until one changes again.
+        assert_eq!(
+            inventory.take_changed_slots(),
+            [(36, dirt.clone()), (40, dirt.clone())]
+        );
+        assert!(inventory.take_changed_slots().is_empty());
+
+        // A slot it was told of some other way isn't sent again.
+        inventory.set_slot(37, dirt);
+        inventory.mark_slot_told(37);
+        assert!(inventory.take_changed_slots().is_empty());
+    }
 
     #[test]
     fn inventory_indices_map_to_inventory_menu_slots() {

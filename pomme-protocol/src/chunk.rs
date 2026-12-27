@@ -1,4 +1,4 @@
-//! Chunk and light packets, as vanilla 26.2 lays them out
+//! Chunk and light packets, as vanilla 26.3 lays them out
 //! (`net/minecraft/network/protocol/game/Clientbound*Packet`). The section
 //! buffer stays opaque here; `section` reads its paletted containers.
 
@@ -174,15 +174,15 @@ fn block_entity(r: &mut Reader) -> DecodeResult<BlockEntityInfo> {
     })
 }
 
-/// ClientboundLightUpdatePacketData.java:51-56
+/// `ClientboundLightUpdatePacketData.STREAM_CODEC` (:25).
 fn light_data(r: &mut Reader) -> DecodeResult<LightData> {
     let layers =
         |r: &mut Reader| r.list(usize::MAX, |r| Ok(r.byte_array(LIGHT_LAYER_BYTES)?.into()));
     Ok(LightData {
-        sky_y_mask: r.long_array()?,
-        block_y_mask: r.long_array()?,
-        empty_sky_y_mask: r.long_array()?,
-        empty_block_y_mask: r.long_array()?,
+        sky_y_mask: r.bit_set()?,
+        block_y_mask: r.bit_set()?,
+        empty_sky_y_mask: r.bit_set()?,
+        empty_block_y_mask: r.bit_set()?,
         sky_updates: layers(r)?,
         block_updates: layers(r)?,
     })
@@ -205,6 +205,20 @@ mod tests {
         for l in longs {
             out.extend(l.to_be_bytes());
         }
+    }
+
+    /// A bit set as `BitSet.toByteArray` gives it: little-endian, without
+    /// trailing zero bytes.
+    fn bit_set(out: &mut Vec<u8>, words: &[u64]) {
+        let mut bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        bytes.truncate(
+            bytes
+                .iter()
+                .rposition(|b| *b != 0)
+                .map_or(0, |last| last + 1),
+        );
+        write_varint(out, bytes.len() as u32);
+        out.extend(bytes);
     }
 
     #[test]
@@ -231,10 +245,10 @@ mod tests {
         bytes.extend([0x59, 0, 64, 2, 10, 0]);
         bytes.extend([0x00, 0xFF, 0xC0, 2, 0]);
         // Sky mask over two longs, empty block mask, one sky layer.
-        long_array(&mut bytes, &[1, 1 << 63]);
-        long_array(&mut bytes, &[]);
-        long_array(&mut bytes, &[]);
-        long_array(&mut bytes, &[2]);
+        bit_set(&mut bytes, &[1, 1 << 63]);
+        bit_set(&mut bytes, &[]);
+        bit_set(&mut bytes, &[]);
+        bit_set(&mut bytes, &[2]);
         write_varint(&mut bytes, 1);
         write_varint(&mut bytes, 2048);
         bytes.extend([0xAB; 2048]);
@@ -281,7 +295,7 @@ mod tests {
 
         let mut bytes = vec![0, 0];
         for _ in 0..4 {
-            long_array(&mut bytes, &[]);
+            bit_set(&mut bytes, &[]);
         }
         write_varint(&mut bytes, 1);
         write_varint(&mut bytes, 2049);
@@ -352,5 +366,62 @@ mod tests {
         assert_eq!(mixed.get(1, 0, 0), 1);
         assert_eq!(mixed.get(2, 0, 0), 2);
         assert_eq!(mixed.get(3, 0, 0), 0);
+    }
+
+    /// Vanilla's own encoding of the other chunk packets
+    /// (`CodecOracle.chunks`).
+    #[test]
+    fn matches_vanilla_encoder() {
+        use crate::vanilla_fixtures::{D5_TAG, assert_decoded, registry_id};
+
+        let light = LightData {
+            sky_y_mask: vec![0b101, 1],
+            block_y_mask: vec![0b10],
+            empty_sky_y_mask: vec![],
+            empty_block_y_mask: vec![1 << 40],
+            sky_updates: vec![vec![7; 2048].into()],
+            block_updates: vec![],
+        };
+        let cases = [
+            (
+                "level_chunk_with_light/small",
+                ChunkPacket::Level {
+                    x: 3,
+                    z: -2,
+                    // `Heightmap.Types` WORLD_SURFACE and MOTION_BLOCKING.
+                    heightmaps: vec![(1, vec![7].into()), (4, vec![8, 9].into())],
+                    sections: vec![1, 2, 3].into(),
+                    block_entities: vec![BlockEntityInfo {
+                        packed_xz: 0x59,
+                        y: -64,
+                        kind: registry_id("block_entity_type", "minecraft:sign"),
+                        tag: Some(D5_TAG.into()),
+                    }],
+                    light: light.clone(),
+                },
+            ),
+            (
+                "light_update/sky",
+                ChunkPacket::Light { x: -5, z: 6, light },
+            ),
+            (
+                "forget_level_chunk/negative_x",
+                ChunkPacket::Forget { x: -3, z: 7 },
+            ),
+            ("chunk_batch_start/empty", ChunkPacket::BatchStart),
+            (
+                "chunk_batch_finished/sixty_four",
+                ChunkPacket::BatchFinished { size: 64 },
+            ),
+            (
+                "set_chunk_cache_center/negative_x",
+                ChunkPacket::CacheCenter { x: -1, z: 9 },
+            ),
+            (
+                "set_chunk_cache_radius/twelve",
+                ChunkPacket::CacheRadius { radius: 12 },
+            ),
+        ];
+        assert_decoded(read, cases);
     }
 }

@@ -31,12 +31,13 @@ mod player;
 mod position;
 mod recipe;
 mod renderer;
-mod resource_pack;
+pub(crate) mod resources;
 mod shaderpack;
 mod singleplayer;
 #[cfg(test)]
 mod test_util;
 mod tool;
+mod trade;
 mod ui;
 mod update;
 mod user;
@@ -120,6 +121,7 @@ pub fn run(args: LaunchArgs, platform: Platform) {
 
     update::clean_up();
     let check_for_update = update::enabled(&args);
+    std::thread::spawn(pomme_item::defaults::prewarm);
 
     // Bare launches take the newest joinable version, skipping any staged one.
     let default_version = VERSIONS
@@ -173,8 +175,8 @@ pub fn run(args: LaunchArgs, platform: Platform) {
     tracing::info!("Installation directory: {}", data_dirs.game_dir.display());
 
     // A single connection needs only a few async workers; the default runtime
-    // spawns one per core and floods them decoding the chunk-load burst, starving
-    // the render/mesh threads. Cap it so those cores stay free.
+    // spawns one per core and floods them decoding the chunk-load burst,
+    // starving the render/mesh threads. Cap it so those cores stay free.
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)

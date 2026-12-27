@@ -1,24 +1,26 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use azalea_block::BlockState;
-use azalea_inventory::ItemStackData;
-use azalea_inventory::components::{
-    ChargedProjectiles, CustomModelData, DyedColor, FireworkExplosion, MapColor, PotionContents,
+use pomme_block::BlockState;
+use pomme_item::ItemStackData;
+use pomme_item::components::{
+    CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotDecorations, PotionContents,
 };
-use azalea_registry::Registry as AzaleaRegistry;
-use azalea_registry::builtin::{ItemKind, MobEffect, Potion};
+use pomme_registry::Registry;
+use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
 use serde::{Deserialize, Serialize};
+
+use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
 
 const BLOCK_CACHE_FILE: &str = "block_cache_v4.json";
 
 use super::block_state_table::BlockStateTable;
 use super::json_bundle::JsonBundle;
-use super::model;
-use super::model::BakedModel;
-use crate::assets::AssetIndex;
+use super::model::{BakedModel, WeightedModels};
+use super::{BlockTags, model};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tint {
@@ -86,7 +88,7 @@ impl FaceTextures {
 
 /// A block state's model lookups, resolved once per state.
 struct StateRender {
-    model: Option<Arc<BakedModel>>,
+    model: Option<Arc<WeightedModels>>,
     opaque_full_cube: bool,
     occludes: bool,
     hidden_when_enclosed: bool,
@@ -95,18 +97,20 @@ struct StateRender {
 #[derive(Default)]
 pub struct BlockRenderAssets {
     textures: HashMap<String, FaceTextures>,
-    baked: HashMap<String, HashMap<String, Arc<BakedModel>>>,
+    baked: model::BakedModelMap,
     /// Per block-state table slot, every state's resolved model lookups,
     /// indexed by state id; built on first use of the slot. The mesher queries
     /// these for every block and neighbour, so they must not hash or parse.
     state_render: [OnceLock<Box<[StateRender]>>; super::TABLE_SLOTS],
-    multipart: HashMap<String, Vec<model::MultipartEntry>>,
     item_models: HashMap<String, BakedModel>,
     flat_item_textures: std::collections::HashSet<String>,
     flat_item_texture_keys: HashMap<String, Vec<Option<String>>>,
     item_gui_transforms: HashMap<String, model::DisplayTransform>,
     item_ground_transforms: HashMap<String, glam::Mat4>,
     item_tint_sources: HashMap<String, Vec<model::ItemTintSource>>,
+    item_trees: HashMap<String, ItemModelTree>,
+    item_bundle_selections: std::collections::HashSet<String>,
+    default_grass_color: u32,
 }
 
 /// Lightweight view of CPU assets paired with the session's explicitly selected
@@ -124,6 +128,8 @@ pub(crate) struct BlockRenderView<'a> {
 pub(crate) struct OwnedBlockRenderView {
     assets: Arc<BlockRenderAssets>,
     block_state_table: BlockStateTable,
+    /// The server's block tags, for the few the renderer reads.
+    tags: Arc<BlockTags>,
 }
 
 impl OwnedBlockRenderView {
@@ -131,11 +137,24 @@ impl OwnedBlockRenderView {
         self.block_state_table
     }
 
-    pub(crate) fn new(assets: Arc<BlockRenderAssets>, block_state_table: BlockStateTable) -> Self {
+    pub(crate) fn new(
+        assets: Arc<BlockRenderAssets>,
+        block_state_table: BlockStateTable,
+        tags: Arc<BlockTags>,
+    ) -> Self {
         Self {
             assets,
             block_state_table,
+            tags,
         }
+    }
+
+    pub(crate) fn tags(&self) -> &Arc<BlockTags> {
+        &self.tags
+    }
+
+    pub(crate) fn set_tags(&mut self, tags: Arc<BlockTags>) {
+        self.tags = tags;
     }
 
     pub(crate) fn as_view(&self) -> BlockRenderView<'_> {
@@ -192,25 +211,31 @@ impl LoadProgress {
     }
 }
 
+/// The item definition `stack` draws with (vanilla
+/// `ItemModelResolver.appendItemLayers`): its `item_model` component's id,
+/// and none, so nothing drawn, when the component is removed.
+pub fn item_definition(stack: &ItemStackData) -> Option<String> {
+    stack
+        .component::<ItemModel>()
+        .map(|model| model.id.to_short_string())
+}
+
 impl BlockRenderAssets {
     pub fn load(
-        jar_assets_dir: &Path,
-        asset_index: &Option<AssetIndex>,
+        inputs: &model::ModelInputs,
         cache_dir: Option<&Path>,
-        packs: Option<&crate::resource_pack::ResourcePackManager>,
+        use_vanilla_cache: bool,
         progress: Option<&LoadProgress>,
     ) -> Self {
         // Only vanilla textures are cached, so a cache shared between
         // profiles never carries one profile's resource packs into another.
         let cache_path = cache_dir
-            .filter(|_| packs.is_none())
+            .filter(|_| use_vanilla_cache)
             .map(|dir| dir.join(BLOCK_CACHE_FILE));
 
-        // The bundle is the jar's files alone, so packs read from disk.
-        let bundle = packs
-            .is_none()
-            .then(|| JsonBundle::load(jar_assets_dir, asset_index, cache_dir, progress));
-        let bundle = bundle.as_ref();
+        // Parallel reads use selected contents even for custom packs. Never
+        // read or write their data through the shared vanilla bundle cache.
+        let bundle = JsonBundle::load(inputs, cache_dir.filter(|_| use_vanilla_cache), progress);
 
         let textures: Option<HashMap<String, FaceTextures>> =
             cache_path.as_deref().and_then(load_cache);
@@ -222,8 +247,7 @@ impl BlockRenderAssets {
         }
 
         let textures = textures.unwrap_or_else(|| {
-            let mut textures =
-                model::load_all_block_textures(jar_assets_dir, asset_index, packs, bundle);
+            let mut textures = model::load_all_block_textures(inputs, &bundle);
 
             textures
                 .entry("water".into())
@@ -239,38 +263,33 @@ impl BlockRenderAssets {
             textures
         });
 
-        LoadProgress::begin_stage(
-            progress,
-            LoadStage::Blockstates,
-            bundle.map_or(0, |b| b.blockstates().len()),
-        );
-        let (baked, multipart) =
-            model::bake_all_models(jar_assets_dir, asset_index, packs, bundle, progress);
-        LoadProgress::begin_stage(
-            progress,
-            LoadStage::Items,
-            bundle.map_or(0, |b| b.item_names().len()),
-        );
-        let baked_items =
-            model::bake_item_models(jar_assets_dir, asset_index, packs, bundle, progress);
+        LoadProgress::begin_stage(progress, LoadStage::Blockstates, bundle.blockstates().len());
+        let baked = model::bake_all_models(inputs, &bundle, progress);
+        LoadProgress::begin_stage(progress, LoadStage::Items, bundle.item_names().len());
+        let baked_items = model::bake_item_models(inputs, Some(&bundle), progress);
         let item_models = baked_items.models;
         let flat_item_textures = baked_items.generated_textures;
         let flat_item_texture_keys = baked_items.flat_texture_keys;
         let item_gui_transforms = baked_items.gui_transforms;
         let item_ground_transforms = baked_items.ground_transforms;
         let item_tint_sources = baked_items.tint_sources;
+        let item_trees = baked_items.trees;
+        let item_bundle_selections = baked_items.bundle_selections;
+        let default_grass_color = baked_items.default_grass_color;
 
         Self {
             textures,
             baked,
             state_render: [const { OnceLock::new() }; super::TABLE_SLOTS],
-            multipart,
             item_models,
             flat_item_textures,
             flat_item_texture_keys,
             item_gui_transforms,
             item_ground_transforms,
             item_tint_sources,
+            item_trees,
+            item_bundle_selections,
+            default_grass_color,
         }
     }
 
@@ -281,26 +300,76 @@ impl BlockRenderAssets {
         }
     }
 
-    pub fn get_item_model(&self, name: &str) -> Option<&BakedModel> {
-        self.item_models.get(name)
+    pub fn get_item_model(&self, name: &str) -> Option<Cow<'_, BakedModel>> {
+        if let Some(model) = self.item_models.get(name) {
+            return Some(Cow::Borrowed(model));
+        }
+        let plain = self.item_models.get(model::pot_item_base(name))?;
+        model::pot_item_variant(plain, name).map(Cow::Owned)
     }
 
-    /// The model `name` draws with for this stack: its loaded variant
-    /// (vanilla `Charge` select property) if it bakes one, else `name`.
-    pub fn stack_model_key(&self, name: &str, stack: &ItemStackData) -> String {
-        let charge = stack
-            .get_component::<ChargedProjectiles>()
-            .filter(|c| !c.items.is_empty())
-            .map(|c| {
-                let rocket = c.items.iter().any(|i| i.kind() == ItemKind::FireworkRocket);
-                if rocket { "rocket" } else { "arrow" }
-            });
-        charge
-            .map(|charge| model::charge_model_key(name, charge))
-            .filter(|key| {
-                self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
-            })
-            .unwrap_or_else(|| name.to_string())
+    /// The mesh and display model `stack` draws with in `context`: its item
+    /// definition's tree evaluated for it (vanilla
+    /// `ItemModelResolver.appendItemLayers`), the missing model for a
+    /// definition no pack has (`ModelManager.getItemModel`), and none when it
+    /// draws nothing.
+    pub fn resolve_item(
+        &self,
+        stack: &ItemStackData,
+        context: &ItemContext,
+    ) -> Option<ResolvedItem> {
+        let definition = item_definition(stack)?;
+        let Some(tree) = self.item_trees.get(&definition) else {
+            return Some(ResolvedItem::missing());
+        };
+        let mut resolved = tree.resolve(stack, context)?;
+        // A special renderer Pomme draws as its flat sprite is placed as one,
+        // not by a `base` posed for the renderer's model.
+        if resolved.special && !self.item_models.contains_key(&resolved.model) {
+            resolved.display = None;
+        }
+        if stack.kind == ItemKind::DecoratedPot
+            && resolved.model == model::pot_item_base(&resolved.model)
+            && let Some(key) = stack
+                .component::<PotDecorations>()
+                .and_then(|decorations| model::pot_item_key(&decorations))
+        {
+            resolved.model = key;
+        }
+        Some(resolved)
+    }
+
+    /// The mesh `stack` draws with in `context`, if any.
+    pub fn stack_model_key(&self, stack: &ItemStackData, context: &ItemContext) -> Option<String> {
+        self.resolve_item(stack, context)
+            .map(|resolved| resolved.model)
+    }
+
+    /// The mesh `stack` draws with in `context`. For no stack, the item
+    /// `name`'s default stack, as vanilla icons draw one; a `name` naming no
+    /// item is a mesh key already.
+    pub fn model_key(
+        &self,
+        name: &str,
+        stack: Option<&ItemStackData>,
+        context: &ItemContext,
+    ) -> Option<String> {
+        match (stack, name.parse::<ItemKind>()) {
+            (Some(stack), _) => self.stack_model_key(stack, context),
+            (None, Ok(kind)) => self.stack_model_key(&ItemStackData::new(kind, 1), context),
+            (None, Err(())) => Some(name.to_owned()),
+        }
+    }
+
+    /// Whether `definition` composes a selected bundle's stack between its
+    /// layers (`bundle/has_selected_item`).
+    pub fn composes_bundle_selection(&self, definition: &str) -> bool {
+        self.item_bundle_selections.contains(definition)
+    }
+
+    /// Whether `key` bakes a 3D model or a generated flat sprite.
+    pub fn has_item_mesh(&self, key: &str) -> bool {
+        self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
     }
 
     /// Every item with a baked 3D model or a generated flat sprite.
@@ -346,13 +415,15 @@ impl BlockRenderAssets {
 
     pub(crate) fn get_item_gui_transform(&self, name: &str) -> model::DisplayTransform {
         self.item_gui_transforms
-            .get(name)
+            .get(model::pot_item_base(name))
             .copied()
             .unwrap_or(model::DisplayTransform::IDENTITY)
     }
 
     pub fn get_item_ground_transform(&self, name: &str) -> Option<glam::Mat4> {
-        self.item_ground_transforms.get(name).copied()
+        self.item_ground_transforms
+            .get(model::pot_item_base(name))
+            .copied()
     }
 
     fn state_render(
@@ -371,15 +442,15 @@ impl BlockRenderAssets {
                             .resolve_model(block_state_data.id, &block_state_data.properties)
                             .cloned();
                         // TODO: the occlusion graph reads this for vanilla's
-                        // `isSolidRender` (`canOcclude` and a full occlusion shape),
-                        // but it still counts the model's quads and ignores
-                        // `canOcclude`, so glass counts as solid there.
-                        let opaque_full_cube = !block_state_data.is_air
-                            && model.as_ref().is_some_and(|m| m.is_full_cube);
+                        // `isSolidRender` (`canOcclude` and a full occlusion
+                        // shape), but it still counts the model's quads and
+                        // ignores `canOcclude`, so glass counts as solid there.
+                        let first = model.as_deref().map(WeightedModels::first);
+                        let opaque_full_cube =
+                            !block_state_data.is_air && first.is_some_and(|m| m.is_full_cube);
                         let occludes = block_state_data.occludes_neighbor_faces();
-                        let all_quads_cull = model
-                            .as_ref()
-                            .is_some_and(|m| m.quads.iter().all(|q| q.cullface.is_some()));
+                        let all_quads_cull =
+                            first.is_some_and(|m| m.quads.iter().all(|q| q.cullface.is_some()));
                         StateRender {
                             model,
                             opaque_full_cube,
@@ -394,16 +465,16 @@ impl BlockRenderAssets {
             .get(u32::from(state) as usize)
     }
 
-    fn resolve_model(&self, block: &str, props: &super::PropMap) -> Option<&Arc<BakedModel>> {
-        let variants = self.baked.get(block)?;
+    fn resolve_model(&self, block: &str, props: &super::PropMap) -> Option<&Arc<WeightedModels>> {
+        let variants = &self.blockstate_layer(block, props)?.variants;
 
         if variants.len() == 1 {
             return variants.values().next();
         }
 
-        // Vanilla variant keys only list the properties that affect the model, so
-        // match by subset rather than exact string equality (an empty key matches
-        // any state, serving as the default variant).
+        // Vanilla variant keys only list the properties that affect the model,
+        // so match by subset rather than exact string equality (an empty key
+        // matches any state, serving as the default variant).
         variants
             .iter()
             .find(|(key, _)| {
@@ -411,6 +482,26 @@ impl BlockRenderAssets {
             })
             .map(|(_, model)| model)
             .or_else(|| variants.values().next())
+    }
+
+    fn blockstate_layer(
+        &self,
+        block: &str,
+        props: &super::PropMap,
+    ) -> Option<&model::BakedBlockstate> {
+        let layers = self.baked.get(block)?;
+        // Vanilla merges instantiated states, not JSON keys: a higher partial
+        // variant definition leaves unmatched states in the lower layer.
+        layers
+            .iter()
+            .rev()
+            .find(|layer| {
+                !layer.multipart.is_empty()
+                    || layer.variants.keys().any(|key| {
+                        constraints_match(props, key.split(',').filter_map(|p| p.split_once('=')))
+                    })
+            })
+            .or_else(|| layers.first())
     }
 
     pub fn texture_names(&self) -> impl Iterator<Item = &str> + '_ {
@@ -426,17 +517,25 @@ impl BlockRenderAssets {
         let models = self
             .baked
             .values()
-            .flat_map(|variants| variants.values().map(|model| &**model))
-            .chain(
-                self.multipart
+            .flatten()
+            .flat_map(|layer| {
+                layer
+                    .variants
                     .values()
-                    .flat_map(|entries| entries.iter().map(|entry| &*entry.model)),
-            )
+                    .flat_map(|models| models.models())
+                    .chain(
+                        layer
+                            .multipart
+                            .iter()
+                            .flat_map(|entry| entry.models.models()),
+                    )
+            })
             .chain(self.item_models.values());
         let quad_textures =
             models.flat_map(|model| model.quads.iter().map(|quad| quad.texture.name()));
+        let pot_patterns = model::POT_PATTERN_TEXTURES.iter().map(String::as_str);
 
-        face_textures.chain(quad_textures)
+        face_textures.chain(quad_textures).chain(pot_patterns)
     }
 }
 
@@ -451,23 +550,76 @@ impl<'a> BlockRenderView<'a> {
             .get(self.block_state_table.block_state_data(state).id)
     }
 
-    pub(crate) fn get_baked_model(self, state: BlockState) -> Option<&'a BakedModel> {
-        self.assets
-            .state_render(self.block_state_table, state)?
-            .model
-            .as_deref()
+    /// Whether the state's assets give it geometry to mesh.
+    pub(crate) fn has_block_model(self, state: BlockState) -> bool {
+        self.get_baked_model(state, ModelSeed::First).is_some()
+            || self.get_multipart_quads(state, ModelSeed::First).is_some()
     }
 
+    /// The state's variant model as `seed` picks it from a weighted list.
+    pub(crate) fn get_baked_model(
+        self,
+        state: BlockState,
+        seed: ModelSeed,
+    ) -> Option<&'a BakedModel> {
+        let models = self
+            .assets
+            .state_render(self.block_state_table, state)?
+            .model
+            .as_deref()?;
+        Some(models.pick_with(|| seed.random()))
+    }
+
+    /// The state's model quads, its variant model's or its multipart cases'.
+    pub(crate) fn model_quads(
+        self,
+        state: BlockState,
+        seed: ModelSeed,
+    ) -> Option<Vec<&'a model::BakedQuad>> {
+        match self.get_baked_model(state, seed) {
+            Some(model) => Some(model.quads.iter().collect()),
+            None => self.get_multipart_quads(state, seed),
+        }
+    }
+
+    /// `BlockStateModelWrapper.updateTints`: each of `quads`' tint layers as
+    /// `BlockTintSource.color` gives it away from the world, by tint index.
+    pub(crate) fn display_tints(self, state: BlockState, quads: &[&model::BakedQuad]) -> Vec<u32> {
+        let data = self.block_state_table.block_state_data(state);
+        let len = quads.iter().filter_map(|quad| quad.tint_index).max();
+        let mut tints = vec![WHITE_TINT; len.map_or(0, |last| last as usize + 1)];
+        for quad in quads {
+            if let Some(index) = quad.tint_index {
+                tints[index as usize] =
+                    display_tint(data, quad.tint, self.assets.default_grass_color);
+            }
+        }
+        tints
+    }
+
+    /// Vanilla `MultiPartModel.collectParts`: every matching case reseeded
+    /// from one draw, so each picks as if alone. The draw waits for the first
+    /// weighted case, as a single model's pick takes none.
     pub(crate) fn get_multipart_quads(
         self,
         state: BlockState,
+        seed: ModelSeed,
     ) -> Option<Vec<&'a model::BakedQuad>> {
         let block_state_data = self.block_state_table.block_state_data(state);
-        let entries = self.assets.multipart.get(block_state_data.id)?;
+        let entries = &self
+            .assets
+            .blockstate_layer(block_state_data.id, &block_state_data.properties)?
+            .multipart;
+        let mut draw = None;
         let mut quads = Vec::new();
         for entry in entries {
             if entry.when.matches(&block_state_data.properties) {
-                quads.extend(entry.model.quads.iter());
+                let model = entry.models.pick_with(|| {
+                    let draw =
+                        *draw.get_or_insert_with(|| seed.random().map(|mut r| r.next_long()));
+                    draw.map(crate::util::JavaRandom::new)
+                });
+                quads.extend(model.quads.iter());
             }
         }
         if quads.is_empty() { None } else { Some(quads) }
@@ -495,6 +647,62 @@ impl<'a> BlockRenderView<'a> {
     }
 }
 
+const WHITE_TINT: u32 = 0xFFFF_FFFF;
+
+/// `BlockTintSource.color`: a tint layer's ARGB colour away from the world.
+fn display_tint(data: &super::BlockStateData, tint: Tint, default_grass: u32) -> u32 {
+    let opaque = |[r, g, b]: [f32; 3]| {
+        u32::from_be_bytes([
+            0xFF,
+            (r * 255.0) as u8,
+            (g * 255.0) as u8,
+            (b * 255.0) as u8,
+        ])
+    };
+    match (data.id(), tint) {
+        // `BlockTintSources.sugarCane` and the lily pad's in-hand colour
+        // differ from their world ones.
+        ("sugar_cane", _) => WHITE_TINT,
+        ("lily_pad", _) => 0xFF71_C35C,
+        (_, Tint::None | Tint::Water) => WHITE_TINT,
+        (_, Tint::Grass | Tint::DoubleGrass) => default_grass,
+        (_, Tint::Foliage) => 0xFF48_B518,
+        (_, Tint::DryFoliage) => 0xFF5C_3C32,
+        (_, Tint::Constant(rgb)) => opaque_rgb(rgb),
+        (_, Tint::Redstone) => opaque(data.redstone_wire_rgb()),
+        (_, Tint::Stem) => opaque(data.stem_rgb()),
+    }
+}
+
+/// Where a block model's weighted choices draw from.
+#[derive(Clone, Copy)]
+pub(crate) enum ModelSeed {
+    /// The first choice, drawing nothing.
+    First,
+    /// A placed block's: `ModelBlockRenderer`'s random, seeded by
+    /// `BlockState.getSeed`.
+    // TODO: doors, double plants and beds override `getSeed` to share one
+    // seed between their halves; no vanilla blockstate of theirs is weighted,
+    // so only a resource pack's would differ.
+    At([i32; 3]),
+    /// A fixed seed: `BlockModelResolver.update`'s 42 for a block an entity
+    /// draws.
+    Fixed(i64),
+}
+
+impl ModelSeed {
+    #[inline]
+    fn random(self) -> Option<crate::util::JavaRandom> {
+        match self {
+            Self::First => None,
+            Self::At([x, y, z]) => {
+                Some(crate::util::JavaRandom::new(super::position_seed(x, y, z)))
+            }
+            Self::Fixed(seed) => Some(crate::util::JavaRandom::new(seed)),
+        }
+    }
+}
+
 fn opaque_rgb(color: u32) -> u32 {
     color | 0xFF00_0000
 }
@@ -509,23 +717,19 @@ fn evaluate_item_tint(
         // Vanilla preserves the configured default alpha for dye/firework, but
         // opacifies component colors.
         model::ItemTintSource::Dye { default } => stack
-            .and_then(|stack| stack.get_component::<DyedColor>())
+            .and_then(|stack| stack.component::<DyedColor>())
             .map(|color| opaque_rgb(color.rgb as u32))
             .unwrap_or(default),
         model::ItemTintSource::Firework { default } => stack
-            .and_then(|stack| stack.get_component::<FireworkExplosion>())
+            .and_then(|stack| stack.component::<FireworkExplosion>())
             .and_then(|explosion| average_rgb(&explosion.colors))
             .unwrap_or(default),
         model::ItemTintSource::Potion { default } => stack
-            .and_then(|stack| stack.get_component::<PotionContents>())
+            .and_then(|stack| stack.component::<PotionContents>())
             .map(|contents| potion_contents_color(&contents, default))
             .unwrap_or_else(|| opaque_rgb(default)),
-        model::ItemTintSource::MapColor { default } => stack
-            .and_then(|stack| stack.get_component::<MapColor>())
-            .map(|color| opaque_rgb(color.color as u32))
-            .unwrap_or_else(|| opaque_rgb(default)),
         model::ItemTintSource::CustomModelData { index, default } => stack
-            .and_then(|stack| stack.get_component::<CustomModelData>())
+            .and_then(|stack| stack.component::<CustomModelData>())
             .and_then(|data| data.colors.get(index).copied())
             .map(|color| opaque_rgb(color as u32))
             .unwrap_or_else(|| opaque_rgb(default)),
@@ -696,14 +900,103 @@ mod load_progress_tests {
 
 #[cfg(test)]
 mod tint_tests {
-    use azalea_inventory::ItemStack;
-    use azalea_inventory::components::CustomModelData;
+    use pomme_item::ItemStack;
+    use pomme_item::components::CustomModelData;
+    use pomme_registry::builtin::ItemKind;
 
     use super::*;
 
     #[test]
+    fn a_block_drawn_away_from_the_world_takes_its_in_hand_tints() {
+        let table = BlockStateTable::native();
+        let data = |name| table.block_state_data(table.find_state(name, &[]));
+        let grass = 0xFF91_BD59;
+        assert_eq!(display_tint(data("grass_block"), Tint::Grass, grass), grass);
+        assert_eq!(
+            display_tint(data("oak_leaves"), Tint::Foliage, grass),
+            0xFF48_B518
+        );
+        // Grass-tinted in the world, white in hand.
+        assert_eq!(
+            display_tint(data("sugar_cane"), Tint::Grass, grass),
+            WHITE_TINT
+        );
+        assert_eq!(
+            display_tint(data("lily_pad"), Tint::Constant(0x20_8030), grass),
+            0xFF71_C35C
+        );
+        assert_eq!(
+            display_tint(data("pink_petals"), Tint::None, grass),
+            WHITE_TINT
+        );
+    }
+
+    /// A stack draws with the definition its `item_model` names, its item's
+    /// own by default.
+    #[test]
+    fn a_stack_draws_with_its_item_model() {
+        use pomme_item::components::ItemModel;
+        let stick = ItemStackData::new(ItemKind::Stick, 1);
+        assert_eq!(item_definition(&stick).as_deref(), Some("stick"));
+        let ruby = stick.with(&ItemModel {
+            id: pomme_registry::Identifier::new("pack:gems/ruby"),
+        });
+        assert_eq!(item_definition(&ruby).as_deref(), Some("pack:gems/ruby"));
+        let diamond = ruby.with(&ItemModel {
+            id: pomme_registry::Identifier::new("minecraft:diamond"),
+        });
+        assert_eq!(item_definition(&diamond).as_deref(), Some("diamond"));
+        assert_eq!(item_definition(&diamond.without::<ItemModel>()), None);
+    }
+
+    /// A special Pomme draws as its flat sprite takes the default placement,
+    /// while one it models keeps its `base`'s display.
+    #[test]
+    fn a_flat_special_drops_its_base_display() {
+        use serde_json::json;
+
+        use crate::world::block::item_model::DisplayContext;
+        let special = |base| json!({"model": {"type": "special", "base": base, "model": {"type": "minecraft:shield"}}});
+        let mut assets = BlockRenderAssets {
+            textures: HashMap::new(),
+            baked: HashMap::new(),
+            state_render: std::array::from_fn(|_| OnceLock::new()),
+            item_models: HashMap::new(),
+            flat_item_textures: Default::default(),
+            flat_item_texture_keys: HashMap::new(),
+            item_gui_transforms: HashMap::new(),
+            item_ground_transforms: HashMap::new(),
+            item_tint_sources: HashMap::new(),
+            item_trees: HashMap::new(),
+            item_bundle_selections: Default::default(),
+            default_grass_color: 0,
+        };
+        for (name, base) in [
+            ("trident", "item/trident_in_hand"),
+            ("shield", "item/shield"),
+        ] {
+            let tree = ItemModelTree::parse(name, &special(base)).unwrap();
+            assets.item_trees.insert(name.to_owned(), tree);
+        }
+        assets.item_models.insert(
+            "shield".to_owned(),
+            BakedModel {
+                quads: Vec::new(),
+                is_full_cube: false,
+            },
+        );
+        let context = ItemContext::new(DisplayContext::FirstPersonRightHand, None);
+        let display = |kind| {
+            let stack = ItemStackData::new(kind, 1);
+            assets.resolve_item(&stack, &context).unwrap().display
+        };
+        assert_eq!(display(ItemKind::Trident), None);
+        assert_eq!(display(ItemKind::Shield).as_deref(), Some("item/shield"));
+    }
+
+    #[test]
     fn custom_model_data_tint_uses_requested_color_index_and_default() {
-        let stack = ItemStack::from(ItemKind::Stone).with_component(CustomModelData {
+        let stack = ItemStack::from(ItemKind::Stone).with(&CustomModelData {
             floats: vec![],
             flags: vec![],
             strings: vec![],
@@ -770,9 +1063,6 @@ mod tint_tests {
         );
         for source in [
             model::ItemTintSource::Potion {
-                default: translucent,
-            },
-            model::ItemTintSource::MapColor {
                 default: translucent,
             },
             model::ItemTintSource::CustomModelData {

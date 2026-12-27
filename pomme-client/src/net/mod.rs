@@ -1,20 +1,24 @@
+pub mod address;
 mod advancement_wire;
-#[cfg(test)]
-mod azalea_compat;
 mod block_wire;
+mod border_wire;
 pub(crate) mod capture;
 pub(crate) mod chat;
 pub(crate) mod chat_security;
 pub mod chunk_batch;
 pub(crate) mod chunk_wire;
 pub mod commands;
+mod commands_wire;
+mod config_wire;
 pub mod conn;
 pub mod connection;
 mod container_wire;
+mod crypt;
 mod dialog;
 mod entity_data;
 mod entity_wire;
 mod environment_wire;
+pub mod frame;
 pub mod handler;
 pub(crate) mod http;
 mod hud_wire;
@@ -24,23 +28,30 @@ mod lifecycle_wire;
 mod player_info_wire;
 mod player_wire;
 mod recipe_wire;
+pub mod registry_holder;
 pub mod resolve;
+mod resource_pack_wire;
 mod scoreboard_wire;
 pub mod sender;
 mod session;
 mod sound_wire;
 pub mod stream;
 pub mod translate;
+mod waypoint_wire;
 #[cfg(test)]
 mod wire_corpus;
+#[cfg(test)]
+mod wire_tests;
 
 use std::sync::Arc;
 
-use azalea_block::BlockState;
-use azalea_inventory::ItemStack;
-use azalea_inventory::components::EquipmentSlot;
-use azalea_registry::builtin::{BlockEntityKind, EntityKind};
 use glam::DVec3;
+use pomme_block::BlockState;
+use pomme_item::ItemStack;
+use pomme_item::components::EquipmentSlot;
+use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_protocol::serverbound::InteractionHand;
+use pomme_registry::builtin::{BlockEntityKind, EntityKind};
 use simdnbt::owned::NbtCompound;
 
 use crate::entity::MetaValue;
@@ -61,24 +72,28 @@ pub struct PacketLightData {
     pub empty_block_y_mask: crate::world::light::BitSet,
 }
 
-/// Decodes a native game packet with `read`, which returns `None` for the
-/// packets it doesn't own; a frame with bytes left over is malformed.
-fn read_raw_packet<P>(
-    packet_id: u32,
-    payload: &[u8],
-    read: fn(
-        &str,
-        &mut pomme_protocol::codec::Reader,
-    ) -> Option<pomme_protocol::codec::DecodeResult<P>>,
-) -> Option<pomme_protocol::codec::DecodeResult<P>> {
+/// A pomme-protocol `read`: decodes packet `name`, or `None` if it isn't one
+/// the reader owns.
+type RawRead<P> = fn(&str, &mut Reader) -> Option<DecodeResult<P>>;
+
+/// Decodes a native game packet with `read`; a frame with bytes left over is
+/// malformed.
+fn read_raw_packet<P>(packet_id: u32, payload: &[u8], read: RawRead<P>) -> Option<DecodeResult<P>> {
     use pomme_protocol::{Direction, PacketTable, Phase};
 
     let name = PacketTable::native().name_of(Phase::Game, Direction::Clientbound, packet_id)?;
-    let mut r = pomme_protocol::codec::Reader::new(payload);
+    let mut r = Reader::new(payload);
     Some(read(name, &mut r)?.and_then(|packet| {
         r.ensure_eof()?;
         Ok(packet)
     }))
+}
+
+/// [`read_raw_packet`] on a whole native game frame, its id first.
+fn read_raw_frame<P>(raw: &[u8], read: RawRead<P>) -> Option<DecodeResult<P>> {
+    let mut r = Reader::new(raw);
+    let id = r.varint().ok()?;
+    read_raw_packet(id, &raw[r.pos()..], read)
 }
 
 /// A `GameType` id as the client stores it; `GameType.byId` maps an unknown id
@@ -122,17 +137,25 @@ pub struct DimensionInfo {
     pub environment: Box<crate::world::environment::Environment>,
 }
 
+/// The painting variants' registry, which also names its tags.
+pub(crate) const PAINTING_VARIANT_REGISTRY: &str = "minecraft:painting_variant";
+pub(crate) const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+
 pub enum NetworkEvent {
     /// Ordered before login/configuration events on both transports.
     ProtocolSelected {
         protocol: i32,
     },
+    /// Login is done: configuration starts, or play where there is none.
+    LoggedIn,
     Connected,
-    Registries(Arc<azalea_core::registry_holder::RegistryHolder>),
+    Registries(Arc<crate::net::registry_holder::RegistryHolder>),
     /// The `minecraft:dialog` registry with its tags, sent with `Registries`
     /// and again whenever a tag update replaces the dialog tags.
     DialogRegistry(Arc<crate::ui::server_dialog::DialogRegistry>),
     ItemTags(crate::recipe::ItemTags),
+    /// The painting variants `#minecraft:placeable` lists, by registry id.
+    PlaceablePaintings(Vec<i32>),
     BlockTags {
         tags: Vec<(String, Vec<i32>)>,
     },
@@ -141,6 +164,9 @@ pub enum NetworkEvent {
     },
     /// `LEVEL_CHUNKS_LOAD_START`: the server has started sending the level.
     LevelChunksLoadStart,
+    /// `WIN_GAME`: the player left the End through its exit portal, and the
+    /// server waits for `PERFORM_RESPAWN` to bring it back.
+    WinGame,
     DimensionInfo(DimensionInfo),
     ChunkLoaded {
         pos: ChunkPos,
@@ -201,13 +227,18 @@ pub enum NetworkEvent {
         vehicle: i32,
         passengers: Vec<i32>,
     },
+    /// `handleEntityLinkPacket`; `holder` is 0 when `source` is let go.
+    EntityLeashed {
+        source: i32,
+        holder: i32,
+    },
     EntityEquipment {
         entity_id: i32,
         slots: Vec<(EquipmentSlot, ItemStack)>,
     },
     Waypoint {
-        operation: azalea_protocol::packets::game::c_waypoint::WaypointOperation,
-        waypoint: azalea_protocol::packets::game::c_waypoint::TrackedWaypoint,
+        operation: pomme_protocol::waypoint::WaypointOperation,
+        waypoint: pomme_protocol::waypoint::TrackedWaypoint,
     },
     EntityAttributesUpdate {
         entity_id: i32,
@@ -239,13 +270,22 @@ pub enum NetworkEvent {
         id: u16,
         value: u16,
     },
+    /// `ClientboundMerchantOffersPacket`.
+    MerchantOffers {
+        container_id: i32,
+        offers: Vec<crate::trade::Offer>,
+        level: i32,
+        xp: i32,
+        show_progress: bool,
+        can_restock: bool,
+    },
     OpenScreen {
         container_id: i32,
-        menu_type: azalea_registry::builtin::MenuKind,
+        menu_type: pomme_registry::builtin::MenuKind,
         title: String,
     },
     OpenSignEditor {
-        pos: azalea_core::position::BlockPos,
+        pos: crate::position::BlockPos,
         is_front_text: bool,
     },
     ContainerClosed,
@@ -345,7 +385,7 @@ pub enum NetworkEvent {
         fill_color: Option<u32>,
         collision_rule: crate::ui::hud::CollisionRule,
         name_tag_visibility: crate::ui::hud::NameTagVisibility,
-        see_friendly_invisibles: bool,
+        options: crate::ui::hud::TeamOptions,
         members: Option<Vec<String>>,
     },
     ScoreboardTeamMembers {
@@ -416,6 +456,27 @@ pub enum NetworkEvent {
         clocks: Vec<(String, pomme_protocol::lifecycle::ClockState)>,
     },
     WeatherUpdate(Weather),
+    InitializeBorder(crate::world::border::WorldBorderInit),
+    SetBorderCenter {
+        center_x: f64,
+        center_z: f64,
+    },
+    /// The border's size moves from `old_size` to `new_size` over
+    /// `lerp_ticks` game ticks.
+    SetBorderLerpSize {
+        old_size: f64,
+        new_size: f64,
+        lerp_ticks: i64,
+    },
+    SetBorderSize {
+        size: f64,
+    },
+    SetBorderWarningDelay {
+        warning_time: i32,
+    },
+    SetBorderWarningDistance {
+        warning_blocks: i32,
+    },
     GameModeChanged {
         game_mode: u8,
         /// `Some` = authoritative previous mode from login/respawn (which may
@@ -425,6 +486,8 @@ pub enum NetworkEvent {
     },
     DimensionName {
         name: String,
+        /// From a login rather than a respawn.
+        login: bool,
     },
     PlayerAbilitiesChanged {
         flying: bool,
@@ -438,6 +501,22 @@ pub enum NetworkEvent {
     ServerSimulationDistance {
         distance: u32,
     },
+    TickingState {
+        tick_rate: f32,
+        frozen: bool,
+    },
+    /// `ClientboundUpdateEnabledFeaturesPacket`, as far as the client reads
+    /// it.
+    EnabledFeatures {
+        minecart_improvements: bool,
+    },
+    MinecartSteps {
+        id: i32,
+        steps: Vec<pomme_protocol::entity::MinecartStep>,
+    },
+    TickingStep {
+        ticks: i32,
+    },
     EntitySpawned {
         id: i32,
         uuid: uuid::Uuid,
@@ -447,6 +526,9 @@ pub enum NetworkEvent {
         x_rot_deg: f32,
         y_rot_deg: f32,
         head_y_rot_deg: f32,
+        /// `ClientboundAddEntityPacket.data`: a projectile's owner id, a
+        /// hanging entity's 3D direction.
+        data: i32,
     },
     EntityMoved {
         id: i32,
@@ -477,6 +559,11 @@ pub enum NetworkEvent {
     PlayerKnockback {
         delta: DVec3,
     },
+    /// Vanilla `ClientboundCooldownPacket`: a zero duration ends it.
+    ItemCooldown {
+        group: String,
+        duration: i32,
+    },
     EntityTeleported {
         id: i32,
         position: Position,
@@ -493,6 +580,9 @@ pub enum NetworkEvent {
         pos: BlockPos,
         data: u32,
     },
+    /// `ClientLevel.trackExplosionEffects`: the block particles of an
+    /// explosion, spawned over the next tick.
+    TrackExplosion(crate::particle::TrackedExplosion),
     /// `ClientboundLevelParticles`. The handler drops unimplemented particle
     /// kinds and the `always_show` flag (it only matters below
     /// `ParticleStatus::All`, and pomme has no particles setting).
@@ -509,13 +599,30 @@ pub enum NetworkEvent {
     EntitiesRemoved {
         ids: Vec<i32>,
     },
+    /// An item stack entity-data value; `index` tells an item entity's or
+    /// thrown item's (8) from an item frame's (9).
     EntityItemData {
         id: i32,
+        index: u8,
         item_name: String,
         item_id: u32,
         damage: i32,
         count: i32,
-        stack: azalea_inventory::ItemStackData,
+        stack: pomme_item::ItemStackData,
+    },
+    /// An empty item stack entity-data value at `index`.
+    EntityItemCleared {
+        id: i32,
+        index: u8,
+    },
+    /// `Painting.DATA_PAINTING_VARIANT_ID`.
+    PaintingVariant {
+        id: i32,
+        variant: pomme_protocol::entity_data::PaintingVariant,
+    },
+    /// Entity event 32, `ArmorStand.handleEntityEvent`'s wobble.
+    ArmorStandHit {
+        id: i32,
     },
     EntityHeadRotation {
         id: i32,
@@ -529,9 +636,10 @@ pub enum NetworkEvent {
         index: u8,
         value: MetaValue,
     },
+    /// `Entity.DATA_POSE`: a `Pose` id.
     EntityPose {
         id: i32,
-        is_crouching: bool,
+        pose: u32,
     },
     /// Vanilla `handleSetCamera`: view the world from entity `id`, which is
     /// the local player's own id when spectating ends.
@@ -578,6 +686,11 @@ pub enum NetworkEvent {
     FoxEat {
         id: i32,
     },
+    /// Entity events 24 to 28: a player's permission level, 0 to 4.
+    PermissionLevel {
+        id: i32,
+        level: u8,
+    },
     /// Entity event 64: an armadillo peeks out of its shell.
     ArmadilloPeek {
         id: i32,
@@ -590,9 +703,24 @@ pub enum NetworkEvent {
     SquidTentacleReset {
         id: i32,
     },
+    /// `TextDisplay.DATA_TEXT_ID`, styled.
+    DisplayText {
+        id: i32,
+        spans: Vec<crate::ui::text::TextSpan>,
+    },
     /// Entity event 4: iron golem punch.
     GolemPunch {
         id: i32,
+    },
+    /// Entity event 69: a ravager's roar.
+    RavagerRoar {
+        id: i32,
+    },
+    /// Entity events 61 and 62 (the warden's tendrils and sonic boom), 66
+    /// (the creaking's shudder) and 39 (a ravager's stun).
+    MobEvent {
+        id: i32,
+        event: i8,
     },
     /// Entity events 11 / 34: iron golem flower offer start / stop.
     GolemOfferFlower {
@@ -612,6 +740,7 @@ pub enum NetworkEvent {
     },
     EntitySwing {
         id: i32,
+        hand: InteractionHand,
     },
     EntityDamaged {
         id: i32,
@@ -660,6 +789,8 @@ pub enum NetworkEvent {
         url: String,
         hash: String,
         required: bool,
+        /// The server's message for the prompt.
+        prompt: Option<crate::chat_component::Component>,
     },
     ResourcePackPop {
         id: Option<uuid::Uuid>,
@@ -683,44 +814,28 @@ pub enum NetworkEvent {
     },
 }
 
-/// The client information pomme reports. The configuration and game phase
-/// packets wrap the same struct under different field names, and 1.20.1 sends
-/// it in the game phase only, so all three sites share this.
-/// Vanilla `Options.buildPlayerInformation`.
+/// The client information pomme reports. The configuration and game phases
+/// send the same record, and 1.20.1 sends it in the game phase only, so all
+/// three sites share this. Vanilla `Options.buildPlayerInformation`.
 pub fn client_information(
     view_distance: u8,
     chat_options: crate::ui::chat::ChatOptions,
     skin: crate::ui::menu::SkinOptions,
-) -> azalea_protocol::common::client_information::ClientInformation {
-    use azalea_entity::HumanoidArm;
-    use azalea_protocol::common::client_information::*;
-    let chat_visibility = match chat_options.visibility {
-        crate::ui::chat::ChatVisibilitySetting::Full => ChatVisibility::Full,
-        crate::ui::chat::ChatVisibilitySetting::System => ChatVisibility::System,
-        crate::ui::chat::ChatVisibilitySetting::Hidden => ChatVisibility::Hidden,
-    };
-    ClientInformation {
+) -> pomme_protocol::serverbound::ClientInformation {
+    pomme_protocol::serverbound::ClientInformation {
         language: "en_us".into(),
         view_distance,
-        chat_visibility,
+        chat_visibility: match chat_options.visibility {
+            crate::ui::chat::ChatVisibilitySetting::Full => 0,
+            crate::ui::chat::ChatVisibilitySetting::System => 1,
+            crate::ui::chat::ChatVisibilitySetting::Hidden => 2,
+        },
         chat_colors: chat_options.colors,
-        model_customization: ModelCustomization {
-            cape: skin.cape,
-            jacket: skin.jacket,
-            left_sleeve: skin.left_sleeve,
-            right_sleeve: skin.right_sleeve,
-            left_pants: skin.left_pants,
-            right_pants: skin.right_pants,
-            hat: skin.hat,
-        },
-        main_hand: if skin.main_hand_right {
-            HumanoidArm::Right
-        } else {
-            HumanoidArm::Left
-        },
+        model_customisation: skin.model_parts(),
+        main_hand: u32::from(skin.main_hand_right),
         text_filtering_enabled: false,
         allows_listing: true,
-        particle_status: ParticleStatus::All,
+        particle_status: 0,
     }
 }
 

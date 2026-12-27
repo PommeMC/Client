@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::mem::offset_of;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use glam::DVec3;
 
@@ -91,12 +92,23 @@ const MIN_SEGMENT: u32 = 64;
 /// Staging buffers in flight: one per frame that may still read one, and one
 /// written while they do.
 const STAGING_SLOTS: usize = MAX_FRAMES_IN_FLIGHT + 1;
+/// The longest gap between frames [`upload_budget`] counts, so a hitch
+/// doesn't buy the next frame's batch a long one of its own.
+const MAX_UPLOAD_GAP: Duration = Duration::from_millis(100);
 
-/// Columns within this squared X/Z distance of the camera render opaque
-/// immediately and never fade in; `cull.comp` has the same.
+/// How long a batch may keep flushing and refilling a full staging buffer: a
+/// quarter of the time `since_last` frame. Vanilla's
+/// (`SectionRenderDispatcher`, 49 MiB a frame) takes whatever a frame has; this
+/// one is a fraction of it, and filled once a frame it ties the terrain loaded
+/// a second to the frame rate. At a high rate the budget is too short to flush
+/// in, and the rest waits a frame.
+fn upload_budget(since_last: Duration) -> Duration {
+    const UPLOAD_SHARE: u32 = 4;
+    since_last.min(MAX_UPLOAD_GAP) / UPLOAD_SHARE
+}
+
+/// Vanilla `LevelRenderer.compileSections`' `isNearby` distance, squared.
 const NEARBY_DIST_SQ: f32 = 768.0;
-/// How long a section fades in, as `cull.comp`'s `FADE_MS`.
-const FADE_MS: u32 = 1000;
 /// A camera move this far, squared, re-sorts the draw lists front to back.
 const SORT_RECAM_SQ: f64 = 64.0;
 
@@ -108,8 +120,8 @@ pub enum Layer {
     Solid,
     /// Alpha-tested.
     Cutout,
-    /// Translucent water, blended after everything opaque.
-    Water,
+    /// Translucent, blended after everything opaque.
+    Translucent,
 }
 
 /// Whether a column's center is within the always-near X/Z radius of the eye
@@ -132,9 +144,9 @@ fn fade_from(shown: bool, bare_ms: Option<u32>, now_ms: u32) -> u32 {
 }
 
 /// Whether a section uploaded at `uploaded_ms` has faded in to vanilla's 0.3
-/// (`LevelExtractor.CHUNK_VISIBILITY_THRESHOLD`) by `now_ms`.
-fn block_entities_faded_in(uploaded_ms: u32, now_ms: u32) -> bool {
-    uploaded_ms == 0 || now_ms.saturating_sub(uploaded_ms) * 10 >= FADE_MS * 3
+/// (`LevelExtractor.CHUNK_VISIBILITY_THRESHOLD`) by `now_ms`, over `fade_ms`.
+fn block_entities_faded_in(uploaded_ms: u32, now_ms: u32, fade_ms: u32) -> bool {
+    uploaded_ms == 0 || now_ms.saturating_sub(uploaded_ms) * 10 >= fade_ms * 3
 }
 
 /// The column `eye` is in.
@@ -186,7 +198,7 @@ pub(crate) struct ChunkMeta {
     /// formed.
     origin: [i32; 3],
     /// Water indices, right after the opaque ones in the same slice.
-    water_index_count: u32,
+    translucent_index_count: u32,
     /// The column's slot in the visibility masks and the section's bit.
     column: u32,
     section: u32,
@@ -344,7 +356,9 @@ struct FrustumData {
     now_ms: u32,
     /// Whether the columns' occlusion masks apply.
     use_visibility: u32,
-    _pad: [u32; 3],
+    /// How long a section fades in.
+    fade_ms: u32,
+    _pad: [u32; 2],
     /// Per arena, where its segment starts and how many sections it holds,
     /// four to a row as std140 lays `uint` arrays out.
     arena_base: [[u32; 4]; MAX_ARENAS / 4],
@@ -751,7 +765,7 @@ pub(crate) struct SectionAlloc {
     solid_index_count: u32,
     /// Translucent water indices, stored right after the opaque ones in the
     /// same index allocation and drawn in a separate blended pass.
-    water_index_count: u32,
+    translucent_index_count: u32,
     /// Total allocated index slice length (opaque + water), for freeing.
     idx_len: u32,
     vertex_offset: i32,
@@ -793,7 +807,7 @@ impl SectionAlloc {
             visibility: 1.0f32.to_bits(),
             solid_index_count: self.solid_index_count,
             origin: self.origin,
-            water_index_count: self.water_index_count,
+            translucent_index_count: self.translucent_index_count,
             column: slot,
             section: self.section_index as u32,
             uploaded_ms: self.uploaded_ms,
@@ -852,7 +866,7 @@ impl SectionAlloc {
             first_index: 0,
             index_count: 6,
             solid_index_count: 6,
-            water_index_count: 0,
+            translucent_index_count: 0,
             idx_len: 6,
             vertex_offset: 0,
             vtx_len: 4,
@@ -1356,6 +1370,9 @@ pub struct ChunkBufferStore {
     /// the `frame_seq` until which frames may still read it.
     staging_used: [(usize, usize); STAGING_SLOTS],
     staging_busy: [u64; STAGING_SLOTS],
+    /// When the frame began, and the [`upload_budget`] its batches have.
+    frame_began: Instant,
+    upload_budget: Duration,
     /// Staging copies to record as the next frame starts, by staging slot.
     pending_copies: Vec<(usize, ArenaCopy)>,
     /// Compaction's copies to record as the next frame starts, by source
@@ -1433,6 +1450,8 @@ pub struct ChunkBufferStore {
     /// Sections uploaded before the first cull appear at once; later ones
     /// fade in.
     fade_enabled: bool,
+    /// How long a section fades in (vanilla `chunkSectionFadeInTime`).
+    fade_ms: u32,
     /// Post-cull section draw count read back from the GPU (lags a few frames);
     /// exposed for the debug overlay so occlusion's effect is visible.
     last_draw_count: u32,
@@ -1509,6 +1528,8 @@ impl ChunkBufferStore {
             staging,
             staging_used: [(0, 0); STAGING_SLOTS],
             staging_busy: [0; STAGING_SLOTS],
+            frame_began: Instant::now(),
+            upload_budget: Duration::ZERO,
             pending_copies: Vec::new(),
             pending_moves: Vec::new(),
             moved_from: Vec::new(),
@@ -1554,6 +1575,7 @@ impl ChunkBufferStore {
             compute_layout,
             cull_layout,
             fade_enabled: false,
+            fade_ms: crate::ui::menu::DEFAULT_CHUNK_FADE_MS,
             last_draw_count: 0,
             last_index_count: 0,
             frame_seq: 0,
@@ -1633,28 +1655,31 @@ impl ChunkBufferStore {
     /// Upload a batch of mesh results, each replacing the sections in its
     /// `mesh.replaced` range. The vertices go to this frame's staging buffer
     /// and the copies into the arenas are recorded as the frame starts, so a
-    /// streaming frame never waits for the GPU: a batch outgrowing the
-    /// staging buffer stops there, and the rest is the caller's to send next
-    /// frame. Also returns the starved sections that may fit now, per column,
-    /// for re-meshing.
+    /// streaming frame rarely waits for the GPU: a batch outgrowing the
+    /// staging buffer flushes it and carries on only within
+    /// [`upload_budget`], and the rest is the caller's to send next frame.
+    /// Also returns the starved sections that may fit now, per column, for
+    /// re-meshing.
     pub fn upload_batch(
         &mut self,
         device: &rhi::backend::Device,
         meshes: &[ChunkMeshData],
     ) -> ChunkUploads {
+        let started = Instant::now();
         if meshes.is_empty() {
             return self.uploads(device, 0);
         }
 
         // Sub-allocate an exact-size vertex + index slice for each non-empty
-        // section. Indices stay section-local and `vertex_offset` rebases the draw,
-        // so no packing or rebasing is needed — just one slice per section.
+        // section. Indices stay section-local and `vertex_offset` rebases the
+        // draw, so no packing or rebasing is needed — just one slice per
+        // section.
         struct Plan<'a> {
             section_index: i32,
             verts: &'a [u8],
             vertex_count: u32,
             indices: &'a [u32],
-            water_indices: &'a [u32],
+            translucent_indices: &'a [u32],
             index_len: u32,
             arena: u16,
             vtx_off: u32,
@@ -1670,8 +1695,11 @@ impl ChunkBufferStore {
             fn write_indices(&self, buffer: &mut rhi::backend::Buffer, off: usize) -> usize {
                 let opaque: &[u8] = bytemuck::cast_slice(self.indices);
                 buffer.write_at(off, opaque);
-                buffer.write_at(off + opaque.len(), bytemuck::cast_slice(self.water_indices));
-                opaque.len() + size_of_val(self.water_indices)
+                buffer.write_at(
+                    off + opaque.len(),
+                    bytemuck::cast_slice(self.translucent_indices),
+                );
+                opaque.len() + size_of_val(self.translucent_indices)
             }
 
             fn slice(&self) -> Slice {
@@ -1705,10 +1733,13 @@ impl ChunkBufferStore {
         }
         let now_ms = self.now_ms();
 
+        // Without staging the batch is held to the same amount: the bytes
+        // written since the budget was last asked.
+        let mut direct = (0, 0);
         let mut taken = meshes.len();
         for (i, mesh) in meshes.iter().enumerate() {
-            // The covered sections this job is authoritative for: reject any where
-            // a newer upload (higher epoch) already landed. See
+            // The covered sections this job is authoritative for: reject any
+            // where a newer upload (higher epoch) already landed. See
             // `ChunkMeshData::upload_epoch`.
             let accepted: HashSet<i32> = mesh
                 .replaced
@@ -1736,22 +1767,28 @@ impl ChunkBufferStore {
                 .iter()
                 .map(|s| s.index_len() as usize * INDEX_SIZE as usize)
                 .sum();
-            let (stg_v, stg_i) = self.staging_used[slot];
-            if self.use_staging
-                && i > 0
-                && (stg_v + v_bytes > staging_half || stg_i + i_bytes > staging_half)
-            {
-                // The rest go next frame, their waitlist claims still held.
-                taken = i;
-                break;
+            let (used_v, used_i) = if self.use_staging {
+                self.staging_used[slot]
+            } else {
+                direct
+            };
+            if i > 0 && (used_v + v_bytes > staging_half || used_i + i_bytes > staging_half) {
+                if started.elapsed() >= self.upload_budget {
+                    // The rest go next frame, their waitlist claims still held.
+                    taken = i;
+                    break;
+                }
+                direct = (0, 0);
             }
+            direct = (direct.0 + v_bytes, direct.1 + i_bytes);
             // Placed or starved again below, they no longer hold the room.
             let unheld = self.waiting.settle(mesh.pos, &accepted);
 
             if self.use_staging && !upload_secs.is_empty() {
-                // Verts and indices share the staging buffer (two halves). A chunk
-                // too large for one half is dropped rather than overflowing the
-                // buffer. This is permanent, so it's not reported for retry.
+                // Verts and indices share the staging buffer (two halves). A
+                // chunk too large for one half is dropped rather than
+                // overflowing the buffer. This is permanent, so it's not
+                // reported for retry.
                 if v_bytes > staging_half || i_bytes > staging_half {
                     tracing::warn!(
                         "Chunk {:?} too large for staging ({} v / {} i bytes), skipping",
@@ -1798,7 +1835,7 @@ impl ChunkBufferStore {
                     verts: sec.vertices.bytes(),
                     vertex_count: vcount,
                     indices: &sec.indices,
-                    water_indices: &sec.water_indices,
+                    translucent_indices: &sec.translucent_indices,
                     index_len: icount,
                     arena,
                     vtx_off,
@@ -1863,9 +1900,10 @@ impl ChunkBufferStore {
                     .iter()
                     .map(|p| p.index_len as usize * INDEX_SIZE as usize)
                     .sum();
-                // Only the batch's first mesh gets here with the half short
-                // (an edit uploaded earlier in the frame); it alone fits a half
-                // (checked above), so a flush always makes room.
+                // The batch's first mesh gets here with the half short after
+                // an edit uploaded earlier in the frame, a later one inside
+                // the budget; it alone fits a half (checked above), so a
+                // flush always makes room.
                 let (stg_v, stg_i) = self.staging_used[slot];
                 if stg_v + mv > staging_half || stg_i + mi > staging_half {
                     self.flush_now(device);
@@ -1917,7 +1955,7 @@ impl ChunkBufferStore {
                     first_index: p.idx_off,
                     index_count: p.indices.len() as u32,
                     solid_index_count: p.solid_index_count,
-                    water_index_count: p.water_indices.len() as u32,
+                    translucent_index_count: p.translucent_indices.len() as u32,
                     idx_len: p.index_len,
                     vertex_offset: p.vtx_off as i32,
                     vtx_len: p.vertex_count,
@@ -2286,6 +2324,8 @@ impl ChunkBufferStore {
             self.flush_now(device);
         }
         self.frame_seq += 1;
+        let now = Instant::now();
+        self.upload_budget = upload_budget(now - std::mem::replace(&mut self.frame_began, now));
         while self
             .pending_free
             .front()
@@ -2676,7 +2716,12 @@ impl ChunkBufferStore {
             .and_then(|column| column.sections.iter().find(|s| s.section_index == section))
             .map(|s| s.uploaded_ms)
             .or_else(|| self.bare_upload_ms(pos, section));
-        visible && uploaded_ms.is_none_or(|ms| block_entities_faded_in(ms, self.now_ms()))
+        visible
+            && uploaded_ms.is_none_or(|ms| block_entities_faded_in(ms, self.now_ms(), self.fade_ms))
+    }
+
+    pub fn set_fade_ms(&mut self, fade_ms: u32) {
+        self.fade_ms = fade_ms;
     }
 
     /// Push the CPU visibility graph's per-column visible-section masks.
@@ -2709,7 +2754,8 @@ impl ChunkBufferStore {
             frac: (eye - anchor).as_vec3().to_array(),
             now_ms: self.now_ms(),
             use_visibility: u32::from(use_visibility),
-            _pad: [0; 3],
+            fade_ms: self.fade_ms,
+            _pad: [0; 2],
             arena_base: [[0; 4]; MAX_ARENAS / 4],
             arena_len: [[0; 4]; MAX_ARENAS / 4],
         };
@@ -2762,9 +2808,9 @@ impl ChunkBufferStore {
             self.visibility_pending -= 1;
         }
 
-        // This frame slot's GPU work has completed (fence-waited at frame start),
-        // so its readback holds the previous cull's totals: per layer, the
-        // draws per arena then the indices per arena.
+        // This frame slot's GPU work has completed (fence-waited at frame
+        // start), so its readback holds the previous cull's totals: per layer,
+        // the draws per arena then the indices per arena.
         (self.last_draw_count, self.last_index_count) = self.count_readbacks[frame].read(|bytes| {
             let words: &[u32] = bytemuck::cast_slice(bytes);
             let (layers, _) = words.as_chunks::<{ 2 * MAX_ARENAS }>();
@@ -2772,7 +2818,7 @@ impl ChunkBufferStore {
             let mut indices = 0;
             for (layer, counts) in layers.iter().enumerate() {
                 let (per_arena, per_arena_indices) = counts.split_at(MAX_ARENAS);
-                if layer != Layer::Water as usize {
+                if layer != Layer::Translucent as usize {
                     draws += per_arena.iter().sum::<u32>();
                 }
                 indices += per_arena_indices.iter().sum::<u32>();
@@ -3266,8 +3312,8 @@ impl DrawList {
                 (3, counts(Layer::Solid)),
                 (4, draws(Layer::Cutout)),
                 (5, counts(Layer::Cutout)),
-                (6, draws(Layer::Water)),
-                (7, counts(Layer::Water)),
+                (6, draws(Layer::Translucent)),
+                (7, counts(Layer::Translucent)),
                 (8, storage(&visibility[i], visibility[i].size())),
             ];
             self.cull_sets[i].replace(device, layout, &bindings);
@@ -3319,6 +3365,23 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn a_batch_may_upload_for_a_quarter_of_the_gap_between_frames() {
+        let ms = Duration::from_millis;
+        // 30 fps, and uncapped, where the share is too short to flush in.
+        assert_eq!(
+            upload_budget(Duration::from_micros(33_332)),
+            Duration::from_micros(8_333)
+        );
+        assert_eq!(
+            upload_budget(Duration::from_micros(600)),
+            Duration::from_micros(150)
+        );
+        // A hitch counts as the longest gap.
+        assert_eq!(upload_budget(ms(100)), ms(25));
+        assert_eq!(upload_budget(ms(2_000)), ms(25));
+    }
+
     /// Every section's `meta_index` finds its own meta.
     fn indices_hold(lists: &Lists) {
         for (slot, column) in lists.columns.iter() {
@@ -3365,9 +3428,10 @@ mod tests {
 
     #[test]
     fn block_entities_wait_for_their_section_to_fade_to_three_tenths() {
-        assert!(block_entities_faded_in(0, 5));
-        assert!(!block_entities_faded_in(1000, 1299));
-        assert!(block_entities_faded_in(1000, 1300));
+        assert!(block_entities_faded_in(0, 5, 1000));
+        assert!(!block_entities_faded_in(1000, 1299, 1000));
+        assert!(block_entities_faded_in(1000, 1300, 1000));
+        assert!(block_entities_faded_in(1000, 1000, 0));
     }
 
     #[test]

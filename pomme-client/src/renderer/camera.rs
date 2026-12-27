@@ -238,7 +238,8 @@ impl Camera {
             return Mat4::IDENTITY;
         }
         use std::f32::consts::PI;
-        // Vanilla's `backwardsInterpolatedWalkDistance` is the negated walk distance.
+        // Vanilla's `backwardsInterpolatedWalkDistance` is the negated walk
+        // distance.
         let f = -self.bob_walk_dist;
         let bob = self.bob_amount;
         let tx = (f * PI).sin() * bob * 0.5;
@@ -310,7 +311,8 @@ impl Camera {
 
     pub fn set_sleeping_look(&mut self, yaw_deg: Option<f32>) {
         self.sleeping_look_dir = yaw_deg.map(|yaw| {
-            // `LivingEntity.tick` zeroes xRot while sleeping; yaw stays the entity's.
+            // `LivingEntity.tick` zeroes xRot while sleeping; yaw stays the
+            // entity's.
             self.look_dir = LookDirection::new(self.look_dir.y_rot_deg(), 0.0);
             LookDirection::new(yaw, 0.0)
         });
@@ -401,7 +403,8 @@ impl Camera {
 
     fn culling_fov(&self) -> f32 {
         // Vanilla createProjectionMatrixForCulling never culls narrower than
-        // the configured base FOV, even when death/fluid effects narrow render FOV.
+        // the configured base FOV, even when death/fluid effects narrow render
+        // FOV.
         self.fov_radians(self.render_partial_tick)
             .max(self.base_fov_degrees.to_radians())
     }
@@ -468,6 +471,24 @@ impl Camera {
         }
     }
 
+    /// Vanilla `Camera.rotation`, which billboards face the camera with:
+    /// local +X to the camera's right, +Y up and +Z back toward it.
+    pub fn orientation(&self) -> glam::Mat3 {
+        let (right, up) = self.billboard_axes();
+        glam::Mat3::from_cols(right, up, right.cross(up))
+    }
+
+    /// Vanilla `Camera.yRot` and `xRot` in degrees: in front of the player
+    /// it turns around and its pitch flips.
+    pub fn rotation_deg(&self) -> (f32, f32) {
+        let look = self.render_look_dir();
+        if self.mode == CameraMode::ThirdPersonFront {
+            (look.y_rot_deg() + 180.0, -look.x_rot_deg())
+        } else {
+            (look.y_rot_deg(), look.x_rot_deg())
+        }
+    }
+
     /// The way the camera looks (vanilla `Camera.forwardVector`).
     pub fn forward(&self) -> Vec3 {
         self.view_basis().0
@@ -477,7 +498,8 @@ impl Camera {
     /// override and front-facing third person.
     fn view_basis(&self) -> (Vec3, Vec3) {
         if self.top_down.is_some() {
-            // Looking straight down Y; Y can't be the up hint, so use -Z (north up).
+            // Looking straight down Y; Y can't be the up hint, so use -Z (north
+            // up).
             return (Vec3::NEG_Y, Vec3::NEG_Z);
         }
         let look_dir = self.render_look_dir().as_vec();
@@ -635,7 +657,8 @@ pub struct CameraUniform {
     fog_color: [f32; 4],
     /// xyz: the anchor as integers (vanilla `CameraBlockPos`); chunk.vert
     /// subtracts it from the absolute integer section origins. w: 1 under
-    /// the nether's directional light (`light.glsl`).
+    /// the nether's directional light, 2 under the GUI entity light
+    /// (`light.glsl`).
     camera_block: [i32; 4],
     /// xy: the environmental fog band (vanilla `environmentalStart/End`,
     /// spherical), layered by max() over the render-distance band in the .w
@@ -715,6 +738,13 @@ impl CameraUniform {
         self
     }
 
+    /// Lights directional shading (`light.glsl`) as an entity in a GUI box;
+    /// only the world-lit item shader reads it.
+    pub fn with_entity_in_ui_light(mut self) -> Self {
+        self.camera_block[3] = 2;
+        self
+    }
+
     /// Unfogged camera: both bands at `f32::MAX` like vanilla's empty fog
     /// buffer (a zero band reads as "everything past 0 is fogged").
     pub fn with_view_proj(view_proj: Mat4) -> Self {
@@ -741,6 +771,16 @@ mod tests {
                 "{context}: matrix element {index} was {actual}, expected {expected}"
             );
         }
+    }
+
+    /// In front of the player the camera turns around and its pitch flips.
+    #[test]
+    fn the_front_camera_faces_back() {
+        let mut camera = Camera::new(16.0 / 9.0);
+        camera.set_look_dir(LookDirection::new(30.0, 20.0));
+        assert_eq!(camera.rotation_deg(), (30.0, 20.0));
+        camera.mode = CameraMode::ThirdPersonFront;
+        assert_eq!(camera.rotation_deg(), (210.0, -20.0));
     }
 
     #[test]

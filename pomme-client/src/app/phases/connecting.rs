@@ -47,6 +47,7 @@ pub fn update_connecting(
         &gfx.window,
         game,
     );
+    crate::ui::menu::sync_resource_packs(core);
     if let Some(reason) = disconnect_reason {
         return ConnectingUpdateResult::Disconnected { reason };
     }
@@ -81,10 +82,17 @@ pub fn update_connecting(
     }
 
     let status_text = match connect_phase {
-        ConnectionPhase::StartingWorld | ConnectionPhase::Loading => "Loading terrain...",
-        ConnectionPhase::Connecting => "Connecting to the server...",
+        // A world keeps one status until its terrain appears.
+        ConnectionPhase::StartingWorld
+        | ConnectionPhase::Configuring { world: true }
+        | ConnectionPhase::Loading => "Loading terrain...",
+        // TODO: vanilla's `connect.joining` "Joining world..." once logged in.
+        ConnectionPhase::Connecting | ConnectionPhase::Configuring { world: false } => {
+            "Connecting to the server..."
+        }
     };
 
+    super::in_game::announce_screenshots(gfx, game);
     if game.dialog_open() {
         draw_server_dialog(core, dt, gfx, panorama, connection, game);
     } else if draw_status(core, dt, gfx, panorama, status_text, Some("Cancel")) {

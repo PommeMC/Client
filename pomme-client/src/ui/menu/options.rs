@@ -1,44 +1,102 @@
 use super::*;
+use crate::app::core::AppCore;
 use crate::app::input::{InputKey, NOT_BOUND};
+use crate::app::phases::in_game::GameState;
+use crate::chat_component::ComponentText;
 use crate::options::{
     DISTANT_TERRAIN_STEPS, OptionId, OptionKind, distant_terrain_chunks, distant_terrain_step,
 };
-use crate::resource_pack::PackCompat;
+use crate::renderer::Renderer;
+use crate::resources::packs::{Pack, PackCompat};
 use crate::ui::common::BTN_H;
 use crate::ui::text::TextSpan;
 
 /// `KeyBindsList.KeyEntry`'s collision stripe.
 const COLLISION_STRIPE: [f32; 4] = common::rgb(0xffff00);
 
-/// A row in a vanilla-style options list: 25px pitch, a 310px `Big` widget, or
-/// two 150px widgets per `Pair` (`PairLeft` for an odd trailing widget).
 #[derive(Clone, Copy)]
 pub(super) struct OptWidget<'a> {
     id: OptionId,
     label: &'a str,
 }
+
 impl<'a> OptWidget<'a> {
     fn new(id: OptionId, label: &'a str) -> Self {
         Self { id, label }
     }
 }
+
+/// A row in a vanilla-style options list. Each row has one 310px widget or
+/// two 150px widgets. `PairLeft` holds an odd trailing widget.
 pub(super) enum OptRow<'a> {
     Header(&'a str),
     Big(OptWidget<'a>),
     Pair(OptWidget<'a>, OptWidget<'a>),
     PairLeft(OptWidget<'a>),
-}
-fn option_enabled(id: OptionId, disabled: &[OptionId]) -> bool {
-    !disabled.contains(&id)
+    Center(OptWidget<'a>),
 }
 
-/// The controls a row builds; `Header` rows are text, not controls.
-fn row_ids(row: &OptRow) -> Vec<OptionId> {
-    match row {
-        OptRow::Header(_) => Vec::new(),
-        OptRow::Big(a) | OptRow::PairLeft(a) => vec![a.id],
-        OptRow::Pair(a, b) => vec![a.id, b.id],
+#[cfg(debug_assertions)]
+impl OptRow<'_> {
+    fn contains(&self, id: OptionId) -> bool {
+        match self {
+            Self::Header(_) => false,
+            Self::Big(a) | Self::PairLeft(a) | Self::Center(a) => a.id == id,
+            Self::Pair(a, b) => a.id == id || b.id == id,
+        }
     }
+}
+
+/// `OptionsScreen`'s `HeaderAndFooterLayout(61, 33)`, in GUI units: the title
+/// and the first row stacked 8 apart and centred in the header, the other
+/// rows a two-column grid of 150-wide cells padded 4 each side and below,
+/// and Done centred in the footer. Vertical centring rounds half up, as
+/// `AbstractChildWrapper.setY` does.
+struct RootLayout {
+    title_y: f32,
+    header_row_y: f32,
+    grid_y: f32,
+    done_y: f32,
+}
+
+impl RootLayout {
+    const HEADER_H: f32 = 61.0;
+    const HEADER_SPACING: f32 = 8.0;
+    /// A grid cell: the 150-wide button and its padding.
+    const CELL_W: f32 = 158.0;
+    /// Two buttons 8 apart, which the header row and the grid inside its
+    /// padding both are.
+    const ROW_W: f32 = 308.0;
+    const ROW_PITCH: f32 = 24.0;
+
+    /// For a screen `height` GUI units tall with `grid_rows` rows under the
+    /// header's.
+    fn new(height: f32, grid_rows: usize) -> Self {
+        let line_h = common::LINE_HEIGHT as f32;
+        let stacked = line_h + Self::HEADER_SPACING + BTN_H;
+        let title_y = ((Self::HEADER_H - stacked) / 2.0).round();
+        let footer_y = height - HEADER_FOOTER_H;
+        // `HeaderAndFooterLayout.arrangeElements`: 30 under the header, or
+        // higher where the grid wouldn't clear the footer.
+        let grid_h = Self::ROW_PITCH * grid_rows as f32;
+        Self {
+            title_y,
+            header_row_y: title_y + line_h + Self::HEADER_SPACING,
+            grid_y: (Self::HEADER_H + 30.0).min(footer_y - grid_h),
+            done_y: footer_y + ((HEADER_FOOTER_H - BTN_H) / 2.0).round(),
+        }
+    }
+
+    fn row_y(&self, row: usize) -> f32 {
+        match row.checked_sub(1) {
+            None => self.header_row_y,
+            Some(grid_row) => self.grid_y + Self::ROW_PITCH * grid_row as f32,
+        }
+    }
+}
+
+fn option_enabled(id: OptionId, disabled: &[OptionId]) -> bool {
+    !disabled.contains(&id)
 }
 
 fn compat_label(compat: PackCompat) -> (&'static str, [f32; 4]) {
@@ -46,10 +104,96 @@ fn compat_label(compat: PackCompat) -> (&'static str, [f32; 4]) {
         PackCompat::Compatible => ("Compatible", [0.33, 0.87, 0.33, 1.0]),
         PackCompat::TooOld => ("Made for an older version", COL_RED),
         PackCompat::TooNew => ("Made for a newer version", COL_RED),
+        PackCompat::Unknown => ("Compatibility unknown", COL_DIM),
     }
 }
 
-// Display copy; behavior is selected by OptionId.
+impl ResourcePackRow {
+    fn new(pack: &Pack, enabled: bool, is_server: bool) -> Self {
+        Self {
+            id: pack.id().clone(),
+            name: pack.location().title.plain_text(),
+            description: pack.metadata().description.plain_text(),
+            compat: pack.metadata().compatibility,
+            is_server,
+            enabled,
+        }
+    }
+}
+
+fn available_resource_packs<'a>(
+    packs: impl Iterator<Item = &'a Pack>,
+    selected_ids: &[PackId],
+    is_server: impl Fn(&PackId) -> bool,
+) -> Vec<ResourcePackRow> {
+    packs
+        .filter(|pack| !pack.enablement_config().required)
+        .filter(|pack| !is_server(pack.id()))
+        .map(|pack| ResourcePackRow::new(pack, selected_ids.contains(pack.id()), false))
+        .collect()
+}
+
+fn selected_resource_packs<'a>(
+    selected_ids: &[PackId],
+    get_pack: impl Fn(&PackId) -> Option<&'a Pack>,
+    is_server: impl Fn(&PackId) -> bool,
+) -> Vec<ResourcePackRow> {
+    selected_ids
+        .iter()
+        .filter_map(get_pack)
+        .filter(|pack| !pack.enablement_config().required || is_server(pack.id()))
+        .map(|pack| ResourcePackRow::new(pack, true, is_server(pack.id())))
+        .collect()
+}
+
+pub(crate) fn sync_resource_packs(core: &mut AppCore) {
+    let revision = core.resource_completion_revision();
+    if core.menu.resource_completion_revision != revision {
+        let packs = core.completed_resource_packs();
+        let selected_ids = core.completed_resource_ids();
+        let active = selected_resource_packs(
+            selected_ids,
+            |id| packs.iter().find(|pack| pack.id() == id),
+            |id| core.is_completed_server_resource_pack(id),
+        );
+        let available = available_resource_packs(packs.iter(), selected_ids, |id| {
+            core.is_completed_server_resource_pack(id)
+        });
+        core.menu.active_packs = active;
+        core.menu.available_packs = available;
+        core.menu.resource_completion_revision = revision;
+    }
+    let revision = core.asset_reload_revision();
+    if core.menu.asset_reload_revision != revision {
+        core.menu.reload_assets = false;
+        core.menu.reload_fonts = false;
+        core.menu.asset_reload_revision = revision;
+    }
+}
+
+pub(crate) fn apply_resource_pack_options(
+    core: &mut AppCore,
+    renderer: &mut Renderer,
+    game: Option<&mut GameState>,
+) {
+    if std::mem::take(&mut core.menu.rescan_packs) {
+        core.rescan_resource_packs();
+        core.menu.available_packs = available_resource_packs(
+            core.resource_catalog().available_packs(),
+            core.completed_resource_ids(),
+            |id| core.is_server_resource_pack(id),
+        );
+    }
+    let toggle = core.menu.pack_toggle.take();
+    if std::mem::take(&mut core.menu.reload_assets) || toggle.is_some() {
+        if let Err(error) = core.reload_resource_selection(toggle, renderer, game) {
+            tracing::warn!(%error, "Resource pack activation or asset refresh failed");
+        }
+        sync_resource_packs(core);
+    }
+}
+
+// Chat option label prefixes, shared by the labels and their handlers.
 const CHAT_VISIBILITY: &str = "Chat:";
 const CHAT_COLORS: &str = "Colors:";
 const CHAT_LINKS: &str = "Web Links:";
@@ -60,7 +204,30 @@ const CHAT_SCALE: &str = "Chat Text Size:";
 const CHAT_LINE_SPACING: &str = "Line Spacing:";
 const CHAT_DELAY: &str = "Chat Delay:";
 const MENU_BACKGROUND_BLUR: &str = "Menu Background Blur:";
+const CHUNK_DETAIL: &str = "Chunk Detail:";
 const DISTANT_TERRAIN: &str = "Distant Terrain:";
+const SHADER_PACK: &str = "Shader Pack:";
+const CLIENT_UPDATES: &str = "Client Updates:";
+
+/// The Client Updates button's value and hover text on `channel`.
+fn client_updates_text(channel: Channel) -> (&'static str, &'static str) {
+    match channel {
+        Channel::Stable => (
+            "Weekly",
+            "Updates once a week, when the game starts. Each weekly release has been played \
+             for a few days first. Switching back from Daily keeps the current build until the \
+             next weekly release.",
+        ),
+        Channel::Nightly => (
+            "Daily",
+            "Updates every day, when the game starts. You get new features and fixes sooner, \
+             but daily builds have only passed automated checks and may have bugs.",
+        ),
+    }
+}
+const HIDE_SKY_FLASHES: &str = "Hide Sky Flashes:";
+const CHUNK_FADE: &str = "Chunk Fade:";
+const INACTIVITY_FPS_LIMIT: &str = "Reduce fps when:";
 
 /// Vanilla `genericValueOrOffLabel`.
 fn menu_background_blur_label(radius: u8) -> String {
@@ -80,10 +247,22 @@ const SAVE_CHAT_DRAFTS: &str = "Save Unsent Chats:";
 const FORCE_UNICODE_FONT: &str = "Force Unicode Font:";
 const JAPANESE_GLYPH_VARIANTS: &str = "Japanese Glyph Variants:";
 const INVERT_MOUSE_X: &str = "Invert Mouse X:";
+const SNEAK: &str = "Sneak:";
+const SPRINT: &str = "Sprint:";
+const ATTACK: &str = "Attack/Destroy:";
+const USE: &str = "Use Item/Place Block:";
+const AUTO_JUMP: &str = "Auto-Jump:";
+const SPRINT_WINDOW: &str = "Sprint Window:";
+const OPERATOR_ITEMS_TAB: &str = "Operator Items Tab:";
 const INVERT_MOUSE_Y: &str = "Invert Mouse Y:";
 
 /// The `chatDelay` slider's `IntRange(0, 60)`, in tenths of a second.
 const CHAT_DELAY_MAX_TENTHS: i32 = 60;
+
+/// A `ToggleKeyMapping`'s option value, `options.key.toggle` or `.hold`.
+fn hold_or_toggle(toggles: bool) -> &'static str {
+    if toggles { "Toggle" } else { "Hold" }
+}
 
 fn on_off(value: bool) -> &'static str {
     if value { "ON" } else { "OFF" }
@@ -98,6 +277,15 @@ fn brightness_label(brightness: f32) -> String {
         50 => format!("{BRIGHTNESS} Default"),
         100 => format!("{BRIGHTNESS} Bright"),
         value => format!("{BRIGHTNESS} {value}"),
+    }
+}
+
+/// A chunk-distance slider's label, which reads as off at its `off` end.
+fn chunks_label(prefix: &str, chunks: u32, off: bool) -> String {
+    if off {
+        format!("{prefix} {}", on_off(false))
+    } else {
+        format!("{prefix} {chunks} chunks")
     }
 }
 
@@ -142,6 +330,13 @@ fn chat_delay_from_slider(slider: f32) -> f32 {
 }
 
 impl MainMenu {
+    /// Selects or deselects a pack as a click on its row does; the game or
+    /// menu loop applies it on its next frame.
+    pub(crate) fn toggle_resource_pack(&mut self, id: PackId, enable: bool) {
+        self.pack_toggle = Some((id, enable));
+        self.reload_assets = true;
+    }
+
     pub(super) fn build_options(
         &mut self,
         sw: f32,
@@ -160,8 +355,7 @@ impl MainMenu {
         } else {
             format!("FOV: {}", self.options.fov)
         };
-        // FOV slider + Online lead the grid, above the categories (vanilla header
-        // sub-row).
+        // The first row is the header's (`RootLayout`).
         let rows: Vec<OptRow> = vec![
             OptRow::Pair(
                 OptWidget::new(OptionId::Fov, &fov_label),
@@ -187,6 +381,9 @@ impl MainMenu {
                 OptWidget::new(OptionId::TelemetryData, "Telemetry Data..."),
                 OptWidget::new(OptionId::CreditsAttribution, "Credits & Attribution..."),
             ),
+            // The one way into Pomme's own settings (Pomme-only), as a last
+            // grid row so the others keep their order.
+            OptRow::Center(OptWidget::new(OptionId::PommeSettings, "Pomme Settings...")),
         ];
 
         let nav: &[(OptionId, Screen)] = &[
@@ -207,6 +404,7 @@ impl MainMenu {
             ),
             (OptionId::TelemetryData, Screen::OptionsTelemetry),
             (OptionId::CreditsAttribution, Screen::OptionsCredits),
+            (OptionId::PommeSettings, Screen::OptionsPomme),
         ];
 
         // Nav rows are disabled only where the target is a `build_options_stub`
@@ -236,6 +434,18 @@ impl MainMenu {
         }
     }
 
+    /// Label the fade duration in seconds.
+    fn chunk_fade_label(&self) -> String {
+        if self.options.chunk_fade == 0 {
+            format!("{CHUNK_FADE} None")
+        } else {
+            format!(
+                "{CHUNK_FADE} {:.2} second(s)",
+                self.chunk_fade_ms() as f32 / 1000.0
+            )
+        }
+    }
+
     fn show_subtitles_label(&self) -> &'static str {
         if self.options.show_subtitles {
             "Show Subtitles: ON"
@@ -253,7 +463,11 @@ impl MainMenu {
             OptionId::ChatDelay => Some(CHAT_DELAY_MAX_TENTHS as f32),
             _ => {
                 let (min, max, step) = self.slider_range(id)?;
-                (step > 0.0).then(|| (max - min) / step)
+                if step > 0.0 {
+                    Some((max - min) / step)
+                } else {
+                    None
+                }
             }
         }
     }
@@ -334,16 +548,6 @@ impl MainMenu {
             DisplayMode::Fullscreen => "Fullscreen: Exclusive",
         };
         let rd = format!("Render Distance: {} chunks", self.options.render_distance);
-        let cd = if self.options.chunk_detail >= super::CHUNK_DETAIL_OFF {
-            "Chunk Detail: Off".to_string()
-        } else {
-            format!("Chunk Detail: {} chunks", self.options.chunk_detail)
-        };
-        let dt = if self.options.distant_terrain == 0 {
-            format!("{DISTANT_TERRAIN} OFF")
-        } else {
-            format!("{DISTANT_TERRAIN} {} chunks", self.options.distant_terrain)
-        };
         let sd = format!(
             "Simulation Distance: {} chunks",
             self.options.simulation_distance
@@ -364,9 +568,9 @@ impl MainMenu {
             "VSync: OFF"
         };
         let clouds_label = format!("Clouds: {}", self.options.cloud_mode.label());
-        let shader_label = format!(
-            "Shader Pack: {}",
-            self.options.shader_pack.as_deref().unwrap_or("OFF")
+        let inactivity_label = format!(
+            "{INACTIVITY_FPS_LIMIT} {}",
+            self.options.inactivity_fps_limit.label()
         );
         let attack_label = format!(
             "Attack Indicator: {}",
@@ -388,6 +592,7 @@ impl MainMenu {
             "Entity Shadows: OFF"
         };
         let blur_label = menu_background_blur_label(self.options.menu_background_blurriness);
+        let fade_label = self.chunk_fade_label();
         let brightness = brightness_label(self.options.brightness);
         let rows: Vec<OptRow> = vec![
             OptRow::Header("Display"),
@@ -400,10 +605,7 @@ impl MainMenu {
                 OptWidget::new(OptionId::VSync, vsync_label),
             ),
             OptRow::Pair(
-                OptWidget::new(
-                    OptionId::InactivityFpsLimit,
-                    "Inactivity FPS Limit: 1 minute",
-                ),
+                OptWidget::new(OptionId::InactivityFpsLimit, &inactivity_label),
                 OptWidget::new(OptionId::GuiScale, &gui_label),
             ),
             OptRow::Pair(
@@ -433,10 +635,6 @@ impl MainMenu {
                 OptWidget::new(OptionId::Clouds, &clouds_label),
             ),
             OptRow::Pair(
-                OptWidget::new(OptionId::ChunkDetail, &cd),
-                OptWidget::new(OptionId::DistantTerrain, &dt),
-            ),
-            OptRow::Pair(
                 OptWidget::new(OptionId::Particles, "Particles: All"),
                 OptWidget::new(OptionId::MipmapLevels, "Mipmap Levels: 4"),
             ),
@@ -456,10 +654,10 @@ impl MainMenu {
                 OptWidget::new(OptionId::TextureFiltering, "Texture Filtering: None"),
                 OptWidget::new(OptionId::MaxAnisotropy, "Max Anisotropy: 1"),
             ),
-            OptRow::Pair(
-                OptWidget::new(OptionId::WeatherRadius, "Weather Radius: 10"),
-                OptWidget::new(OptionId::ShaderPack, &shader_label),
-            ),
+            OptRow::PairLeft(OptWidget::new(
+                OptionId::WeatherRadius,
+                "Weather Radius: 10",
+            )),
             OptRow::Header("Preferences"),
             OptRow::Pair(
                 OptWidget::new(OptionId::ShowAutosaveIndicator, autosave_label),
@@ -467,12 +665,11 @@ impl MainMenu {
             ),
             OptRow::Pair(
                 OptWidget::new(OptionId::AttackIndicator, &attack_label),
-                OptWidget::new(OptionId::ChunkFadeIn, "Chunk Fade-in: 1.0s"),
+                OptWidget::new(OptionId::ChunkFadeIn, &fade_label),
             ),
         ];
         let disabled = &[
             OptionId::FullscreenResolution,
-            OptionId::InactivityFpsLimit,
             OptionId::ExclusiveFullscreen,
             OptionId::GraphicsBackend,
             OptionId::Graphics,
@@ -489,7 +686,16 @@ impl MainMenu {
             OptionId::TextureFiltering,
             OptionId::MaxAnisotropy,
             OptionId::WeatherRadius,
-            OptionId::ChunkFadeIn,
+        ];
+        let tooltips: &[(OptionId, &str)] = &[
+            (
+                OptionId::InactivityFpsLimit,
+                self.options.inactivity_fps_limit.tooltip(),
+            ),
+            (
+                OptionId::ChunkFadeIn,
+                "How long in seconds chunks should fade in when they're first rendered, if at all.",
+            ),
         ];
         self.build_options_grid(
             sw,
@@ -501,7 +707,154 @@ impl MainMenu {
             &[],
             disabled,
             true,
+            tooltips,
+            text_width_fn,
+            key_bindings,
+        )
+    }
+
+    /// Pomme's own settings (Pomme-only): everything the options screens
+    /// have no place for, one sub-screen per category, laid out as Controls
+    /// lays out its own.
+    pub(super) fn build_options_pomme(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        input: &MenuInput,
+        text_width_fn: common::TextWidthFn,
+        key_bindings: &KeyBindings,
+    ) -> MainMenuResult {
+        let mut rows = vec![OptRow::Pair(
+            OptWidget::new(OptionId::Performance, "Performance..."),
+            OptWidget::new(OptionId::Shaders, "Shaders..."),
+        )];
+        // Phones and tablets don't update themselves (`update::enabled`).
+        if cfg!(not(mobile)) {
+            rows.push(OptRow::PairLeft(OptWidget::new(
+                OptionId::Updates,
+                "Updates...",
+            )));
+        }
+        let nav: &[(OptionId, Screen)] = &[
+            (OptionId::Performance, Screen::OptionsPommePerformance),
+            (OptionId::Shaders, Screen::OptionsPommeShaders),
+            (OptionId::Updates, Screen::OptionsPommeUpdates),
+        ];
+        self.build_options_grid(
+            sw,
+            sh,
+            input,
+            "Pomme Settings",
+            Screen::Options,
+            &rows,
+            nav,
             &[],
+            true,
+            &[],
+            text_width_fn,
+            key_bindings,
+        )
+    }
+
+    /// Pomme Settings' Performance category (Pomme-only).
+    pub(super) fn build_options_pomme_performance(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        input: &MenuInput,
+        text_width_fn: common::TextWidthFn,
+        key_bindings: &KeyBindings,
+    ) -> MainMenuResult {
+        let cd = chunks_label(
+            CHUNK_DETAIL,
+            self.options.chunk_detail,
+            self.options.chunk_detail >= super::CHUNK_DETAIL_OFF,
+        );
+        let dt = chunks_label(
+            DISTANT_TERRAIN,
+            self.options.distant_terrain,
+            self.options.distant_terrain == 0,
+        );
+        let rows = [OptRow::Pair(
+            OptWidget::new(OptionId::ChunkDetail, &cd),
+            OptWidget::new(OptionId::DistantTerrain, &dt),
+        )];
+        self.build_options_grid(
+            sw,
+            sh,
+            input,
+            "Performance",
+            Screen::OptionsPomme,
+            &rows,
+            &[],
+            &[],
+            true,
+            &[],
+            text_width_fn,
+            key_bindings,
+        )
+    }
+
+    /// Pomme Settings' Shaders category (Pomme-only).
+    pub(super) fn build_options_pomme_shaders(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        input: &MenuInput,
+        text_width_fn: common::TextWidthFn,
+        key_bindings: &KeyBindings,
+    ) -> MainMenuResult {
+        let shader_label = format!(
+            "{SHADER_PACK} {}",
+            self.options.shader_pack.as_deref().unwrap_or("OFF")
+        );
+        let rows = [OptRow::PairLeft(OptWidget::new(
+            OptionId::ShaderPack,
+            &shader_label,
+        ))];
+        self.build_options_grid(
+            sw,
+            sh,
+            input,
+            "Shaders",
+            Screen::OptionsPomme,
+            &rows,
+            &[],
+            &[],
+            true,
+            &[],
+            text_width_fn,
+            key_bindings,
+        )
+    }
+
+    /// Pomme Settings' Updates category (Pomme-only).
+    pub(super) fn build_options_pomme_updates(
+        &mut self,
+        sw: f32,
+        sh: f32,
+        input: &MenuInput,
+        text_width_fn: common::TextWidthFn,
+        key_bindings: &KeyBindings,
+    ) -> MainMenuResult {
+        let (value, tooltip) = client_updates_text(self.update_channel());
+        let label = format!("{CLIENT_UPDATES} {value}");
+        let rows = [OptRow::PairLeft(OptWidget::new(
+            OptionId::ClientUpdates,
+            &label,
+        ))];
+        let tooltips: &[(OptionId, &str)] = &[(OptionId::ClientUpdates, tooltip)];
+        self.build_options_grid(
+            sw,
+            sh,
+            input,
+            "Updates",
+            Screen::OptionsPomme,
+            &rows,
+            &[],
+            &[],
+            true,
+            tooltips,
             text_width_fn,
             key_bindings,
         )
@@ -515,41 +868,47 @@ impl MainMenu {
         text_width_fn: common::TextWidthFn,
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
+        // TODO: 26.3's Quit Shortcuts option, between Sprint Window and
+        // Operator Items Tab.
+        let o = self.options.controls;
+        let sneak = format!("{SNEAK} {}", hold_or_toggle(o.toggle_crouch));
+        let sprint = format!("{SPRINT} {}", hold_or_toggle(o.toggle_sprint));
+        let attack = format!("{ATTACK} {}", hold_or_toggle(o.toggle_attack));
+        let use_item = format!("{USE} {}", hold_or_toggle(o.toggle_use));
+        let auto_jump = format!("{AUTO_JUMP} {}", on_off(o.auto_jump));
+        let sprint_window = if o.sprint_window == 0 {
+            format!("{SPRINT_WINDOW} {}", on_off(false))
+        } else {
+            format!("{SPRINT_WINDOW} {}", o.sprint_window)
+        };
+        let operator_tab = format!("{OPERATOR_ITEMS_TAB} {}", on_off(o.operator_items_tab));
         let rows: Vec<OptRow> = vec![
             OptRow::Pair(
                 OptWidget::new(OptionId::MouseSettings, "Mouse Settings..."),
                 OptWidget::new(OptionId::KeyBinds, "Key Binds..."),
             ),
             OptRow::Pair(
-                OptWidget::new(OptionId::Sneak, "Sneak: Hold"),
-                OptWidget::new(OptionId::Sprint, "Sprint: Hold"),
+                OptWidget::new(OptionId::Sneak, &sneak),
+                OptWidget::new(OptionId::Sprint, &sprint),
             ),
             OptRow::Pair(
-                OptWidget::new(OptionId::AttackDestroy, "Attack/Destroy: Hold"),
-                OptWidget::new(OptionId::UseItemPlaceBlock, "Use Item/Place Block: Hold"),
+                OptWidget::new(OptionId::AttackDestroy, &attack),
+                OptWidget::new(OptionId::UseItemPlaceBlock, &use_item),
             ),
             OptRow::Pair(
-                OptWidget::new(OptionId::AutoJump, "Auto-Jump: OFF"),
-                OptWidget::new(OptionId::SprintWindow, "Sprint Window: 7"),
+                OptWidget::new(OptionId::AutoJump, &auto_jump),
+                OptWidget::new(OptionId::SprintWindow, &sprint_window),
             ),
-            OptRow::PairLeft(OptWidget::new(
-                OptionId::OperatorItemsTab,
-                "Operator Items Tab: OFF",
-            )),
+            OptRow::PairLeft(OptWidget::new(OptionId::OperatorItemsTab, &operator_tab)),
         ];
         let nav: &[(OptionId, Screen)] = &[
             (OptionId::MouseSettings, Screen::OptionsMouse),
             (OptionId::KeyBinds, Screen::OptionsKeybinds),
         ];
-        let disabled = &[
-            OptionId::Sneak,
-            OptionId::Sprint,
-            OptionId::AttackDestroy,
-            OptionId::UseItemPlaceBlock,
-            OptionId::AutoJump,
+        let tooltips: &[(OptionId, &str)] = &[(
             OptionId::SprintWindow,
-            OptionId::OperatorItemsTab,
-        ];
+            "Time window in ticks where double-tapping the forward key activates sprint.",
+        )];
         self.build_options_grid(
             sw,
             sh,
@@ -558,9 +917,9 @@ impl MainMenu {
             Screen::Options,
             &rows,
             nav,
-            disabled,
-            true,
             &[],
+            true,
+            tooltips,
             text_width_fn,
             key_bindings,
         )
@@ -700,6 +1059,8 @@ impl MainMenu {
         let cx = sw / 2.0;
         let label_x = cx - 168.0 * gs;
         let scrollbar_x = cx + 178.0 * gs;
+        any_hovered |=
+            self.drag_scrollbar(input, scrollbar_x, list_y, list_h, total_h, gs, 32.0 * gs);
         let reset_w = 50.0 * gs;
         let reset_x = scrollbar_x - reset_w - 10.0 * gs;
         let change_w = 75.0 * gs;
@@ -708,7 +1069,8 @@ impl MainMenu {
             text_width_fn,
             time_secs: self.created.elapsed().as_secs_f64(),
         };
-        // Names sit level with the button labels; category names a pixel higher.
+        // Names sit level with the button labels; category names a pixel
+        // higher.
         let text_dy = (btn_h - fs) / 2.0 + 1.0;
 
         push_scrollbar(
@@ -788,21 +1150,17 @@ impl MainMenu {
                     let text = crate::lang::translate("controls.keybinds.duplicateKeybinds")
                         .unwrap_or("This key is also used for:\n%s")
                         .replace("%s", &collisions.join(", "));
-                    let width0 = |spans: &[TextSpan]| {
-                        spans
-                            .iter()
-                            .map(|span| text_width_fn(&span.text, common::FONT_SIZE))
-                            .sum()
-                    };
-                    let lines = crate::ui::chat::wrap_spans(
-                        &[TextSpan::new(text, WHITE)],
+                    common::push_wrapped_tooltip(
+                        &mut elements,
+                        input.cursor,
+                        sw,
+                        sh,
+                        gs,
+                        text,
+                        WHITE,
                         common::TOOLTIP_WRAP,
-                        &width0,
-                    )
-                    .into_iter()
-                    .map(TooltipLine::from_spans)
-                    .collect();
-                    common::push_tooltip_lines(&mut elements, input.cursor, sw, sh, gs, lines);
+                        text_width_fn,
+                    );
                 }
                 if push_button_label_f(
                     &mut elements,
@@ -990,7 +1348,7 @@ impl MainMenu {
             sh,
             input,
             "Chat Settings",
-            self.settings_back.clone(),
+            self.settings_back.clone_screen(),
             &rows,
             &[],
             disabled,
@@ -1069,6 +1427,10 @@ impl MainMenu {
         let spacing = percent_label(CHAT_LINE_SPACING, o.line_spacing.into());
         let delay = chat_delay_label(o.delay_secs);
         let blur_label = menu_background_blur_label(self.options.menu_background_blurriness);
+        let hide_flashes = format!(
+            "{HIDE_SKY_FLASHES} {}",
+            on_off(self.options.hide_lightning_flashes)
+        );
         let rows: Vec<OptRow> = vec![
             OptRow::Pair(
                 OptWidget::new(OptionId::Narrator, "Narrator: OFF"),
@@ -1107,10 +1469,7 @@ impl MainMenu {
             ),
             OptRow::Pair(
                 OptWidget::new(OptionId::GlintStrength, "Glint Strength: 100%"),
-                OptWidget::new(
-                    OptionId::HideLightningFlashes,
-                    "Hide Lightning Flashes: OFF",
-                ),
+                OptWidget::new(OptionId::HideLightningFlashes, &hide_flashes),
             ),
             OptRow::Pair(
                 OptWidget::new(OptionId::DarkLoadingScreen, "Dark Loading Screen: OFF"),
@@ -1128,7 +1487,7 @@ impl MainMenu {
                 ),
             ),
         ];
-        let back = self.settings_back.clone();
+        let back = self.settings_back.clone_screen();
         let disabled = &[
             OptionId::Narrator,
             OptionId::HighContrast,
@@ -1138,7 +1497,6 @@ impl MainMenu {
             OptionId::DarknessPulsing,
             OptionId::GlintSpeed,
             OptionId::GlintStrength,
-            OptionId::HideLightningFlashes,
             OptionId::DarkLoadingScreen,
             OptionId::PanoramaScrollSpeed,
             OptionId::HideSplashTexts,
@@ -1146,6 +1504,11 @@ impl MainMenu {
             OptionId::RotateWithMinecart,
             OptionId::HighContrastOutlines,
         ];
+        let tooltips: &[(OptionId, &str)] = &[(
+            OptionId::HideLightningFlashes,
+            "Prevents Lightning Bolts or other environmental effects from making the sky flash. \
+             The sources of flashes themselves will still be visible.",
+        )];
         self.build_options_grid(
             sw,
             sh,
@@ -1156,7 +1519,7 @@ impl MainMenu {
             &[],
             disabled,
             true,
-            &[],
+            tooltips,
             text_width_fn,
             key_bindings,
         )
@@ -1309,17 +1672,6 @@ impl MainMenu {
                 OptWidget::new(OptionId::MainHand, main_hand),
             ),
         ];
-        // "Main Hand:" stays enabled: it moves the attack indicator client-side.
-        // The model toggles do nothing; `client_information` hardcodes them.
-        let disabled = &[
-            OptionId::Cape,
-            OptionId::Jacket,
-            OptionId::LeftSleeve,
-            OptionId::RightSleeve,
-            OptionId::LeftPantsLeg,
-            OptionId::RightPantsLeg,
-            OptionId::Hat,
-        ];
         self.build_options_grid(
             sw,
             sh,
@@ -1328,7 +1680,7 @@ impl MainMenu {
             Screen::Options,
             &rows,
             &[],
-            disabled,
+            &[],
             true,
             &[],
             text_width_fn,
@@ -1404,6 +1756,10 @@ impl MainMenu {
         )
     }
 
+    /// An options screen: `rows` under its title and over Done. With
+    /// `options_list` they scroll as an `OptionsList` between the shared
+    /// header and footer; without, they take the Options screen's own layout
+    /// ([`RootLayout`]), the first in its header and the rest in its grid.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build_options_grid(
         &mut self,
@@ -1415,13 +1771,13 @@ impl MainMenu {
         rows: &[OptRow],
         nav: &[(OptionId, Screen)],
         disabled: &[OptionId],
-        header_footer: bool,
+        options_list: bool,
         tooltips: &[(OptionId, &str)],
         text_width_fn: common::TextWidthFn,
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
         if input.escape {
-            self.set_screen(back.clone(), key_bindings);
+            self.set_screen(back.clone_screen(), key_bindings);
             return empty_result();
         }
 
@@ -1434,8 +1790,27 @@ impl MainMenu {
         let lh = 9.0 * gs;
         let btn_dy = (row_h - btn_h) / 2.0;
         let cx = sw / 2.0;
-        let left_x = cx - 155.0 * gs;
-        let right_x = left_x + 160.0 * gs;
+        let root = (!options_list)
+            .then(|| RootLayout::new(common::gui_size(sh, gs), rows.len().saturating_sub(1)));
+        let done_w = 200.0 * gs;
+        let (left_x, right_x, center_x, done_x) = if root.is_some() {
+            let left_x = common::gui_aligned(sw, RootLayout::ROW_W, gs, 0.5);
+            let cell_w = RootLayout::CELL_W * gs;
+            (
+                left_x,
+                left_x + cell_w,
+                left_x + cell_w / 2.0,
+                common::gui_aligned(sw, 200.0, gs, 0.5),
+            )
+        } else {
+            let left_x = cx - 155.0 * gs;
+            (
+                left_x,
+                left_x + 160.0 * gs,
+                cx - small_w / 2.0,
+                cx - done_w / 2.0,
+            )
+        };
         let cursor = input.cursor;
         let clicked = input.clicked;
 
@@ -1445,33 +1820,31 @@ impl MainMenu {
 
         let (content_top, content_bottom, done_y);
 
-        if header_footer {
-            let chrome = push_screen_chrome(&mut elements, sw, sh, gs, title);
-            content_top = chrome.content_top;
-            content_bottom = chrome.content_bottom;
-            done_y = chrome.done_y;
-        } else {
-            let title_y = 15.0 * gs;
-            let done_pad = 8.0 * gs;
-            content_top = title_y + fs + 10.0 * gs;
-            done_y = sh - btn_h - done_pad;
-            content_bottom = done_y;
+        if let Some(root) = &root {
+            content_top = RootLayout::HEADER_H * gs;
+            content_bottom = sh - HEADER_FOOTER_H * gs;
+            done_y = root.done_y * gs;
 
             common::push_menu_background(&mut elements, sw, sh);
 
             elements.push(MenuElement::Text {
-                x: cx,
-                y: title_y,
+                x: common::gui_half_width(sw, gs),
+                y: root.title_y * gs,
                 text: title.into(),
                 scale: fs,
                 color: WHITE,
                 centered: true,
             });
+        } else {
+            let chrome = push_screen_chrome(&mut elements, sw, sh, gs, title);
+            content_top = chrome.content_top;
+            content_bottom = chrome.content_bottom;
+            done_y = chrome.done_y;
         }
 
-        let content_pad = if header_footer { 4.0 * gs } else { 0.0 };
-        // Vertical advance per row (vanilla OptionsList: 25px pitch; headers pad
-        // above).
+        let content_pad = if options_list { 4.0 * gs } else { 0.0 };
+        // Vertical advance per row (vanilla OptionsList: 25px pitch; headers
+        // pad above).
         let header_pad_top = |i: usize| if i == 0 { 0.0 } else { 2.0 * lh };
         let row_advance = |i: usize, row: &OptRow| -> f32 {
             match row {
@@ -1485,29 +1858,37 @@ impl MainMenu {
             .map(|(i, row)| row_advance(i, row))
             .sum();
         let content_h = content_bottom - content_top;
-        let scrollable = header_footer && grid_h + content_pad > content_h;
+        let list_h = grid_h + content_pad;
+        let scrollable = options_list && list_h > content_h;
+        // `AbstractSelectionList.scrollBarX`: 8 right of the 310-wide rows.
+        let scrollbar_x = cx + 163.0 * gs;
         if scrollable {
-            let max_scroll = (grid_h + content_pad - content_h).max(0.0);
+            let max_scroll = (list_h - content_h).max(0.0);
             if common::hit_test(cursor, [0.0, content_top, sw, content_h]) {
                 self.scroll_offset -= input.scroll_delta * 20.0 * gs;
             }
             self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll);
+            any_hovered |= self.drag_scrollbar(
+                input,
+                scrollbar_x,
+                content_top,
+                content_h,
+                list_h,
+                gs,
+                32.0 * gs,
+            );
         } else {
             self.scroll_offset = 0.0;
         }
         let scroll = if scrollable { self.scroll_offset } else { 0.0 };
-        let top_y = if header_footer {
-            content_top + content_pad - scroll
-        } else {
-            content_top + (content_h - grid_h) / 2.0
-        };
+        let top_y = content_top + content_pad - scroll;
         let mut slider_results: Vec<(OptionId, f32)> = Vec::new();
         let label_scroll = common::LabelScroll {
             text_width_fn,
             time_secs: self.created.elapsed().as_secs_f64(),
         };
 
-        if header_footer {
+        if options_list {
             elements.push(MenuElement::ScissorPush {
                 x: 0.0,
                 y: content_top,
@@ -1516,10 +1897,11 @@ impl MainMenu {
             });
         }
 
+        #[cfg(debug_assertions)]
         for id in disabled {
             debug_assert!(
-                rows.iter().flat_map(row_ids).any(|row_id| row_id == *id),
-                "{title}: disabled {id:?} matches no row",
+                rows.iter().any(|row| row.contains(*id)),
+                "{title}: disabled option {id:?} has no row",
             );
         }
 
@@ -1528,8 +1910,11 @@ impl MainMenu {
 
         let mut y_cursor = top_y;
         for (i, row) in rows.iter().enumerate() {
-            let by = y_cursor + btn_dy;
-            let mut widgets: Vec<(OptWidget<'_>, f32, f32)> = Vec::new();
+            let by = match &root {
+                Some(root) => root.row_y(i) * gs,
+                None => y_cursor + btn_dy,
+            };
+            let mut widgets: Vec<(OptWidget, f32, f32)> = Vec::new();
             match row {
                 OptRow::Header(title) => {
                     let pad_top = header_pad_top(i);
@@ -1548,12 +1933,20 @@ impl MainMenu {
                     widgets.push((*b, right_x, small_w));
                 }
                 OptRow::PairLeft(a) => widgets.push((*a, left_x, small_w)),
+                OptRow::Center(a) => widgets.push((*a, center_x, small_w)),
             }
-            for (widget, bx, bw) in widgets {
-                let OptWidget { id, label } = widget;
+            for (OptWidget { id, label }, bx, bw) in widgets {
                 let enabled = option_enabled(id, disabled);
                 let hit = common::hit_test(cursor, [bx, by, bw, btn_h]);
                 let hovered = enabled && hit;
+                // Vanilla keys tooltips off `isHovered`, which ignores `active`
+                // (`AbstractWidget.extractTooltipForNextRenderPass`).
+                // TODO: a widget focused from the keyboard shows its tooltip
+                // too, placed by `BelowOrAboveWidgetTooltipPositioner`.
+                if hit && let Some((_, tip)) = tooltips.iter().find(|(key, _)| *key == id) {
+                    let widget = (by, btn_h);
+                    common::push_widget_tooltip(&mut elements, cursor, sw, sh, gs, tip, widget);
+                }
                 if matches!(id.kind(), OptionKind::Slider { .. }) {
                     let value = self.slider_frac(id);
                     let prev_focus = ctx.focus;
@@ -1624,18 +2017,13 @@ impl MainMenu {
                     &label_scroll,
                 );
                 any_hovered |= hovered;
-                // Vanilla keys tooltips off `isHovered`, which ignores `active`
-                // (`AbstractWidget.extractTooltipForNextRenderPass`).
-                if hit && let Some((_, tip)) = tooltips.iter().find(|(p, _)| id == *p) {
-                    common::push_tooltip(&mut elements, cursor, sw, sh, gs, tip);
-                }
                 if (clicked && hovered) || (focused && ctx.activate) {
                     any_clicked = true;
-                    if let Some((_, target)) = nav.iter().find(|(l, _)| *l == id) {
+                    if let Some((_, target)) = nav.iter().find(|(key, _)| *key == id) {
                         if matches!(target, Screen::OptionsResourcePacks) {
                             self.rescan_packs = true;
                         }
-                        self.set_screen(target.clone(), key_bindings);
+                        self.set_screen(target.clone_screen(), key_bindings);
                         if matches!(self.screen, Screen::OptionsResourcePacks) {
                             self.focused_field = Some(0);
                             self.pack_search.set_focused(true);
@@ -1658,6 +2046,11 @@ impl MainMenu {
                         }
                         OptionId::Clouds => {
                             self.options.cloud_mode = self.options.cloud_mode.cycle();
+                            self.save_settings(key_bindings);
+                        }
+                        OptionId::InactivityFpsLimit => {
+                            self.options.inactivity_fps_limit =
+                                self.options.inactivity_fps_limit.cycle();
                             self.save_settings(key_bindings);
                         }
                         OptionId::ShaderPack => {
@@ -1704,58 +2097,38 @@ impl MainMenu {
             };
             if id == OptionId::MenuBackgroundBlur {
                 self.set_menu_background_blurriness(value as u8);
+            } else if id == OptionId::ChunkFadeIn {
+                self.set_chunk_fade(value as u8);
             } else {
                 self.settings_dirty |= id.set(&mut self.options, value);
             }
         }
 
-        if header_footer {
+        if options_list {
             elements.push(MenuElement::ScissorPop);
         }
 
         if scrollable {
-            let max_scroll = (grid_h + content_pad - content_h).max(0.001);
-            let track_w = 6.0 * gs;
-            let track_x = sw - track_w - 2.0 * gs;
-            let thumb_frac = content_h / (grid_h + content_pad);
-            let thumb_h = (content_h * thumb_frac).max(8.0 * gs);
-            let thumb_y = content_top + (scroll / max_scroll) * (content_h - thumb_h);
-            elements.push(MenuElement::NineSlice {
-                x: track_x,
-                y: content_top,
-                w: track_w,
-                h: content_h,
-                sprite: SpriteId::ScrollerBackground,
-                border: 1.0 * gs,
-                tint: WHITE,
-            });
-            elements.push(MenuElement::NineSlice {
-                x: track_x,
-                y: thumb_y,
-                w: track_w,
-                h: thumb_h,
-                sprite: SpriteId::Scroller,
-                border: 1.0 * gs,
-                tint: WHITE,
-            });
+            push_scrollbar(
+                &mut elements,
+                scrollbar_x,
+                content_top,
+                content_h,
+                list_h,
+                scroll,
+                gs,
+                32.0 * gs,
+            );
         }
 
-        let done_w = 200.0 * gs;
-        let done_h = common::hit_test(cursor, [cx - done_w / 2.0, done_y, done_w, btn_h]);
+        let done_h = common::hit_test(cursor, [done_x, done_y, done_w, btn_h]);
         let done_focused = ctx.focused(true, done_h);
-        let done_cursor = helpers::focus_cursor(
-            done_focused,
-            done_h,
-            cx - done_w / 2.0,
-            done_y,
-            done_w,
-            btn_h,
-            cursor,
-        );
+        let done_cursor =
+            helpers::focus_cursor(done_focused, done_h, done_x, done_y, done_w, btn_h, cursor);
         common::push_button_scrolling(
             &mut elements,
             done_cursor,
-            cx - done_w / 2.0,
+            done_x,
             done_y,
             done_w,
             btn_h,
@@ -1788,8 +2161,6 @@ impl MainMenu {
         text_width_fn: common::TextWidthFn,
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
-        use crate::resource_pack::PackSource;
-
         if input.escape {
             self.pack_search.clear();
             self.set_screen(Screen::Options, key_bindings);
@@ -1925,7 +2296,7 @@ impl MainMenu {
                           name: &str,
                           desc: &str,
                           name_color: [f32; 4],
-                          compat: crate::resource_pack::PackCompat,
+                          compat: PackCompat,
                           interactive: bool|
          -> bool {
             let hovered = interactive && common::hit_test(cursor, [panel_x, ey, list_w, entry_h]);
@@ -1982,8 +2353,7 @@ impl MainMenu {
                 true,
             ) && clicked
             {
-                self.pack_toggle = Some((pack.name.clone(), true));
-                self.reload_assets = true;
+                self.toggle_resource_pack(pack.id.clone(), true);
             }
         }
 
@@ -1992,7 +2362,7 @@ impl MainMenu {
 
         for (i, pack) in selected.iter().enumerate() {
             let ey = entries_top + i as f32 * (entry_h + entry_gap);
-            let is_server = pack.source == PackSource::Server;
+            let is_server = pack.is_server;
             let label = if is_server {
                 format!("[Server] {}", pack.name)
             } else {
@@ -2015,8 +2385,7 @@ impl MainMenu {
                 !is_server,
             ) && clicked
             {
-                self.pack_toggle = Some((pack.name.clone(), false));
-                self.reload_assets = true;
+                self.toggle_resource_pack(pack.id.clone(), false);
             }
         }
 
@@ -2028,7 +2397,7 @@ impl MainMenu {
             "Default",
             "The default look and feel of Minecraft",
             WHITE,
-            crate::resource_pack::PackCompat::Compatible,
+            PackCompat::Compatible,
             false,
         );
 
@@ -2090,7 +2459,7 @@ impl MainMenu {
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
         if input.escape {
-            self.set_screen(back.clone(), key_bindings);
+            self.set_screen(back.clone_screen(), key_bindings);
             return empty_result();
         }
 
@@ -2198,6 +2567,10 @@ mod tests {
         for screen in [
             Screen::Options,
             Screen::OptionsVideo,
+            Screen::OptionsPomme,
+            Screen::OptionsPommePerformance,
+            Screen::OptionsPommeShaders,
+            Screen::OptionsPommeUpdates,
             Screen::OptionsControls,
             Screen::OptionsMouse,
             Screen::OptionsKeybinds,
@@ -2236,21 +2609,10 @@ mod tests {
             ..GameOptions::default()
         };
         let json = serde_json::to_string_pretty(&settings).unwrap();
-        let fixtures =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui/menu/fixtures");
-        if std::env::var_os("POMME_UPDATE_OPTIONS_FIXTURES").is_some() {
-            std::fs::create_dir_all(&fixtures).unwrap();
-            std::fs::write(fixtures.join("options-labels.txt"), &snapshot).unwrap();
-            std::fs::write(fixtures.join("options.json"), &json).unwrap();
-        }
-        // A Windows checkout may hold the fixtures with CRLF line endings.
-        let read = |name| {
-            std::fs::read_to_string(fixtures.join(name))
-                .unwrap()
-                .replace("\r\n", "\n")
-        };
-        assert_eq!(snapshot, read("options-labels.txt"));
-        let fixture = read("options.json");
+        // Windows checkouts can have CRLF line endings.
+        let labels = include_str!("fixtures/options-labels.txt").replace("\r\n", "\n");
+        let fixture = include_str!("fixtures/options.json").replace("\r\n", "\n");
+        assert_eq!(snapshot, labels);
         let loaded: GameOptions = serde_json::from_str(&fixture).unwrap();
         assert_eq!(serde_json::to_string_pretty(&loaded).unwrap(), fixture);
         assert_eq!(json, fixture);
@@ -2308,8 +2670,6 @@ mod tests {
         assert_eq!(chat_delay_label(6.0), "Chat Delay: 6.0 second(s)");
     }
 
-    /// Every step of a discrete slider sets a value that reads back at the
-    /// same position.
     #[test]
     fn discrete_sliders_round_trip() {
         let mut bindings = KeyBindings::default();
@@ -2321,6 +2681,8 @@ mod tests {
             OptionId::SimulationDistance,
             OptionId::MaxFramerate,
             OptionId::Fov,
+            OptionId::SprintWindow,
+            OptionId::ChunkFadeIn,
             OptionId::MenuBackgroundBlur,
         ] {
             let span = menu.discrete_slider_span(id).unwrap();
@@ -2538,6 +2900,41 @@ mod tests {
     }
 
     #[test]
+    fn dragging_the_scrollbar_scrolls_the_list() {
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu("pomme-keybind-scrollbar-test", &mut key_bindings);
+        menu.set_screen(Screen::OptionsKeybinds, &key_bindings);
+        let mut mouse = |menu: &mut MainMenu, cursor, clicked, mouse_held| {
+            let input = MenuInput {
+                cursor,
+                clicked,
+                mouse_held,
+                ..MenuInput::default()
+            };
+            menu.build_options_keybinds(800.0, 600.0, &input, &|_, _| 0.0, &mut key_bindings)
+                .cursor_pointer
+        };
+        // The track is 6 wide, 8 right of the 340-wide rows, and takes the
+        // pointer cursor.
+        assert!(mouse(&mut menu, (581.0, 50.0), false, false));
+        assert!(!mouse(&mut menu, (590.0, 50.0), false, false));
+        mouse(&mut menu, (581.0, 50.0), true, true);
+        mouse(&mut menu, (581.0, 80.0), false, true);
+        let dragged = menu.scroll_offset;
+        assert!(dragged >= 30.0, "scrolled {dragged}");
+        mouse(&mut menu, (581.0, 590.0), false, true);
+        let max = menu.scroll_offset;
+        assert!(max > dragged);
+        mouse(&mut menu, (581.0, 590.0), false, false);
+        mouse(&mut menu, (581.0, 50.0), false, false);
+        assert_eq!(menu.scroll_offset, max, "a released bar stays put");
+        // A click beside the track doesn't grab it.
+        mouse(&mut menu, (590.0, 50.0), true, true);
+        mouse(&mut menu, (590.0, 300.0), false, true);
+        assert_eq!(menu.scroll_offset, max);
+    }
+
+    #[test]
     fn reset_buttons_restore_defaults() {
         let mut key_bindings = KeyBindings::default();
         let mut menu = test_menu("pomme-keybind-reset-test", &mut key_bindings);
@@ -2597,38 +2994,32 @@ mod tests {
         assert!(key_bindings.is_default(Action::Jump));
     }
 
-    /// A grid of one `Pair` row at 800x600: the left widget spans x 245..395
-    /// and the right one 405..555, both at y 300.
+    /// An options list of one `Pair` row at 800x600: the left widget spans x
+    /// 245..395 and the right one 405..555, both across [`ROW_Y`].
+    const ROW_Y: f32 = 50.0;
+
     struct Grid {
         menu: MainMenu,
         key_bindings: KeyBindings,
-        rows: [OptRow<'static>; 1],
+        rows: Vec<OptRow<'static>>,
         nav: Vec<(OptionId, Screen)>,
         disabled: Vec<OptionId>,
-    }
-
-    /// Assigns stable identities to the existing interaction fixtures.
-    fn test_widget(label: &str) -> OptWidget<'_> {
-        let id = match label {
-            "Sensitivity: 50%" => OptionId::Sensitivity,
-            "FOV: 70" => OptionId::Fov,
-            "Entity Shadows: ON" => OptionId::EntityShadows,
-            "First" => OptionId::Online,
-            "Second" => OptionId::Language,
-            _ => OptionId::TelemetryData,
-        };
-        OptWidget::new(id, label)
+        tooltips: Vec<(OptionId, &'static str)>,
     }
 
     impl Grid {
-        fn new(left: &'static str, right: &'static str) -> Self {
+        fn new(left: OptionId, right: OptionId) -> Self {
             let mut key_bindings = KeyBindings::default();
             Self {
                 menu: test_menu("pomme-options-focus-test", &mut key_bindings),
                 key_bindings,
-                rows: [OptRow::Pair(test_widget(left), test_widget(right))],
+                rows: vec![OptRow::Pair(
+                    OptWidget::new(left, "First"),
+                    OptWidget::new(right, "Second"),
+                )],
                 nav: Vec::new(),
                 disabled: Vec::new(),
+                tooltips: Vec::new(),
             }
         }
 
@@ -2643,8 +3034,8 @@ mod tests {
                 &self.rows,
                 &self.nav,
                 &self.disabled,
-                false,
-                &[],
+                true,
+                &self.tooltips,
                 &text_width,
                 &self.key_bindings,
             )
@@ -2656,8 +3047,12 @@ mod tests {
     }
 
     fn click(x: f32) -> MenuInput {
+        click_at(x, ROW_Y)
+    }
+
+    fn click_at(x: f32, y: f32) -> MenuInput {
         MenuInput {
-            cursor: (x, 300.0),
+            cursor: (x, y),
             clicked: true,
             mouse_held: true,
             ..Default::default()
@@ -2686,16 +3081,86 @@ mod tests {
         }
     }
 
-    #[test]
-    fn entity_shadows_toggle_preserves_saved_key_bindings() {
-        let dir =
-            std::env::temp_dir().join(format!("pomme-entity-shadows-{}", uuid::Uuid::new_v4()));
+    /// A grid whose options save to a folder of its own, gone with the guard.
+    fn saving_grid(left: OptionId) -> (Grid, impl Drop) {
+        let dir = std::env::temp_dir().join(format!("pomme-options-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let _cleanup = scopeguard::guard((), |_| {
+        let mut grid = Grid::new(left, OptionId::Online);
+        grid.menu.settings_dir = dir.clone();
+        let cleanup = scopeguard::guard((), move |_| {
             let _ = std::fs::remove_dir_all(&dir);
         });
-        let mut grid = Grid::new("Entity Shadows: ON", "Other");
-        grid.menu.settings_dir = dir.clone();
+        (grid, cleanup)
+    }
+
+    fn saved_settings(grid: &Grid) -> GameOptions {
+        let saved = std::fs::read_to_string(grid.menu.settings_dir.join("options.json")).unwrap();
+        serde_json::from_str(&saved).unwrap()
+    }
+
+    #[test]
+    fn a_controls_button_flips_its_option_and_is_saved() {
+        let (mut grid, _cleanup) = saving_grid(OptionId::Sneak);
+        assert!(grid.frame(&click(300.0)).clicked_button);
+        assert!(grid.menu.options.controls.toggle_crouch);
+        assert!(saved_settings(&grid).controls.toggle_crouch);
+
+        for (id, read) in [
+            (
+                OptionId::Sprint,
+                (|o| o.toggle_sprint) as fn(ControlOptions) -> bool,
+            ),
+            (OptionId::AttackDestroy, |o| o.toggle_attack),
+            (OptionId::UseItemPlaceBlock, |o| o.toggle_use),
+            (OptionId::AutoJump, |o| o.auto_jump),
+            (OptionId::OperatorItemsTab, |o| o.operator_items_tab),
+        ] {
+            let (mut grid, _cleanup) = saving_grid(id);
+            grid.frame(&click(300.0));
+            assert!(read(grid.menu.options.controls), "{id:?}");
+        }
+    }
+
+    #[test]
+    fn the_controls_screen_labels_follow_its_options() {
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu("pomme-controls-labels-test", &mut key_bindings);
+        menu.options.controls = ControlOptions {
+            toggle_crouch: true,
+            sprint_window: 0,
+            ..ControlOptions::default()
+        };
+        let texts: Vec<String> = menu
+            .build_options_controls(
+                800.0,
+                600.0,
+                &MenuInput::default(),
+                &|_, _| 0.0,
+                &key_bindings,
+            )
+            .elements
+            .into_iter()
+            .filter_map(|e| match e {
+                MenuElement::Text { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        for label in [
+            "Sneak: Toggle",
+            "Sprint: Hold",
+            "Attack/Destroy: Hold",
+            "Use Item/Place Block: Hold",
+            "Auto-Jump: OFF",
+            "Sprint Window: OFF",
+            "Operator Items Tab: OFF",
+        ] {
+            assert!(texts.iter().any(|text| text == label), "{label}: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn entity_shadows_toggle_preserves_saved_key_bindings() {
+        let (mut grid, _cleanup) = saving_grid(OptionId::EntityShadows);
         grid.menu.options.entity_shadows = true;
         grid.key_bindings
             .set(Action::Jump, vec![InputKey::Keyboard(KeyCode::KeyJ)]);
@@ -2704,9 +3169,7 @@ mod tests {
         for enabled in [false, true] {
             assert!(grid.frame(&click(300.0)).clicked_button);
             assert_eq!(grid.menu.options.entity_shadows, enabled);
-            let saved: GameOptions =
-                serde_json::from_str(&std::fs::read_to_string(dir.join("options.json")).unwrap())
-                    .unwrap();
+            let saved = saved_settings(&grid);
             assert_eq!(saved.entity_shadows, enabled);
             assert_eq!(
                 serde_json::to_value(&saved.key_bindings).unwrap(),
@@ -2716,14 +3179,24 @@ mod tests {
     }
 
     #[test]
+    fn the_client_updates_button_moves_the_update_channel_and_is_saved() {
+        let (mut grid, _cleanup) = saving_grid(OptionId::ClientUpdates);
+        assert_eq!(grid.menu.update_channel(), Channel::Stable);
+
+        assert!(grid.frame(&click(300.0)).clicked_button);
+        assert_eq!(grid.menu.update_channel(), Channel::Nightly);
+        assert!(saved_settings(&grid).nightly_builds);
+    }
+
+    #[test]
     fn mouse_focus_persists_until_another_enabled_option_is_clicked() {
-        let mut grid = Grid::new("First", "Second");
+        let mut grid = Grid::new(OptionId::VideoSettings, OptionId::Controls);
 
         grid.frame(&click(300.0));
         assert_eq!(grid.menu.focus, Some(0));
 
         let hover_second = MenuInput {
-            cursor: (450.0, 300.0),
+            cursor: (450.0, ROW_Y),
             ..Default::default()
         };
         let result = grid.frame(&hover_second);
@@ -2734,7 +3207,7 @@ mod tests {
             .count();
         assert_eq!(hover_count, 2);
 
-        grid.disabled = vec![OptionId::Language];
+        grid.disabled = vec![OptionId::Controls];
         grid.frame(&click(450.0));
         assert_eq!(grid.menu.focus, Some(0));
 
@@ -2745,7 +3218,7 @@ mod tests {
 
     #[test]
     fn tab_reaches_sliders_and_enter_toggles_keyboard_editing() {
-        let mut grid = Grid::new("First", "Sensitivity: 50%");
+        let mut grid = Grid::new(OptionId::Controls, OptionId::Sensitivity);
         let enter = MenuInput {
             enter: true,
             ..Default::default()
@@ -2770,7 +3243,7 @@ mod tests {
 
     #[test]
     fn discrete_slider_steps_one_value_per_arrow() {
-        let mut grid = Grid::new("First", "FOV: 70");
+        let mut grid = Grid::new(OptionId::Controls, OptionId::Fov);
 
         grid.frame(&MenuInput::default());
         grid.frame(&tab());
@@ -2781,7 +3254,7 @@ mod tests {
 
     #[test]
     fn gamepad_dpad_steps_a_focused_slider() {
-        let mut grid = Grid::new("First", "FOV: 70");
+        let mut grid = Grid::new(OptionId::Controls, OptionId::Fov);
         let dpad_right = MenuInput {
             gamepad_steps: 1,
             ..Default::default()
@@ -2803,7 +3276,7 @@ mod tests {
 
     #[test]
     fn slider_click_then_tab_moves_to_the_next_widget() {
-        let mut grid = Grid::new("Sensitivity: 50%", "Second");
+        let mut grid = Grid::new(OptionId::Sensitivity, OptionId::Controls);
 
         grid.frame(&click(300.0));
         grid.frame(&MenuInput::default());
@@ -2813,7 +3286,7 @@ mod tests {
 
     #[test]
     fn press_and_release_in_one_frame_releases_the_slider() {
-        let mut grid = Grid::new("First", "Sensitivity: 50%");
+        let mut grid = Grid::new(OptionId::Controls, OptionId::Sensitivity);
         let tap = MenuInput {
             mouse_held: false,
             ..click(450.0)
@@ -2827,8 +3300,8 @@ mod tests {
 
     #[test]
     fn navigating_away_leaves_the_next_screen_unfocused() {
-        let mut grid = Grid::new("First", "Second");
-        grid.nav = vec![(OptionId::Online, Screen::OptionsVideo)];
+        let mut grid = Grid::new(OptionId::VideoSettings, OptionId::Controls);
+        grid.nav = vec![(OptionId::VideoSettings, Screen::OptionsVideo)];
 
         grid.frame(&click(300.0));
         assert!(matches!(grid.menu.screen, Screen::OptionsVideo));
@@ -2868,7 +3341,7 @@ mod tests {
     /// Drives every options screen so `build_options_grid`'s debug assertion
     /// checks each screen's rows against its disabled list.
     #[test]
-    fn typed_options_cover_every_options_screen() {
+    fn disabled_ids_cover_every_options_screen() {
         let mut key_bindings = KeyBindings::default();
         let mut menu = test_menu("pomme-options-coverage-test", &mut key_bindings);
         let input = MenuInput::default();
@@ -2879,11 +3352,97 @@ mod tests {
         menu.build_options_mouse(sw, sh, &input, tw, &key_bindings);
         menu.build_options(sw, sh, &input, tw, &key_bindings);
         menu.build_options_video(sw, sh, &input, tw, &key_bindings);
+        menu.build_options_pomme(sw, sh, &input, tw, &key_bindings);
+        menu.build_options_pomme_performance(sw, sh, &input, tw, &key_bindings);
+        menu.build_options_pomme_shaders(sw, sh, &input, tw, &key_bindings);
+        menu.build_options_pomme_updates(sw, sh, &input, tw, &key_bindings);
         menu.build_options_controls(sw, sh, &input, tw, &key_bindings);
         menu.build_options_chat(sw, sh, &input, tw, &key_bindings);
         menu.build_options_accessibility(sw, sh, &input, tw, &key_bindings);
         menu.build_options_music(sw, sh, &input, tw, &key_bindings);
         menu.build_options_skin(sw, sh, &input, tw, &key_bindings);
         menu.build_options_online(sw, sh, &input, tw, &key_bindings);
+    }
+
+    /// Every button frame `w` wide, as `(x, y)`, in build order.
+    fn frames(result: &MainMenuResult, w: f32) -> Vec<(f32, f32)> {
+        result
+            .elements
+            .iter()
+            .filter_map(|e| match e {
+                MenuElement::NineSlice { x, y, w: fw, .. } if *fw == w => Some((*x, *y)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The Options screen's button frames `w` wide at 800 by `sh`.
+    fn options_frames(menu: &mut MainMenu, sh: f32, w: f32) -> Vec<(f32, f32)> {
+        let text_width = |_: &str, _: f32| 0.0;
+        let key_bindings = KeyBindings::default();
+        let idle = MenuInput::default();
+        frames(
+            &menu.build_options(800.0, sh, &idle, &text_width, &key_bindings),
+            w,
+        )
+    }
+
+    #[test]
+    fn options_lays_out_as_its_header_and_footer_layout_does() {
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu("pomme-options-layout-test", &mut key_bindings);
+
+        let rows = options_frames(&mut menu, 600.0, 150.0);
+        // FOV and Online in the header, then the grid 30 under it.
+        assert_eq!(rows[..2], [(246.0, 29.0), (404.0, 29.0)]);
+        assert_eq!(rows[2..4], [(246.0, 91.0), (404.0, 91.0)]);
+        assert_eq!(rows[4].1, 115.0);
+        // Pomme's row, centred under the five of the grid.
+        assert_eq!(rows[12], (325.0, 211.0));
+        assert_eq!(options_frames(&mut menu, 600.0, 200.0), [(300.0, 574.0)]);
+
+        // Too short for that: the grid moves up until it clears the footer.
+        let rows = options_frames(&mut menu, 240.0, 150.0);
+        assert_eq!(rows[1].1, 29.0);
+        assert_eq!(rows[2].1, 63.0);
+        assert_eq!(rows[12].1, 183.0);
+        assert_eq!(options_frames(&mut menu, 240.0, 200.0), [(300.0, 214.0)]);
+    }
+
+    #[test]
+    fn a_hovered_widget_tooltip_carries_the_widget_it_keeps_clear_of() {
+        let mut grid = Grid::new(OptionId::VideoSettings, OptionId::Controls);
+        grid.tooltips.push((OptionId::VideoSettings, "tip"));
+        let hover = MenuInput {
+            cursor: (300.0, ROW_Y),
+            ..Default::default()
+        };
+        let elements = grid.frame(&hover).elements;
+        let button = elements.iter().find_map(|e| match e {
+            MenuElement::NineSlice { x, y, w, h, .. }
+                if common::hit_test(hover.cursor, [*x, *y, *w, *h]) =>
+            {
+                Some((*y, *h))
+            }
+            _ => None,
+        });
+        let tooltip = elements.iter().find_map(|e| match e {
+            MenuElement::Tooltip { widget, .. } => Some(*widget),
+            _ => None,
+        });
+        assert!(button.is_some());
+        assert_eq!(tooltip, Some(button));
+    }
+
+    #[test]
+    fn the_pomme_settings_button_opens_its_categories() {
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu("pomme-settings-entry-test", &mut key_bindings);
+        let (x, y) = *options_frames(&mut menu, 600.0, 150.0)
+            .last()
+            .expect("the centred row");
+        let click = click_at(x + 75.0, y + BTN_H / 2.0);
+        menu.build_options(800.0, 600.0, &click, &|_, _| 0.0, &key_bindings);
+        assert!(matches!(menu.screen, Screen::OptionsPomme));
     }
 }

@@ -1,0 +1,61 @@
+# Item definitions evaluate per stack: a spyglass draws its in-hand model in
+# the hand and its flat icon in the hotbar (`display_context`), a light set to
+# level 5 shows that level's icon (`block_state`), and a raised shield takes
+# its blocking pose (`using_item`).
+
+[[step]]
+chat = "/clear"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 0.5] } }
+
+[[step]]
+chat = "/give @s minecraft:spyglass"
+
+[[step]]
+chat = '/give @s minecraft:light[minecraft:block_state={level:"5"}]'
+
+[[step]]
+expect = { slot = 37, item = "light" }
+
+[[step]]
+press = { action = "key.hotbar.1" }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "spyglass_and_light"
+
+[[step]]
+chat = "/give @s minecraft:shield"
+
+[[step]]
+expect = { slot = 38, item = "shield" }
+
+[[step]]
+press = { action = "key.hotbar.3" }
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { using_item = true } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "shield_raised"
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+chat = "/clear"

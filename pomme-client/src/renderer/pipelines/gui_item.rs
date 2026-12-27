@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use glam::camera::rh::proj;
 use glam::{Mat3, Mat4, Vec3};
@@ -6,7 +6,9 @@ use glam::{Mat3, Mat4, Vec3};
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::chunk::block_lighter::UNLIT_LANE;
-use crate::renderer::pipelines::item_entity::{self, ItemEntityPipeline, ItemPipelineShared};
+use crate::renderer::pipelines::item_entity::{
+    self, ItemEntityPipeline, ItemMarks, ItemPipelineShared,
+};
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, util};
 use crate::world::block::model::DisplayTransform;
@@ -132,9 +134,14 @@ impl GuiItemPipeline {
             display,
         );
 
-        let instance =
-            self.shared
-                .push_item(frame, &model, Mat3::IDENTITY, UNLIT_LANE, item_tints, 0);
+        let instance = self.shared.push_item(
+            frame,
+            &model,
+            Mat3::IDENTITY,
+            UNLIT_LANE,
+            item_tints,
+            ItemMarks::default(),
+        );
         pass.set_vertex_buffer(0, buffer);
         pass.draw(vertex_count, 1, 0, instance);
     }
@@ -150,21 +157,11 @@ impl GuiItemPipeline {
         device: &rhi::backend::Device,
         heads: impl IntoIterator<Item = (&'a str, &'a [u8])>,
     ) {
-        let mut wanted = HashSet::new();
-        for (key, pixels) in heads {
-            wanted.insert(key);
-            if !self.head_skins.contains_key(key) {
-                let texture = util::create_sampled_texture(device, "head_skin", pixels, 64, 64);
-                let group = self.shared.texture_group(device, texture.handle());
-                self.head_skins
-                    .insert(key.to_owned(), HeadSkin { texture, group });
-            }
-        }
-        let dropped: Vec<HeadSkin> = self
-            .head_skins
-            .extract_if(|key, _| !wanted.contains(key.as_str()))
-            .map(|(_, skin)| skin)
-            .collect();
+        let dropped = util::sync_keyed(&mut self.head_skins, heads, |pixels| {
+            let texture = util::create_sampled_texture(device, "head_skin", pixels, 64, 64);
+            let group = self.shared.texture_group(device, texture.handle());
+            HeadSkin { texture, group }
+        });
         if !dropped.is_empty() {
             // A frame still in flight may have baked a head with one.
             device.wait_idle();

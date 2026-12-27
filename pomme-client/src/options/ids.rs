@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::input::controls::MAX_SPRINT_WINDOW;
 macro_rules! define_option_ids {
     ($($id:ident),* $(,)?) => {
         /// Stable control identities, shared by rows, input and option descriptors.
@@ -23,6 +24,11 @@ define_option_ids! {
     AccessibilitySettings,
     TelemetryData,
     CreditsAttribution,
+    PommeSettings,
+    Performance,
+    Shaders,
+    Updates,
+    ClientUpdates,
     FullscreenResolution,
     MaxFramerate,
     VSync,
@@ -199,6 +205,16 @@ impl OptionId {
                 max: MAX_MENU_BACKGROUND_BLURRINESS as f32,
                 step: 1.0,
             },
+            Self::ChunkFadeIn => OptionKind::Slider {
+                min: 0.0,
+                max: f32::from(MAX_CHUNK_FADE),
+                step: 1.0,
+            },
+            Self::SprintWindow => OptionKind::Slider {
+                min: 0.0,
+                max: f32::from(MAX_SPRINT_WINDOW),
+                step: 1.0,
+            },
             Self::ChatDelay => OptionKind::Slider {
                 min: 0.0,
                 max: 6.0,
@@ -226,7 +242,15 @@ impl OptionId {
             | Self::AmbientEnvironment
             | Self::VoiceSpeech
             | Self::Ui => UNIT_SLIDER,
-            Self::VSync
+            Self::Sneak
+            | Self::Sprint
+            | Self::AttackDestroy
+            | Self::UseItemPlaceBlock
+            | Self::AutoJump
+            | Self::OperatorItemsTab
+            | Self::HideLightningFlashes
+            | Self::ClientUpdates
+            | Self::VSync
             | Self::EntityShadows
             | Self::ShowAutosaveIndicator
             | Self::Vignette
@@ -252,7 +276,8 @@ impl OptionId {
             | Self::MainHand
             | Self::ShowOnlineStatus
             | Self::ShowCurrentServer => OptionKind::Toggle,
-            Self::GuiScale
+            Self::InactivityFpsLimit
+            | Self::GuiScale
             | Self::Fullscreen
             | Self::Clouds
             | Self::ShaderPack
@@ -267,6 +292,19 @@ impl OptionId {
         match self {
             Self::Fov => Some(options.fov as f32),
             Self::MaxFramerate => Some(options.max_framerate as f32),
+            Self::Sneak => Some(flag(options.controls.toggle_crouch)),
+            Self::Sprint => Some(flag(options.controls.toggle_sprint)),
+            Self::AttackDestroy => Some(flag(options.controls.toggle_attack)),
+            Self::UseItemPlaceBlock => Some(flag(options.controls.toggle_use)),
+            Self::AutoJump => Some(flag(options.controls.auto_jump)),
+            Self::OperatorItemsTab => Some(flag(options.controls.operator_items_tab)),
+            Self::HideLightningFlashes => Some(flag(options.hide_lightning_flashes)),
+            Self::ClientUpdates => Some(flag(options.nightly_builds)),
+            Self::ChunkFadeIn => Some(f32::from(options.chunk_fade)),
+            Self::SprintWindow => Some(f32::from(options.controls.sprint_window)),
+            Self::InactivityFpsLimit => Some(flag(
+                options.inactivity_fps_limit == InactivityFpsLimit::Afk,
+            )),
             Self::VSync => Some(flag(options.vsync)),
             Self::GuiScale => Some(options.gui_scale_setting as f32),
             Self::Fullscreen => Some(options.display_mode.to_u8() as f32),
@@ -339,6 +377,25 @@ impl OptionId {
         match self {
             Self::Fov => options.fov = value as u32,
             Self::MaxFramerate => options.max_framerate = value as u32,
+            Self::Sneak => options.controls.toggle_crouch = value != 0.0,
+            Self::Sprint => options.controls.toggle_sprint = value != 0.0,
+            Self::AttackDestroy => options.controls.toggle_attack = value != 0.0,
+            Self::UseItemPlaceBlock => options.controls.toggle_use = value != 0.0,
+            Self::AutoJump => options.controls.auto_jump = value != 0.0,
+            Self::OperatorItemsTab => options.controls.operator_items_tab = value != 0.0,
+            Self::HideLightningFlashes => options.hide_lightning_flashes = value != 0.0,
+            Self::ClientUpdates => options.nightly_builds = value != 0.0,
+            Self::ChunkFadeIn => options.chunk_fade = (value as u8).min(MAX_CHUNK_FADE),
+            Self::SprintWindow => {
+                options.controls.sprint_window = (value as u8).min(MAX_SPRINT_WINDOW)
+            }
+            Self::InactivityFpsLimit => {
+                options.inactivity_fps_limit = if value == 1.0 {
+                    InactivityFpsLimit::Afk
+                } else {
+                    InactivityFpsLimit::Minimized
+                }
+            }
             Self::VSync => options.vsync = value != 0.0,
             Self::GuiScale => options.gui_scale_setting = value as u32,
             Self::Fullscreen => options.display_mode = DisplayMode::from_u8(value as u8),

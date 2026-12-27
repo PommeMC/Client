@@ -12,6 +12,7 @@ Resource Packs...
 Accessibility Settings...
 Telemetry Data...
 Credits & Attribution...
+Pomme Settings...
 Done
 ---
 Video Settings
@@ -19,7 +20,7 @@ Display
 Fullscreen Resolution: Current
 Max Framerate: 120 fps
 VSync: ON
-Inactivity FPS Limit: 1 minute
+Reduce fps when: AFK
 GUI Scale: 1
 Fullscreen: Windowed
 Exclusive Fullscreen: OFF
@@ -33,8 +34,6 @@ Prioritize Chunk Updates: None
 Simulation Distance: 12 chunks
 Smooth Lighting: ON
 Clouds: Fancy
-Chunk Detail: Off
-Distant Terrain: OFF
 Particles: All
 Mipmap Levels: 4
 Entity Shadows: ON
@@ -46,12 +45,30 @@ Improved Transparency: OFF
 Texture Filtering: None
 Max Anisotropy: 1
 Weather Radius: 10
-Shader Pack: OFF
 Preferences
 Show Autosave Indicator: ON
 Vignette: ON
 Attack Indicator: Crosshair
-Chunk Fade-in: 1.0s
+Chunk Fade: 0.75 second(s)
+Done
+---
+Pomme Settings
+Performance...
+Shaders...
+Updates...
+Done
+---
+Performance
+Chunk Detail: OFF
+Distant Terrain: OFF
+Done
+---
+Shaders
+Shader Pack: OFF
+Done
+---
+Updates
+Client Updates: Weekly
 Done
 ---
 Controls
@@ -221,7 +238,7 @@ Darkness Pulsing: 100%
 Damage Tilt: 100%
 Glint Speed: 100%
 Glint Strength: 100%
-Hide Lightning Flashes: OFF
+Hide Sky Flashes: OFF
 Dark Loading Screen: OFF
 Panorama Scroll Speed: 100%
 Hide Splash Texts: OFF

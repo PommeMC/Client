@@ -1,31 +1,23 @@
-use azalea_inventory::components::{Bees, BundleContents, MaxStackSize, TooltipDisplay};
-use azalea_inventory::{ItemStack, ItemStackData};
+use pomme_item::components::{Bees, BundleContents, MaxStackSize, TooltipDisplay};
+use pomme_item::{ItemStack, ItemStackData};
 
-use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
+use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 
 pub const NO_SELECTION: i32 = -1;
 
 /// Vanilla `ItemTags.BUNDLES`: the items `BundleItem` and `BundleMouseActions`
 /// act on.
 pub fn is_bundle(data: &ItemStackData) -> bool {
-    azalea_registry::tags::items::BUNDLES.contains(&data.kind)
+    pomme_registry::tags::items::BUNDLES.contains(&data.kind)
 }
 
-pub fn contents(data: &ItemStackData) -> Option<std::borrow::Cow<'_, BundleContents>> {
-    data.get_component::<BundleContents>()
+pub fn contents(data: &ItemStackData) -> Option<BundleContents> {
+    data.component::<BundleContents>()
 }
 
 pub fn set_contents(stack: &mut ItemStack, contents: BundleContents) {
-    let ItemStack::Present(data) = stack else {
-        return;
-    };
-    let component = azalea_inventory::components::DataComponentUnion::from(contents);
-    // SAFETY: the union was constructed from BundleContents.
-    unsafe {
-        data.component_patch.unchecked_insert_component(
-            azalea_registry::builtin::DataComponentKind::BundleContents,
-            Some(component),
-        );
+    if let ItemStack::Present(data) = stack {
+        data.component_patch.write(&contents);
     }
 }
 
@@ -105,12 +97,12 @@ pub fn item_weight(data: &ItemStackData) -> Option<Frac> {
         return weight(&bundle.items)?.add(Frac(1, 16));
     }
     if data
-        .get_component::<Bees>()
+        .component::<Bees>()
         .is_some_and(|bees| !bees.occupants.is_empty())
     {
         return Some(Frac::ONE);
     }
-    let max_stack_size = data.get_component::<MaxStackSize>().map_or(1, |m| m.count);
+    let max_stack_size = data.component::<MaxStackSize>().map_or(1, |m| m.count);
     (max_stack_size > 0).then(|| Frac::new(1, max_stack_size as i64))
 }
 
@@ -140,7 +132,7 @@ pub fn try_insert(contents: &mut BundleContents, other: &mut ItemStack) -> i32 {
         return 0;
     }
     let stackable = data
-        .get_component::<MaxStackSize>()
+        .component::<MaxStackSize>()
         .is_some_and(|m| m.count > 1);
     let merge = stackable
         .then(|| {
@@ -216,12 +208,23 @@ impl Sound {
 /// Vanilla's selected-bundle GUI model in place of the hovered slot's closed
 /// icon: the definition's back layers, the selected stack, its front layers.
 /// `push_slot` draws the hovered slot's back highlight right before its icon,
-/// and the icon's decorations and front highlight stay drawn after it.
-// TODO: a pack definition without the `has_selected_item` condition keeps the
-// closed icon in vanilla; here its missing layers draw nothing.
-pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData, selected: i32) {
+/// and the icon's decorations and front highlight stay drawn after it. Only
+/// a definition whose `bundle/has_selected_item` holds a
+/// `bundle/selected_item` composes the selected stack; any other draws
+/// itself.
+pub fn push_selected_icon(
+    elements: &mut Vec<MenuElement>,
+    data: &ItemStackData,
+    selected: i32,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
+) {
     use crate::player::inventory::item_resource_name;
     use crate::world::block::model::selected_bundle_layer_key;
+    let Some(bundle) = crate::world::block::render_assets::item_definition(data)
+        .filter(|def| render_assets.composes_bundle_selection(def))
+    else {
+        return;
+    };
     let Some(selected) = usize::try_from(selected)
         .ok()
         .and_then(|i| contents(data)?.items.get(i)?.as_present().cloned())
@@ -244,52 +247,59 @@ pub fn push_selected_icon(elements: &mut Vec<MenuElement>, data: &ItemStackData,
         return;
     };
     let Some(&MenuElement::ItemIcon {
-        x,
-        y,
-        w,
-        h,
-        use_player_team,
-        ..
+        x, y, w, h, owner, ..
     }) = elements.get(index)
     else {
         return;
     };
-    let bundle = item_resource_name(data.kind);
-    let icon = |item_name, item_stack| MenuElement::ItemIcon {
+    let icon = |item_name, item_stack, owner| MenuElement::ItemIcon {
         x,
         y,
         w,
         h,
         item_name,
         item_stack,
-        use_player_team,
+        owner,
         item_tints: Vec::new(),
         tint: [1.0; 4],
     };
+    let layer = |front| {
+        let key = selected_bundle_layer_key(&bundle, front);
+        render_assets
+            .has_item_mesh(&key)
+            .then(|| icon(key, None, owner))
+    };
+    // `BundleSelectedItemSpecialRenderer` draws a stack of its own, which
+    // its holder neither uses nor selects.
+    let inner = owner.map(|holder| crate::world::block::item_model::ItemHolder {
+        using: None,
+        selected: false,
+        ..holder
+    });
+    let selected = icon(item_resource_name(selected.kind), Some(selected), inner);
     elements.splice(
         index..=index,
-        [
-            icon(selected_bundle_layer_key(&bundle, false), None),
-            icon(item_resource_name(selected.kind), Some(selected)),
-            icon(selected_bundle_layer_key(&bundle, true), None),
-        ],
+        layer(false)
+            .into_iter()
+            .chain([selected])
+            .chain(layer(true)),
     );
 }
 
 /// Vanilla `BundleItem.getTooltipImage`: the bundle tooltip under its name,
-/// or just the name when `TooltipDisplay` hides the contents.
+/// or just the name when `TooltipDisplay` hides the contents. `footer` is the
+/// tooltip's lines after the name, which the image goes ahead of; the last
+/// argument is the cursor, the screen size and the GUI scale.
 // TODO: the name's lore and advanced lines, once containers show item
 // tooltips; and `TOOLTIP_STYLE`'s custom sprites.
 pub fn push_tooltip(
     elements: &mut Vec<MenuElement>,
     data: &ItemStackData,
     selected: i32,
-    cursor: (f32, f32),
-    screen_w: f32,
-    screen_h: f32,
-    gui_scale: f32,
+    footer: Vec<TooltipLine>,
+    (cursor, screen_w, screen_h, gui_scale): ((f32, f32), f32, f32, f32),
 ) {
-    let display = data.get_component::<TooltipDisplay>();
+    let display = data.component::<TooltipDisplay>();
     if display.as_ref().is_some_and(|d| d.hide_tooltip) {
         return;
     }
@@ -298,20 +308,21 @@ pub fn push_tooltip(
     let scale = crate::ui::common::FONT_SIZE * gui_scale;
     let contents_shown = display.is_none_or(|d| {
         !d.hidden_components
-            .contains(&azalea_registry::builtin::DataComponentKind::BundleContents)
+            .contains(&pomme_registry::builtin::DataComponentKind::BundleContents)
     });
     let image = contents(data)
         .filter(|_| contents_shown)
-        .and_then(|contents| Some((weight(&contents.items)?, contents.into_owned().items)));
+        .and_then(|contents| Some((weight(&contents.items)?, contents.items)));
     elements.push(match image {
         Some((weight, items)) => MenuElement::BundleTooltip {
             x,
             y,
             title,
             items,
-            item_tints: Vec::new(),
+            item_icons: Vec::new(),
             selected,
             weight,
+            footer,
             scale,
             screen_w,
             screen_h,
@@ -319,7 +330,9 @@ pub fn push_tooltip(
         None => MenuElement::TooltipLines {
             x,
             y,
-            lines: vec![crate::renderer::pipelines::menu_overlay::TooltipLine::from_spans(title)],
+            lines: std::iter::once(TooltipLine::from_spans(title))
+                .chain(footer)
+                .collect(),
             scale,
             screen_w,
             screen_h,
@@ -329,9 +342,28 @@ pub fn push_tooltip(
 
 #[cfg(test)]
 mod tests {
-    use azalea_registry::builtin::ItemKind;
+    use pomme_registry::builtin::ItemKind;
 
     use super::*;
+
+    #[test]
+    fn a_hive_holding_bees_weighs_a_whole_bundle() {
+        use pomme_item::components::{BeehiveOccupant, Nbt};
+        use pomme_registry::builtin::EntityKind;
+        use simdnbt::owned::{NbtCompound, NbtTag};
+
+        let empty = ItemStackData::new(ItemKind::BeeNest, 1);
+        assert_eq!(item_weight(&empty), Some(Frac::new(1, 64)));
+        let occupied = empty.with(&Bees {
+            occupants: vec![BeehiveOccupant {
+                entity: EntityKind::Bee,
+                entity_data: Nbt::new(&NbtTag::Compound(NbtCompound::new())),
+                ticks_in_hive: 0,
+                min_ticks_in_hive: 0,
+            }],
+        });
+        assert_eq!(item_weight(&occupied), Some(Frac::ONE));
+    }
 
     #[test]
     fn shown_items_match_vanilla_grid_rules() {
@@ -409,7 +441,7 @@ mod tests {
     #[test]
     fn stack_specific_max_stack_size_controls_weight() {
         let custom = ItemStack::new(ItemKind::Stone, 1)
-            .with_component(MaxStackSize { count: 4 })
+            .with(&MaxStackSize { count: 4 })
             .as_present()
             .expect("stone stack should be present")
             .clone();

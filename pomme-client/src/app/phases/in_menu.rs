@@ -3,7 +3,9 @@ use crate::app::core::AppCore;
 use crate::app::phases::{Gfx, Panorama};
 use crate::net::connection::{ConnectArgs, Transport};
 use crate::singleplayer::{self, World};
-use crate::ui::menu::{MenuAction, PanoramaTheme};
+use crate::ui::menu::{
+    Disconnection, MenuAction, apply_resource_pack_options, sync_resource_packs,
+};
 
 pub enum MenuUpdateResult {
     None,
@@ -16,7 +18,7 @@ pub enum MenuUpdateResult {
 
 /// Starts the integrated server for save folder `folder` and connects to it;
 /// on failure the menu shows why.
-pub fn open_world(core: &mut AppCore, folder: &str) -> MenuUpdateResult {
+pub fn open_world(core: &mut AppCore, folder: &str, quick_play: bool) -> MenuUpdateResult {
     // Vanilla `quickplay.error.invalid_identifier`.
     let opened = core
         .menu
@@ -27,12 +29,16 @@ pub fn open_world(core: &mut AppCore, folder: &str) -> MenuUpdateResult {
         Ok(opened) => opened,
         Err(reason) => {
             tracing::error!("Failed to open {folder}: {reason}");
-            core.menu.show_disconnect(reason, &core.input.key_bindings);
+            core.menu.show_disconnect(
+                Disconnection::world(reason, quick_play),
+                &core.input.key_bindings,
+            );
             return MenuUpdateResult::None;
         }
     };
     core.menu.world_played(folder);
     core.audio.stop_menu_music();
+    core.begin_server_packs(None);
     let username = core.user.username.clone();
     MenuUpdateResult::Connect {
         connect_args: Box::new(connect_args(
@@ -50,20 +56,23 @@ pub fn open_world(core: &mut AppCore, folder: &str) -> MenuUpdateResult {
 /// Starts `--quick-access-multiplayer` or `--quick-access-singleplayer`.
 pub fn quick_play(core: &mut AppCore, play: QuickPlay) -> MenuUpdateResult {
     match play {
-        QuickPlay::Multiplayer(server) => MenuUpdateResult::Connect {
-            // TODO: read the saved server list's protocol for this address to
-            // skip the join-time probe.
-            connect_args: Box::new(connect_args(
-                core,
-                Transport::Remote {
-                    server,
-                    protocol: None,
-                },
-                core.user.username.clone(),
-            )),
-            world: None,
-        },
-        QuickPlay::Singleplayer(folder) => open_world(core, &folder),
+        QuickPlay::Multiplayer(server) => {
+            core.begin_server_packs(Some(core.menu.saved_server(&server)));
+            MenuUpdateResult::Connect {
+                // TODO: read the saved server list's protocol for this address
+                // to skip the join-time probe.
+                connect_args: Box::new(connect_args(
+                    core,
+                    Transport::Remote {
+                        server,
+                        protocol: None,
+                    },
+                    core.user.username.clone(),
+                )),
+                world: None,
+            }
+        }
+        QuickPlay::Singleplayer(folder) => open_world(core, &folder, true),
     }
 }
 
@@ -88,7 +97,7 @@ pub fn update_menu(
     panorama.update(dt);
 
     core.audio.start_menu_music();
-    core.audio.update_menu_music(dt);
+    core.update_menu_music(dt);
 
     let sw = gfx.renderer.screen_width() as f32;
     let sh = gfx.renderer.screen_height() as f32;
@@ -102,6 +111,7 @@ pub fn update_menu(
     }
 
     let menu_input = core.build_menu_input(dt);
+    sync_resource_packs(core);
 
     let result = core
         .menu
@@ -142,27 +152,9 @@ pub fn update_menu(
     gfx.renderer.set_vsync(core.menu.options.vsync);
     gfx.renderer
         .set_menu_blur_radius(core.menu.options.menu_background_blurriness);
+    gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());
 
-    if core.menu.rescan_packs {
-        core.menu.rescan_packs = false;
-        core.resource_packs.scan_local_packs();
-        core.menu.available_packs = core.resource_packs.available_local_packs().to_vec();
-        core.menu.active_packs = core.resource_packs.active_pack_info();
-    }
-
-    if let Some((name, enable)) = core.menu.pack_toggle.take() {
-        if enable {
-            core.resource_packs.enable_local_pack(&name);
-        } else {
-            core.resource_packs.disable_local_pack(&name);
-        }
-        core.menu.active_packs = core.resource_packs.active_pack_info();
-        core.menu.available_packs = core.resource_packs.available_local_packs().to_vec();
-    }
-
-    if core.menu.reload_assets {
-        core.reload_pack_assets(&mut gfx.renderer);
-    }
+    apply_resource_pack_options(core, &mut gfx.renderer, None);
     core.apply_font_options(&mut gfx.renderer);
 
     if result.clicked_button {
@@ -177,27 +169,29 @@ pub fn update_menu(
             protocol,
         } => {
             core.audio.stop_menu_music();
+            let address = server.address.clone();
+            core.begin_server_packs(Some(server));
 
             return MenuUpdateResult::Connect {
                 connect_args: Box::new(connect_args(
                     core,
-                    Transport::Remote { server, protocol },
+                    Transport::Remote {
+                        server: address,
+                        protocol,
+                    },
                     username,
                 )),
                 world: None,
             };
         }
-        MenuAction::PlayWorld { folder } => return open_world(core, &folder),
+        MenuAction::PlayWorld { folder } => return open_world(core, &folder, false),
         MenuAction::ChangeTheme(theme) => {
-            gfx.renderer
-                .reload_panorama(&theme.panorama_dir(&core.data_dirs));
-            if theme == PanoramaTheme::Bedrock {
-                gfx.renderer
-                    .load_bedrock_sprites(&core.data_dirs.bedrock_ui_dir());
-            }
+            core.reload_resource_theme(theme, &mut gfx.renderer);
+            core.menu.commit_theme(theme, &core.input.key_bindings);
+            sync_resource_packs(core);
             core.menu.start_transition_open();
         }
-        MenuAction::Account(account) => {
+        MenuAction::Account { account, by_player } => {
             if account.is_none() {
                 core.menu.forget_account(&core.user.uuid);
             }
@@ -212,12 +206,18 @@ pub fn update_menu(
                 core.user.access_token.clone(),
                 &core.input.key_bindings,
             );
-            if core.user.has_profile {
-                gfx.renderer
-                    .load_player_skin(&core.user.uuid, &core.tokio_rt);
-            }
+            gfx.renderer
+                .load_player_skin(&core.user, core.resources(), &core.tokio_rt);
             core.menu
                 .set_player_face(core.user.has_profile.then_some(&core.user.uuid));
+            // Back from the browser the player signed in through. Windows may
+            // refuse the focus to a background window; the taskbar flash then
+            // points the player back.
+            if account.is_some() && by_player {
+                gfx.window.focus_window();
+                gfx.window
+                    .request_user_attention(Some(winit::window::UserAttentionType::Informational));
+            }
             if account.is_some()
                 && let Some(play) = core.deferred_quick_play.take()
             {

@@ -70,6 +70,9 @@ pub struct TextFieldRenderInfo {
     pub caret_visible: bool,
     pub selection: Option<(usize, usize)>,
     pub insert_mode: bool,
+    /// The append caret sits a pixel past the text, as `EditBox` draws it;
+    /// `MultiLineEditBox` draws it right against the text.
+    pub append_gap: bool,
 }
 
 pub struct TextFieldState {
@@ -338,7 +341,8 @@ impl TextFieldState {
                 true
             }
             _ => {
-                // Clipboard shortcuts require the edit modifier and no shift/alt.
+                // Clipboard shortcuts require the edit modifier and no
+                // shift/alt.
                 let clean = mods.edit_shortcut() && !mods.shift && !mods.alt;
                 if clean && code == KeyCode::KeyA {
                     self.move_cursor_to_end(false, inner_w, width_fn);
@@ -471,6 +475,7 @@ impl TextFieldState {
             caret_visible,
             selection,
             insert_mode,
+            append_gap: true,
         }
     }
 }
@@ -1404,7 +1409,8 @@ mod tests {
         key(&mut f, KeyCode::Home, shift());
         assert_eq!(f.get_highlighted(), "he");
         assert_eq!(f.cursor_pos, 0);
-        // The anchor stays at the original cursor (2), so shift+End selects [2,5).
+        // The anchor stays at the original cursor (2), so shift+End selects
+        // [2,5).
         key(&mut f, KeyCode::End, shift());
         assert_eq!(f.get_highlighted(), "llo");
         assert_eq!(f.cursor_pos, 5);

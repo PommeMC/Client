@@ -73,12 +73,21 @@ fn event(packet: SoundPacket) -> Option<NetworkEvent> {
 /// A registered event by its native name, its id remapped from the wire
 /// version's, or a direct event by its location.
 fn sound_ref(sound: SoundEvent) -> Option<SoundRef> {
-    match sound {
+    native_sound_ref(match sound {
         SoundEvent::Registered(id) => {
-            let id = native_id(ClientRegistry::SoundEvent, id)?;
-            let name = RegistryTable::native().name_of(ClientRegistry::SoundEvent, id)?;
-            Some(SoundRef::from_id(name))
+            SoundEvent::Registered(native_id(ClientRegistry::SoundEvent, id)?)
         }
+        direct => direct,
+    })
+}
+
+/// [`sound_ref`] for an id already in native numbering, as the translation
+/// leaves `explode`'s.
+pub(super) fn native_sound_ref(sound: SoundEvent) -> Option<SoundRef> {
+    match sound {
+        SoundEvent::Registered(id) => RegistryTable::native()
+            .name_of(ClientRegistry::SoundEvent, id)
+            .map(SoundRef::from_id),
         SoundEvent::Direct { location, .. } => Some(SoundRef::from_id(&location)),
     }
 }

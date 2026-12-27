@@ -22,6 +22,7 @@ layout(location = 2) out vec4 v_tint;
 layout(location = 3) out float v_fog;
 layout(location = 4) out vec3 v_fog_color;
 layout(location = 5) flat out vec4 v_world_light;
+layout(location = 6) flat out vec4 v_overlay;
 
 void main() {
     vec4 world_pos = model * vec4(position, 1.0);
@@ -29,8 +30,9 @@ void main() {
     gl_Position = view_proj * vec4(rel, 1.0);
     v_tex_coords = tex_coords;
     v_light = light_tint.r;
-    v_tint = resolve_item_tint(tint_index, item_tint_base, item_tint_count);
+    v_tint = resolve_item_tint(tint_index, item_tint_slice.x, item_tint_slice.y);
     v_fog = total_fog_value(rel, fog_env, camera_pos.w, fog_color.w);
     v_fog_color = fog_color.rgb;
     v_world_light = light_lane_color(instance_light);
+    v_overlay = instance_overlay;
 }

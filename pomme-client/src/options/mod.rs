@@ -6,12 +6,14 @@ mod tests;
 use serde::{Deserialize, Serialize};
 
 use crate::app::core::DisplayMode;
-use crate::app::input::KeyBindings;
+use crate::app::input::{ControlOptions, KeyBindings};
 use crate::renderer::CloudMode;
 use crate::ui::chat::ChatOptions;
 use crate::ui::hud::AttackIndicatorMode;
-use crate::ui::menu::PanoramaTheme;
+use crate::ui::menu::{InactivityFpsLimit, PanoramaTheme};
 
+pub(crate) const MAX_CHUNK_FADE: u8 = 40;
+pub(crate) const DEFAULT_CHUNK_FADE: u8 = 15;
 pub const MAX_FRAMERATE_UNLIMITED: u32 = 260;
 pub(crate) const CHUNK_DETAIL_MIN: u32 = 8;
 pub const CHUNK_DETAIL_OFF: u32 = 49;
@@ -42,8 +44,8 @@ pub(crate) fn distant_terrain_chunks(step: u32) -> u32 {
     }
 }
 
-/// Options saved to `options.json`; missing fields use the same defaults as a
-/// fresh game.
+/// Options saved to `options.json`. Older saves without a theme keep the
+/// Pomme panorama. Other missing fields use the defaults for a new game.
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameOptions {
@@ -70,12 +72,18 @@ pub struct GameOptions {
     pub invert_mouse_y: bool,
     pub view_bobbing: bool,
     pub menu_background_blurriness: u8,
+    /// Section fade duration in twentieths of a second.
+    pub chunk_fade: u8,
     pub show_subtitles: bool,
+    pub hide_lightning_flashes: bool,
+    pub advanced_item_tooltips: bool,
     pub vignette: bool,
     pub entity_shadows: bool,
+    pub nightly_builds: bool,
     pub show_autosave_indicator: bool,
     pub vsync: bool,
     pub max_framerate: u32,
+    pub inactivity_fps_limit: InactivityFpsLimit,
     pub show_online_status: bool,
     pub show_current_server: bool,
     pub skin_cape: bool,
@@ -110,8 +118,11 @@ pub struct GameOptions {
     pub theme: PanoramaTheme,
     #[serde(rename = "chat")]
     pub chat_options: ChatOptions,
+    pub controls: ControlOptions,
     pub force_unicode_font: bool,
     pub japanese_glyph_variants: bool,
+    /// Last address entered on the Direct Connect screen.
+    pub last_server: String,
 }
 
 impl Default for GameOptions {
@@ -133,12 +144,17 @@ impl Default for GameOptions {
             invert_mouse_y: false,
             view_bobbing: true,
             menu_background_blurriness: DEFAULT_MENU_BACKGROUND_BLURRINESS,
+            chunk_fade: DEFAULT_CHUNK_FADE,
             show_subtitles: false,
+            hide_lightning_flashes: false,
+            advanced_item_tooltips: false,
             show_autosave_indicator: true,
             vignette: true,
             entity_shadows: true,
+            nightly_builds: false,
             vsync: true,
             max_framerate: 120,
+            inactivity_fps_limit: InactivityFpsLimit::default(),
             show_online_status: true,
             show_current_server: true,
             skin_cape: true,
@@ -166,8 +182,10 @@ impl Default for GameOptions {
             display_mode: DisplayMode::Windowed,
             theme: PanoramaTheme::Java,
             chat_options: ChatOptions::default(),
+            controls: ControlOptions::default(),
             force_unicode_font: false,
             japanese_glyph_variants: default_japanese_glyph_variants(),
+            last_server: String::new(),
         }
     }
 }

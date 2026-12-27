@@ -1,0 +1,35 @@
+# Burning mobs wear flames over their boxes, sized to each: a pig, a zombie
+# and a baby zombie.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1250.5 -60 0.5 180 10"
+
+[[step]]
+expect = { block = "grass_block", at = [1250, -61, -4] }
+
+[[step]]
+chat = "/summon pig 1248.0 -60 -4.0 {NoAI:1b,Silent:1b,HasVisualFire:1b,Tags:[\"flames\"]}"
+
+[[step]]
+chat = "/summon zombie 1250.0 -60 -4.5 {NoAI:1b,Silent:1b,HasVisualFire:1b,Tags:[\"flames\"]}"
+
+[[step]]
+chat = "/summon zombie 1251.5 -60 -4.0 {IsBaby:1b,NoAI:1b,Silent:1b,HasVisualFire:1b,Tags:[\"flames\"]}"
+
+[[step]]
+expect = { entity = "zombie", baby = true }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "flames"
+
+[[step]]
+chat = "/kill @e[tag=flames]"

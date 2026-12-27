@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::codec::{DecodeResult, Reader};
 use crate::version::{EMBEDDED, NATIVE, ProtocolVersion};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -123,6 +124,33 @@ impl PacketTable {
         self.direction(phase, dir).ids.get(name).copied()
     }
 
+    /// The start of serverbound frame `name`, its packet id; `None` when
+    /// `phase` has no such packet.
+    pub(crate) fn serverbound_frame(&self, phase: Phase, name: &str) -> Option<Vec<u8>> {
+        let mut frame = Vec::new();
+        crate::wire::write_varint(&mut frame, self.id(phase, Direction::Serverbound, name)?);
+        Some(frame)
+    }
+
+    /// Decodes a whole clientbound frame of `phase`, its id first, with the
+    /// phase's `read`. An id `read` doesn't own is an error, as are bytes
+    /// left over.
+    pub(crate) fn read_clientbound<P>(
+        &self,
+        phase: Phase,
+        frame: &[u8],
+        read: fn(&str, &mut Reader) -> Option<DecodeResult<P>>,
+    ) -> DecodeResult<P> {
+        let mut r = Reader::new(frame);
+        let id = r.varint()?;
+        let packet = self
+            .name_of(phase, Direction::Clientbound, id)
+            .and_then(|name| read(name, &mut r))
+            .unwrap_or_else(|| Err(r.error("unknown packet")))?;
+        r.ensure_eof()?;
+        Ok(packet)
+    }
+
     pub fn name_of(&self, phase: Phase, dir: Direction, id: u32) -> Option<&str> {
         self.direction(phase, dir)
             .names
@@ -231,11 +259,28 @@ mod tests {
         }
     }
 
+    /// The whole native table is the game's own: every phase's packets in the
+    /// id order its protocols list them (`CodecOracle.phase`).
+    #[test]
+    fn native_table_matches_the_game() {
+        use crate::vanilla_fixtures::{packet_names, protocol};
+
+        let t = PacketTable::native();
+        assert_eq!(t.version().protocol, protocol());
+        let phases = ["handshake", "status", "login", "configuration", "game"];
+        for (phase, key) in PHASES.into_iter().zip(phases) {
+            for (dir, flow) in DIRECTIONS.into_iter().zip(["serverbound", "clientbound"]) {
+                let ours: Vec<_> = names(t, phase, dir).map(|(_, name)| name).collect();
+                assert_eq!(ours, packet_names(key, flow), "{key} {flow}");
+            }
+        }
+    }
+
     /// Registration-order anchors, spot-checked by hand against
     /// `reference/26.2/decompiled/.../GameProtocols.java`.
     #[test]
     fn anchors_26_2() {
-        let t = PacketTable::native();
+        let t = PacketTable::for_protocol(776).unwrap();
         assert_eq!(t.version().protocol, 776);
         assert_eq!(t.id(Phase::Game, Direction::Serverbound, "attack"), Some(1));
         assert_eq!(
@@ -272,6 +317,7 @@ mod tests {
             (Direction::Clientbound, "move_entity_rot", 56),
             (Direction::Clientbound, "remove_entities", 77),
             (Direction::Clientbound, "rotate_head", 83),
+            (Direction::Clientbound, "set_entity_link", 100),
             (Direction::Clientbound, "set_entity_motion", 101),
             (Direction::Clientbound, "set_passengers", 107),
             (Direction::Clientbound, "take_item_entity", 124),
@@ -313,6 +359,14 @@ mod tests {
             (Direction::Serverbound, "move_vehicle", 34),
             (Direction::Serverbound, "paddle_boat", 35),
             (Direction::Clientbound, "move_vehicle", 57),
+            (Direction::Clientbound, "open_sign_editor", 60),
+            (Direction::Clientbound, "set_camera", 93),
+            (Direction::Clientbound, "resource_pack_pop", 80),
+            (Direction::Clientbound, "resource_pack_push", 81),
+            (Direction::Clientbound, "waypoint", 138),
+            (Direction::Clientbound, "commands", 16),
+            (Direction::Clientbound, "update_tags", 134),
+            (Direction::Clientbound, "start_configuration", 118),
         ] {
             assert_eq!(t.id(Phase::Game, dir, name), Some(id), "{name}");
         }
@@ -416,9 +470,15 @@ mod tests {
             ("player_info_remove", 69),
             ("player_info_update", 70),
             ("player_position", 72),
+            ("initialize_border", 43),
             ("player_rotation", 73),
             ("reset_score", 79),
             ("respawn", 82),
+            ("set_border_center", 88),
+            ("set_border_lerp_size", 89),
+            ("set_border_size", 90),
+            ("set_border_warning_delay", 91),
+            ("set_border_warning_distance", 92),
             ("set_display_objective", 98),
             ("set_objective", 106),
             ("set_score", 110),
@@ -443,6 +503,63 @@ mod tests {
             t.id(Phase::Handshake, Direction::Serverbound, "intention"),
             Some(0)
         );
+        for (dir, name, id) in [
+            (Direction::Serverbound, "status_request", 0),
+            (Direction::Serverbound, "ping_request", 1),
+            (Direction::Clientbound, "status_response", 0),
+            (Direction::Clientbound, "pong_response", 1),
+        ] {
+            assert_eq!(t.id(Phase::Status, dir, name), Some(id), "{name}");
+        }
+        for (dir, names) in [
+            (
+                Direction::Serverbound,
+                &[
+                    "hello",
+                    "key",
+                    "custom_query_answer",
+                    "login_acknowledged",
+                    "cookie_response",
+                ][..],
+            ),
+            (
+                Direction::Clientbound,
+                &[
+                    "login_disconnect",
+                    "hello",
+                    "login_finished",
+                    "login_compression",
+                    "custom_query",
+                    "cookie_request",
+                ],
+            ),
+        ] {
+            for (id, name) in names.iter().enumerate() {
+                assert_eq!(t.id(Phase::Login, dir, name), Some(id as u32), "{name}");
+            }
+        }
+        for (dir, name, id) in [
+            (Direction::Serverbound, "client_information", 0),
+            (Direction::Serverbound, "cookie_response", 1),
+            (Direction::Serverbound, "custom_payload", 2),
+            (Direction::Serverbound, "finish_configuration", 3),
+            (Direction::Serverbound, "keep_alive", 4),
+            (Direction::Serverbound, "pong", 5),
+            (Direction::Serverbound, "resource_pack", 6),
+            (Direction::Serverbound, "select_known_packs", 7),
+            (Direction::Clientbound, "cookie_request", 0),
+            (Direction::Clientbound, "disconnect", 2),
+            (Direction::Clientbound, "finish_configuration", 3),
+            (Direction::Clientbound, "keep_alive", 4),
+            (Direction::Clientbound, "ping", 5),
+            (Direction::Clientbound, "registry_data", 7),
+            (Direction::Clientbound, "resource_pack_pop", 8),
+            (Direction::Clientbound, "resource_pack_push", 9),
+            (Direction::Clientbound, "update_tags", 13),
+            (Direction::Clientbound, "select_known_packs", 14),
+        ] {
+            assert_eq!(t.id(Phase::Configuration, dir, name), Some(id), "{name}");
+        }
         assert_eq!(
             t.id(Phase::Game, Direction::Serverbound, "teleport_to_entity"),
             Some(0x40)
@@ -503,7 +620,7 @@ mod tests {
     #[test]
     fn anchors_26_3() {
         let t = PacketTable::for_protocol(777).unwrap();
-        let native = PacketTable::native();
+        let older = PacketTable::for_protocol(776).unwrap();
         assert_eq!(t.version().protocol, 777);
         assert_eq!(t.version().name, "26.3");
         let cb = |name| t.id(Phase::Game, Direction::Clientbound, name);
@@ -547,7 +664,61 @@ mod tests {
                     }
                     _ => (Some, 0),
                 };
-                let end = assert_shifted(native, t, phase, dir, shift) + net_added;
+                let end = assert_shifted(older, t, phase, dir, shift) + net_added;
+                assert_eq!(t.name_of(phase, dir, end), None, "{phase:?} {dir:?}");
+            }
+        }
+    }
+
+    /// Registration-order anchors for 26.4, spot-checked by hand against
+    /// `reference/26.4/decompiled/.../{Login,Configuration,Game}Protocols.java`
+    /// and cross-checked in full against Mojang's
+    /// `generated/reports/packets.json`. 26.4 renamed clientbound login `hello`
+    /// and `login_compression` to `key` and `setup_compression` in place,
+    /// appended login `apply_options` / `options_applied` and configuration
+    /// `commands`, and inserted game `add_entity_motion` (2); every other id
+    /// moves by the insertion before it.
+    #[test]
+    fn anchors_26_4() {
+        let t = PacketTable::for_protocol(778).unwrap();
+        let older = PacketTable::for_protocol(777).unwrap();
+        assert_eq!(t.version().protocol, 778);
+        assert_eq!(t.version().name, "26.4");
+        let login_cb = |name| t.id(Phase::Login, Direction::Clientbound, name);
+        assert_eq!(login_cb("key"), Some(1));
+        assert_eq!(login_cb("setup_compression"), Some(3));
+        assert_eq!(login_cb("apply_options"), Some(6));
+        assert_eq!(
+            t.id(Phase::Login, Direction::Serverbound, "options_applied"),
+            Some(5)
+        );
+        assert_eq!(
+            t.id(Phase::Configuration, Direction::Clientbound, "commands"),
+            Some(21)
+        );
+        assert_eq!(
+            t.id(Phase::Game, Direction::Clientbound, "add_entity_motion"),
+            Some(2)
+        );
+
+        for phase in PHASES {
+            for dir in DIRECTIONS {
+                let (shift, net_added): (fn(u32) -> Option<u32>, u32) = match (phase, dir) {
+                    (Phase::Login, Direction::Clientbound) => (
+                        |id| match id {
+                            1 | 3 => None,
+                            _ => Some(id),
+                        },
+                        1,
+                    ),
+                    (Phase::Login, Direction::Serverbound)
+                    | (Phase::Configuration, Direction::Clientbound) => (Some, 1),
+                    (Phase::Game, Direction::Clientbound) => {
+                        (|id| Some(id + u32::from(id >= 2)), 1)
+                    }
+                    _ => (Some, 0),
+                };
+                let end = assert_shifted(older, t, phase, dir, shift) + net_added;
                 assert_eq!(t.name_of(phase, dir, end), None, "{phase:?} {dir:?}");
             }
         }
@@ -581,11 +752,19 @@ mod tests {
         );
         assert_eq!(
             t.id(Phase::Game, Direction::Clientbound, "login"),
-            PacketTable::native().id(Phase::Game, Direction::Clientbound, "login")
+            PacketTable::for_protocol(776).unwrap().id(
+                Phase::Game,
+                Direction::Clientbound,
+                "login"
+            )
         );
         assert_eq!(
             t.id(Phase::Game, Direction::Clientbound, "set_player_team"),
-            PacketTable::native().id(Phase::Game, Direction::Clientbound, "set_player_team")
+            PacketTable::for_protocol(776).unwrap().id(
+                Phase::Game,
+                Direction::Clientbound,
+                "set_player_team"
+            )
         );
     }
 
@@ -1320,7 +1499,7 @@ mod tests {
     /// that changes these means the game version moved.
     #[test]
     fn counts_26_2() {
-        let t = PacketTable::native();
+        let t = PacketTable::for_protocol(776).unwrap();
         let count = |phase, dir| names(t, phase, dir).count();
         use Direction::{Clientbound, Serverbound};
         assert_eq!(count(Phase::Handshake, Serverbound), 1);

@@ -3,19 +3,20 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use azalea_inventory::components::EquipmentSlot;
-use azalea_protocol::packets::game::{
-    ServerboundClientInformation, ServerboundCommandSuggestion, ServerboundGamePacket,
-};
-use azalea_registry::builtin::{BlockEntityKind, EntityKind};
-use glam::FloatExt as _;
+use glam::{DVec3, FloatExt as _, Mat4, dvec3};
+use pomme_item::components::EquipmentSlot;
+use pomme_item::{ItemStack, ItemStackData};
+use pomme_protocol::serverbound::{ContainerClick, GamePacket};
+use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
+use pomme_registry::tags::entities::DEFLECTS_PROJECTILES;
+use uuid::Uuid;
 
-use crate::app::core::{AppCore, PlayerInputState};
+use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
 use crate::app::input::{Action, InputKey, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
-use crate::app::phases::Gfx;
+use crate::app::phases::{Gfx, spawner};
 use crate::app::{TICK_RATE, input};
-use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, SoundRef};
+use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, CATEGORY_WEATHER, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
     UploadHandle, UploadStatus, upload_result,
@@ -23,15 +24,21 @@ use crate::benchmark::{
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
-use crate::entity::{EntityStore, ItemEntityStore, lerp_angle};
+use crate::entity::minecart::is_minecart;
+use crate::entity::{
+    EntityStore, ItemEntityStore, LivingEntity, is_container_entity, is_living_mob, lerp_angle,
+    living_entity_dimensions,
+};
 use crate::net::connection::ConnectionHandle;
-use crate::player::LocalPlayer;
 use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
 };
-use crate::player::menu_click::ContainerKind;
+use crate::player::inventory::held_stack;
+use crate::player::menu_click::{BundleClick, ContainerKind};
 use crate::player::tab_list::TabList;
+use crate::player::{LocalPlayer, is_spectator};
 use crate::position::{BlockPos, ChunkPos};
+use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::buffer::section_bit;
 use crate::renderer::chunk::mesh_columns::MeshColumns;
@@ -41,18 +48,19 @@ use crate::renderer::chunk::occlusion_graph::{self, section_mask};
 use crate::renderer::distant::gpu::View as DistantView;
 use crate::renderer::entity_model::{lerp, triangle_wave};
 use crate::renderer::pipelines::block_entity;
+use crate::renderer::pipelines::block_entity::PotRender;
 use crate::renderer::pipelines::entity_renderer::{
-    EntityRenderInfo, MAX_OVERLAYS, PackShadow, WHITE_TINT, armor_render_infos, dye_color_tint,
-    jeb_sheep_tint, standing_eye_height, wool_color_tint,
+    EntityRenderInfo, FallFlyingPose, MAX_OVERLAYS, NO_OVERLAY, PackShadow, WHITE_TINT,
+    armor_render_infos, dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
 };
 use crate::renderer::pipelines::entity_shadow::{ShadowCaster, ShadowScene};
 use crate::renderer::pipelines::lightmap::LightmapInfo;
-use crate::renderer::pipelines::menu_overlay::MenuElement;
+use crate::renderer::pipelines::menu_overlay::{MenuElement, TooltipLine};
 use crate::renderer::pipelines::post_effect::PostEffect;
 use crate::renderer::pipelines::shaderpack::PackWorld;
 use crate::renderer::pipelines::sign_text::{SignFace, SignRenderInfo};
 use crate::renderer::{Renderer, SkyState};
-use crate::resource_pack::ResourcePackManager;
+use crate::resources::managers::ResourceManager;
 use crate::ui::chat::{ChatState, ChatUiAction};
 use crate::ui::death::{self, DeathAction};
 use crate::ui::debug_entries::{self, DebugColumns, DebugEntryInput};
@@ -60,9 +68,12 @@ use crate::ui::pause::{self, PauseAction, PauseScreen};
 use crate::ui::{common, hud};
 use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
+use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::block::model::CardinalLightType;
+use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::tick_rate::TickRateManager;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
 /// those skipped as occluded (the per-section occlusion win). Kept as each
@@ -111,6 +122,9 @@ pub enum ContainerScreen {
     Dispenser,
     BrewingStand,
     Crafter,
+    Smithing,
+    Stonecutter,
+    Merchant,
 }
 
 impl ContainerScreen {
@@ -128,6 +142,9 @@ impl ContainerScreen {
             Self::Dispenser => ContainerKind::Dispenser,
             Self::BrewingStand => ContainerKind::BrewingStand(None),
             Self::Crafter => ContainerKind::Crafter { disabled: 0 },
+            Self::Smithing => ContainerKind::Smithing(None),
+            Self::Stonecutter => ContainerKind::Stonecutter(None),
+            Self::Merchant => ContainerKind::Merchant,
         }
     }
 }
@@ -137,11 +154,11 @@ pub struct OpenContainer {
     pub id: i32,
     pub title: String,
     #[cfg(feature = "test-harness")]
-    pub menu: azalea_registry::builtin::MenuKind,
+    pub menu: pomme_registry::builtin::MenuKind,
     pub screen: ContainerScreen,
     /// Menu slots in container indices; `inv_slots()` are backed by the
     /// player inventory.
-    pub slots: Vec<azalea_inventory::ItemStack>,
+    pub slots: Vec<pomme_item::ItemStack>,
     /// The menu's data values (`ClientboundContainerSetData`), e.g. furnace
     /// lit/cook progress or the anvil repair cost. Vanilla data slots are
     /// shorts; the enchanting table uses all 10 (costs, seed, clues) with -1
@@ -151,6 +168,13 @@ pub struct OpenContainer {
     pub anvil: Option<crate::ui::anvil::AnvilState>,
     /// The book animation's state; Some only for the enchantment screen.
     pub enchant: Option<crate::ui::enchantment::EnchantState>,
+    /// The cycling slot icons; Some only for the smithing screen.
+    pub smithing: Option<crate::ui::smithing::SmithingState>,
+    /// The scroll and the input's recipes; Some only for the stonecutter
+    /// screen.
+    pub stonecutter: Option<crate::ui::stonecutter::StonecutterState>,
+    /// The trades, scroll and selection; Some only for the merchant screen.
+    pub merchant: Option<crate::ui::merchant::MerchantState>,
     /// This menu's latest server state id, echoed in container clicks.
     pub state_id: u32,
 }
@@ -171,6 +195,8 @@ impl OpenContainer {
                 disabled: crate::ui::crafter::disabled_slots(&self.data),
             },
             ContainerScreen::BrewingStand => ContainerKind::BrewingStand(Some(recipes)),
+            ContainerScreen::Smithing => ContainerKind::Smithing(Some(recipes)),
+            ContainerScreen::Stonecutter => ContainerKind::Stonecutter(Some(recipes)),
             screen => screen.click_kind(),
         }
     }
@@ -195,6 +221,12 @@ pub struct GameState {
     pub entity_kinds: HashMap<i32, EntityKind>,
     /// Entity ids whose shared `DATA_SILENT` flag is currently true.
     pub silent_entities: HashSet<i32>,
+    /// The local player's playing `ElytraOnPlayerSoundInstance`s.
+    pub elytra_winds: Vec<crate::audio::elytra_wind::ElytraWind>,
+    /// Each minecart's rumble, by entity id.
+    pub minecart_sounds: HashMap<i32, crate::audio::minecart::MinecartSound>,
+    /// The inside rumbles of the cart the local player rides.
+    pub riding_minecart_sounds: Vec<crate::audio::minecart::RidingMinecartSound>,
     pub position_set: bool,
     /// Vanilla `ClientPacketListener.levelLoadTracker`: present from login or
     /// respawn until the level is ready and `player_loaded` has been sent.
@@ -222,6 +254,8 @@ pub struct GameState {
     pub paused: bool,
     pub dead: bool,
     pub death_screen_open: bool,
+    /// Vanilla `WinScreen`, open after leaving the End.
+    pub win_screen: Option<crate::ui::win_screen::WinScreen>,
     pub show_death_screen: bool,
     pub hardcore: bool,
     /// The login packet's `onlineMode`: the tab list shows player heads.
@@ -233,19 +267,22 @@ pub struct GameState {
     pub respawn_sent: bool,
     pub inventory_open: bool,
     pub creative_inventory_open: bool,
+    /// The creative screen opened and has yet to hear of the inventory:
+    /// vanilla's `addSlotListener` in its `init`.
+    creative_listener_added: bool,
     pub creative_state: crate::ui::creative_inventory::CreativeState,
     /// The inventory menu's (container 0) latest server state id, echoed in
     /// container clicks; an open container keeps its own.
     pub inventory_state_id: u32,
     /// Carried (cursor) stack for container screens, driven by the server.
-    pub cursor_item: azalea_inventory::ItemStack,
+    pub cursor_item: pomme_item::ItemStack,
     /// The server-opened container screen (crafting table), if any.
     pub open_container: Option<OpenContainer>,
     /// Which container menu was open last frame (0 = survival inventory), to
     /// detect the close transition and send a container-close packet.
     pub container_was_open: Option<i32>,
     /// Active survival click-drag (button + slots covered), if any.
-    pub inv_drag: Option<(azalea_inventory::operations::QuickCraftKind, Vec<u16>)>,
+    pub inv_drag: Option<(crate::player::click::QuickCraftKind, Vec<u16>)>,
     /// Last survival left click (slot, time) for double-click detection.
     pub inv_last_click: Option<(u16, Instant)>,
     /// The container screen's hand cursor is up.
@@ -259,15 +296,18 @@ pub struct GameState {
     /// `BundleMouseActions`' `ScrollWheelHandler` accumulators (x, y).
     pub bundle_scroll: (f32, f32),
     /// Server registries, for hashing predicted container clicks.
-    pub registries: Arc<azalea_core::registry_holder::RegistryHolder>,
+    pub registries: Arc<crate::net::registry_holder::RegistryHolder>,
     /// Session metadata and state bindings to the app-owned block definitions.
     pub(crate) block_registry: BlockRegistry,
     /// Per-session recipe book, recipe container, ghost placement, and item
     /// tags.
     pub recipe_book: crate::recipe::RecipeBookState,
+    /// The painting variants `#minecraft:placeable` lists, by registry id.
+    pub placeable_paintings: Vec<i32>,
     pub recipe_book_ui: crate::ui::recipe_book::RecipeBookUiState,
     pub chat: ChatState,
     pub server_dialog: Option<crate::ui::server_dialog::ServerDialogState>,
+    pub pack_prompt: Option<crate::ui::pack_prompt::PackPrompt>,
     pub sign_editor: Option<crate::ui::sign_edit::SignEditState>,
     pub server_links: Vec<crate::ui::server_dialog::ServerLink>,
     pub dialog_registry: Arc<crate::ui::server_dialog::DialogRegistry>,
@@ -284,7 +324,7 @@ pub struct GameState {
     /// Vanilla `Hud.toolHighlightTimer` / `lastToolHighlight` (see
     /// `tick_tool_highlight`).
     pub tool_highlight_timer: u32,
-    pub last_tool_highlight: azalea_inventory::ItemStack,
+    pub last_tool_highlight: pomme_item::ItemStack,
     pub action_bar: Option<(Vec<crate::ui::text::TextSpan>, u64)>,
     pub title: crate::ui::title::TitleState,
     pub scoreboard: crate::ui::hud::Scoreboard,
@@ -309,16 +349,20 @@ pub struct GameState {
     pub riding_vehicle_id: Option<i32>,
     /// Every vehicle's passengers, in `SetPassengers` order.
     pub vehicle_passengers: HashMap<i32, Vec<i32>>,
+    /// Each leashed entity's holder, from `set_entity_link` (vanilla
+    /// `Leashable.LeashData.delayedLeashHolderId`); the holder may spawn
+    /// after the link.
+    pub leash_holders: HashMap<i32, i32>,
     /// The yaw the local player's vehicle turned it by this tick, eased in by
     /// the camera (vanilla's `yRotO` to `yRot`).
     pub rider_yaw_turn: f32,
     /// Smoothed vignette darkness (vanilla `Hud.vignetteBrightness`).
     pub vignette_brightness: f32,
     pub interaction: InteractionState,
+    pub world_border: crate::world::border::WorldBorder,
     pub sky_state: crate::renderer::SkyState,
     pub show_debug: bool,
     pub show_chunk_borders: bool,
-    pub advanced_item_tooltips: bool,
     /// F1 (vanilla `hideGui`): the HUD, chat, and overlays don't render.
     pub hide_gui: bool,
     /// A chord fired while F3 was held, so releasing F3 must not toggle the
@@ -358,6 +402,9 @@ pub struct GameState {
     pub environment_probe: crate::world::environment::EnvironmentProbe,
     /// The biomes around the camera, as of the latest tick.
     pub biome_weights: crate::world::environment::BiomeWeights,
+    /// `ClientLevel.skyFlashTime`, in ticks.
+    pub sky_flash_time: i32,
+    pub hide_lightning_flashes: bool,
     /// Vanilla `LightmapRenderStateExtractor.blockLightFlicker`.
     pub block_light_flicker: f32,
     /// Set by the test harness's `deterministic` step.
@@ -387,9 +434,14 @@ pub struct GameState {
     pub last_chat_visibility: crate::ui::chat::ChatVisibilitySetting,
     pub last_chat_colors: bool,
     pub last_skin_options: crate::ui::menu::SkinOptions,
+    /// Whether this connection has sent `ClientInformation` in the game
+    /// phase: vanilla's `remoteClientInformation`, null until it has.
+    client_information_sent: bool,
     pub server_render_distance: u32,
     pub server_simulation_distance: u32,
+    pub tick_rate: TickRateManager,
     pub item_entity_store: ItemEntityStore,
+    pub non_living_store: crate::entity::non_living::NonLivingStore,
     pub particle_store: crate::particle::ParticleStore,
     pub level_runtime: crate::world::level::LevelRuntime,
     pub block_entity_anim: BlockEntityAnimStore,
@@ -501,7 +553,13 @@ impl GameState {
             &self.biome_weights,
             sky.rain(),
             sky.thunder(),
+            self.sky_flashing(),
         )
+    }
+
+    /// `ClientLevel.getSkyFlashTime() > 0`.
+    pub fn sky_flashing(&self) -> bool {
+        self.sky_flash_time > 0 && !self.hide_lightning_flashes
     }
 
     /// Vanilla `EnvironmentAttributeProbe.tick`'s biome sampling around the
@@ -518,7 +576,7 @@ impl GameState {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         mesh_source: &impl MeshSource,
-        resource_packs: Option<&ResourcePackManager>,
+        resources: &dyn ResourceManager,
         render_distance: u32,
         singleplayer: bool,
         chat_options: crate::ui::chat::ChatOptions,
@@ -538,7 +596,7 @@ impl GameState {
         let mesh_dispatcher = mesh_source.create_mesh_dispatcher(
             block_registry.owned_render_view(),
             biome_climate,
-            resource_packs,
+            resources,
             Default::default(),
         );
 
@@ -560,6 +618,9 @@ impl GameState {
             entity_positions: HashMap::new(),
             entity_kinds: HashMap::new(),
             silent_entities: HashSet::new(),
+            elytra_winds: Vec::new(),
+            minecart_sounds: HashMap::new(),
+            riding_minecart_sounds: Vec::new(),
             position_set: false,
             level_load: None,
             client_loaded: false,
@@ -569,9 +630,12 @@ impl GameState {
             last_chat_visibility: chat_options.visibility,
             last_chat_colors: chat_options.colors,
             last_skin_options: skin_options,
+            client_information_sent: false,
             server_render_distance: 0,
             server_simulation_distance: 0,
+            tick_rate: TickRateManager::default(),
             item_entity_store: ItemEntityStore::new(),
+            non_living_store: crate::entity::non_living::NonLivingStore::new(),
             particle_store: {
                 let (grass, foliage, dry_foliage) = mesh_dispatcher.colormaps();
                 crate::particle::ParticleStore::new(
@@ -597,6 +661,7 @@ impl GameState {
             paused: false,
             dead: false,
             death_screen_open: false,
+            win_screen: None,
             show_death_screen: true,
             hardcore: false,
             online_mode: false,
@@ -607,9 +672,10 @@ impl GameState {
             respawn_sent: false,
             inventory_open: false,
             creative_inventory_open: false,
+            creative_listener_added: false,
             creative_state: crate::ui::creative_inventory::CreativeState::new(),
             inventory_state_id: 0,
-            cursor_item: azalea_inventory::ItemStack::Empty,
+            cursor_item: pomme_item::ItemStack::Empty,
             open_container: None,
             container_was_open: None,
             inv_drag: None,
@@ -618,9 +684,10 @@ impl GameState {
             bundle_selection: None,
             bundle_hovered: None,
             bundle_scroll: (0.0, 0.0),
-            registries: Arc::new(azalea_core::registry_holder::RegistryHolder::default()),
+            registries: Arc::new(crate::net::registry_holder::RegistryHolder::default()),
             block_registry,
             recipe_book: crate::recipe::RecipeBookState::default(),
+            placeable_paintings: Vec::new(),
             recipe_book_ui: crate::ui::recipe_book::RecipeBookUiState::new(),
             chat: {
                 let mut chat = ChatState::new();
@@ -628,6 +695,7 @@ impl GameState {
                 chat
             },
             server_dialog: None,
+            pack_prompt: None,
             sign_editor: None,
             server_links: Vec::new(),
             dialog_registry: Arc::default(),
@@ -638,7 +706,7 @@ impl GameState {
             server_enforces_secure_chat: false,
             waypoints: crate::world::waypoints::WaypointMap::default(),
             tool_highlight_timer: 0,
-            last_tool_highlight: azalea_inventory::ItemStack::Empty,
+            last_tool_highlight: pomme_item::ItemStack::Empty,
             action_bar: None,
             title: crate::ui::title::TitleState::default(),
             scoreboard: crate::ui::hud::Scoreboard::default(),
@@ -652,13 +720,14 @@ impl GameState {
             controlled_vehicle_id: None,
             riding_vehicle_id: None,
             vehicle_passengers: HashMap::new(),
+            leash_holders: HashMap::new(),
             rider_yaw_turn: 0.0,
             vignette_brightness: 1.0,
             interaction: InteractionState::new(),
+            world_border: crate::world::border::WorldBorder::default(),
             sky_state: SkyState::default_day(),
             show_debug: false,
             show_chunk_borders: false,
-            advanced_item_tooltips: false,
             hide_gui: false,
             f3_chord_consumed: false,
             debug_overlay_pending: false,
@@ -676,6 +745,8 @@ impl GameState {
             environment: Default::default(),
             environment_probe: Default::default(),
             biome_weights: Default::default(),
+            sky_flash_time: 0,
+            hide_lightning_flashes: false,
             block_light_flicker: 0.0,
             deterministic: false,
             hold_packets: false,
@@ -757,26 +828,52 @@ impl GameState {
     /// Where passenger `id` (a `kind`) of `vehicle_id` rides: its feet, for
     /// a rider facing `rider_yaw`, and how a boat turns it.
     // TODO: the vehicles whose `positionRider` adds more (horses rearing,
-    // camels, striders, minecarts on rails); non-living vehicles' yaw.
+    // camels, striders, `Minecart.positionRider`'s `rotateWithMinecart` turn).
     fn seat(&self, vehicle_id: i32, id: i32, kind: EntityKind, rider_yaw: f32) -> Option<Seat> {
         let passengers = self.vehicle_passengers.get(&vehicle_id)?;
         let index = passengers.iter().position(|&p| p == id)?;
         let vehicle = self.entity_store.living.get(&vehicle_id);
-        let (position, vehicle_kind, yaw) = match vehicle {
-            Some(v) => (*v.position, v.entity_type, v.look_dir.y_rot_deg()),
-            None => (
-                glam::DVec3::from(*self.entity_positions.get(&vehicle_id)?),
-                *self.entity_kinds.get(&vehicle_id)?,
-                0.0,
+        let non_living = self.non_living_store.get(vehicle_id);
+        // `getDimensions(getPose())`'s height, which the local player's
+        // crouch, swim or glide and a remote player's crouch lower.
+        // TODO: a sleeping or dying vehicle's 0.2 (`SLEEPING_DIMENSIONS`,
+        // `Avatar.POSES`), and a living vehicle's size, age and `scale`
+        // (`living_entity_dimensions`, `getScale() * getAgeScale()`).
+        let (position, vehicle_kind, yaw, height) = match (vehicle, non_living) {
+            (Some(v), _) => (
+                *v.position,
+                v.entity_type,
+                v.look_dir.y_rot_deg(),
+                v.crouched_height()
+                    .unwrap_or(EntityDimensions::of(v.entity_type).height),
             ),
+            (None, Some(v)) => (*v.position, v.kind, 0.0, 0.0),
+            _ if vehicle_id == self.player.entity_id => (
+                *self.player.position,
+                EntityKind::Player,
+                self.player.look_dir.y_rot_deg(),
+                self.player.height() as f32,
+            ),
+            _ => {
+                let kind = *self.entity_kinds.get(&vehicle_id)?;
+                (
+                    glam::DVec3::from(*self.entity_positions.get(&vehicle_id)?),
+                    kind,
+                    0.0,
+                    EntityDimensions::of(kind).height,
+                )
+            }
         };
         let animal = crate::entity::is_animal(kind);
         let boat = vehicle.filter(|v| crate::entity::is_boat(v.entity_type));
-        let point = match boat {
-            Some(v) => {
+        let point = match (boat, non_living) {
+            (Some(v), _) => {
                 crate::entity::boat::passenger_attachment(v, index, passengers.len(), animal)
             }
-            None => EntityDimensions::passenger_attachment(vehicle_kind, index, yaw),
+            (None, Some(v)) => v.passenger_attachment(index, kind),
+            (None, None) => {
+                EntityDimensions::passenger_attachment(vehicle_kind, height, index, yaw)
+            }
         };
         let full = passengers.len() == crate::entity::boat::max_passengers(vehicle_kind);
         Some(Seat {
@@ -817,47 +914,112 @@ impl GameState {
         }
     }
 
-    /// Vanilla `rideTick` for every other passenger, after the vehicles
-    /// tick: seated, and in a boat held to it (`AbstractBoat.clampRotation`).
-    pub fn position_remote_riders(&mut self) {
-        let riders: Vec<(i32, i32)> = self
-            .vehicle_passengers
+    /// Each passenger's vehicle.
+    fn rider_vehicles(&self) -> HashMap<i32, i32> {
+        self.vehicle_passengers
             .iter()
-            .flat_map(|(&vehicle, passengers)| passengers.iter().map(move |&id| (vehicle, id)))
-            .filter(|&(_, id)| id != self.player.entity_id)
+            .flat_map(|(&vehicle, riders)| riders.iter().map(move |&rider| (rider, vehicle)))
+            .collect()
+    }
+
+    /// [`Self::rider_vehicles`] with the local player's vehicle in it.
+    pub(crate) fn every_rider_vehicle(&self) -> HashMap<i32, i32> {
+        let mut vehicle_of = self.rider_vehicles();
+        if let Some(vehicle) = self.riding_vehicle_id {
+            vehicle_of.insert(self.player.entity_id, vehicle);
+        }
+        vehicle_of
+    }
+
+    /// The passengers other than the local player, each with its vehicle,
+    /// that are or ride on something non-living (`with_non_living`), and so
+    /// are seated once the non-living entities have ticked, or not; vehicles
+    /// before their riders, as `tickPassenger` recurses.
+    fn remote_riders(
+        &self,
+        vehicle_of: &HashMap<i32, i32>,
+        with_non_living: bool,
+    ) -> Vec<(i32, i32)> {
+        let non_living = |id: i32| self.non_living_store.get(id).is_some();
+        let mut riders: Vec<(i32, i32)> = vehicle_of
+            .iter()
+            .filter(|&(&rider, _)| {
+                rider != self.player.entity_id
+                    && (non_living(rider) || vehicle_chain(vehicle_of, rider).any(non_living))
+                        == with_non_living
+            })
+            .map(|(&rider, &vehicle)| (rider, vehicle))
             .collect();
-        for (vehicle_id, id) in riders {
-            let Some(e) = self.entity_store.living.get(&id) else {
-                continue;
-            };
-            let Some(seat) = self.seat(vehicle_id, id, e.entity_type, e.look_dir.y_rot_deg())
-            else {
-                continue;
-            };
-            let Some(e) = self.entity_store.living.get_mut(&id) else {
-                continue;
-            };
-            e.position = seat.feet.into();
-            let Some(boat) = seat.boat else {
-                continue;
-            };
-            e.body_y_rot_deg = boat.body;
-            if e.player_uuid.is_some() {
-                let yaw = clamp_rider_yaw(e.look_dir.y_rot_deg(), boat.body);
-                e.look_dir = LookDirection::new(yaw, e.look_dir.x_rot_deg());
-            } else {
-                // A mob faces the boat's way and `clampHeadRotationToBody`
-                // holds its head within the default 75 degrees.
-                e.look_dir = LookDirection::new(boat.body, e.look_dir.x_rot_deg());
-                let delta = crate::entity::wrap_degrees(boat.body - e.head_y_rot_deg);
-                e.head_y_rot_deg += delta - delta.clamp(-75.0, 75.0);
+        riders.sort_by_key(|&(rider, _)| vehicle_chain(vehicle_of, rider).count());
+        riders
+    }
+
+    /// The start of `rideTick` for the non-living passengers, before they
+    /// tick.
+    pub fn drop_non_living_rider_motion(&mut self) {
+        for &rider in self.vehicle_passengers.values().flatten() {
+            self.non_living_store.drop_motion(rider);
+        }
+    }
+
+    /// Vanilla `rideTick` for the passengers that are non-living or ride a
+    /// non-living vehicle, after those tick (`ClientLevel.tickPassenger`),
+    /// each vehicle seated before its riders.
+    // TODO: the local player riding a non-living vehicle is seated with the
+    // living riders, before that vehicle ticks.
+    pub fn position_non_living_riders(&mut self) {
+        for (id, vehicle_id) in self.remote_riders(&self.rider_vehicles(), true) {
+            match self.non_living_store.get(id) {
+                Some(e) => {
+                    if let Some(seat) = self.seat(vehicle_id, id, e.kind, e.y_rot) {
+                        self.non_living_store.seat(id, seat.feet);
+                    }
+                }
+                None => self.seat_living_rider(vehicle_id, id),
             }
+        }
+    }
+
+    /// Vanilla `rideTick` for every other living passenger of a living
+    /// vehicle, after the vehicles tick: seated, and in a boat held to it
+    /// (`AbstractBoat.clampRotation`).
+    pub fn position_remote_riders(&mut self) {
+        for (id, vehicle_id) in self.remote_riders(&self.rider_vehicles(), false) {
+            self.seat_living_rider(vehicle_id, id);
+        }
+    }
+
+    /// `rideTick` for a living passenger: seated, and in a boat held to it.
+    fn seat_living_rider(&mut self, vehicle_id: i32, id: i32) {
+        let Some(e) = self.entity_store.living.get(&id) else {
+            return;
+        };
+        let Some(seat) = self.seat(vehicle_id, id, e.entity_type, e.look_dir.y_rot_deg()) else {
+            return;
+        };
+        let Some(e) = self.entity_store.living.get_mut(&id) else {
+            return;
+        };
+        e.position = seat.feet.into();
+        let Some(boat) = seat.boat else {
+            return;
+        };
+        e.body_y_rot_deg = boat.body;
+        if e.player_uuid.is_some() {
+            let yaw = clamp_rider_yaw(e.look_dir.y_rot_deg(), boat.body);
+            e.look_dir = LookDirection::new(yaw, e.look_dir.x_rot_deg());
+        } else {
+            // A mob faces the boat's way and `clampHeadRotationToBody`
+            // holds its head within the default 75 degrees.
+            e.look_dir = LookDirection::new(boat.body, e.look_dir.x_rot_deg());
+            let delta = crate::entity::wrap_degrees(boat.body - e.head_y_rot_deg);
+            e.head_y_rot_deg += delta - delta.clamp(-75.0, 75.0);
         }
     }
 
     /// Boxes the player collides with (`Level.getEntityCollisions`): boats
     /// other than its own (`AbstractBoat.canBeCollidedWith`).
-    // TODO: shulkers, minecarts and happy ghasts collide too.
+    // TODO: shulkers and happy ghasts collide too.
     pub fn collidable_entity_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
         self.entity_store
             .living
@@ -869,18 +1031,38 @@ impl GameState {
             .collect()
     }
 
+    /// What the player collides with besides blocks
+    /// (`Entity.collectAllColliders`): the entities in the way, and the
+    /// world border when close to it.
+    // TODO: vanilla tests the box stretched along the move, which only
+    // differs for a player moving more than 0.4 of a block a tick.
+    pub fn collidable_player_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
+        let mut boxes = self.collidable_entity_boxes();
+        if !crate::player::is_spectator(self.player.game_mode) {
+            boxes.extend(
+                self.world_border
+                    .collision_boxes(*self.player.position, &self.player.bounding_box())
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        boxes
+    }
+
     /// What the boat the player steers collides with
     /// (`AbstractBoat.canVehicleCollide`): other boats and pushable mobs, but
     /// not its own passengers.
     pub fn boat_colliders(&self, boat_id: i32) -> Vec<crate::physics::aabb::Aabb> {
         let passengers = self.vehicle_passengers.get(&boat_id);
-        self.entity_store
+        let mut boxes: Vec<crate::physics::aabb::Aabb> = self
+            .entity_store
             .living
             .iter()
             .filter(|&(&id, e)| {
                 id != boat_id
                     && !passengers.is_some_and(|p| p.contains(&id))
-                    && (crate::entity::is_boat(e.entity_type) || self.is_pushable(e))
+                    && (crate::entity::is_boat(e.entity_type)
+                        || crate::entity::is_pushable(e, self.tab_list.is_spectator(e)))
             })
             .map(|(_, e)| {
                 if crate::entity::is_boat(e.entity_type) {
@@ -889,23 +1071,26 @@ impl GameState {
                     EntityDimensions::of(e.entity_type).make_bounding_box(*e.position)
                 }
             })
-            .collect()
-    }
-
-    /// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor
-    /// stands and bats never are.
-    // TODO: nor while on a ladder, and a ridden horse isn't either.
-    fn is_pushable(&self, e: &crate::entity::LivingEntity) -> bool {
-        e.health > 0.0
-            && !matches!(e.entity_type, EntityKind::ArmorStand | EntityKind::Bat)
-            && !self.is_spectator(e)
-    }
-
-    /// Whether `e` is a player in spectator mode.
-    fn is_spectator(&self, e: &crate::entity::LivingEntity) -> bool {
-        e.player_uuid
-            .and_then(|uuid| self.tab_list.players.get(&uuid))
-            .is_some_and(|p| crate::player::is_spectator(p.game_mode))
+            .collect();
+        // `AbstractMinecart.isPushable`.
+        boxes.extend(
+            self.non_living_store
+                .entities()
+                .filter(|&(id, e)| {
+                    is_minecart(e.kind) && !passengers.is_some_and(|p| p.contains(&id))
+                })
+                .map(|(_, e)| EntityDimensions::of(e.kind).make_bounding_box(*e.position)),
+        );
+        if let Some(boat) = self.entity_store.living.get(&boat_id) {
+            let bounding_box = crate::entity::boat::boat_aabb(boat);
+            boxes.extend(
+                self.world_border
+                    .collision_boxes(*boat.position, &bounding_box)
+                    .into_iter()
+                    .flatten(),
+            );
+        }
+        boxes
     }
 
     // TODO: vanilla scales each distance by `getScale()` (the `scale`
@@ -918,28 +1103,96 @@ impl GameState {
         )
     }
 
+    /// The action bar's text and age in ticks while it's up.
+    pub fn shown_action_bar(&self) -> Option<(&[crate::ui::text::TextSpan], u64)> {
+        let (spans, tick) = self.action_bar.as_ref()?;
+        let age = self.tick_count.wrapping_sub(*tick);
+        (age < crate::ui::hud::ACTION_BAR_TICKS).then_some((spans.as_slice(), age))
+    }
+
     /// A server dialog, or the confirm screen one raised, is the top screen.
     /// Vanilla runs no key mapping while a screen is up, and the screens under
     /// it neither draw nor take input.
     pub fn dialog_open(&self) -> bool {
-        self.server_dialog.is_some() || self.chat.has_pending_modal_prompt()
+        self.server_dialog.is_some()
+            || self.pack_prompt.is_some()
+            || self.chat.has_pending_modal_prompt()
     }
 
     /// The world, not a screen, chat or the pause menu, takes pointer input.
     pub fn world_has_pointer(&self) -> bool {
         !self.paused
             && !self.dead
-            && !self.death_screen_open
+            && !self.full_screen_open()
             && !self.gui_open()
             && !self.chat.is_open()
     }
 
+    /// The open screen's panel when it has vanilla's `EffectsInInventory`
+    /// (the inventory and creative screens).
+    fn effects_screen_panel(
+        &self,
+        sw: f32,
+        sh: f32,
+        gs: f32,
+    ) -> Option<crate::ui::container::Panel> {
+        if self.dialog_open() {
+            None
+        } else if self.creative_inventory_open {
+            Some(crate::ui::creative_inventory::panel(sw, sh, gs))
+        } else if self.inventory_open {
+            let x_offset = crate::ui::recipe_book::main_x_offset(
+                &self.recipe_book,
+                crate::recipe::RecipeBookType::Crafting,
+                sw,
+                gs,
+            );
+            Some(crate::ui::inventory::panel(sw, sh, gs, x_offset))
+        } else {
+            None
+        }
+    }
+
+    /// The open screen's `EffectsInInventory` elements, for it to draw over
+    /// its panel, and the tooltip to draw last.
+    fn screen_effects(
+        &self,
+        sw: f32,
+        sh: f32,
+        gs: f32,
+        cursor: (f32, f32),
+        spans_width_fn: crate::ui::common::SpansWidthFn<'_>,
+    ) -> (Vec<MenuElement>, Option<Vec<TooltipLine>>) {
+        let mut effects = Vec::new();
+        let tooltip = self.effects_screen_panel(sw, sh, gs).and_then(|panel| {
+            crate::ui::effects_in_inventory::push(
+                &mut effects,
+                &panel,
+                sw,
+                cursor,
+                &self.player.effects,
+                self.tick_rate.tick_rate(),
+                spans_width_fn,
+            )
+        });
+        (effects, tooltip)
+    }
+
+    /// The death or win screen, which cover the whole screen and take every
+    /// input.
+    pub fn full_screen_open(&self) -> bool {
+        self.death_screen_open || self.win_screen.is_some()
+    }
+
     pub fn gui_open(&self) -> bool {
+        self.in_game_ui() || self.dialog_open() || self.game_mode_switcher.is_some()
+    }
+
+    /// Vanilla `Screen.isInGameUi`: the open screen is a container or a sign.
+    fn in_game_ui(&self) -> bool {
         self.inventory_open
             || self.creative_inventory_open
             || self.open_container.is_some()
-            || self.dialog_open()
-            || self.game_mode_switcher.is_some()
             || self.sign_editor.is_some()
     }
 
@@ -977,13 +1230,11 @@ impl GameState {
     /// the screen closes.
     pub fn close_sign_editor(&mut self, packet_tx: &crate::net::sender::PacketSender) {
         if let Some(editor) = self.sign_editor.take() {
-            packet_tx.send(ServerboundGamePacket::SignUpdate(
-                azalea_protocol::packets::game::s_sign_update::ServerboundSignUpdate {
-                    pos: editor.pos.into(),
-                    is_front_text: editor.is_front_text,
-                    lines: editor.messages,
-                },
-            ));
+            packet_tx.send(GamePacket::SignUpdate {
+                pos: editor.pos.into(),
+                is_front_text: editor.is_front_text,
+                lines: editor.messages,
+            });
         }
     }
 
@@ -1031,7 +1282,7 @@ impl GameState {
     pub fn open_menu_id(&self) -> Option<i32> {
         if let Some(c) = &self.open_container {
             Some(c.id)
-        } else if self.inventory_open {
+        } else if self.inventory_open || self.creative_inventory_open {
             Some(0)
         } else {
             None
@@ -1040,7 +1291,7 @@ impl GameState {
 
     /// The currently open menu's slots: the open container's, else the player
     /// inventory's.
-    pub fn menu_slots(&self) -> &[azalea_inventory::ItemStack] {
+    pub fn menu_slots(&self) -> &[pomme_item::ItemStack] {
         match &self.open_container {
             Some(c) => &c.slots,
             None => self.player.inventory.slots(),
@@ -1050,13 +1301,23 @@ impl GameState {
     /// Set a slot of the currently open menu. Container slots backing the
     /// player inventory mirror into it, so the hotbar and a reopened
     /// inventory stay in sync.
-    pub fn set_menu_slot(&mut self, index: usize, item: azalea_inventory::ItemStack) {
+    pub fn set_menu_slot(&mut self, index: usize, item: pomme_item::ItemStack) {
         match &mut self.open_container {
             Some(c) => {
                 let Some(s) = c.slots.get_mut(index) else {
                     return;
                 };
                 *s = item.clone();
+                if index == 0
+                    && let Some(stonecutter) = &mut c.stonecutter
+                {
+                    stonecutter.input_set(&mut c.slots, &mut c.data[0], &self.recipe_book);
+                }
+                if index < 2
+                    && let Some(merchant) = &mut c.merchant
+                {
+                    merchant.update_sell_item(&mut c.slots);
+                }
                 let inv = c.inv_slots();
                 if inv.contains(&index) {
                     self.player.inventory.set_slot(index - inv.start + 9, item);
@@ -1096,6 +1357,7 @@ impl GameState {
 
     pub fn open_creative_inventory(&mut self) {
         self.creative_inventory_open = true;
+        self.creative_listener_added = true;
         self.creative_state.reopen();
     }
 
@@ -1111,6 +1373,14 @@ impl GameState {
     pub fn close_creative_inventory(&mut self) {
         self.creative_inventory_open = false;
         self.creative_state.reset_interaction();
+        self.reset_bundle_hover();
+    }
+
+    /// Forgets the hovered bundle and its selection, as a closing screen does.
+    fn reset_bundle_hover(&mut self) {
+        self.bundle_selection = None;
+        self.bundle_hovered = None;
+        self.bundle_scroll = (0.0, 0.0);
     }
 
     /// Close whichever container menu is open. Clears the carried stack
@@ -1120,12 +1390,10 @@ impl GameState {
     pub fn close_menu(&mut self) {
         self.inventory_open = false;
         self.open_container = None;
-        self.cursor_item = azalea_inventory::ItemStack::Empty;
+        self.cursor_item = pomme_item::ItemStack::Empty;
         self.inv_drag = None;
         self.inv_last_click = None;
-        self.bundle_selection = None;
-        self.bundle_hovered = None;
-        self.bundle_scroll = (0.0, 0.0);
+        self.reset_bundle_hover();
         self.recipe_book_ui
             .reset_for_closed_screen(&mut self.recipe_book);
     }
@@ -1140,6 +1408,40 @@ impl GameState {
                         ContainerScreen::CraftingTable | ContainerScreen::Furnace(_)
                     )
             )
+    }
+
+    /// The entry selected in the bundle at `slot` of `menu`.
+    fn selected_bundle_item(&self, menu: i32, slot: u16) -> i32 {
+        self.bundle_selection
+            .filter(|(m, s, _)| *m == menu && *s == slot)
+            .map_or(crate::ui::bundle::NO_SELECTION, |(_, _, i)| i)
+    }
+
+    /// What a click in `menu` reads of the hovered bundle's selection.
+    fn bundle_click(&self, menu: i32) -> BundleClick {
+        BundleClick {
+            selection: self
+                .bundle_selection
+                .filter(|(m, _, _)| *m == menu)
+                .map(|(_, slot, selected)| (slot, selected)),
+            sound: None,
+        }
+    }
+
+    /// A click's side of [`Self::bundle_click`]: the selection it reset and
+    /// the sound it made.
+    fn finish_bundle_click(
+        &mut self,
+        menu: i32,
+        bundle: BundleClick,
+        audio: &crate::audio::AudioEngine,
+    ) {
+        if bundle.selection.is_none() && self.bundle_selection.is_some_and(|(m, _, _)| m == menu) {
+            self.bundle_selection = None;
+        }
+        if let Some(sound) = bundle.sound {
+            sound.play(audio, self.player.position);
+        }
     }
 
     /// A server update replaced the stack in `slot` of `menu` (every slot when
@@ -1239,7 +1541,7 @@ impl GameState {
     /// No menu (pause, inventory, chat) is capturing input.
     pub fn input_live(&self) -> bool {
         !self.paused
-            && !self.death_screen_open
+            && !self.full_screen_open()
             && !self.gui_open()
             && !self.chat.is_open()
             && self.benchmark_result.is_none()
@@ -1307,8 +1609,7 @@ impl GameState {
                 true
             }
             _ if bindings.matches(Action::DebugAdvancedTooltips, &input) => {
-                self.advanced_item_tooltips = !self.advanced_item_tooltips;
-                self.debug_feedback(if self.advanced_item_tooltips {
+                self.debug_feedback(if menu.toggle_advanced_item_tooltips(bindings) {
                     "Advanced tooltips: shown"
                 } else {
                     "Advanced tooltips: hidden"
@@ -1365,21 +1666,16 @@ impl GameState {
             }
             _ if bindings.matches(Action::DebugSpectate, &input) => {
                 // Sent unconditionally; the server refuses without permission.
-                use azalea_core::game_type::GameMode;
-                let target = if self.player.game_mode != 3 {
-                    GameMode::Spectator
+                let target = if self.player.game_mode != crate::player::SPECTATOR {
+                    crate::player::SPECTATOR
                 } else {
                     self.previous_game_mode
-                        .and_then(GameMode::from_id)
-                        .unwrap_or(GameMode::Creative)
+                        .filter(|mode| *mode <= crate::player::SPECTATOR)
+                        .unwrap_or(crate::player::CREATIVE)
                 };
-                connection
-                    .packet_tx
-                    .send(ServerboundGamePacket::ChangeGameMode(
-                    azalea_protocol::packets::game::s_change_game_mode::ServerboundChangeGameMode {
-                        mode: target,
-                    },
-                ));
+                connection.packet_tx.send(GamePacket::ChangeGameMode {
+                    mode: u32::from(target),
+                });
                 true
             }
             _ if bindings.matches(Action::DebugDebugOptions, &input) => {
@@ -1452,17 +1748,12 @@ impl GameState {
             return;
         };
         if modifier && let Some(switcher) = self.game_mode_switcher.take() {
-            use azalea_core::game_type::GameMode;
             if switcher.selected != self.player.game_mode
-                && let Some(mode) = GameMode::from_id(switcher.selected)
+                && switcher.selected <= crate::player::SPECTATOR
             {
-                connection
-                    .packet_tx
-                    .send(ServerboundGamePacket::ChangeGameMode(
-                    azalea_protocol::packets::game::s_change_game_mode::ServerboundChangeGameMode {
-                        mode,
-                    },
-                ));
+                connection.packet_tx.send(GamePacket::ChangeGameMode {
+                    mode: u32::from(switcher.selected),
+                });
             }
             self.f3_chord_consumed = false;
             return;
@@ -1487,6 +1778,20 @@ impl GameState {
             TextSpan::new(" ".into(), [1.0, 1.0, 1.0, 1.0]),
             TextSpan::new(message.into(), [1.0, 1.0, 1.0, 1.0]),
         ]);
+    }
+
+    /// Vanilla `broadcastClientInformation`'s test on saving the options:
+    /// what `ClientInformation` carries differs from the last one sent, or
+    /// none has gone out in the game phase yet.
+    fn client_information_outdated(
+        &self,
+        render_distance: u32,
+        chat_options: crate::ui::chat::ChatOptions,
+        skin_options: crate::ui::menu::SkinOptions,
+    ) -> bool {
+        !self.client_information_sent
+            || self.last_render_distance != render_distance
+            || self.client_options_changed(chat_options, skin_options)
     }
 
     /// Whether the chat or skin options `ClientInformation` carries differ
@@ -1514,6 +1819,7 @@ impl GameState {
         self.last_chat_visibility = chat_options.visibility;
         self.last_chat_colors = chat_options.colors;
         self.last_skin_options = skin_options;
+        self.client_information_sent = true;
         if render_changed {
             tracing::info!("Render distance changed to {render_distance}");
         }
@@ -1526,17 +1832,9 @@ impl GameState {
             );
         }
 
-        connection
-            .packet_tx
-            .send(ServerboundGamePacket::ClientInformation(
-                ServerboundClientInformation {
-                    client_information: crate::net::client_information(
-                        render_distance as u8,
-                        chat_options,
-                        skin_options,
-                    ),
-                },
-            ));
+        connection.packet_tx.send(GamePacket::ClientInformation(
+            crate::net::client_information(render_distance as u8, chat_options, skin_options),
+        ));
     }
 
     /// Marks a whole column for remeshing as new content.
@@ -1557,7 +1855,9 @@ impl GameState {
     #[cfg(feature = "test-harness")]
     pub fn first_unmeshed_column(&self) -> Option<ChunkPos> {
         self.mesh_columns
-            .first_unmeshed(self.chunk_store.loaded_positions())
+            .first_unmeshed(self.chunk_store.loaded_positions(), |pos| {
+                neighbourhood_lit(&self.chunk_store, &self.light_engine, pos)
+            })
     }
 
     /// Forgets every column's scheduling state, for a new level or dispatcher.
@@ -1610,12 +1910,12 @@ impl GameState {
         if dirty.columns.is_empty() && dirty.sections.is_empty() {
             return;
         }
-        let mut bumped: Vec<ChunkPos> = Vec::new();
+        let mut bumped = HashSet::new();
         for &(x, z) in &dirty.columns {
             self.keep_column(ChunkPos::new(x, z));
-            for p in crate::world::chunk::mesh_neighborhood(ChunkPos::new(x, z)) {
-                if self.chunk_store.get_chunk(&p).is_some() && !bumped.contains(&p) {
-                    bumped.push(p);
+            for p in crate::world::chunk::column_neighborhood(ChunkPos::new(x, z)) {
+                if self.chunk_store.get_chunk(&p).is_some() {
+                    bumped.insert(p);
                 }
             }
         }
@@ -1652,13 +1952,27 @@ impl GameState {
     /// mesh and upload a column's player-edited sections on the spot so the
     /// edit shows the same frame. (Vanilla defaults to NONE/async, but
     /// pomme's async round-trip is several frames, which leaves a broken
-    /// block visibly lingering after its crack overlay completes.)
+    /// block visibly lingering after its crack overlay completes.) A section
+    /// never compiled waits for its neighbours with the async meshes.
+    // TODO: vanilla's edit lights before it compiles; here the light lands
+    // in the next `update_light` and remeshes the sections again.
     pub fn mesh_sections_edit_now(
         &mut self,
         renderer: &mut Renderer,
         col: ChunkPos,
         sections: std::ops::Range<i32>,
     ) {
+        let may_mesh_now =
+            self.mesh_columns
+                .may_mesh_edit_now(col, section_bits(sections.clone()), || {
+                    neighbourhood_lit(&self.chunk_store, &self.light_engine, col)
+                });
+        if !may_mesh_now {
+            for si in sections {
+                self.enqueue_section_edit(col, si);
+            }
+            return;
+        }
         // Older async results for these sections are rejected by the
         // buffer's per-section epoch gate (`ChunkMeshData::upload_epoch`).
         let mesh = self
@@ -1700,7 +2014,7 @@ impl GameState {
     pub fn drain_meshes(&mut self) -> Vec<ChunkMeshData> {
         let drain_start = std::time::Instant::now();
         let mut batch = std::mem::take(&mut self.pending_upload);
-        for mesh in self.mesh_dispatcher.drain_results() {
+        for mesh in self.mesh_dispatcher.drain_results(batch.len()) {
             // Stale meshes count too: worker time spent is worker time spent.
             if let Some(bench) = &mut self.chunk_load_bench {
                 bench.record_mesh(mesh.queue_ms, mesh.mesh_ms);
@@ -1731,16 +2045,12 @@ impl GameState {
             camera_block.y,
             camera_block.z,
         ));
-        let neighbourhood_lit = crate::world::chunk::column_neighborhood(column).all(|p| {
-            self.chunk_store.get_chunk(&p).is_some()
-                && self.light_engine.light_on_in_column((p.x, p.z))
-        });
         let section = (camera_block.y - self.chunk_store.min_y()) >> 4;
         let compiled = self
             .compiled
             .get(&column)
             .is_some_and(|mask| mask & section_bit(section) != 0);
-        neighbourhood_lit && compiled
+        neighbourhood_lit(&self.chunk_store, &self.light_engine, column) && compiled
     }
 
     /// Vanilla `ClientPacketListener.handleLogin`/`handleRespawn`: clear the
@@ -1894,15 +2204,11 @@ impl GameState {
     /// Publishes every loaded column's dirty sections to the mesh workers,
     /// re-meshing a whole column when the player's movement changes its LOD.
     /// Like vanilla, every section in render distance meshes regardless of
-    /// visibility (occlusion gates only drawing), and the queue orders the
-    /// backlog nearest-first. Runs every frame, publishing only when the work
-    /// or the camera's 8-block bucket changed.
+    /// visibility (occlusion gates only drawing), once its neighbour columns
+    /// are loaded and lit, and the queue orders the backlog nearest-first.
+    /// Runs every frame, publishing only when the work or the camera's
+    /// 8-block bucket changed.
     pub fn rescan_mesh_jobs(&mut self, chunk_detail: u32) {
-        // TODO: vanilla won't schedule a section's first compile until its
-        // 3x3 column neighbourhood is loaded and lit
-        // (`LevelExtractor.java:155` / `SectionUpdateTracker.hasAllNeighbors`);
-        // we mesh against missing neighbours as air and repair the borders
-        // when their light marks the column dirty.
         let loaded: Vec<ChunkPos> = self.chunk_store.loaded_positions().collect();
         let player_chunk = self.player_chunk();
         let camera = *self.player.position;
@@ -1913,12 +2219,25 @@ impl GameState {
             section_mask(self.chunk_store.section_count()),
             |pos| crate::app::core::chunk_lod(pos, player_chunk, chunk_detail),
             |pos| dispatcher.claimed_generation(pos),
+            |pos| neighbourhood_lit(&self.chunk_store, &self.light_engine, pos),
         );
         if let Some(requests) = requests {
             self.mesh_dispatcher
                 .publish(&self.chunk_store, camera, requests);
         }
     }
+}
+
+/// Vanilla `SectionUpdateTracker.hasAllNeighbors`: every column around
+/// `column` is loaded with its light applied. `column` itself is asked too:
+/// its light arrives with the chunk in vanilla and a moment after it here.
+fn neighbourhood_lit(
+    chunk_store: &ChunkStore,
+    light_engine: &crate::world::light::LightWorker,
+    column: ChunkPos,
+) -> bool {
+    crate::world::chunk::column_neighborhood(column)
+        .all(|p| chunk_store.get_chunk(&p).is_some() && light_engine.light_on_in_column((p.x, p.z)))
 }
 
 /// The bits for several section indices.
@@ -1931,7 +2250,11 @@ pub(crate) fn section_bits(indices: impl IntoIterator<Item = i32>) -> u32 {
 pub enum GameUpdateResult {
     None,
     ManualDisconnect,
-    Disconnected { reason: String },
+    /// The death screen's Title Screen, which skips the server list.
+    ExitToTitle,
+    Disconnected {
+        reason: String,
+    },
 }
 
 enum ResultKind {
@@ -1997,6 +2320,31 @@ fn handle_unattended_command(command: &str, connection: &ConnectionHandle, game:
             // `removed` resets the scroll.
             game.chat.reset_chat_scroll();
         }
+    }
+}
+
+/// Finished F2 captures announce in chat (vanilla `screenshot.success`: the
+/// bare filename, underlined), on the connect screen as in game.
+pub(crate) fn announce_screenshots(gfx: &mut Gfx, game: &mut GameState) {
+    // TODO: vanilla makes the filename a clickable open-file link; pomme chat
+    // has no click handling yet.
+    use crate::ui::text::TextSpan;
+    for result in gfx.renderer.take_screenshot_messages() {
+        let spans = match result {
+            Ok(name) => {
+                let mut file = TextSpan::new(name, common::WHITE);
+                file.underline = true;
+                vec![
+                    TextSpan::new("Saved screenshot as ".into(), common::WHITE),
+                    file,
+                ]
+            }
+            Err(err) => vec![TextSpan::new(
+                format!("Couldn't save screenshot: {err}"),
+                common::WHITE,
+            )],
+        };
+        game.chat.push_message(spans);
     }
 }
 
@@ -2073,6 +2421,26 @@ pub(crate) fn build_server_screens(
     tick: Option<u64>,
     text_events: &[crate::ui::text_edit::TextInputEvent],
 ) {
+    // The pack prompt replaces whatever screen was up until it's answered.
+    if let Some(prompt) = game.pack_prompt.as_mut() {
+        elements.push(MenuElement::BlurBackground);
+        let cursor = core.input.cursor_pos();
+        if prompt.build(
+            elements,
+            sw,
+            sh,
+            gs,
+            cursor,
+            core.input.left_just_pressed(),
+            &|spans| gfx.renderer.menu_spans_width(spans, common::FONT_SIZE),
+        ) {
+            core.audio.play_ui_click();
+        }
+        core.input.clear_just_pressed_actions();
+        core.apply_cursor_grab(&gfx.window, Some(game));
+        return;
+    }
+
     let modal_open = game.chat.has_pending_modal_prompt();
     if let Some(dialog) = game.server_dialog.as_mut() {
         // The dialog types while it is the top screen; a confirm screen over
@@ -2108,7 +2476,7 @@ pub(crate) fn build_server_screens(
                         .key_just_pressed(winit::keyboard::KeyCode::ArrowLeft),
                 ),
                 tick,
-                advanced_tooltips: game.advanced_item_tooltips,
+                advanced_tooltips: core.menu.options.advanced_item_tooltips,
             },
             &|t, s| gfx.renderer.menu_text_width(t, s),
             &|spans, s| gfx.renderer.menu_spans_width(spans, s),
@@ -2155,6 +2523,16 @@ pub(crate) fn server_dialog_key(
 ) {
     use winit::keyboard::KeyCode;
 
+    if let Some(prompt) = game.pack_prompt.as_mut() {
+        // `ConfirmScreen.keyPressed` answers Escape with `accept(false)`.
+        if core.input.key_bindings.matches_key(Action::Close, code) {
+            prompt.answer = Some(false);
+            core.input.clear_action(input::Action::OpenMenu);
+        } else {
+            core.input.on_menu_key_event(event);
+        }
+        return;
+    }
     if game.chat.has_pending_modal_prompt() {
         // `ConfirmScreen` answers Escape with `accept(false)`, which returns
         // to the screen under it.
@@ -2302,31 +2680,112 @@ fn scroll_wheel(accumulated: &mut (f32, f32), (x, y): (f32, f32)) -> i32 {
 }
 
 /// Vanilla `BundleMouseActions.toggleSelectedBundleItem`: the stack's
-/// selection follows `Mutable.toggleSelectedItem`, and the packet always goes.
+/// selection follows `Mutable.toggleSelectedItem`, and the packet always goes,
+/// naming the slot `packet_offset` on from `slot` (see [`bundle_slot_hover`]).
 fn toggle_bundle_selection(
     game: &mut GameState,
     sender: &crate::net::sender::PacketSender,
     menu: i32,
     slot: u16,
+    packet_offset: u16,
     selected: i32,
 ) {
-    let current = game
-        .bundle_selection
-        .filter(|(m, s, _)| *m == menu && *s == slot)
-        .map_or(crate::ui::bundle::NO_SELECTION, |(_, _, i)| i);
+    let current = game.selected_bundle_item(menu, slot);
     game.bundle_selection =
         (selected >= 0 && selected != current).then_some((menu, slot, selected));
-    send_bundle_selection(sender, slot, selected);
+    send_bundle_selection(sender, slot + packet_offset, selected);
+}
+
+fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
+    game.menu_slots()
+        .get(usize::from(slot))
+        .and_then(pomme_item::ItemStack::as_present)
+        .is_some_and(crate::ui::bundle::is_bundle)
+}
+
+/// `AbstractContainerScreen.mouseScrolled`: a hovered bundle with items to
+/// show takes the wheel before the screen does.
+fn bundle_takes_scroll(game: &GameState) -> bool {
+    game.bundle_hovered
+        .is_some_and(|(_, slot, _)| shown_bundle_items(game, slot) > 0)
+}
+
+/// Vanilla `BundleItem.getNumberOfItemsToShow` for the stack in `slot`.
+fn shown_bundle_items(game: &GameState, slot: u16) -> usize {
+    game.menu_slots()
+        .get(usize::from(slot))
+        .and_then(pomme_item::ItemStack::as_present)
+        .and_then(crate::ui::bundle::contents)
+        .map_or(0, |contents| {
+            crate::ui::bundle::shown_count(contents.items.len())
+        })
+}
+
+/// Vanilla `BundleMouseActions` for the slot under the cursor, after the
+/// frame's clicks: leaving a bundle unselects it (`onStopHovering`), the wheel
+/// steps through its contents, and its tooltip stands in for the plain one.
+/// Returns whether it drew that tooltip. `packet_offset` is what the open
+/// screen's own slot numbering adds to `hovered` in the selection packet;
+/// `tab_names` adds the creative screen's tab lines to the tooltip; the last
+/// argument is the cursor, the screen size and the GUI scale.
+#[allow(clippy::too_many_arguments)]
+fn bundle_slot_hover(
+    elements: &mut Vec<MenuElement>,
+    game: &mut GameState,
+    sender: &crate::net::sender::PacketSender,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
+    menu_id: i32,
+    hovered: Option<u16>,
+    packet_offset: u16,
+    tab_names: bool,
+    scroll: (f32, f32),
+    (cursor, sw, sh, gs): ((f32, f32), f32, f32, f32),
+) -> bool {
+    use crate::ui::bundle::{self, NO_SELECTION};
+    if let Some((menu, slot, _)) = game.bundle_hovered
+        && menu == menu_id
+        && Some(slot) != hovered
+        && is_bundle_slot(game, slot)
+    {
+        toggle_bundle_selection(game, sender, menu_id, slot, packet_offset, NO_SELECTION);
+    }
+    game.bundle_hovered = hovered.map(|slot| (menu_id, slot, is_bundle_slot(game, slot)));
+
+    let Some((_, slot, true)) = game.bundle_hovered else {
+        return false;
+    };
+    let data = game.menu_slots()[usize::from(slot)]
+        .as_present()
+        .cloned()
+        .expect("a bundle slot holds a stack");
+    let shown = shown_bundle_items(game, slot);
+    // `BundleMouseActions.onMouseScrolled`.
+    // TODO: vanilla steps once per wheel event, scaled by
+    // `mouseWheelSensitivity`; the input layer sums a frame's events.
+    if shown > 0 && scroll != (0.0, 0.0) {
+        let current = game.selected_bundle_item(menu_id, slot);
+        let wheel = scroll_wheel(&mut game.bundle_scroll, scroll);
+        let next = bundle::next_selection(wheel, current, shown);
+        if wheel != 0 && next != current {
+            toggle_bundle_selection(game, sender, menu_id, slot, packet_offset, next);
+        }
+    }
+    let selected = game.selected_bundle_item(menu_id, slot);
+    bundle::push_selected_icon(elements, &data, selected, render_assets);
+    let footer = if tab_names {
+        game.creative_state.tab_name_lines(&data)
+    } else {
+        Vec::new()
+    };
+    bundle::push_tooltip(elements, &data, selected, footer, (cursor, sw, sh, gs));
+    true
 }
 
 fn send_bundle_selection(sender: &crate::net::sender::PacketSender, slot: u16, selected: i32) {
-    use azalea_protocol::packets::game::s_bundle_item_selected::ServerboundBundleItemSelected;
-    sender.send(ServerboundGamePacket::BundleItemSelected(
-        ServerboundBundleItemSelected {
-            slot_id: i32::from(slot),
-            selected_item_index: selected as u32,
-        },
-    ));
+    sender.send(GamePacket::BundleItemSelected {
+        slot: i32::from(slot),
+        index: selected,
+    });
 }
 
 /// Vanilla `MultiPlayerGameMode.handleCreativeModeItemAdd`: the creative
@@ -2336,14 +2795,24 @@ pub(crate) fn set_creative_slot(
     game: &mut GameState,
     connection: &ConnectionHandle,
     slot_num: u16,
-    item: azalea_inventory::ItemStack,
+    item: pomme_item::ItemStack,
 ) -> bool {
     if !send_creative_slot(game, connection, slot_num, item.clone()) {
         return false;
     }
     // Optimistic local update; the server echoes via ContainerSetSlot.
     game.player.inventory.set_slot(slot_num as usize, item);
+    game.player.inventory.mark_slot_told(slot_num as usize);
     true
+}
+
+/// Vanilla `inventoryMenu.broadcastChanges` under the creative screen's
+/// listener: every slot that changed since a creative screen was last told of
+/// it goes to the server, lowest first.
+fn broadcast_creative_slots(game: &mut GameState, connection: &ConnectionHandle) {
+    for (slot, item) in game.player.inventory.take_changed_slots() {
+        send_creative_slot(game, connection, slot, item);
+    }
 }
 
 /// Vanilla `MultiPlayerGameMode.handleCreativeModeItemDrop`: the creative
@@ -2351,7 +2820,7 @@ pub(crate) fn set_creative_slot(
 pub(crate) fn drop_creative_item(
     game: &mut GameState,
     connection: &ConnectionHandle,
-    item: azalea_inventory::ItemStack,
+    item: pomme_item::ItemStack,
 ) -> bool {
     let sent = send_creative_slot(game, connection, u16::MAX, item);
     if sent {
@@ -2366,21 +2835,15 @@ fn send_creative_slot(
     game: &GameState,
     connection: &ConnectionHandle,
     slot_num: u16,
-    item: azalea_inventory::ItemStack,
+    item: pomme_item::ItemStack,
 ) -> bool {
-    use azalea_protocol::packets::game::s_set_creative_mode_slot::ServerboundSetCreativeModeSlot;
-
     if !crate::player::is_creative(game.player.game_mode) {
         return false;
     }
-    connection
-        .packet_tx
-        .send(ServerboundGamePacket::SetCreativeModeSlot(
-            ServerboundSetCreativeModeSlot {
-                slot_num,
-                item_stack: item,
-            },
-        ));
+    connection.packet_tx.send(GamePacket::SetCreativeModeSlot {
+        slot: slot_num as i16,
+        stack: item.to_wire(),
+    });
     true
 }
 
@@ -2391,16 +2854,9 @@ pub(crate) fn send_container_clicks(
     game: &mut GameState,
     connection: &ConnectionHandle,
     audio: &crate::audio::AudioEngine,
-    ops: Vec<azalea_inventory::operations::ClickOperation>,
+    ops: Vec<crate::player::click::ClickOperation>,
 ) {
-    use azalea_inventory::ItemStack;
-    use azalea_inventory::operations::{
-        ClickOperation, QuickCraftClick, QuickCraftKind, QuickCraftStatus,
-    };
-    use azalea_protocol::packets::game::s_container_click::{
-        HashedStack, ServerboundContainerClick,
-    };
-
+    use crate::player::click::{ClickOperation, QuickCraftClick, QuickCraftKind, QuickCraftStatus};
     use crate::player::menu_click;
 
     let (container_id, state_id) = match &game.open_container {
@@ -2417,19 +2873,21 @@ pub(crate) fn send_container_clicks(
             .open_container
             .as_ref()
             .map_or(ContainerKind::Player, |c| c.click_kind(&game.recipe_book));
-        let (changed, carried): (Vec<(u16, ItemStack)>, ItemStack) = match op {
+        let drops = menu_click::drops_item(game.menu_slots(), &game.cursor_item, op);
+        let before = game.menu_slots().to_vec();
+        let carried = match op {
             ClickOperation::QuickCraft(QuickCraftClick {
                 kind: qc_kind,
                 status,
             }) => match status {
                 QuickCraftStatus::Start => {
-                    drag_kind = qc_kind.clone();
+                    drag_kind = *qc_kind;
                     drag_slots.clear();
-                    (Vec::new(), game.cursor_item.clone())
+                    game.cursor_item.clone()
                 }
                 QuickCraftStatus::Add { slot } => {
                     drag_slots.push(*slot);
-                    (Vec::new(), game.cursor_item.clone())
+                    game.cursor_item.clone()
                 }
                 QuickCraftStatus::End => {
                     let (changed, remainder) = menu_click::drag_distribution(
@@ -2443,58 +2901,63 @@ pub(crate) fn send_container_clicks(
                         game.set_menu_slot(*s as usize, item.clone());
                     }
                     game.cursor_item = remainder.clone();
-                    (changed, remainder)
+                    remainder
                 }
             },
             other => {
                 let mut cursor = std::mem::take(&mut game.cursor_item);
-                let mut bundle = menu_click::BundleClick {
-                    selection: game
-                        .bundle_selection
-                        .filter(|(menu, _, _)| *menu == container_id)
-                        .map(|(_, slot, selected)| (slot, selected)),
-                    sound: None,
-                };
-                let had_selection = bundle.selection.is_some();
-                let changed = menu_click::apply_click(
-                    kind,
-                    game.menu_slots(),
-                    &mut cursor,
-                    other,
-                    crate::player::is_creative(game.player.game_mode),
-                    &mut bundle,
-                );
-                if had_selection && bundle.selection.is_none() {
-                    game.bundle_selection = None;
-                }
-                if let Some(sound) = bundle.sound {
-                    sound.play(audio, game.player.position);
-                }
+                let mut bundle = game.bundle_click(container_id);
+                let merchant_take = game.open_container.as_mut().and_then(|c| {
+                    let trade = c.merchant.as_mut()?;
+                    menu_click::merchant_result_click(trade, &c.slots, &mut cursor, other)
+                });
+                let changed = merchant_take.unwrap_or_else(|| {
+                    menu_click::apply_click(
+                        kind,
+                        game.menu_slots(),
+                        &mut cursor,
+                        other,
+                        crate::player::is_creative(game.player.game_mode),
+                        &mut bundle,
+                    )
+                });
+                game.finish_bundle_click(container_id, bundle, audio);
                 game.cursor_item = cursor;
                 for (s, item) in &changed {
                     game.set_menu_slot(*s as usize, item.clone());
                 }
-                (changed, game.cursor_item.clone())
+                game.cursor_item.clone()
             }
         };
+        // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
+        // the click, so the slots a slot's listeners set (the stonecutter's
+        // result) go out too.
+        // TODO: the anvil, grindstone and loom results, which their
+        // `slotsChanged` sets on the client too, and the cartography table's,
+        // which it clears there.
+        let changed = menu_click::changed_slots(&before, game.menu_slots());
 
-        let mut click = ServerboundContainerClick {
-            container_id,
-            state_id,
-            slot_num: op.slot_num().map(|s| s as i16).unwrap_or(-999),
-            button_num: op.button_num(),
-            click_type: op.click_type(),
-            changed_slots: Default::default(),
-            carried_item: HashedStack::from_item_stack(&carried, &game.registries),
-        };
-        for (s, item) in &changed {
-            click
-                .changed_slots
-                .insert(*s, HashedStack::from_item_stack(item, &game.registries));
+        // Vanilla runs the click locally, where the drop swings, before
+        // sending it.
+        // TODO: as for the other drops, only the packet; the arm doesn't move.
+        if drops {
+            send_use_swing(&connection.packet_tx, InteractionHand::MainHand);
         }
+        let hashed = |item| crate::net::item_codec::hashed_stack(item, &game.registries);
         connection
             .packet_tx
-            .send(ServerboundGamePacket::ContainerClick(click));
+            .send(GamePacket::ContainerClick(ContainerClick {
+                container_id,
+                state_id: state_id as i32,
+                slot: op.slot_num().map(|s| s as i16).unwrap_or(-999),
+                button: op.button_num() as i8,
+                input: op.input(),
+                changed_slots: menu_click::in_sent_order(changed)
+                    .iter()
+                    .map(|(s, item)| (*s as i16, hashed(item)))
+                    .collect(),
+                carried: hashed(&carried),
+            }));
     }
 }
 
@@ -2506,11 +2969,9 @@ fn crafter_slot_clicked(
     game: &mut GameState,
     connection: &ConnectionHandle,
     audio: &crate::audio::AudioEngine,
-    op: &azalea_inventory::operations::ClickOperation,
+    op: &crate::player::click::ClickOperation,
 ) {
-    use azalea_inventory::operations::{ClickOperation, PickupClick};
-    use azalea_protocol::packets::game::s_container_slot_state_changed::ServerboundContainerSlotStateChanged;
-
+    use crate::player::click::{ClickOperation, PickupClick};
     use crate::ui::crafter::{GRID_SLOTS, slot_disabled};
 
     let Some(c) = &mut game.open_container else {
@@ -2555,13 +3016,11 @@ fn crafter_slot_clicked(
     c.data[slot] = if enable { 0 } else { 1 };
     connection
         .packet_tx
-        .send(ServerboundGamePacket::ContainerSlotStateChanged(
-            ServerboundContainerSlotStateChanged {
-                slot_id: slot as u32,
-                container_id: c.id,
-                new_state: enable,
-            },
-        ));
+        .send(GamePacket::ContainerSlotStateChanged {
+            slot: slot as i32,
+            container_id: c.id,
+            new_state: enable,
+        });
     // `player.playSound`: a local sound at the player, in the players source.
     audio.play_world_sound(
         &crate::audio::SoundRef::event("ui.button.click"),
@@ -2645,7 +3104,9 @@ fn block_outline(
     }
     let pos = hit.block_pos;
     let block_state_data = block_state_data_at(game, pos);
-    // TODO: also skip blocks outside the world border once it's tracked.
+    if !game.world_border.contains_block(pos) {
+        return None;
+    }
     if block_state_data.is_air() {
         return None;
     }
@@ -2716,8 +3177,11 @@ fn spectator_crosshair(game: &GameState) -> bool {
         Some(HitResult::Block(hit)) => crate::player::interaction::interactable_in_spectator(
             block_state_data_at(game, hit.block_pos),
         ),
-        // TODO: container minecarts and chest boats, once the pick ray
-        // reaches non-living entities.
+        // `MenuProvider`: the `ContainerEntity`s.
+        Some(HitResult::Entity(hit)) => game
+            .entity_kinds
+            .get(&hit.entity_id)
+            .is_some_and(|&kind| is_container_entity(kind)),
         _ => false,
     }
 }
@@ -2750,7 +3214,7 @@ fn eye_lightmap_brightness(game: &GameState) -> f32 {
 /// check (item components aren't tracked): a carved pumpkin in the head slot.
 fn head_is_carved_pumpkin(player: &LocalPlayer) -> bool {
     match player.inventory.slot(crate::player::inventory::ARMOR_START) {
-        azalea_inventory::ItemStack::Present(d) => {
+        pomme_item::ItemStack::Present(d) => {
             crate::player::inventory::item_resource_name(d.kind) == "carved_pumpkin"
         }
         _ => false,
@@ -2761,6 +3225,24 @@ fn head_is_carved_pumpkin(player: &LocalPlayer) -> bool {
 /// the player's and a living mount's `camera_distance`.
 fn detached_distance(own: f32, mount: Option<f32>) -> f32 {
     mount.map_or(own, |mount| own.max(mount))
+}
+
+/// `Camera.alignWithEntity` for a rider of a `Minecart` under the new
+/// behaviour: the eye is carried by the cart's lerped position rather than
+/// by the player's own.
+fn riding_cart_eye(game: &GameState, partial_tick: f32) -> Option<Position> {
+    let cart = game.non_living_store.get(game.riding_vehicle_id?)?;
+    let lerp = cart.minecart.lerp.as_ref().filter(|lerp| lerp.has_lerp())?;
+    (cart.kind == EntityKind::Minecart).then(|| {
+        let player = &game.player;
+        let eye_height =
+            player.prev_eye_height + (player.eye_height - player.prev_eye_height) * partial_tick;
+        Position::from(
+            lerp.at(partial_tick).position
+                + (*player.position - *cart.position)
+                + glam::dvec3(0.0, f64::from(eye_height), 0.0),
+        )
+    })
 }
 
 /// Vanilla `LivingEntity.getBedOrientation` for a sleeper's bed.
@@ -2786,11 +3268,27 @@ fn render_death_time(death_time: u32, partial_tick: f32) -> f32 {
     }
 }
 
+/// `SkullBlock.getTicker`: the dragon and piglin heads animate while powered.
+fn tick_skulls(game: &mut GameState) {
+    let store = &mut game.chunk_store;
+    for pos in store.block_entities.positions(BlockEntityKind::Skull) {
+        let state = store.get_block_state(pos.x, pos.y, pos.z);
+        let data = game.block_registry.block_state_data(state);
+        let block = crate::world::block_entity::SkullBlock::of(data.id(), data.properties());
+        let entity = store.block_entities.get_mut(&pos);
+        if let Some(block) = block.filter(|block| block.is_animated())
+            && let Some(skull) = entity.and_then(|entity| entity.skull.as_mut())
+        {
+            skull.tick(block.powered);
+        }
+    }
+}
+
 /// Vanilla `Hud.tick`: the held-item tooltip timer resets to 40 when the
 /// selected item's type or hover name changes, clears when the slot empties,
 /// and otherwise counts down.
 fn tick_tool_highlight(core: &AppCore, game: &mut GameState) {
-    use azalea_inventory::ItemStack;
+    use pomme_item::ItemStack;
     let selected = game
         .player
         .inventory
@@ -2847,6 +3345,10 @@ fn run_ticks(
     }
     for _ in 0..ticks {
         game.tick_count = game.tick_count.wrapping_add(1);
+        // `Minecraft.tick`: first, unless a singleplayer game is paused.
+        if !(game.singleplayer && game.paused) {
+            game.tick_rate.tick();
+        }
         if !game.deterministic {
             game.block_light_flicker = tick_block_light_flicker(game.block_light_flicker);
         }
@@ -2856,7 +3358,7 @@ fn run_ticks(
         AppCore::tick_level_load(gfx.renderer.camera_render_position(), connection, game);
         // Vanilla Gui.tick falls back from dead health alone when no screen is
         // open, so death UI/auto-respawn must not depend on PlayerCombatKill.
-        let has_screen = game.death_screen_open
+        let has_screen = game.full_screen_open()
             || game.paused
             || game.options_from_game
             || game.gui_open()
@@ -2874,14 +3376,67 @@ fn run_ticks(
         // `LocalPlayer.tick` returns before `super.tick()` until the client has
         // loaded, so the player's own baseTick state waits with it.
         if game.client_loaded && !local_player_was_removed {
-            // LivingEntity.baseTick hurt/effects and Player.tick sleep state still
-            // run on the tick-20 removal tick, then stop with future entity ticks.
+            // LivingEntity.baseTick hurt/effects and Player.tick sleep state
+            // still run on the tick-20 removal tick, then stop with future
+            // entity ticks.
             game.player.tick_hurt();
             game.player.effects.tick();
             game.player.tick_sleep();
         }
         game.item_entity_store
             .tick(&game.chunk_store, game.block_registry.block_state_table());
+        game.drop_non_living_rider_motion();
+        let discarded = tick_non_living(game, core.user.uuid);
+        core.remove_entities(&mut gfx.renderer, game, &discarded);
+        game.position_non_living_riders();
+        let camera_pos = gfx.renderer.camera_render_position();
+        // The particles entities add during `tickEntities`.
+        for particle in game.non_living_store.take_particles() {
+            game.particle_store.add_server_particle(
+                particle.kind,
+                false,
+                particle.pos,
+                particle.velocity,
+                camera_pos,
+            );
+        }
+        // `LightningBolt.tick`'s sounds and `setSkyFlashTime(2)`.
+        for (id, at) in game.non_living_store.take_strikes() {
+            if game.silent_entities.contains(&id) {
+                continue;
+            }
+            for (event, volume, pitch) in [
+                ("entity.lightning_bolt.thunder", 10000.0, 0.8),
+                ("entity.lightning_bolt.impact", 2.0, 0.5),
+            ] {
+                core.audio.play_world_sound(
+                    &SoundRef::event(event),
+                    CATEGORY_WEATHER,
+                    at,
+                    volume,
+                    pitch + fastrand::f32() * 0.2,
+                    fastrand::u64(..),
+                );
+            }
+        }
+        if game.non_living_store.take_sky_flash() {
+            game.sky_flash_time = SKY_FLASH_TIME;
+        }
+        // `Level.tickBlockEntities`, which ends `tickEntities`.
+        crate::world::conduit::tick_conduits(
+            &mut game.chunk_store,
+            game.block_registry.block_state_table(),
+            &game.entity_store,
+            &mut game.particle_store,
+            game.sky_state.game_time as i64,
+            camera_pos,
+        );
+        // `ClientLevel.tick`'s explosion tracker, after the entities.
+        game.particle_store.tick_explosions(
+            &game.chunk_store,
+            game.block_registry.block_state_table(),
+            camera_pos,
+        );
         if !game.deterministic {
             game.level_runtime.animate_tick(
                 &game.block_registry,
@@ -2892,8 +3447,14 @@ fn run_ticks(
         game.particle_store
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
+        game.chunk_store.block_entities.tick_client();
+        tick_skulls(game);
+        tick_spawners(game, gfx.renderer.camera_render_position());
         crate::app::core::tick_moving_pistons(game);
         crate::app::core::play_movement_sounds(&core.audio, game);
+        core.audio.tick_in_game();
+        crate::app::core::tick_elytra_winds(&core.audio, game);
+        crate::app::core::tick_minecart_sounds(&core.audio, game);
         game.title.tick();
         tick_tool_highlight(core, game);
         // LocalPlayer.handlePortalTransitionEffect belongs to aiStep, which is
@@ -2915,9 +3476,12 @@ fn run_ticks(
             );
         }
         // Vanilla Hud.updateVignetteBrightness: 1%-per-tick smoothing toward
-        // the darkness of the eye block's light level.
+        // the darkness of the eye block's light level; the harness's
+        // deterministic step sets it outright, so shots don't depend on time
+        // in game.
         let target = (1.0 - eye_lightmap_brightness(game)).clamp(0.0, 1.0);
-        game.vignette_brightness += (target - game.vignette_brightness) * 0.01;
+        let rate = if game.deterministic { 1.0 } else { 0.01 };
+        game.vignette_brightness += (target - game.vignette_brightness) * rate;
         // Vanilla `Hud.tickAutosaveIndicator`.
         game.last_saving_indicator_value = game.saving_indicator_value;
         let target = if gfx.renderer.screenshot_saving() {
@@ -2933,6 +3497,11 @@ fn run_ticks(
             // Vanilla `EnchantmentScreen.containerTick` keeps the XP bar
             // prioritized while the screen is open.
             game.xp_display_start_tick = game.tick_count as i64;
+        }
+        if let Some(c) = &mut game.open_container
+            && let Some(state) = &mut c.smithing
+        {
+            state.tick(&c.slots);
         }
         AppCore::send_client_tick_end(connection);
     }
@@ -2951,8 +3520,9 @@ pub fn update_game(
     connection: &ConnectionHandle,
     game: &mut GameState,
 ) -> GameUpdateResult {
-    // Snapshot last frame's phase timings before this frame overwrites them: they
-    // align with `raw_dt`, which measures the previous frame's full duration.
+    // Snapshot last frame's phase timings before this frame overwrites them:
+    // they align with `raw_dt`, which measures the previous frame's full
+    // duration.
     let frame_start = std::time::Instant::now();
     let prev_phases = game.last_update_phases;
 
@@ -2973,6 +3543,7 @@ pub fn update_game(
     gfx.renderer.set_vsync(core.menu.options.vsync);
     gfx.renderer
         .set_menu_blur_radius(core.menu.options.menu_background_blurriness);
+    gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());
     game.chat.set_options(core.menu.options.chat_options);
 
     // Vanilla pauseIfInactive: losing OS focus for more than half a second
@@ -3022,6 +3593,7 @@ pub fn update_game(
     core.tick_accumulator += dt;
     let disconnect_reason =
         core.drain_network_events(connection, None, &mut gfx.renderer, &gfx.window, game);
+    crate::ui::menu::sync_resource_packs(core);
     if let Some(reason) = disconnect_reason {
         return GameUpdateResult::Disconnected { reason };
     }
@@ -3033,13 +3605,18 @@ pub fn update_game(
 
     game.drain_and_upload_meshes(&mut gfx.renderer);
 
+    game.hide_lightning_flashes = core.menu.options.hide_lightning_flashes;
     // Sky time ticks unconditionally so it keeps flowing in menus.
     core.time_tick_accumulator = (core.time_tick_accumulator + dt).min(1.0);
     while core.time_tick_accumulator >= TICK_RATE {
+        // `ClientLevel.tick` moves the border before the time.
+        game.world_border.tick();
         game.sky_state.game_time = game.sky_state.game_time.wrapping_add(1);
         game.clocks.tick(game.sky_state.game_time);
         game.sync_day_time();
         game.sample_biomes(gfx.renderer.camera_render_position());
+        // `EnvironmentAttributeProbe` reads the level after its tick.
+        game.sky_flash_time = (game.sky_flash_time - 1).max(0);
         game.environment_probe.tick(game.resolve_environment());
         core.time_tick_accumulator -= TICK_RATE;
     }
@@ -3093,28 +3670,7 @@ pub fn update_game(
     // L advancements, P social interactions, O friends overlay (in-game),
     // G quick actions, C/X creative saved hotbars, spectator hotbar select.
 
-    // Finished F2 captures announce in chat (vanilla screenshot.success: bare
-    // filename, underlined).
-    // TODO: vanilla makes the filename a clickable open-file link; pomme chat
-    // has no click handling yet.
-    use crate::ui::text::TextSpan;
-    for result in gfx.renderer.take_screenshot_messages() {
-        let spans = match result {
-            Ok(name) => {
-                let mut file = TextSpan::new(name, common::WHITE);
-                file.underline = true;
-                vec![
-                    TextSpan::new("Saved screenshot as ".into(), common::WHITE),
-                    file,
-                ]
-            }
-            Err(err) => vec![TextSpan::new(
-                format!("Couldn't save screenshot: {err}"),
-                common::WHITE,
-            )],
-        };
-        game.chat.push_message(spans);
-    }
+    announce_screenshots(gfx, game);
 
     // F3+A: drop every mesh and re-enqueue all loaded columns.
     if game.pending_chunk_reload {
@@ -3177,17 +3733,21 @@ pub fn update_game(
         }
     }
     if let Some((id, command)) = game.chat.take_suggestion_request() {
-        connection
-            .packet_tx
-            .send(ServerboundGamePacket::CommandSuggestion(
-                ServerboundCommandSuggestion { id, command },
-            ));
+        connection.packet_tx.send(GamePacket::CommandSuggestion {
+            id: id as i32,
+            command,
+        });
     }
 
     // Chat counts as text capture too, so digits/E/Q/F type instead of acting
     // as game keys (vanilla suppresses KeyMappings while any screen is open).
     core.input.text_capture = game.wants_text_input() || game.chat.is_open();
-    core.input.menu_capture = game.gui_open() || game.death_screen_open;
+    let screen_open = game.paused || game.gui_open() || game.full_screen_open();
+    core.input.set_menu_capture(screen_open);
+    core.input.controls = core.menu.options.controls;
+    core.input
+        .set_screen_open(screen_open || core.input.text_capture);
+    game.player.sprint_window = u32::from(core.menu.options.controls.sprint_window);
     core.input.spectator = crate::player::is_spectator(game.player.game_mode);
     let faces_shown = (core.input.spectator && game.spectator.is_menu_active())
         || (game.online_mode && core.input.performing_action(input::Action::ViewPlayerList));
@@ -3206,7 +3766,8 @@ pub fn update_game(
 
     let sleeping_direction = bed_orientation(game, game.player.sleeping_pos);
     let is_sleeping = game.player.is_sleeping();
-    // `Camera.alignWithEntity`, then the first-person sleeping `move(0, 0.15, 0)`.
+    // `Camera.alignWithEntity`, then the first-person sleeping `move(0, 0.15,
+    // 0)`.
     let first_person_lift = if is_sleeping && gfx.renderer.is_first_person() {
         0.15
     } else {
@@ -3218,10 +3779,11 @@ pub fn update_game(
     let camera_pivot = match spectated {
         Some(e) => e.eye_position(partial_tick),
         None => {
-            game.player
-                .prev_eye_pos()
-                .lerp(game.player.eye_pos(), partial_tick as f64)
-                + glam::dvec3(0.0, first_person_lift, 0.0)
+            riding_cart_eye(game, partial_tick).unwrap_or_else(|| {
+                game.player
+                    .prev_eye_pos()
+                    .lerp(game.player.eye_pos(), partial_tick as f64)
+            }) + glam::dvec3(0.0, first_person_lift, 0.0)
         }
     };
     gfx.renderer.sync_camera_pos(camera_pivot);
@@ -3234,7 +3796,8 @@ pub fn update_game(
             .map(BedDirection::camera_yaw_deg)
             .unwrap_or(0.0)
     }));
-    // Per-frame FOV interpolation; set before the frustum/view-projection reads.
+    // Per-frame FOV interpolation; set before the frustum/view-projection
+    // reads.
     gfx.renderer.set_render_partial_tick(partial_tick);
     gfx.renderer.set_death_time(if game.dead {
         game.player.death_time as f32 + partial_tick
@@ -3246,8 +3809,9 @@ pub fn update_game(
         game.player.hurt_dir,
         core.menu.options.damage_tilt_strength,
     );
-    // Plain lerp (vanilla getInterpolatedWalkDistance); the forward-extrapolating
-    // camera variant judders across tick boundaries when per-tick speed varies.
+    // Plain lerp (vanilla getInterpolatedWalkDistance); the
+    // forward-extrapolating camera variant judders across tick boundaries when
+    // per-tick speed varies.
     let bob_walk = game
         .player
         .prev_walk_dist
@@ -3298,10 +3862,10 @@ pub fn update_game(
     for profile in shown
         .iter()
         .chain([inventory.offhand(), &game.cursor_item])
-        .filter_map(azalea_inventory::ItemStack::as_present)
+        .filter_map(pomme_item::ItemStack::as_present)
         .filter_map(crate::ui::common::HeadProfile::of_stack)
     {
-        core.request_head(profile);
+        core.request_head(&profile);
     }
 
     // TODO: Pomme doesn't track the server's reduced debug info yet.
@@ -3381,9 +3945,9 @@ pub fn update_game(
         };
         hud::build_debug_overlay(&mut debug, &info);
     }
-    // The chunk-load benchmark renders a clean top-down view: only terrain, no HUD,
-    // entities/player, held item, clouds, or weather — and skipping them also keeps
-    // the measured frame times honest.
+    // The chunk-load benchmark renders a clean top-down view: only terrain, no
+    // HUD, entities/player, held item, clouds, or weather — and skipping them
+    // also keeps the measured frame times honest.
     let benchmark_running = game.chunk_load_bench.is_some();
     // Underwater overlay (vanilla ScreenEffectRenderer.submitWater): part of
     // the 3D pass in vanilla, so it shows even with the GUI hidden, but not
@@ -3403,20 +3967,16 @@ pub fn update_game(
             game.player.look_dir.x_rot_deg(),
         );
     }
-    if !benchmark_running && game.hide_gui {
-        // F1 hides the debug lines too, unless a screen is open.
-        if !game.input_live() {
-            debug_entries::push_debug_columns(&mut elements, &debug, sw, gs, &|t, s| {
-                gfx.renderer.menu_text_width(t, s)
-            });
-        }
-    } else if !benchmark_running {
+    if !benchmark_running && !game.hide_gui {
         // Vanilla Hud.extractCameraOverlays: vignette, pumpkin, and portal
         // draw under everything else in the HUD.
         let portal_intensity = game
             .player
             .prev_portal_effect_intensity
             .lerp(game.player.portal_effect_intensity, partial_tick);
+        let border_warning = game
+            .world_border
+            .warning_strength(game.player.position.x, game.player.position.z);
         hud::build_camera_overlays(
             &mut elements,
             sw,
@@ -3427,6 +3987,7 @@ pub fn update_game(
                 .then_some(game.vignette_brightness),
             gfx.renderer.is_first_person() && head_is_carved_pumpkin(&game.player),
             portal_intensity,
+            border_warning,
         );
         let is_survival = crate::player::is_survival(game.player.game_mode);
         let air_bubbles = hud::air_bubbles(game.player.air_supply, game.player.eyes_in_water)
@@ -3492,22 +4053,12 @@ pub fn update_game(
             let store = &game.entity_store;
             let entity_eye_pos = |uuid: &uuid::Uuid| {
                 store.player_by_uuid(uuid).map(|e| {
-                    let feet = e.prev_position.lerp(e.position, partial_tick as f64);
-                    // TODO: swimming/gliding eye height needs entity pose data.
-                    let eye_height = if e.is_crouching {
-                        crate::player::CROUCH_EYE_HEIGHT
-                    } else {
-                        crate::player::STANDING_EYE_HEIGHT
-                    };
                     let block_pos = glam::IVec3::new(
                         e.position.x.floor() as i32,
                         e.position.y.floor() as i32,
                         e.position.z.floor() as i32,
                     );
-                    (
-                        block_pos,
-                        *feet + glam::DVec3::new(0.0, f64::from(eye_height), 0.0),
-                    )
+                    (block_pos, *e.eye_position(partial_tick))
                 })
             };
             game.waypoints.extract_dots(
@@ -3531,8 +4082,9 @@ pub fn update_game(
             BarChoice::Empty => hud::ContextualBarKind::Empty,
         };
         // Vanilla `renderMaxAttackIndicator`: the picked entity is living
-        // (implicit: pomme entity hits only come from `living`), alive, at
-        // full charge, and the weapon is slow enough to matter (delay > 5).
+        // (the `living` lookup, as frames and fireballs are picked too, less
+        // a boat, which that store keeps), alive, at full charge, and the
+        // weapon is slow enough to matter (delay > 5).
         // TODO: vanilla also skips it when the active item's ATTACK_RANGE
         // component says the hit is out of range (spears).
         let delay = crate::player::interaction::attack_strength_delay(&game.player.attributes);
@@ -3544,7 +4096,7 @@ pub fn update_game(
                     .entity_store
                     .living
                     .get(&hit.entity_id)
-                    .is_some_and(|e| e.health > 0.0));
+                    .is_some_and(|e| !crate::entity::is_boat(e.entity_type) && e.health > 0.0));
         let attack = hud::AttackIndicatorState {
             mode: core.menu.options.attack_indicator,
             scale,
@@ -3569,6 +4121,7 @@ pub fn update_game(
             game.player.health,
             game.player.absorption,
             game.player.max_health,
+            game.hardcore,
             game.player.food,
             game.player.armor,
             air_bubbles,
@@ -3582,17 +4135,17 @@ pub fn update_game(
             spectator_crosshair(game),
             game.player.inventory.hotbar_slots(),
             game.player.inventory.offhand(),
+            HANDS.map(|hand| game.interaction.item_use(hand)),
             core.menu.main_hand_right(),
             game.tool_highlight_timer,
-            game.action_bar
-                .as_ref()
-                .map(|(spans, tick)| (spans.as_slice(), game.tick_count.wrapping_sub(*tick))),
+            game.shown_action_bar(),
             &|spans, s| gfx.renderer.menu_spans_width(spans, s),
             &game.scoreboard,
             &game.player.effects,
+            game.effects_screen_panel(sw, sh, gs)
+                .is_some_and(|panel| crate::ui::effects_in_inventory::can_see_effects(&panel, sw)),
             &game.boss_bars,
             gfx.renderer.is_first_person(),
-            &debug,
             gs,
             &attack,
             &|t, s| gfx.renderer.menu_text_width(t, s),
@@ -3619,13 +4172,68 @@ pub fn update_game(
         hud::build_sleep_overlay(&mut elements, sw, sh, game.player.sleep_counter);
     }
 
+    // Before chat so chat draws over it (vanilla extract order).
+    if !benchmark_running && !game.hide_gui {
+        game.title.build(&mut elements, sw, sh, gs, partial_tick);
+    }
+
+    // F1 hides the closed-chat overlay; an open chat is a screen and renders
+    // regardless (vanilla Hud.extractChat vs ChatScreen).
+    if !game.hide_gui || game.chat.is_focused() {
+        let dialog_open = game.dialog_open();
+        let command_tree = game.command_tree.clone();
+        // Vanilla `ChatScreen.mouseClicked` offers the click to the chat's own
+        // targets before its widgets.
+        let chat_takes_click = game
+            .chat
+            .hovering_clickable(core.input.cursor_pos(), core.input.shift_held());
+        let chat_action = game.chat.build(
+            &mut elements,
+            crate::ui::chat::ChatBuildContext {
+                screen_w: sw,
+                screen_h: sh,
+                gui_scale: gs,
+                cursor: core.input.cursor_pos(),
+                covered: dialog_open,
+                clicked: core.input.left_just_pressed(),
+                shift: core.input.shift_held(),
+                command_tree: command_tree.as_deref(),
+                advanced_item_tooltips: core.menu.options.advanced_item_tooltips,
+                key_bindings: &core.input.key_bindings,
+                text_width_fn: &|t, s| gfx.renderer.menu_text_width(t, s),
+                spans_width_fn: &|spans, s| gfx.renderer.menu_spans_width(spans, s),
+            },
+        );
+        if let Some(action) = chat_action {
+            handle_chat_ui_action(action, core, connection, game);
+        }
+        if game.chat.is_in_bed() && !dialog_open && !game.chat.has_pending_modal_prompt() {
+            let hovered = common::push_button(
+                &mut elements,
+                core.input.cursor_pos(),
+                sw / 2.0 - 100.0 * gs,
+                sh - 40.0 * gs,
+                200.0 * gs,
+                20.0 * gs,
+                gs,
+                common::FONT_SIZE * gs,
+                crate::lang::translate("multiplayer.stopSleeping").unwrap_or("Leave Bed"),
+                true,
+            );
+            if hovered && core.input.left_just_pressed() && !chat_takes_click {
+                core.audio.play_ui_click();
+                game.stop_sleeping_requested = true;
+            }
+        }
+    }
+
     if core.input.performing_action(input::Action::ViewPlayerList)
         && !game.hide_gui
         && !game.paused
         && !game.gui_open()
         && !game.chat.is_open()
         && !game.dead
-        && !game.death_screen_open
+        && !game.full_screen_open()
     {
         let r = &gfx.renderer;
         crate::ui::player_tab::build_player_tab_overlay(
@@ -3639,21 +4247,32 @@ pub fn update_game(
         );
     }
 
-    if !benchmark_running && !game.hide_gui {
-        let renderer = &gfx.renderer;
-        crate::ui::player_tab::build_player_nameplates(
-            &mut elements,
-            crate::ui::player_tab::PlayerNameplates {
-                entity_store: &game.entity_store,
-                tab_list: &game.tab_list,
-                scoreboard: &game.scoreboard,
-                local_uuid: core.user.uuid,
-                partial_tick,
-                gs,
-                camera_pos: renderer.camera_render_position(),
-                project: &|position| renderer.project_world_to_screen(position),
-            },
+    // Vanilla Hud.extractSubtitleOverlay: drawn last when no screen or an
+    // in-game one is open (then even with F1), else here under the screen.
+    // The queue is empty while the option is off.
+    let subtitle_now = std::time::Instant::now();
+    for ev in core.audio.take_subtitle_events() {
+        game.subtitles
+            .on_play_sound(&ev.key, *ev.pos, ev.range, subtitle_now);
+    }
+    let in_game_ui = game.in_game_ui() && !game.dialog_open();
+    let mut subtitles = Vec::new();
+    if core.menu.options.show_subtitles && !benchmark_running && (!game.hide_gui || in_game_ui) {
+        let (yaw_deg, pitch_deg) = gfx.renderer.camera_effective_look_deg();
+        game.subtitles.build(
+            &mut subtitles,
+            sw,
+            sh,
+            gs,
+            gfx.renderer.camera_render_position(),
+            yaw_deg,
+            pitch_deg,
+            subtitle_now,
+            &|t, s| gfx.renderer.menu_text_width(t, s),
         );
+    }
+    if !in_game_ui && !game.input_live() {
+        elements.append(&mut subtitles);
     }
 
     if let Some(switcher) = &mut game.game_mode_switcher {
@@ -3886,6 +4505,26 @@ pub fn update_game(
         elements.extend(result.elements);
         core.input.clear_just_pressed_actions();
         core.sync_display_mode(&gfx.window);
+    } else if let Some(win) = game.win_screen.as_mut() {
+        // Its end portal covers everything drawn before it.
+        elements.clear();
+        let r = &gfx.renderer;
+        let finished = win.build(
+            &mut elements,
+            sw,
+            sh,
+            gs,
+            dt,
+            credits_key_mask(|code| core.input.key_pressed(code)),
+            credits_key_mask(|code| core.input.key_just_pressed(code)),
+            &|spans| r.menu_spans_width(spans, common::FONT_SIZE),
+        );
+        if finished {
+            // The `onFinished` `ClientPacketListener` gave it.
+            game.win_screen = None;
+            core.send_respawn(connection, game);
+            core.apply_cursor_grab(&gfx.window, Some(game));
+        }
     } else if game.death_screen_open && !dialog_open {
         let cursor = core.input.cursor_pos();
         let clicked = core.input.left_just_pressed() && !game.respawn_sent;
@@ -3940,6 +4579,7 @@ pub fn update_game(
 
     let mut player_preview = None;
     let mut book_preview = None;
+    let mut entity_preview = None;
     let mut screen_pointer = false;
     if (game.inventory_open || game.open_container.is_some()) && !dialog_open {
         let cursor = core.input.cursor_pos();
@@ -4016,11 +4656,15 @@ pub fn update_game(
         // search) types.
         let keys_live = !game.wants_text_input();
         let menu_scroll = core.input.consume_menu_scroll_xy();
+        let bundle_scrolls = bundle_takes_scroll(game);
         let input = crate::ui::container::ContainerInput {
             left_pressed: raw_left && !book_blocks_pointer,
             right_pressed: raw_right && !book_blocks_pointer,
+            mouse_pressed: core.input.mouse_just_pressed() && !book_blocks_pointer,
+            mouse_released: core.input.mouse_just_released(),
             left_held: core.input.left_held() && !book_blocks_pointer,
             right_held: core.input.right_held() && !book_blocks_pointer,
+            cursor_moved: core.input.cursor_moved_this_frame(),
             middle_pressed: core
                 .input
                 .key_bindings
@@ -4047,17 +4691,15 @@ pub fn update_game(
                     gfx.renderer.menu_text_width(s, common::FONT_SIZE)
                 })
         {
-            use azalea_protocol::packets::game::s_rename_item::ServerboundRenameItem;
-            connection
-                .packet_tx
-                .send(ServerboundGamePacket::RenameItem(ServerboundRenameItem {
-                    name,
-                }));
+            connection.packet_tx.send(GamePacket::RenameItem { name });
         }
         let main_x_offset = recipe_frame.map_or(0.0, |frame| frame.main_x_offset);
+        let (mut effects, effect_tooltip) = game.screen_effects(sw, sh, gs, cursor, &|spans, s| {
+            gfx.renderer.menu_spans_width(spans, s)
+        });
         let recipe_book_visible = recipe_frame.is_some_and(|frame| frame.visible);
         let hide_main_for_book = recipe_frame.is_some_and(|frame| frame.visible && frame.narrow);
-        let mut deferred_recipe_cursor = azalea_inventory::ItemStack::Empty;
+        let mut deferred_recipe_cursor = pomme_item::ItemStack::Empty;
         let (clicked_outside, ops, hovered, pointer) = if hide_main_for_book {
             // `AbstractRecipeBookScreen`: a narrow screen with the book open
             // shows only the screen's background behind it, and the book
@@ -4094,11 +4736,12 @@ pub fn update_game(
                         cursor,
                         &game.player.inventory,
                     );
+                    elements.append(&mut effects);
                     player_preview = Some(preview);
                 }
             }
             (false, Vec::new(), None, false)
-        } else if let Some(container) = &game.open_container {
+        } else if let Some(container) = &mut game.open_container {
             let result = match container.screen {
                 ContainerScreen::CraftingTable => crate::ui::crafting_table::build_crafting_table(
                     &mut elements,
@@ -4217,6 +4860,120 @@ pub fn update_game(
                     gs,
                     &|t, s| gfx.renderer.menu_text_width(t, s),
                 ),
+                ContainerScreen::Smithing => {
+                    let result = crate::ui::smithing::build_smithing(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        container.click_kind(&game.recipe_book),
+                        &container.slots,
+                        &container.data,
+                        &container.title,
+                        container
+                            .smithing
+                            .as_ref()
+                            .expect("smithing screen has state"),
+                        partial_tick,
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                        &|t, s| gfx.renderer.menu_text_width(t, s),
+                    );
+                    entity_preview = Some(result.armor_stand);
+                    result.container
+                }
+                ContainerScreen::Stonecutter => {
+                    let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
+                    let kind = container.click_kind(&game.recipe_book);
+                    let result = crate::ui::stonecutter::build_stonecutter(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        scroll,
+                        kind,
+                        &mut container.slots,
+                        &mut container.data,
+                        &container.title,
+                        container
+                            .stonecutter
+                            .as_mut()
+                            .expect("stonecutter screen has state"),
+                        &game.registries,
+                        core.menu.options.advanced_item_tooltips,
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                    );
+                    // `SimpleSoundInstance.forUI`, at its 0.25 volume.
+                    if result.button.is_some() {
+                        core.audio
+                            .play_ui_sound("ui.stonecutter.select_recipe", 0.25, 1.0);
+                    }
+                    result
+                }
+                ContainerScreen::Merchant => {
+                    let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
+                    let kind = container.click_kind(&game.recipe_book);
+                    let merchant = container
+                        .merchant
+                        .as_mut()
+                        .expect("merchant screen has state");
+                    let keys = {
+                        use winit::keyboard::KeyCode as Key;
+                        crate::ui::merchant::Keys {
+                            tab: core.input.key_just_pressed(Key::Tab),
+                            shift: core.input.shift_held(),
+                            up: core.input.key_just_pressed(Key::ArrowUp),
+                            down: core.input.key_just_pressed(Key::ArrowDown),
+                            left: core.input.key_just_pressed(Key::ArrowLeft),
+                            right: core.input.key_just_pressed(Key::ArrowRight),
+                            select: [Key::Enter, Key::Space, Key::NumpadEnter]
+                                .into_iter()
+                                .any(|key| core.input.key_just_pressed(key)),
+                        }
+                    };
+                    let frame = crate::ui::merchant::build_merchant(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        scroll,
+                        keys,
+                        kind,
+                        &container.slots,
+                        &container.title,
+                        merchant,
+                        &game.registries,
+                        core.menu.options.advanced_item_tooltips,
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                        &|t, s| gfx.renderer.menu_text_width(t, s),
+                    );
+                    if let Some(index) = frame.select_trade {
+                        core.audio.play_ui_sound("ui.button.click", 1.0, 1.0);
+                        // `MerchantScreen.postButtonClick`: the payments move
+                        // locally, then the server is told the trade.
+                        merchant.select_trade(&mut container.slots, index);
+                        let server_index = merchant.offers[index as usize].index;
+                        let inv = container.inv_slots();
+                        for (slot, stack) in container.slots[inv].iter().enumerate() {
+                            game.player.inventory.set_slot(slot + 9, stack.clone());
+                        }
+                        connection.packet_tx.send(GamePacket::SelectTrade {
+                            index: server_index,
+                        });
+                    }
+                    frame.container
+                }
                 ContainerScreen::Enchantment => {
                     let result = crate::ui::enchantment::build_enchantment(
                         &mut elements,
@@ -4247,15 +5004,10 @@ pub fn update_game(
                 }
             };
             if let Some(button_id) = result.button {
-                use azalea_protocol::packets::game::s_container_button_click::ServerboundContainerButtonClick;
-                connection
-                    .packet_tx
-                    .send(ServerboundGamePacket::ContainerButtonClick(
-                        ServerboundContainerButtonClick {
-                            container_id: container.id,
-                            button_id,
-                        },
-                    ));
+                connection.packet_tx.send(GamePacket::ContainerButtonClick {
+                    container_id: container.id,
+                    button_id: button_id as i32,
+                });
             }
             (
                 result.clicked_outside,
@@ -4277,6 +5029,7 @@ pub fn update_game(
                 gs,
                 main_x_offset,
                 recipe_book_visible.then_some(&mut deferred_recipe_cursor),
+                effects,
             );
             player_preview = Some(result.player_preview);
             (result.clicked_outside, result.ops, result.hovered, false)
@@ -4325,16 +5078,10 @@ pub fn update_game(
         screen_pointer = pointer;
 
         let menu_id = game.open_container.as_ref().map_or(0, |c| c.id);
-        let is_bundle_slot = |game: &GameState, slot: u16| {
-            game.menu_slots()
-                .get(usize::from(slot))
-                .and_then(azalea_inventory::ItemStack::as_present)
-                .is_some_and(crate::ui::bundle::is_bundle)
-        };
         // Vanilla `onMouseClickAction`: a shift-click or number-key swap on a
         // bundle unselects it before the click goes out.
         for op in &ops {
-            use azalea_inventory::operations::{ClickOperation, QuickMoveClick};
+            use crate::player::click::{ClickOperation, QuickMoveClick};
             let slot = match op {
                 ClickOperation::QuickMove(
                     QuickMoveClick::Left { slot } | QuickMoveClick::Right { slot },
@@ -4348,93 +5095,55 @@ pub fn update_game(
                     &connection.packet_tx,
                     menu_id,
                     slot,
+                    0,
                     crate::ui::bundle::NO_SELECTION,
                 );
             }
         }
         send_container_clicks(game, connection, &core.audio, ops);
 
-        // Vanilla `extractContents`: after the clicks, leaving a slot that
-        // holds a bundle unselects it (`onStopHovering`).
-        if let Some((menu, slot, _)) = game.bundle_hovered
-            && menu == menu_id
-            && Some(slot) != hovered
-            && is_bundle_slot(game, slot)
+        let bundle_tooltip = bundle_slot_hover(
+            &mut elements,
+            game,
+            &connection.packet_tx,
+            gfx.renderer.render_assets(),
+            menu_id,
+            hovered,
+            0,
+            false,
+            menu_scroll,
+            (core.input.cursor_pos(), sw, sh, gs),
+        );
+        if !bundle_tooltip
+            && let Some(slot) = hovered
+            && game.cursor_item.is_empty()
+            && let Some(stack) = game
+                .menu_slots()
+                .get(usize::from(slot))
+                .and_then(pomme_item::ItemStack::as_present)
         {
-            toggle_bundle_selection(
-                game,
-                &connection.packet_tx,
-                menu_id,
-                slot,
-                crate::ui::bundle::NO_SELECTION,
-            );
-        }
-        game.bundle_hovered = hovered.map(|slot| (menu_id, slot, is_bundle_slot(game, slot)));
-
-        if let Some((_, slot, true)) = game.bundle_hovered {
-            let data = game.menu_slots()[usize::from(slot)]
-                .as_present()
-                .cloned()
-                .expect("a bundle slot holds a stack");
-            let shown = crate::ui::bundle::contents(&data)
-                .map_or(0, |c| crate::ui::bundle::shown_count(c.items.len()));
-            let current = game
-                .bundle_selection
-                .filter(|(m, s, _)| *m == menu_id && *s == slot)
-                .map_or(crate::ui::bundle::NO_SELECTION, |(_, _, i)| i);
-            // `BundleMouseActions.onMouseScrolled`.
-            // TODO: vanilla steps once per wheel event, scaled by
-            // `mouseWheelSensitivity`; the input layer sums a frame's events.
-            if shown > 0 && menu_scroll != (0.0, 0.0) {
-                let wheel = scroll_wheel(&mut game.bundle_scroll, menu_scroll);
-                let next = crate::ui::bundle::next_selection(wheel, current, shown);
-                if wheel != 0 && next != current {
-                    toggle_bundle_selection(game, &connection.packet_tx, menu_id, slot, next);
-                }
-            }
-            let selected = game
-                .bundle_selection
-                .filter(|(m, s, _)| *m == menu_id && *s == slot)
-                .map_or(crate::ui::bundle::NO_SELECTION, |(_, _, i)| i);
-            crate::ui::bundle::push_selected_icon(&mut elements, &data, selected);
-            crate::ui::bundle::push_tooltip(
+            crate::ui::common::push_stack_tooltip(
                 &mut elements,
-                &data,
-                selected,
+                stack,
+                &game.registries,
+                core.menu.options.advanced_item_tooltips,
                 core.input.cursor_pos(),
                 sw,
                 sh,
                 gs,
             );
-        } else if let Some(slot) = hovered
-            && game.cursor_item.is_empty()
-            && let Some(stack) = game
-                .menu_slots()
-                .get(usize::from(slot))
-                .and_then(azalea_inventory::ItemStack::as_present)
-        {
-            let lines = crate::ui::chat::stack_tooltip_lines(
-                stack,
-                &game.registries,
-                game.advanced_item_tooltips,
-            );
-            if !lines.is_empty() {
-                crate::ui::common::push_tooltip_lines(
-                    &mut elements,
-                    core.input.cursor_pos(),
-                    sw,
-                    sh,
-                    gs,
-                    lines,
-                );
-            }
+        }
+        if let Some(lines) = effect_tooltip {
+            crate::ui::common::push_tooltip_lines(&mut elements, cursor, sw, sh, gs, lines);
         }
         core.input.clear_just_pressed_actions();
     }
 
-    // TODO: vanilla's creative screen inherits `BundleMouseActions` (scroll
-    // selection, the bundle tooltip); only survival containers have them here.
     if game.creative_inventory_open && !dialog_open {
+        // Vanilla `addSlotListener` broadcasts as the screen opens.
+        if std::mem::take(&mut game.creative_listener_added) {
+            broadcast_creative_slots(game, connection);
+        }
         let cursor = core.input.cursor_pos();
         let clicked = core.input.left_just_pressed();
         let middle_clicked = core
@@ -4446,12 +5155,29 @@ pub fn update_game(
                     && core.input.input_just_pressed(key)
             });
         let right_clicked = core.input.right_just_pressed();
-        let scroll_delta = core.input.consume_menu_scroll();
+        let scroll = core.input.consume_menu_scroll_xy();
+        let (scroll_delta, bundle_scroll) = if bundle_takes_scroll(game) {
+            (0.0, scroll)
+        } else {
+            (scroll.1, (0.0, 0.0))
+        };
+        let mut bundle = game.bundle_click(0);
         // `typed`/`backspace` come from the frame's single drain up top; a
         // second drain here would always read empty.
         // Vanilla's focused search box takes every key, the drop key included.
         let drop = (!game.wants_text_input() && core.input.drop_key_just_pressed())
             .then(|| core.input.ctrl_held());
+        let (effects, effect_tooltip) = game.screen_effects(sw, sh, gs, cursor, &|spans, s| {
+            gfx.renderer.menu_spans_width(spans, s)
+        });
+        let operator_tab = core.menu.options.controls.operator_items_tab
+            && game.player.can_use_game_master_blocks();
+        game.creative_state.set_operator_tab(operator_tab.then(|| {
+            crate::ui::creative_inventory::operator_stacks(
+                &game.registries,
+                &game.placeable_paintings,
+            )
+        }));
         let action = crate::ui::creative_inventory::build_creative_inventory(
             &mut elements,
             &mut game.creative_state,
@@ -4471,12 +5197,19 @@ pub fn update_game(
             &game.player.inventory,
             &game.registries,
             gs,
-            game.advanced_item_tooltips,
+            core.menu.options.advanced_item_tooltips,
             core.input.left_held(),
             core.input.right_held(),
+            core.input.cursor_moved_this_frame(),
             core.input.shift_held(),
             &|t, s| gfx.renderer.menu_text_width(t, s),
+            effects,
+            &mut bundle,
         );
+        game.finish_bundle_click(0, bundle, &core.audio);
+        if let Some(lines) = effect_tooltip {
+            crate::ui::common::push_tooltip_lines(&mut elements, cursor, sw, sh, gs, lines);
+        }
         player_preview = crate::ui::creative_inventory::player_preview(
             &game.creative_state,
             sw,
@@ -4488,119 +5221,46 @@ pub fn update_game(
         match action {
             crate::ui::creative_inventory::CreativeAction::SetSlot(slot_num, item) => {
                 set_creative_slot(game, connection, slot_num, item);
+                broadcast_creative_slots(game, connection);
             }
             crate::ui::creative_inventory::CreativeAction::SetSlots(items) => {
                 for (slot_num, item) in items {
                     set_creative_slot(game, connection, slot_num, item);
                 }
+                broadcast_creative_slots(game, connection);
             }
+            // The swing of `player.drop` goes first, then the dropped stack,
+            // then the slot it left.
             // TODO: vanilla's client `LivingEntity.drop` also starts the local
             // arm swing; only the packet is sent here, as for the world drop.
             crate::ui::creative_inventory::CreativeAction::DropItem(item) => {
-                drop_creative_item(game, connection, item);
                 send_use_swing(&connection.packet_tx, InteractionHand::MainHand);
+                drop_creative_item(game, connection, item);
             }
             crate::ui::creative_inventory::CreativeAction::DropSlot {
                 slot,
                 dropped,
                 remaining,
             } => {
-                set_creative_slot(game, connection, slot, remaining);
-                drop_creative_item(game, connection, dropped);
                 send_use_swing(&connection.packet_tx, InteractionHand::MainHand);
+                drop_creative_item(game, connection, dropped);
+                set_creative_slot(game, connection, slot, remaining);
             }
             crate::ui::creative_inventory::CreativeAction::None => {}
         }
+        bundle_slot_hover(
+            &mut elements,
+            game,
+            &connection.packet_tx,
+            gfx.renderer.render_assets(),
+            0,
+            game.creative_state.hovered_slot,
+            game.creative_state.bundle_packet_offset(),
+            true,
+            bundle_scroll,
+            (cursor, sw, sh, gs),
+        );
         core.input.clear_just_pressed_actions();
-    }
-
-    // Before chat so chat draws over it (vanilla extract order).
-    if !benchmark_running && !game.hide_gui {
-        game.title.build(&mut elements, sw, sh, gs, partial_tick);
-    }
-
-    // F1 hides the closed-chat overlay; an open chat is a screen and renders
-    // regardless (vanilla Hud.extractChat vs ChatScreen).
-    // TODO: the closed chat (and titles) build after screens, so they draw
-    // sharp over the menu blur; vanilla's HUD extracts them before the screen.
-    if !game.hide_gui || game.chat.is_focused() {
-        let command_tree = game.command_tree.clone();
-        // Vanilla `ChatScreen.mouseClicked` offers the click to the chat's own
-        // targets before its widgets.
-        let chat_takes_click = game
-            .chat
-            .hovering_clickable(core.input.cursor_pos(), core.input.shift_held());
-        let chat_action = game.chat.build(
-            &mut elements,
-            crate::ui::chat::ChatBuildContext {
-                screen_w: sw,
-                screen_h: sh,
-                gui_scale: gs,
-                cursor: core.input.cursor_pos(),
-                covered: dialog_open,
-                clicked: core.input.left_just_pressed(),
-                shift: core.input.shift_held(),
-                command_tree: command_tree.as_deref(),
-                advanced_item_tooltips: game.advanced_item_tooltips,
-                key_bindings: &core.input.key_bindings,
-                text_width_fn: &|t, s| gfx.renderer.menu_text_width(t, s),
-                spans_width_fn: &|spans, s| gfx.renderer.menu_spans_width(spans, s),
-            },
-        );
-        if let Some(action) = chat_action {
-            handle_chat_ui_action(action, core, connection, game);
-        }
-        if game.chat.is_in_bed() && !dialog_open && !game.chat.has_pending_modal_prompt() {
-            let hovered = common::push_button(
-                &mut elements,
-                core.input.cursor_pos(),
-                sw / 2.0 - 100.0 * gs,
-                sh - 40.0 * gs,
-                200.0 * gs,
-                20.0 * gs,
-                gs,
-                common::FONT_SIZE * gs,
-                crate::lang::translate("multiplayer.stopSleeping").unwrap_or("Leave Bed"),
-                true,
-            );
-            if hovered && core.input.left_just_pressed() && !chat_takes_click {
-                core.audio.play_ui_click();
-                game.stop_sleeping_requested = true;
-            }
-        }
-    }
-
-    // Subtitles draw above chat and the tab list; toasts stay on top
-    // (vanilla extract order). The queue is empty while the option is off.
-    let subtitle_now = std::time::Instant::now();
-    for ev in core.audio.take_subtitle_events() {
-        game.subtitles
-            .on_play_sound(&ev.key, *ev.pos, ev.range, subtitle_now);
-    }
-    if core.menu.options.show_subtitles && !benchmark_running && !game.hide_gui {
-        let (yaw_deg, pitch_deg) = gfx.renderer.camera_effective_look_deg();
-        game.subtitles.build(
-            &mut elements,
-            sw,
-            sh,
-            gs,
-            gfx.renderer.camera_render_position(),
-            yaw_deg,
-            pitch_deg,
-            subtitle_now,
-            &|t, s| gfx.renderer.menu_text_width(t, s),
-        );
-    }
-
-    // Vanilla Gui.update() runs the toast manager every frame regardless of
-    // screens or F1; only rendering is gated (ToastManager.extractRenderState).
-    for event in game.toasts.update() {
-        core.audio.play_ui_sound(event, 1.0, 1.0);
-    }
-    if !benchmark_running && !game.hide_gui {
-        game.toasts.build(&mut elements, sw, gs, &|spans, s| {
-            gfx.renderer.menu_spans_width(spans, s)
-        });
     }
 
     build_server_screens(
@@ -4632,12 +5292,57 @@ pub fn update_game(
         if changed {
             game.apply_sign_edit();
         }
-        if done || !game.sign_edit_valid() {
+        let invalid = !game.sign_edit_valid();
+        if invalid && !done {
+            tracing::info!("Closing the sign editor: its sign is gone or out of reach");
+        }
+        if done || invalid {
             game.close_sign_editor(&connection.packet_tx);
             core.apply_cursor_grab(&gfx.window, Some(game));
         }
         core.input.clear_just_pressed_actions();
     }
+
+    // Above screens and under toasts, shown with F1 too.
+    if !benchmark_running && !game.deterministic && core.menu.options.show_autosave_indicator {
+        let alpha = game
+            .last_saving_indicator_value
+            .lerp(game.saving_indicator_value, partial_tick)
+            .clamp(0.0, 1.0);
+        if (alpha * 255.0).floor() > 0.0 {
+            hud::build_saving_indicator(&mut elements, sw, sh, gs, alpha, &|t, s| {
+                gfx.renderer.menu_text_width(t, s)
+            });
+        }
+    }
+
+    // Vanilla Gui.update() runs the toast manager every frame regardless of
+    // screens or F1; only rendering is gated (ToastManager.extractRenderState).
+    for event in game.toasts.update() {
+        core.audio.play_ui_sound(event, 1.0, 1.0);
+    }
+    if !benchmark_running && !game.hide_gui {
+        game.toasts.build(&mut elements, sw, gs, &|spans, s| {
+            gfx.renderer.menu_spans_width(spans, s)
+        });
+    }
+
+    // Vanilla `DebugScreenOverlay`: above toasts, shown with the GUI hidden
+    // (F1) only while a screen is open, and never over Debug Options.
+    if !benchmark_running
+        && (!game.hide_gui || !game.input_live())
+        && !(game.options_from_game && core.menu.is_debug_options())
+    {
+        debug_entries::push_debug_columns(&mut elements, &debug, sw, gs, &|t, s| {
+            gfx.renderer.menu_text_width(t, s)
+        });
+    }
+    elements.append(&mut subtitles);
+    crate::ui::common::resolve_item_cooldowns(
+        &mut elements,
+        &game.interaction.item_cooldowns,
+        partial_tick,
+    );
 
     if screen_pointer != game.screen_pointer {
         game.screen_pointer = screen_pointer;
@@ -4692,16 +5397,27 @@ pub fn update_game(
         chunks: &game.chunk_store,
         table: game.block_registry.block_state_table(),
     };
+    let player_eye = game
+        .player
+        .prev_position
+        .lerp(game.player.position, partial_tick as f64)
+        + glam::dvec3(0.0, f64::from(game.player.target_eye_height()), 0.0);
     let player_light = entity_light(
         &world_light,
         EntityKind::Player,
-        game.player
-            .prev_position
-            .lerp(game.player.position, partial_tick as f64)
-            + glam::dvec3(0.0, f64::from(game.player.target_eye_height()), 0.0),
+        player_eye,
         game.player.on_fire,
         0,
     );
+    // `Minecraft.getCameraEntity().getEyePosition`.
+    let camera_eye = match game.camera_entity {
+        Some(id) => game
+            .entity_store
+            .living
+            .get(&id)
+            .map(|e| *e.eye_position(partial_tick)),
+        None => Some(*player_eye),
+    };
 
     let mut entity_renders: Vec<EntityRenderInfo> = if benchmark_running {
         Vec::new()
@@ -4709,35 +5425,53 @@ pub fn update_game(
         // Vanilla `LevelExtractor` skips the camera entity unless the camera
         // is detached.
         let first_person = gfx.renderer.is_first_person();
+        let mut images = Vec::new();
         let passengers: HashSet<i32> = game
             .vehicle_passengers
             .values()
             .flatten()
             .copied()
             .collect();
-        game.entity_store
+        let mut renders = game
+            .entity_store
             .living
             .iter()
             .filter(|&(&id, _)| !(first_person && game.camera_entity == Some(id)))
             .map(|(&entity_id, e)| {
                 let interp_pos = e.prev_position.lerp(e.position, partial_tick as f64);
-                let extras =
-                    entity_extras(entity_id, e, partial_tick, game.sky_state.game_time as i64);
+                let extras = entity_extras(
+                    entity_id,
+                    e,
+                    partial_tick,
+                    game.sky_state.game_time as i64,
+                    game.recipe_book.item_tags(),
+                );
                 let is_sleeping = e.sleeping_pos.is_some();
                 let (radius, strength) = crate::entity::shadow::of_living(e);
 
-                let name = || scoreboard_name(&game.tab_list, e.uuid, e.player_uuid);
-                EntityRenderInfo {
+                let name = || e.scoreboard_name(&game.tab_list);
+                let head_y_rot_deg =
+                    lerp_angle(e.prev_head_y_rot_deg, e.head_y_rot_deg, partial_tick);
+                let x_rot_deg = e
+                    .prev_look_dir
+                    .x_rot_deg()
+                    .lerp(e.look_dir.x_rot_deg(), partial_tick);
+                let info = EntityRenderInfo {
                     position: interp_pos + extras.render_offset,
                     outline_color: outline(
                         e.is_glowing,
                         e.entity_type == EntityKind::Player,
                         &name,
                     ),
-                    visibility: visibility(e.is_invisible, &name),
+                    // `IllusionerRenderer.isBodyVisible`.
+                    visibility: if e.entity_type == EntityKind::Illusioner {
+                        Visibility::Visible
+                    } else {
+                        visibility(e.is_invisible, &name)
+                    },
                     pack_shadow: if game.riding_vehicle_id == Some(entity_id) {
                         PackShadow::Player
-                    } else if game.is_spectator(e) {
+                    } else if game.tab_list.is_spectator(e) {
                         PackShadow::Spectator
                     } else {
                         PackShadow::Entity
@@ -4746,30 +5480,34 @@ pub fn update_game(
                         &world_light,
                         e.entity_type,
                         e.eye_position(partial_tick),
-                        e.is_on_fire,
+                        e.on_fire_flag(),
                         e.dark_ticks,
                     ),
-                    head_y_rot_deg: lerp_angle(
-                        e.prev_head_y_rot_deg,
-                        e.head_y_rot_deg,
-                        partial_tick,
-                    ),
-                    head_x_rot_deg: sleeping_head_pitch_deg(
-                        is_sleeping,
-                        e.prev_look_dir
-                            .x_rot_deg()
-                            .lerp(e.look_dir.x_rot_deg(), partial_tick),
-                    ),
-                    body_y_rot_deg: lerp_angle(
-                        e.prev_body_y_rot_deg,
-                        e.body_y_rot_deg,
-                        partial_tick,
-                    ),
+                    skin_parts: e.skin_parts,
+                    head_y_rot_deg,
+                    head_x_rot_deg: sleeping_head_pitch_deg(is_sleeping, x_rot_deg),
+                    body_y_rot_deg: extras.body_y_rot_deg.unwrap_or_else(|| {
+                        lerp_angle(e.prev_body_y_rot_deg, e.body_y_rot_deg, partial_tick)
+                    }),
                     is_sleeping,
                     sleeping_direction: bed_orientation(game, e.sleeping_pos),
                     sleeping_eye_height: standing_eye_height(e.entity_type, e.is_baby),
                     is_baby: e.is_baby,
                     is_crouching: e.is_crouching,
+                    flame: (super::flame::displays_fire(e.entity_type, e.on_fire_flag())
+                        && !game.tab_list.is_spectator(e))
+                    .then(|| crate::entity::living_entity_dimensions(e)),
+                    elytra_rot: e.elytra.rot(partial_tick),
+                    fall_flying: e.is_fall_flying.then(|| {
+                        // `LivingEntity.getViewYRot` looks along the head.
+                        FallFlyingPose::new(
+                            e.fall_fly_ticks,
+                            partial_tick,
+                            (x_rot_deg, head_y_rot_deg),
+                            e.prev_velocity,
+                            e.velocity,
+                        )
+                    }),
                     walk_anim_pos: e.walk_pos(partial_tick),
                     walk_anim_speed: e.walk_speed(partial_tick),
                     entity_kind: e.entity_type,
@@ -4781,16 +5519,27 @@ pub fn update_game(
                     is_unhappy: e.unhappy_counter > 0,
                     head_y_offset: extras.head_y_offset,
                     head_x_rot_deg_override: extras.head_x_rot_deg_override,
-                    has_red_overlay: has_red_overlay(e.hurt_time, e.death_time),
+                    // `CreakingRenderer.extractRenderState`'s tearing-down
+                    // overrides, which leave any other mob's alone.
+                    has_red_overlay: e
+                        .creaking
+                        .render_red_overlay(has_red_overlay(e.hurt_time, e.death_time)),
                     rowing_time_left: e.boat_sim.rowing_time(0, partial_tick),
                     rowing_time_right: e.boat_sim.rowing_time(1, partial_tick),
-                    death_time: render_death_time(e.death_time, partial_tick),
+                    death_time: e
+                        .creaking
+                        .render_death_time(render_death_time(e.death_time, partial_tick)),
                     aggressive: e.aggressive,
                     flap: extras.flap,
                     flap_speed: extras.flap_speed,
                     is_creepy: e.is_creepy,
-                    is_converting: e.is_converting,
-                    is_holding_item: e.equipment(EquipmentSlot::Mainhand).is_some(),
+                    // `isShaking`: `StriderRenderer` adds `isSuffocating`,
+                    // `HoglinRenderer` and `PiglinRenderer` `isConverting`.
+                    is_converting: e.is_converting
+                        || e.is_suffocating
+                        || e.is_zombifying(game.environment.piglins_zombify),
+                    main_hand: main_hand_kind(e),
+                    held_items: held_items(e),
                     nose_wobble_speed: extras.nose_wobble_speed,
                     is_sitting: e.is_sitting,
                     is_passenger: passengers.contains(&entity_id),
@@ -4810,36 +5559,78 @@ pub fn update_game(
                     animate_tail: extras.animate_tail,
                     is_in_water: e.is_in_water,
                     tentacle_angle: extras.tentacle_angle,
+                    squish: extras.squish,
                     bat_resting: e.bat_resting,
                     bat_elapsed_secs: extras.bat_elapsed_secs,
                     sniffer: extras.sniffer,
                     allay: extras.allay,
                     copper_golem: extras.copper_golem,
                     llama_decor: extras.llama_decor,
+                    happy_ghast_harness: extras.happy_ghast_harness,
+                    happy_ghast: extras.happy_ghast,
+                    saddle: extras.saddle,
+                    is_ridden: e.is_vehicle,
                     bee: extras.bee,
                     fox: extras.fox,
                     axolotl: extras.axolotl,
                     panda: extras.panda,
                     armadillo: extras.armadillo,
                     goat: extras.goat,
+                    ender_dragon: extras.ender_dragon,
+                    wither: extras.wither,
                     parrot: extras.parrot,
                     dolphin_moving: extras.dolphin_moving,
                     turtle: extras.turtle,
+                    piglin: extras.piglin,
+                    illager: extras.illager,
+                    ravager: extras.ravager,
+                    guardian: guardian_anims(e, partial_tick, game, camera_eye),
+                    creaking: extras.creaking,
+                    warden: extras.warden,
+                    breeze: extras.breeze,
+                    arrow_shake: 0.0,
+                    bite_progress: 0.0,
+                    crystal_shows_bottom: true,
+                    crystal_beam: e.ender_dragon.nearest_crystal.map(|crystal| {
+                        super::end_crystal::dragon_beam(
+                            *interp_pos,
+                            &crystal,
+                            &game.non_living_store,
+                            partial_tick,
+                        )
+                    }),
+                    armor_stand: extras.armor_stand,
                     golem_attack_ticks: extras.golem_attack_ticks,
                     golem_offer_flower_ticks: extras.golem_offer_flower_ticks,
                     body_transform: extras.body_transform,
+                    gui_pose: None,
+                    white_overlay_progress: extras.white_overlay_progress,
+                    layer_block: layer_block(e, game.block_registry.block_state_table()),
                     age_in_ticks: e.age_in_ticks as f32 + partial_tick,
                     attack_time: e.swing_progress(partial_tick),
-                    skip_cull: false,
+                    // `EnderDragonRenderer.affectedByCulling`, and a guardian's
+                    // beam drawing off screen
+                    // (`GuardianRenderer.shouldRender`).
+                    skip_cull: e.entity_type == EntityKind::EnderDragon
+                        || e.guardian.attack_target != 0,
                     shadow: ShadowCaster {
                         position: *interp_pos,
                         offset: extras.render_offset,
                         radius,
                         strength,
                     },
+                };
+                if e.entity_type == EntityKind::Illusioner && e.is_invisible {
+                    let [first, rest @ ..] =
+                        crate::app::illusioner::images(&info, e.illusioner.offsets(partial_tick));
+                    images.extend(rest);
+                    return first;
                 }
+                info
             })
-            .collect()
+            .collect::<Vec<_>>();
+        renders.extend(images);
+        renders
     };
 
     // Vanilla only extracts the local player while it's the camera entity;
@@ -4872,6 +5663,7 @@ pub fn update_game(
             crate::entity::shadow::of_player(&game.player.attributes, game.player.invisible);
         entity_renders.push(EntityRenderInfo {
             position: interp_pos,
+            skin_parts: game.player.skin_parts,
             head_y_rot_deg: interp_y_rot_deg,
             head_x_rot_deg: sleeping_head_pitch_deg(
                 game.player.is_sleeping(),
@@ -4883,6 +5675,22 @@ pub fn update_game(
             sleeping_eye_height: crate::player::STANDING_EYE_HEIGHT,
             is_passenger: game.riding_vehicle_id.is_some(),
             is_crouching: game.player.crouching && (!game.dead || game.player.death_time > 0),
+            elytra_rot: game.player.elytra.rot(partial_tick),
+            fall_flying: game.player.fall_flying.then(|| {
+                FallFlyingPose::new(
+                    game.player.fall_fly_ticks,
+                    partial_tick,
+                    (
+                        game.player
+                            .prev_look_dir
+                            .x_rot_deg()
+                            .lerp(game.player.look_dir.x_rot_deg(), partial_tick),
+                        interp_y_rot_deg,
+                    ),
+                    *game.player.prev_velocity,
+                    *game.player.velocity,
+                )
+            }),
             walk_anim_pos: game.player_walk_pos - game.player_walk_speed * (1.0 - partial_tick),
             walk_anim_speed: (game.player_prev_walk_speed
                 + (game.player_walk_speed - game.player_prev_walk_speed) * partial_tick)
@@ -4899,6 +5707,14 @@ pub fn update_game(
                 PackShadow::FirstPersonPlayer
             },
             light: player_light,
+            flame: (shown
+                && !spectating
+                && super::flame::displays_fire(EntityKind::Player, game.player.on_fire))
+            .then(|| {
+                let bounds = game.player.bounding_box();
+                let size = bounds.max - bounds.min;
+                crate::entity::dimensions::EntityDimensions::scalable(size.x as f32, size.y as f32)
+            }),
             armor: armor_render_infos(game.player.inventory.armor_slots()),
             has_red_overlay: has_red_overlay(game.player.hurt_time, game.player.death_time),
             death_time: render_death_time(game.player.death_time, partial_tick),
@@ -4947,15 +5763,19 @@ pub fn update_game(
         );
     }
 
-    let item_renders = if benchmark_running {
+    let mut item_renders = if benchmark_running {
         Vec::new()
     } else {
+        let (camera, anchor) = (
+            *gfx.renderer.camera_pivot_position(),
+            gfx.renderer.camera_anchor(),
+        );
         build_item_render_infos(
             &game.item_entity_store,
             &world_light,
-            &gfx.renderer,
-            *gfx.renderer.camera_pivot_position(),
-            gfx.renderer.camera_anchor(),
+            &mut gfx.renderer,
+            camera,
+            anchor,
             partial_tick,
             |item| {
                 outline(item.is_glowing, false, &|| {
@@ -4965,10 +5785,114 @@ pub fn update_game(
         )
     };
 
-    let moving_block_renders =
+    if !benchmark_running {
+        let (eye, anchor) = (
+            gfx.renderer.camera_render_position(),
+            gfx.renderer.camera_anchor(),
+        );
+        item_renders.extend(vault_item_render_infos(
+            game,
+            &world_light,
+            &mut gfx.renderer,
+            eye,
+            anchor,
+            partial_tick,
+        ));
+    }
+
+    let mut moving_block_renders =
         moving_block_renders(game, gfx.renderer.camera_render_position(), partial_tick);
 
-    let shadow_casters = if core.menu.options.entity_shadows && !benchmark_running {
+    let flames =
+        super::flame::Flames::new(gfx.renderer.uv_map(), gfx.renderer.camera_orientation());
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu
+            .options
+            .render_distance
+            .min(game.server_render_distance)
+    } else {
+        core.menu.options.render_distance
+    };
+    let non_living = if benchmark_running {
+        super::non_living::NonLivingRenders::default()
+    } else {
+        let frame = super::non_living::Frame {
+            world_light: &world_light,
+            camera: gfx.renderer.camera_render_position(),
+            frustum: gfx.renderer.frustum_planes(),
+            anchor: gfx.renderer.camera_anchor(),
+            orientation: gfx.renderer.camera_orientation(),
+            camera_rot: gfx.renderer.camera_rotation_deg(),
+            partial: partial_tick,
+            view_scale: super::non_living::view_scale(effective_rd),
+            flames,
+            block_render: game.block_registry.render_view(),
+            mesh_dispatcher: &game.mesh_dispatcher,
+            outline: &|glowing, uuid| {
+                outline(glowing, false, &|| {
+                    scoreboard_name(&game.tab_list, uuid, None)
+                })
+            },
+        };
+        super::non_living::build(&game.non_living_store, &mut gfx.renderer, &frame)
+    };
+    entity_renders.extend(non_living.entities);
+    if !benchmark_running {
+        entity_renders.extend(spawner_renders(
+            game,
+            &world_light,
+            partial_tick,
+            gfx.renderer.camera_render_position(),
+        ));
+    }
+    item_renders.extend(non_living.items);
+    moving_block_renders.extend(non_living.moving_blocks);
+    let mut custom_quads = non_living.quads;
+    gfx.renderer.set_text_displays(non_living.text_displays);
+    let anchor = gfx.renderer.camera_anchor();
+    for info in &entity_renders {
+        let relative = (*info.position - anchor).as_vec3();
+        if let Some(size) = info.flame {
+            flames.push(&mut custom_quads, relative, size, info.light);
+        }
+        if let Some(beam) = info.guardian.beam {
+            super::guardian_beam::push_beam(&mut custom_quads, relative, beam);
+        }
+        if let Some((start, delta)) = info.crystal_beam {
+            super::end_crystal::push_beam(
+                &mut custom_quads,
+                relative + start,
+                delta,
+                info.age_in_ticks,
+                info.light,
+            );
+        }
+    }
+    let effective_rd = if game.server_render_distance > 0 {
+        core.menu
+            .options
+            .render_distance
+            .min(game.server_render_distance)
+    } else {
+        core.menu.options.render_distance
+    };
+    if !benchmark_running {
+        super::leash::push_ropes(
+            &mut custom_quads,
+            &super::leash::View {
+                game,
+                world_light: &world_light,
+                partial: partial_tick,
+                main_hand_right: core.menu.main_hand_right(),
+                first_person: gfx.renderer.is_first_person(),
+                camera: gfx.renderer.camera_render_position(),
+                frustum: gfx.renderer.frustum_planes(),
+                anchor,
+                render_distance: effective_rd,
+            },
+        );
+    }
+    let mut shadow_casters = if core.menu.options.entity_shadows && !benchmark_running {
         shadow_casters(
             &entity_renders,
             &game.item_entity_store,
@@ -4978,6 +5902,9 @@ pub fn update_game(
     } else {
         Vec::new()
     };
+    if core.menu.options.entity_shadows {
+        shadow_casters.extend(non_living.shadows);
+    }
 
     // `BlockEntityRenderer.shouldRender` at the default view distance, 64.
     let sign_renders: Vec<SignRenderInfo> = if benchmark_running {
@@ -4989,7 +5916,7 @@ pub fn update_game(
             .map_or(*game.player.position, |entity| *entity.position);
         game.chunk_store
             .block_entities
-            .iter()
+            .near(camera, 64.0)
             .filter_map(|(&pos, be)| {
                 let texts = be.sign.as_deref()?;
                 let center = pos.center();
@@ -5011,40 +5938,37 @@ pub fn update_game(
             .collect()
     };
 
+    // Vanilla `BlockEntityRenderer.shouldRender` keeps those within their
+    // view distance of the camera, and `LevelExtractor` takes them from
+    // compiled sections; of those, the camera's pass draws the ones in
+    // sections it sees, faded in to 0.3, and the shadow pass all of them.
+    // `None` for one left out, else whether the camera sees it.
+    let eye = gfx.renderer.camera_render_position();
+    let min_section_y = game.chunk_store.min_y() >> 4;
+    let block_entity_shown = |pos: &BlockPos, view_distance: f64| {
+        if pos.center().distance_squared(eye) >= view_distance * view_distance {
+            return None;
+        }
+        let column = ChunkPos::new(pos.x >> 4, pos.z >> 4);
+        let section = (pos.y >> 4) - min_section_y;
+        game.compiled
+            .get(&column)
+            .is_some_and(|mask| mask & section_bit(section) != 0)
+            .then(|| {
+                gfx.renderer
+                    .chunk_section_shows_block_entities(column, section)
+            })
+    };
+    let mut head_owners = Vec::new();
     let (block_entity_renders, camera_block_entities) = if benchmark_running {
         (Vec::new(), 0)
     } else {
-        // Vanilla `BlockEntityRenderer.shouldRender` keeps those within 64
-        // blocks of the camera, and `LevelExtractor` takes them from compiled
-        // sections; of those, the camera's pass draws the ones in sections it
-        // sees, faded in to 0.3, and the shadow pass all of them.
-        let eye = gfx.renderer.camera_render_position();
-        let min_section_y = game.chunk_store.min_y() >> 4;
         let mut renders: Vec<(bool, crate::renderer::BlockEntityRenderInfo)> = game
             .chunk_store
             .block_entities
-            .iter()
+            .near(eye, 64.0)
             .filter_map(|(pos, be)| {
-                let center = glam::DVec3::new(
-                    f64::from(pos.x) + 0.5,
-                    f64::from(pos.y) + 0.5,
-                    f64::from(pos.z) + 0.5,
-                );
-                if center.distance_squared(eye) >= 64.0 * 64.0 {
-                    return None;
-                }
-                let column = ChunkPos::new(pos.x >> 4, pos.z >> 4);
-                let section = (pos.y >> 4) - min_section_y;
-                if !game
-                    .compiled
-                    .get(&column)
-                    .is_some_and(|mask| mask & section_bit(section) != 0)
-                {
-                    return None;
-                }
-                let camera = gfx
-                    .renderer
-                    .chunk_section_shows_block_entities(column, section);
+                let camera = block_entity_shown(pos, 64.0)?;
                 let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
                 let block_state_data = game.block_registry.block_state_data(state);
                 let id = block_state_data.id();
@@ -5053,7 +5977,44 @@ pub fn update_game(
                 if !crate::world::block_entity::is_block_entity_block(id) {
                     return None;
                 }
+                let has_block_model = game.block_registry.render_view().has_block_model(state);
+                if !crate::world::block_entity::drawn_by_pipeline(be.kind, has_block_model) {
+                    return None;
+                }
                 let props = block_state_data.properties();
+                let banner = crate::world::block_entity::BannerBlock::of(id, props);
+                let skull = crate::world::block_entity::SkullBlock::of(id, props);
+                let head_skin = skull
+                    .filter(|skull| skull.kind == SkullKind::Player)
+                    .and(be.owner.as_ref())
+                    .and_then(|owner| {
+                        head_owners.push(owner);
+                        owner
+                            .skin_keys()
+                            .find(|key| gfx.renderer.has_block_entity_head_skin(key))
+                    });
+                let banner_render = |banner: crate::world::block_entity::BannerBlock,
+                                     be: &crate::world::block_entity::StoredBlockEntity,
+                                     pos: BlockPos| {
+                    let layer = |asset_id, color| (asset_id, dye_color_tint(color));
+                    let patterns =
+                        crate::world::block_entity::banner_layers(&be.nbt, &game.registries)
+                            .into_iter()
+                            .map(|pattern| layer(pattern.asset_id, pattern.color));
+                    crate::renderer::pipelines::block_entity::BannerRender {
+                        phase: crate::world::block_entity::banner_phase(
+                            pos,
+                            game.sky_state.game_time as i64,
+                            partial_tick,
+                        ),
+                        layers: std::iter::once(layer(
+                            crate::renderer::pipelines::block_entity::BANNER_PATTERN_BASE.into(),
+                            banner.color,
+                        ))
+                        .chain(patterns)
+                        .collect(),
+                    }
+                };
                 let variant = block_entity::variant_for_block(be.kind, id, props);
                 let yaw = block_entity::yaw_for_block(be.kind, props);
                 let openness_at = |p: &BlockPos| {
@@ -5090,6 +6051,56 @@ pub fn update_game(
                         variant,
                         lid_open,
                         light,
+                        placement: crate::world::block_entity::SignBlock::of(id, props)
+                            .map(|sign| (sign.model_index(), sign.body_transformation()))
+                            .or_else(|| {
+                                banner.map(|banner| (banner.model_index(), banner.transformation()))
+                            })
+                            .or_else(|| {
+                                skull.map(|skull| (skull.kind.index(), skull.transformation()))
+                            })
+                            .or_else(|| {
+                                (be.kind == BlockEntityKind::DecoratedPot)
+                                    .then(|| {
+                                        decorated_pot_transformation(
+                                            props,
+                                            be.pot_wobble.and_then(|wobble| {
+                                                wobble.angle(
+                                                    game.sky_state.game_time as i64,
+                                                    partial_tick,
+                                                )
+                                            }),
+                                        )
+                                    })
+                                    .flatten()
+                                    .map(|transformation| (0, transformation))
+                            }),
+                        banner: banner.map(|banner| banner_render(banner, be, *pos)),
+                        conduit: be.conduit.as_ref().map(|conduit| {
+                            crate::renderer::ConduitRender {
+                                is_active: conduit.is_active,
+                                active_rotation: conduit.active_rotation(if conduit.is_active {
+                                    partial_tick
+                                } else {
+                                    0.0
+                                }),
+                                anim_time: conduit.tick_count as f32 + partial_tick,
+                                tick_count: conduit.tick_count,
+                                is_hunting: conduit.is_hunting,
+                                camera_orientation: gfx.renderer.camera_orientation(),
+                            }
+                        }),
+                        pot: (be.kind == BlockEntityKind::DecoratedPot).then(|| {
+                            let [back, left, right, front] =
+                                decorated_pot_patterns(&be.nbt, &game.registries);
+                            PotRender {
+                                sides: [front, back, left, right],
+                            }
+                        }),
+                        skull_animation: skull
+                            .and(be.skull)
+                            .map(|animation| animation.value(partial_tick)),
+                        head_skin,
                     },
                 ))
             })
@@ -5101,6 +6112,47 @@ pub fn update_game(
             camera_len,
         )
     };
+    for owner in head_owners {
+        core.request_head(owner);
+    }
+    if !benchmark_running {
+        for (pos, be) in game.chunk_store.block_entities.near(eye, 256.0) {
+            let Some(view_distance) = super::end_portal::view_distance(be.kind) else {
+                continue;
+            };
+            if block_entity_shown(pos, view_distance) != Some(true) {
+                continue;
+            }
+            let state_at = |pos: BlockPos| {
+                let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+                game.block_registry.block_state_data(state)
+            };
+            let block = state_at(*pos);
+            if !crate::world::block_entity::is_block_entity_block(block.id()) {
+                continue;
+            }
+            let origin = (pos.corner() - anchor).as_vec3();
+            if let Some(gateway) = &be.gateway {
+                super::end_portal::push_gateway_beam(
+                    &mut custom_quads,
+                    gateway,
+                    origin,
+                    partial_tick,
+                    game.sky_state.game_time,
+                    game.chunk_store.min_y() + game.chunk_store.height() as i32 - 1,
+                );
+            }
+            super::end_portal::push_quads(&mut custom_quads, be.kind, origin, |direction| {
+                let [dx, dy, dz] = direction.offset();
+                let neighbour = state_at(BlockPos::new(pos.x + dx, pos.y + dy, pos.z + dz));
+                crate::renderer::chunk::mesher::should_render_face(block, neighbour, direction)
+            });
+        }
+    }
+    gfx.renderer.set_custom_geometry(
+        custom_quads,
+        ((game.sky_state.game_time % 24000) as f32 + partial_tick) / 24000.0,
+    );
 
     let weather_columns = if benchmark_running {
         Vec::new()
@@ -5125,19 +6177,12 @@ pub fn update_game(
             .extract(partial_tick, gfx.renderer.camera_anchor(), &world_light)
     };
 
-    let effective_rd = if game.server_render_distance > 0 {
-        core.menu
-            .options
-            .render_distance
-            .min(game.server_render_distance)
-    } else {
-        core.menu.options.render_distance
-    };
     // `EntityRenderer.extractNameTags` with the living renderers'
     // `shouldShowName`.
     // TODO: an entity carrying passengers hides its name (Pomme doesn't link
-    // passengers yet), the below-name score (`belowNameDisplay`), and custom
-    // names on entities that aren't living.
+    // passengers yet), the below-name score (`belowNameDisplay`), custom
+    // names on entities that aren't living, and an armor stand set to show a
+    // name it doesn't have (its type name).
     let nameplate_renders = if benchmark_running {
         Vec::new()
     } else {
@@ -5152,13 +6197,18 @@ pub fn update_game(
             if entity.player_uuid == Some(core.user.uuid) {
                 continue;
             }
-            let name = scoreboard_name(&game.tab_list, entity.uuid, entity.player_uuid);
+            let name = entity.scoreboard_name(&game.tab_list);
+            // `ArmorStandRenderer.shouldShowName`: exactly when its name is
+            // set to show, with no crosshair, invisibility or team rule.
+            let stand = entity.entity_type == EntityKind::ArmorStand;
             // `getDisplayName`: a player's account name, or a mob's custom
             // name when it shows it or is under the crosshair.
             let spans = match entity.player_uuid {
                 Some(_) => game.scoreboard.line(&name, None),
                 None => match &entity.custom_name_spans {
-                    Some(custom) if entity.custom_name_visible || target == Some(entity_id) => {
+                    Some(custom)
+                        if entity.custom_name_visible || !stand && target == Some(entity_id) =>
+                    {
                         game.scoreboard.line(&name, Some(custom))
                     }
                     _ => continue,
@@ -5168,20 +6218,28 @@ pub fn update_game(
             if dist_sq >= 64.0 * 64.0 || entity.is_crouching && dist_sq >= 32.0 * 32.0 {
                 continue;
             }
-            let visible = !entity.is_invisible
-                || spectating
-                || game.scoreboard.sees_friendly_invisible(&viewer, &name);
-            let shown = game
-                .scoreboard
-                .name_tag_shown(&viewer, &name, visible)
-                .unwrap_or(!game.hide_gui && visible);
-            if !shown {
-                continue;
+            if !stand {
+                let visible = !entity.is_invisible
+                    || spectating
+                    || game.scoreboard.sees_friendly_invisible(&viewer, &name);
+                let shown = game
+                    .scoreboard
+                    .name_tag_shown(&viewer, &name, visible)
+                    .unwrap_or(!game.hide_gui && visible);
+                if !shown {
+                    continue;
+                }
             }
             let position = entity
                 .prev_position
                 .lerp(entity.position, partial_tick as f64)
-                + entity_extras(entity_id, entity, partial_tick, game.sky_state.game_time as i64)
+                + entity_extras(
+                    entity_id,
+                    entity,
+                    partial_tick,
+                    game.sky_state.game_time as i64,
+                    game.recipe_book.item_tags(),
+                )
                     .render_offset
                 // `submitNameTag` lifts the tag half a block over its anchor.
                 + glam::DVec3::Y * (f64::from(entity.name_tag_height()) + 0.5);
@@ -5193,16 +6251,16 @@ pub fn update_game(
                     &world_light,
                     entity.entity_type,
                     entity.eye_position(partial_tick),
-                    entity.is_on_fire,
+                    entity.on_fire_flag(),
                     entity.dark_ticks,
                 ),
             });
         }
         list
     };
-    // Off without sky light (see `renderer::distant`'s TODO); capturing
-    // stops with it.
-    let distant_terrain = if game.light_engine.has_sky() {
+    // Off without sky light (see `renderer::distant`'s TODO) or under a
+    // shader pack; capturing stops with it.
+    let distant_terrain = if game.light_engine.has_sky() && gfx.renderer.distant_terrain_path() {
         core.menu.options.distant_terrain
     } else {
         0
@@ -5232,31 +6290,11 @@ pub fn update_game(
     let held_items = if benchmark_running {
         [None, None]
     } else {
-        let held = |stack: &azalea_inventory::ItemStack| match stack {
-            azalea_inventory::ItemStack::Present(data) => {
-                let name = crate::player::inventory::item_resource_name(data.kind);
-                (name != "air").then(|| (name, data.clone()))
-            }
-            _ => None,
-        };
-        [held(main_stack), held(inventory.offhand())]
+        [held_stack(main_stack), held_stack(inventory.offhand())]
     };
-    // Last element pushed: vanilla draws the saving indicator on its own
-    // stratum above screens, with the GUI hidden (F1) included.
-    if !benchmark_running && !game.deterministic && core.menu.options.show_autosave_indicator {
-        let alpha = game
-            .last_saving_indicator_value
-            .lerp(game.saving_indicator_value, partial_tick)
-            .clamp(0.0, 1.0);
-        if (alpha * 255.0).floor() > 0.0 {
-            hud::build_saving_indicator(&mut elements, sw, sh, gs, alpha, &|t, s| {
-                gfx.renderer.menu_text_width(t, s)
-            });
-        }
-    }
-
     // Recompute after this frame's state changes (a finished benchmark releases
-    // the cursor mid-frame), so the renderer doesn't re-hide it from a stale value.
+    // the cursor mid-frame), so the renderer doesn't re-hide it from a stale
+    // value.
     let hide_cursor = game.input_live() && !game.dead && core.input.is_cursor_captured();
     let shader_pack = core
         .menu
@@ -5288,6 +6326,7 @@ pub fn update_game(
             .set_terrain_format(game.mesh_dispatcher.format());
         game.rebuild_meshes();
     }
+    gfx.renderer.set_skin_parts(game.player.skin_parts);
     if let Err(e) = gfx.renderer.render_world(
         game.block_registry.render_view(),
         &gfx.window,
@@ -5296,6 +6335,7 @@ pub fn update_game(
         swing_progress,
         use_anim,
         held_items,
+        HANDS.map(|hand| game.interaction.item_use(hand)),
         core.menu.main_hand_right(),
         player_light,
         shown_hands,
@@ -5323,6 +6363,7 @@ pub fn update_game(
         &nameplate_renders,
         &sign_renders,
         &weather_columns,
+        &game.world_border.render_state(sky_partial_tick(core)),
         if no_ambience {
             crate::renderer::CloudMode::Off
         } else {
@@ -5332,11 +6373,13 @@ pub fn update_game(
         distant_terrain,
         player_preview,
         book_preview,
+        entity_preview,
         game.player.eyes_in_water,
     ) {
         tracing::error!("Render error: {e}");
     }
-    // Whole-frame wall time (incl. render), read next frame to align with `raw_dt`.
+    // Whole-frame wall time (incl. render), read next frame to align with
+    // `raw_dt`.
     game.last_update_phases.update_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
 
     // Vanilla `onClose`: `closeContainer`, then `onStopHovering`.
@@ -5355,12 +6398,10 @@ pub fn update_game(
     if let Some(prev) = game.container_was_open
         && open_menu != Some(prev)
     {
-        use azalea_protocol::packets::game::s_container_close::ServerboundContainerClose;
+        tracing::info!("Closed menu {prev}");
         connection
             .packet_tx
-            .send(ServerboundGamePacket::ContainerClose(
-                ServerboundContainerClose { container_id: prev },
-            ));
+            .send(GamePacket::ContainerClose { container_id: prev });
     }
     game.container_was_open = open_menu;
     if let Some((_, slot, _)) = stop_hovering {
@@ -5373,7 +6414,7 @@ pub fn update_game(
             core.send_respawn(connection, game);
         }
         DeathAction::TitleScreen => {
-            return GameUpdateResult::ManualDisconnect;
+            return GameUpdateResult::ExitToTitle;
         }
         DeathAction::ShowConfirm => {
             game.death_confirm = true;
@@ -5433,11 +6474,14 @@ pub fn update_game(
         PauseAction::None => {}
     }
 
-    // Vanilla `Options.broadcastOptions`, which sends only what changed.
+    // Vanilla `Options.broadcastOptions`.
     let (chat_options, skin_options) = (core.menu.options.chat_options, core.menu.skin_options());
     if core.menu.take_options_saved()
-        && (core.menu.options.render_distance != game.last_render_distance
-            || game.client_options_changed(chat_options, skin_options))
+        && game.client_information_outdated(
+            core.menu.options.render_distance,
+            chat_options,
+            skin_options,
+        )
     {
         game.sync_client_information(
             connection,
@@ -5447,8 +6491,7 @@ pub fn update_game(
         );
     }
     if game.options_from_game {
-        // TODO: a resource-pack toggle's `menu.reload_assets` is only applied
-        // once back on the title screen.
+        crate::ui::menu::apply_resource_pack_options(core, &mut gfx.renderer, Some(game));
         core.apply_font_options(&mut gfx.renderer);
         if !core.menu.is_options_screen() {
             game.options_from_game = false;
@@ -5555,7 +6598,7 @@ fn transform_item_bounds(
 
 #[cfg(test)]
 mod dropped_item_tests {
-    use azalea_registry::builtin::EntityKind;
+    use pomme_registry::builtin::EntityKind;
 
     use super::{
         hand_visible, item_stack_seed, should_render_local_player, sleeping_head_pitch_deg,
@@ -5612,7 +6655,19 @@ mod dropped_item_tests {
     }
 }
 
-fn dropped_item_geometry(renderer: &Renderer, item_name: &str) -> (glam::Mat4, f32, f32) {
+/// `LightningBolt.tick`'s `setSkyFlashTime` argument.
+const SKY_FLASH_TIME: i32 = 2;
+/// `BlockEntityRenderer.getViewDistance`'s default.
+const BLOCK_ENTITY_VIEW_DISTANCE: f64 = 64.0;
+
+/// A dropped item, which no living entity holds.
+const DROPPED_ITEM: ItemContext = ItemContext::new(DisplayContext::Ground, None);
+
+/// A stack's item name and data, for drawing it in a hand; `None` when empty.
+pub(super) fn dropped_item_geometry(
+    renderer: &Renderer,
+    item_name: &str,
+) -> (glam::Mat4, f32, f32) {
     let mesh = renderer.item_mesh_info(item_name);
     let is_block_model = mesh
         .map(|mesh| mesh.is_block_model)
@@ -5654,7 +6709,7 @@ fn emit_item_copies(
     item_id: u32,
     damage: i32,
     count: i32,
-    item_stack: Option<&azalea_inventory::ItemStackData>,
+    item_stack: Option<&pomme_item::ItemStackData>,
     anchor_rel_pos: glam::Vec3,
     age_f: f32,
     bob_offset: f32,
@@ -5664,23 +6719,62 @@ fn emit_item_copies(
     light: LightLevels,
     outline_color: Option<u32>,
 ) {
+    let bob = (age_f / 10.0 + bob_offset).sin() * 0.1 + 0.1;
+    let spin = age_f / 20.0 + bob_offset;
+    // hover = bob + (-modelBoundingBox.minY) + 0.0625
+    let hover_y = bob - min_y + 0.0625;
+    let base = glam::Mat4::from_translation(anchor_rel_pos + glam::Vec3::new(0.0, hover_y, 0.0))
+        * glam::Mat4::from_rotation_y(spin);
+    emit_item_cluster(
+        infos,
+        render_assets,
+        ClusterItem {
+            name: item_name,
+            id: item_id,
+            damage,
+            count,
+            stack: item_stack,
+        },
+        base,
+        ground_transform,
+        z_size,
+        light,
+        outline_color,
+    );
+}
+
+/// The stack a cluster draws.
+struct ClusterItem<'a> {
+    name: &'a str,
+    id: u32,
+    damage: i32,
+    count: i32,
+    stack: Option<&'a pomme_item::ItemStackData>,
+}
+
+/// `ItemEntityRenderer.renderMultipleFromCount`: the copies of a stack under
+/// `base`.
+#[allow(clippy::too_many_arguments)]
+fn emit_item_cluster(
+    infos: &mut Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo>,
+    render_assets: &crate::world::block::render_assets::BlockRenderAssets,
+    item: ClusterItem,
+    base: glam::Mat4,
+    ground_transform: glam::Mat4,
+    z_size: f32,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
     use crate::renderer::pipelines::item_entity::ItemRenderInfo;
     use crate::util::JavaRandom;
 
-    let bob = (age_f / 10.0 + bob_offset).sin() * 0.1 + 0.1;
-    let spin = age_f / 20.0 + bob_offset;
-    let copies = stack_render_count(count);
-    // hover = bob + (-modelBoundingBox.minY) + 0.0625
-    let hover_y = bob - min_y + 0.0625;
-
-    let base = glam::Mat4::from_translation(anchor_rel_pos + glam::Vec3::new(0.0, hover_y, 0.0))
-        * glam::Mat4::from_rotation_y(spin);
+    let copies = stack_render_count(item.count);
     // Dropped item entities are not LivingEntity owners in vanilla, so a
     // `team` tint source falls back to the JSON default here.
     let tints: std::sync::Arc<[u32]> = render_assets
-        .item_tint_palette(item_name, item_stack, None)
+        .item_tint_palette(item.name, item.stack, None)
         .into();
-    let name: std::sync::Arc<str> = item_name.into();
+    let name: std::sync::Arc<str> = item.name.into();
     let mut push = |copy_offset: glam::Mat4| {
         infos.push(ItemRenderInfo {
             item_name: name.clone(),
@@ -5688,11 +6782,12 @@ fn emit_item_copies(
             tints: tints.clone(),
             model_matrix: base * copy_offset * ground_transform,
             light,
+            overlay: NO_OVERLAY,
         });
     };
 
     // ItemClusterRenderState.getSeedForItemStack: registry id + damage value.
-    let mut rng = JavaRandom::new(item_stack_seed(item_id, damage));
+    let mut rng = JavaRandom::new(item_stack_seed(item.id, item.damage));
     let mut jitter = |spread: f32| (rng.next_float() * 2.0 - 1.0) * spread;
 
     if z_size > 0.0625 {
@@ -5741,9 +6836,13 @@ fn moving_block_renders(
         let mut mesh = |state, cell, base| {
             renders.push(crate::renderer::chunk::moving_blocks::MovingBlockRender {
                 origin,
-                mesh: game
-                    .mesh_dispatcher
-                    .mesh_moving_block(&game.chunk_store, state, cell, base),
+                mesh: game.mesh_dispatcher.mesh_moving_block(
+                    &game.chunk_store,
+                    state,
+                    cell,
+                    cell,
+                    base,
+                ),
             });
         };
         let progress = moving.progress(partial_tick);
@@ -5798,11 +6897,78 @@ fn shadow_casters(
     entities.chain(items).collect()
 }
 
+/// Vanilla `VaultRenderer`: a vault's display item, spinning in its cage.
+fn vault_item_render_infos(
+    game: &GameState,
+    world_light: &WorldLight,
+    renderer: &mut Renderer,
+    eye: glam::DVec3,
+    anchor: glam::DVec3,
+    partial_tick: f32,
+) -> Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo> {
+    use pomme_registry::Registry;
+    /// `BlockEntityRenderer.getViewDistance`.
+    const VIEW_DISTANCE: f64 = 64.0;
+    let mut infos = Vec::new();
+    for (pos, be) in game.chunk_store.block_entities.near(eye, VIEW_DISTANCE) {
+        let Some(vault) = &be.vault else { continue };
+        let Some(stack) = &vault.item else { continue };
+        if pos.center().distance_squared(eye) >= VIEW_DISTANCE * VIEW_DISTANCE {
+            continue;
+        }
+        let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+        if game.block_registry.block_state_data(state).id() != "vault" {
+            continue;
+        }
+        let name = crate::player::inventory::item_resource_name(stack.kind);
+        let Some(model) = dropped_item_model(renderer, &name, Some(stack)) else {
+            continue;
+        };
+        let (ground_transform, _, z_size) = dropped_item_geometry(renderer, &model);
+        let damage = stack
+            .component::<pomme_item::components::Damage>()
+            .map_or(0, |component| component.amount);
+        let origin = (pos.corner() - anchor).as_vec3();
+        let base = glam::Mat4::from_translation(origin + glam::Vec3::new(0.5, 0.4, 0.5))
+            * glam::Mat4::from_rotation_y(vault.spin(partial_tick).to_radians());
+        emit_item_cluster(
+            &mut infos,
+            renderer.render_assets(),
+            ClusterItem {
+                name: &model,
+                id: stack.kind.to_u32(),
+                damage,
+                count: stack.count,
+                stack: Some(stack),
+            },
+            base,
+            ground_transform,
+            z_size,
+            block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
+            None,
+        );
+    }
+    infos
+}
+
+/// A dropped stack's mesh key, its mesh built; none when it draws nothing.
+fn dropped_item_model(
+    renderer: &mut Renderer,
+    name: &str,
+    stack: Option<&pomme_item::ItemStackData>,
+) -> Option<String> {
+    let model = renderer
+        .render_assets()
+        .model_key(name, stack, &DROPPED_ITEM)?;
+    renderer.ensure_item_mesh(&model);
+    Some(model)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_item_render_infos(
     entity_store: &crate::entity::ItemEntityStore,
     world_light: &WorldLight,
-    renderer: &Renderer,
+    renderer: &mut Renderer,
     camera_pos: glam::DVec3,
     anchor: glam::DVec3,
     partial_tick: f32,
@@ -5818,11 +6984,14 @@ fn build_item_render_infos(
     for item in entity_store.visible_items(camera_pos, 64.0) {
         let age_f = item.age as f32 + partial_tick;
         let lerped = item.prev_position.lerp(item.position, partial_tick as f64);
-        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &item.item_name);
+        let Some(model) = dropped_item_model(renderer, &item.item_name, item.stack.as_ref()) else {
+            continue;
+        };
+        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,
             renderer.render_assets(),
-            &item.item_name,
+            &model,
             item.item_id,
             item.damage,
             item.count,
@@ -5842,11 +7011,15 @@ fn build_item_render_infos(
     // pickup.
     for pickup in entity_store.active_pickups(partial_tick) {
         let age_f = pickup.age as f32 + partial_tick;
-        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &pickup.item_name);
+        let Some(model) = dropped_item_model(renderer, &pickup.item_name, pickup.stack.as_ref())
+        else {
+            continue;
+        };
+        let (ground_transform, min_y, z_size) = dropped_item_geometry(renderer, &model);
         emit_item_copies(
             &mut infos,
             renderer.render_assets(),
-            &pickup.item_name,
+            &model,
             pickup.item_id,
             pickup.damage,
             pickup.count,
@@ -5878,7 +7051,9 @@ struct EntityExtras {
     flap: f32,
     flap_speed: f32,
     body_transform: Option<glam::Mat4>,
+    white_overlay_progress: f32,
     render_offset: glam::DVec3,
+    armor_stand: crate::renderer::entity_model::ArmorStandPose,
     nose_wobble_speed: f32,
     is_angry: bool,
     tail_angle: f32,
@@ -5896,20 +7071,34 @@ struct EntityExtras {
     feeding_anim: f32,
     animate_tail: bool,
     tentacle_angle: f32,
+    squish: f32,
     bat_elapsed_secs: Option<f32>,
     sniffer: crate::renderer::entity_model::SnifferAnims,
     allay: crate::renderer::entity_model::AllayAnims,
     copper_golem: crate::renderer::entity_model::CopperGolemAnims,
     llama_decor: Option<crate::renderer::pipelines::entity_renderer::LlamaDecor>,
+    happy_ghast_harness: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
+    saddle: Option<crate::renderer::pipelines::entity_renderer::ArmorRenderInfo>,
+    happy_ghast: crate::renderer::entity_model::HappyGhastAnims,
     bee: crate::renderer::entity_model::BeeAnims,
     fox: crate::renderer::entity_model::FoxAnims,
     axolotl: crate::renderer::entity_model::AxolotlAnims,
     panda: crate::renderer::entity_model::PandaAnims,
     armadillo: crate::renderer::entity_model::ArmadilloAnims,
     goat: crate::renderer::entity_model::GoatAnims,
+    ender_dragon: crate::renderer::entity_model::EnderDragonAnims,
+    /// A renderer's own yaw, in place of the interpolated body yaw.
+    body_y_rot_deg: Option<f32>,
+    wither: crate::renderer::entity_model::WitherAnims,
     parrot: crate::renderer::entity_model::ParrotAnims,
     dolphin_moving: bool,
     turtle: crate::renderer::entity_model::TurtleAnims,
+    piglin: crate::renderer::entity_model::PiglinAnims,
+    illager: crate::renderer::entity_model::IllagerAnims,
+    ravager: crate::renderer::entity_model::RavagerAnims,
+    creaking: crate::renderer::entity_model::CreakingAnims,
+    warden: crate::renderer::entity_model::WardenAnims,
+    breeze: crate::renderer::entity_model::BreezeAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -5921,8 +7110,14 @@ const SLOT0_TINTS: [Option<[f32; 4]>; MAX_OVERLAYS] = {
     tints
 };
 
+const SLOT01_TINTS: [Option<[f32; 4]>; MAX_OVERLAYS] = {
+    let mut tints = SLOT0_TINTS;
+    tints[1] = Some(WHITE_TINT);
+    tints
+};
+
 /// An `AbstractSkullBlock` item, which `LivingEntityRenderer` wears as a head.
-fn is_skull(item: &azalea_inventory::ItemStack) -> bool {
+fn is_skull(item: &pomme_item::ItemStack) -> bool {
     item.as_present().is_some_and(|d| {
         matches!(
             crate::player::inventory::item_resource_name(d.kind).as_str(),
@@ -5937,15 +7132,116 @@ fn is_skull(item: &azalea_inventory::ItemStack) -> bool {
     })
 }
 
-/// Slot-0 overlay picked by a 1-based id (0 draws nothing), as
-/// (`overlay_tints`, `overlay_variants`).
-fn slot0_overlay(id: u32) -> ([Option<[f32; 4]>; MAX_OVERLAYS], [u32; MAX_OVERLAYS]) {
-    let tints = if id != 0 {
+/// The first overlay slot, untinted, when `shown`; no overlays otherwise.
+fn slot0_tints(shown: bool) -> [Option<[f32; 4]>; MAX_OVERLAYS] {
+    if shown {
         SLOT0_TINTS
     } else {
         [None; MAX_OVERLAYS]
-    };
-    (tints, [id.saturating_sub(1), 0, 0, 0])
+    }
+}
+
+/// Slot-0 overlay picked by a 1-based id (0 draws nothing), as
+/// (`overlay_tints`, `overlay_variants`).
+fn slot0_overlay(id: u32) -> ([Option<[f32; 4]>; MAX_OVERLAYS], [u32; MAX_OVERLAYS]) {
+    (slot0_tints(id != 0), [id.saturating_sub(1), 0, 0, 0, 0])
+}
+
+/// `EntityGetter.hasNearbyAlivePlayer`'s players.
+fn spawner_players(game: &GameState) -> Vec<DVec3> {
+    let local = (!game.dead && !is_spectator(game.player.game_mode)).then(|| *game.player.position);
+    let others = game
+        .entity_store
+        .living
+        .values()
+        .filter(|e| {
+            e.entity_type == EntityKind::Player && e.health > 0.0 && !game.tab_list.is_spectator(e)
+        })
+        .map(|e| *e.position);
+    local.into_iter().chain(others).collect()
+}
+
+fn spawner_renders(
+    game: &GameState,
+    world_light: &WorldLight,
+    partial_tick: f32,
+    eye: DVec3,
+) -> Vec<EntityRenderInfo> {
+    game.chunk_store
+        .block_entities
+        .near(eye, BLOCK_ENTITY_VIEW_DISTANCE)
+        .filter_map(|(&pos, be)| {
+            let spawner = be.spawner.as_ref()?;
+            // TODO: a spawner showing an entity that isn't a mob (an item,
+            // TNT, a minecart) draws an empty cage.
+            let kind = spawner
+                .display
+                .filter(|kind| *kind != EntityKind::Player && is_living_mob(kind))?;
+            if pos.center().distance_squared(eye) >= BLOCK_ENTITY_VIEW_DISTANCE.powi(2) {
+                return None;
+            }
+            let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+            if game.block_registry.block_state_data(state).id() != "spawner" {
+                return None;
+            }
+            let entity = spawner.display_entity(|| {
+                let mut entity = LivingEntity::new(
+                    kind,
+                    Position::new(0.0, 0.0, 0.0),
+                    LookDirection::new(0.0, 0.0),
+                    Uuid::nil(),
+                );
+                entity.apply_spawn_data(&spawner.display_data, &game.registries);
+                entity
+            });
+            let extras = entity_extras(
+                0,
+                entity,
+                partial_tick,
+                game.sky_state.game_time as i64,
+                game.recipe_book.item_tags(),
+            );
+            let pose = spawner::body_transform(
+                spawner.spin_degrees(partial_tick),
+                living_entity_dimensions(entity),
+            );
+            Some(EntityRenderInfo {
+                position: (pos.corner() + spawner::ENTITY_OFFSET).into(),
+                entity_kind: kind,
+                is_baby: entity.is_baby,
+                armor: entity.armor.clone(),
+                main_hand: main_hand_kind(entity),
+                held_items: held_items(entity),
+                body_y_rot_deg: 0.0,
+                body_transform: Some(pose * extras.body_transform.unwrap_or(Mat4::IDENTITY)),
+                variant_index: extras.variant_index,
+                overlay_tints: extras.overlay_tints,
+                overlay_variants: extras.overlay_variants,
+                base_tint: extras.base_tint.unwrap_or(WHITE_TINT),
+                light: block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
+                ..Default::default()
+            })
+        })
+        .collect()
+}
+
+fn main_hand_kind(entity: &LivingEntity) -> Option<ItemKind> {
+    entity
+        .equipment(EquipmentSlot::Mainhand)
+        .map(ItemStack::kind)
+}
+
+/// `ArmedEntityRenderState`'s right then left hand items.
+fn held_items(entity: &LivingEntity) -> [Option<ItemStackData>; 2] {
+    [true, false].map(|right| entity.item_held_by_arm(right).and_then(held_stack))
+}
+
+fn tick_spawners(game: &mut GameState, camera_pos: DVec3) {
+    let players = spawner_players(game);
+    for pos in game.chunk_store.block_entities.tick_spawners(&players) {
+        let at = pos.corner() + dvec3(fastrand::f64(), fastrand::f64(), fastrand::f64());
+        game.particle_store.add_spawner_particles(at, camera_pos);
+    }
 }
 
 fn entity_extras(
@@ -5953,12 +7249,37 @@ fn entity_extras(
     e: &crate::entity::LivingEntity,
     alpha: f32,
     game_time: i64,
+    item_tags: &crate::recipe::ItemTags,
 ) -> EntityExtras {
     match e.entity_type {
         EntityKind::Cow | EntityKind::Mooshroom => EntityExtras {
             variant_index: e.variant,
             ..Default::default()
         },
+        EntityKind::ArmorStand => {
+            let stand = &e.armor_stand;
+            // `ArmorStandRenderer.setupRotations`: a hit wobbles it for five
+            // ticks.
+            let wiggle = (game_time - stand.last_hit) as f32 + alpha;
+            EntityExtras {
+                armor_stand: crate::renderer::entity_model::ArmorStandPose {
+                    poses: stand.poses,
+                    show_arms: stand.show_arms(),
+                    show_base_plate: stand.show_base_plate(),
+                    y_rot_deg: lerp_angle(
+                        e.prev_look_dir.y_rot_deg(),
+                        e.look_dir.y_rot_deg(),
+                        alpha,
+                    ),
+                },
+                body_transform: (wiggle < 5.0).then(|| {
+                    glam::Mat4::from_rotation_y(
+                        ((wiggle / 1.5 * std::f32::consts::PI).sin() * 3.0).to_radians(),
+                    )
+                }),
+                ..Default::default()
+            }
+        }
         EntityKind::Chicken => EntityExtras {
             variant_index: e.variant,
             flap: e.prev_flap.lerp(e.flap, alpha),
@@ -5974,10 +7295,12 @@ fn entity_extras(
             ..Default::default()
         },
         // Always-visible slot-0 overlay (spider eyes, drowned/stray clothing).
-        EntityKind::Spider | EntityKind::Drowned | EntityKind::Stray => EntityExtras {
-            overlay_tints: SLOT0_TINTS,
-            ..Default::default()
-        },
+        EntityKind::Spider | EntityKind::CaveSpider | EntityKind::Drowned | EntityKind::Stray => {
+            EntityExtras {
+                overlay_tints: SLOT0_TINTS,
+                ..Default::default()
+            }
+        }
         EntityKind::Enderman => EntityExtras {
             overlay_tints: SLOT0_TINTS,
             // Vanilla `EndermanRenderer.getRenderOffset`: per-frame gaussian
@@ -5999,6 +7322,11 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::SulfurCube => sulfur_cube_extras(e, alpha),
+        EntityKind::MagmaCube => EntityExtras {
+            squish: cube_squish(e, alpha),
+            body_transform: Some(cube_size_and_squish(e, alpha, true)),
+            ..Default::default()
+        },
         EntityKind::Allay => EntityExtras {
             allay: crate::renderer::entity_model::AllayAnims {
                 dancing: e.allay.dancing,
@@ -6089,6 +7417,91 @@ fn entity_extras(
             ..Default::default()
         },
         EntityKind::Panda => panda_extras(e, alpha),
+        // `AbstractHoglinRenderer.extractRenderState`.
+        EntityKind::Hoglin | EntityKind::Zoglin => EntityExtras {
+            golem_attack_ticks: e.golem_attack_ticks.into(),
+            ..Default::default()
+        },
+        // `RavagerRenderer.extractRenderState`.
+        EntityKind::Ravager => EntityExtras {
+            ravager: crate::renderer::entity_model::RavagerAnims {
+                stunned_ticks: remaining_ticks(e.ravager.stunned_ticks(), alpha),
+                attack_ticks: remaining_ticks(e.golem_attack_ticks, alpha),
+                roar_animation: e.ravager.roar_animation(alpha),
+            },
+            ..Default::default()
+        },
+        EntityKind::EnderDragon => ender_dragon_extras(e, alpha),
+        // `PhantomRenderer.extractRenderState`, `setupRotations` and `scale`,
+        // and its `PhantomEyesLayer`.
+        EntityKind::Warden => warden_extras(e, alpha),
+        // `BreezeRenderer.extractRenderState` and its wind and eyes layers.
+        EntityKind::Breeze => {
+            let b = &e.breeze;
+            let clock = |start: Option<u32>| start.map(|start| anim_clock_secs(e, start, alpha));
+            EntityExtras {
+                breeze: crate::renderer::entity_model::BreezeAnims {
+                    idle: clock(b.idle_start()),
+                    shoot: clock(b.shoot_start()),
+                    slide: clock(b.slide_start()),
+                    slide_back: clock(b.slide_back_start()),
+                    inhale: clock(b.inhale_start()),
+                    long_jump: clock(b.long_jump_start()),
+                },
+                overlay_tints: SLOT01_TINTS,
+                ..Default::default()
+            }
+        }
+        // `CreakingRenderer.extractRenderState` and its eyes layer.
+        EntityKind::Creaking => {
+            let c = &e.creaking;
+            let clock = |start: Option<u32>| start.map(|start| anim_clock_secs(e, start, alpha));
+            EntityExtras {
+                creaking: crate::renderer::entity_model::CreakingAnims {
+                    attack: clock(c.attack_start()),
+                    invulnerability: clock(c.invulnerability_start()),
+                    death: clock(c.death_start()),
+                    can_move: c.can_move(),
+                    eyes_glowing: c.eyes_glowing(),
+                },
+                overlay_tints: slot0_tints(c.eyes_glowing()),
+                ..Default::default()
+            }
+        }
+        EntityKind::Phantom => EntityExtras {
+            overlay_tints: SLOT0_TINTS,
+            flap: crate::app::phantom::flap_time(entity_id, e.age_in_ticks as f32 + alpha),
+            body_transform: Some(crate::renderer::entity_model::phantom_body_transform(
+                e.view_look(alpha).x_rot_deg(),
+                e.phantom_size,
+            )),
+            ..Default::default()
+        },
+        EntityKind::Wither => wither_extras(e, alpha),
+        // `GhastRenderer` and `VexRenderer.getTextureLocation`.
+        EntityKind::Ghast | EntityKind::Vex => EntityExtras {
+            variant_index: e.is_charging as u32,
+            ..Default::default()
+        },
+        EntityKind::HappyGhast => happy_ghast_extras(e, item_tags),
+        EntityKind::Piglin | EntityKind::PiglinBrute | EntityKind::ZombifiedPiglin => {
+            EntityExtras {
+                piglin: piglin_anims(e, alpha, item_tags),
+                ..Default::default()
+            }
+        }
+        kind if crate::entity::is_illager(kind) => EntityExtras {
+            illager: illager_anims(e, alpha),
+            ..Default::default()
+        },
+        // `StriderRenderer.extractRenderState` and `getTextureLocation`.
+        EntityKind::Strider => EntityExtras {
+            variant_index: e.is_suffocating as u32,
+            saddle: e
+                .equipment(EquipmentSlot::Saddle)
+                .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
+            ..Default::default()
+        },
         EntityKind::Parrot => parrot_extras(e, alpha),
         EntityKind::Sniffer => EntityExtras {
             sniffer: sniffer_anims(e, alpha),
@@ -6104,25 +7517,15 @@ fn entity_extras(
             hop_elapsed_secs: e.hop_anim_start.map(|s| anim_clock_secs(e, s, alpha)),
             ..Default::default()
         },
-        // Charged-creeper aura overlay (slot 0) only when powered.
-        EntityKind::Creeper if e.powered => EntityExtras {
-            overlay_tints: SLOT0_TINTS,
-            ..Default::default()
-        },
+        EntityKind::Creeper => creeper_extras(e, alpha),
         _ if crate::entity::is_boat(e.entity_type) => {
             let boat = &e.boat_sim;
             EntityExtras {
                 // `BoatRenderer.submitTypeAdditions`: the water patch, unless
                 // the boat is under water.
-                overlay_tints: if boat.is_under_water() {
-                    Default::default()
-                } else {
-                    SLOT0_TINTS
-                },
+                overlay_tints: slot0_tints(!boat.is_under_water()),
                 body_transform: Some(crate::renderer::entity_model::boat_body_transform(
-                    boat.hurt_time as f32 - alpha,
-                    boat.hurt_dir,
-                    (boat.damage - alpha).max(0.0),
+                    boat.hurt.wobble_degrees(alpha),
                     boat.bubble_angle(alpha),
                     boat.is_under_water(),
                 )),
@@ -6130,6 +7533,251 @@ fn entity_extras(
             }
         }
         _ => EntityExtras::default(),
+    }
+}
+
+/// Vanilla `WitherBossRenderer.extractRenderState`, `getTextureLocation`
+/// and `scale` (2, shrinking while invulnerable), and `WitherArmorLayer`
+/// while powered.
+fn wither_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
+    let w = &e.wither;
+    let invulnerable = if w.invulnerable_ticks > 0 {
+        w.invulnerable_ticks as f32 - alpha
+    } else {
+        0.0
+    };
+    let ticks = invulnerable.floor() as i32;
+    let plain_texture = ticks <= 0 || ticks <= 80 && ticks / 5 % 2 == 1;
+    let scale = 2.0 - invulnerable / 220.0 * 0.5;
+    EntityExtras {
+        variant_index: u32::from(!plain_texture),
+        wither: crate::renderer::entity_model::WitherAnims {
+            x_head_rots: w.x_rot_heads,
+            y_head_rots: w.y_rot_heads,
+        },
+        overlay_tints: slot0_tints(crate::entity::wither::is_powered(e.health, e.max_health)),
+        body_transform: Some(glam::Mat4::from_scale(glam::Vec3::splat(scale))),
+        ..Default::default()
+    }
+}
+
+/// Vanilla `PiglinRenderer.extractRenderState` with `Piglin.getArmPose` and
+/// `PiglinBrute.getArmPose`; a zombified piglin keeps the `DEFAULT` pose.
+fn piglin_anims(
+    e: &crate::entity::LivingEntity,
+    alpha: f32,
+    item_tags: &crate::recipe::ItemTags,
+) -> crate::renderer::entity_model::PiglinAnims {
+    use pomme_registry::builtin::{DataComponentKind, ItemKind};
+
+    use crate::renderer::entity_model::PiglinArmPose;
+    let held = |slot| e.equipment(slot).and_then(|stack| stack.as_present());
+    let (main, off) = (held(EquipmentSlot::Mainhand), held(EquipmentSlot::Offhand));
+    // `AbstractPiglin.isHoldingMeleeWeapon`.
+    let melee = e.aggressive && main.is_some_and(|d| d.has_component(DataComponentKind::Tool));
+    let arm_pose = match e.entity_type {
+        EntityKind::PiglinBrute if melee => PiglinArmPose::AttackingWithMeleeWeapon,
+        EntityKind::Piglin if e.is_dancing => PiglinArmPose::Dancing,
+        EntityKind::Piglin if off.is_some_and(|d| item_tags.is_tagged("piglin_loved", d.kind)) => {
+            PiglinArmPose::AdmiringItem
+        }
+        EntityKind::Piglin if melee => PiglinArmPose::AttackingWithMeleeWeapon,
+        EntityKind::Piglin if e.is_charging_crossbow => PiglinArmPose::CrossbowCharge,
+        // `isHolding(Items.CROSSBOW) &&
+        // CrossbowItem.isCharged(getWeaponItem())`.
+        EntityKind::Piglin
+            if e.is_holding(ItemKind::Crossbow)
+                && main
+                    .and_then(|d| d.component::<pomme_item::components::ChargedProjectiles>())
+                    .is_some_and(|charged| !charged.items.is_empty()) =>
+        {
+            PiglinArmPose::CrossbowHold
+        }
+        _ => PiglinArmPose::Default,
+    };
+    armed_anims(e, alpha, arm_pose)
+}
+
+/// Vanilla `IllagerRenderer.extractRenderState` with each illager's
+/// `getArmPose`.
+// TODO: a casting spellcaster's `ENTITY_EFFECT` hand particles
+// (`SpellcasterIllager.tick`; no entity effect particle yet).
+fn illager_anims(
+    e: &crate::entity::LivingEntity,
+    alpha: f32,
+) -> crate::renderer::entity_model::IllagerAnims {
+    use pomme_registry::builtin::ItemKind;
+
+    use crate::renderer::entity_model::IllagerArmPose as Pose;
+    // `SpellcasterIllager.isCastingSpell`.
+    let casting = e.spell_id > 0;
+    let arm_pose = match e.entity_type {
+        EntityKind::Pillager if e.is_charging_crossbow => Pose::CrossbowCharge,
+        EntityKind::Pillager if e.is_holding(ItemKind::Crossbow) => Pose::CrossbowHold,
+        EntityKind::Pillager if e.aggressive => Pose::Attacking,
+        EntityKind::Pillager => Pose::Neutral,
+        EntityKind::Vindicator if e.aggressive => Pose::Attacking,
+        EntityKind::Evoker | EntityKind::Illusioner if casting => Pose::Spellcasting,
+        EntityKind::Vindicator | EntityKind::Evoker if e.is_celebrating => Pose::Celebrating,
+        EntityKind::Illusioner if e.aggressive => Pose::BowAndArrow,
+        _ => Pose::Crossed,
+    };
+    armed_anims(e, alpha, arm_pose)
+}
+
+/// Vanilla `WardenRenderer.extractRenderState`, and its emissive layers'
+/// alphas as the overlay tints; a layer at most `1.0E-5` is skipped, and all
+/// of them while it's invisible.
+fn warden_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
+    let w = &e.warden;
+    let clock = |start: Option<u32>| start.map(|start| anim_clock_secs(e, start, alpha));
+    let warden = crate::renderer::entity_model::WardenAnims {
+        tendril: w.tendril_animation(alpha),
+        heart: w.heart_animation(alpha),
+        roar: clock(w.roar_start()),
+        sniff: clock(w.sniff_start()),
+        emerge: clock(w.emerge_start()),
+        digging: clock(w.digging_start()),
+        attack: clock(w.attack_start()),
+        sonic_boom: clock(w.sonic_boom_start()),
+    };
+    let alphas =
+        crate::renderer::entity_model::warden_layer_alphas(e.age_in_ticks as f32 + alpha, &warden);
+    let mut overlay_tints = [None; MAX_OVERLAYS];
+    for (tint, layer_alpha) in overlay_tints.iter_mut().zip(alphas) {
+        *tint = (!e.is_invisible && layer_alpha > 1.0e-5).then_some([1.0, 1.0, 1.0, layer_alpha]);
+    }
+    EntityExtras {
+        warden,
+        overlay_tints,
+        ..Default::default()
+    }
+}
+
+/// Vanilla `GuardianRenderer.extractRenderState`: what its eye watches (its
+/// attack target, else the camera entity) and the beam to its target.
+fn guardian_anims(
+    e: &crate::entity::LivingEntity,
+    partial: f32,
+    game: &GameState,
+    camera_eye: Option<glam::DVec3>,
+) -> crate::renderer::entity_model::GuardianAnims {
+    use crate::renderer::entity_model::{GuardianAnims, GuardianBeam};
+    if !crate::entity::is_guardian(e.entity_type) {
+        return GuardianAnims::default();
+    }
+    // The attack target's middle and eye, as `GuardianRenderer.getPosition`
+    // and `getEyePosition` find them.
+    let target = (e.guardian.attack_target != 0)
+        .then(|| {
+            let id = e.guardian.attack_target;
+            if id == game.player.entity_id {
+                let pos = game
+                    .player
+                    .prev_position
+                    .lerp(game.player.position, f64::from(partial));
+                Some((
+                    *pos + glam::DVec3::Y * game.player.height() * 0.5,
+                    *pos + glam::DVec3::Y * f64::from(game.player.target_eye_height()),
+                ))
+            } else {
+                let target = game.entity_store.living.get(&id)?;
+                let pos = target
+                    .prev_position
+                    .lerp(target.position, f64::from(partial));
+                let height = crate::entity::living_entity_dimensions(target).height;
+                Some((
+                    *pos + glam::DVec3::Y * f64::from(height) * 0.5,
+                    *target.eye_position(partial),
+                ))
+            }
+        })
+        .flatten();
+    let eye = *e.eye_position(partial);
+    let look_at = if e.guardian.attack_target != 0 {
+        target.map(|(_, target_eye)| target_eye)
+    } else {
+        camera_eye
+    };
+    GuardianAnims {
+        spikes: e.guardian.spikes(partial),
+        tail: e.guardian.tail(partial),
+        look: look_at.map(|look_at| (eye, look_at, e.view_look(partial).as_vec().as_dvec3())),
+        beam: target.map(|(middle, _)| GuardianBeam {
+            vector: (middle - eye).as_vec3(),
+            eye_height: (eye.y - e.prev_position.lerp(e.position, f64::from(partial)).y) as f32,
+            time: e.guardian.attack_time(partial),
+            scale: e.guardian.attack_scale(e.entity_type, partial),
+        }),
+    }
+}
+
+/// `ArmedEntityRenderState`'s main arm and use clock, with the renderer's
+/// `arm_pose`.
+fn armed_anims<P>(
+    e: &crate::entity::LivingEntity,
+    alpha: f32,
+    arm_pose: P,
+) -> crate::renderer::entity_model::ArmedAnims<P> {
+    crate::renderer::entity_model::ArmedAnims {
+        arm_pose,
+        left_handed: e.left_handed,
+        ticks_using_item: e.use_item_ticks.map_or(0.0, |ticks| ticks as f32 + alpha),
+    }
+}
+
+/// Vanilla `HappyGhastRenderer.extractRenderState`, its
+/// `SimpleEquipmentLayer` (any equippable body item with an asset) and
+/// `RopesLayer.submit` (a leash holder in a harness).
+fn happy_ghast_extras(
+    e: &crate::entity::LivingEntity,
+    item_tags: &crate::recipe::ItemTags,
+) -> EntityExtras {
+    let body = e.equipment(EquipmentSlot::Body);
+    let ropes = e.is_leash_holder
+        && body
+            .and_then(|stack| stack.as_present())
+            .is_some_and(|d| item_tags.is_tagged("harnesses", d.kind));
+    EntityExtras {
+        happy_ghast_harness: body
+            .and_then(crate::renderer::pipelines::entity_renderer::equipment_render_info),
+        happy_ghast: crate::renderer::entity_model::HappyGhastAnims {
+            has_body_item: body.is_some(),
+            is_ridden: e.is_vehicle,
+        },
+        overlay_tints: slot0_tints(ropes),
+        ..Default::default()
+    }
+}
+
+/// Vanilla `EnderDragonRenderer.extractRenderState` and `submit`'s pose:
+/// turned by the yaw 7 ticks back and pitched by the climb, then pushed a
+/// block forward.
+fn ender_dragon_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
+    use crate::renderer::entity_model::{DRAGON_HISTORY, EnderDragonAnims};
+    let d = &e.ender_dragon;
+    let partial = if e.health <= 0.0 { 0.0 } else { alpha };
+    let history = std::array::from_fn::<_, DRAGON_HISTORY, _>(|delay| {
+        d.history.get_lerped(delay as i32, partial)
+    });
+    let climb = (history[5].y - history[10].y) as f32;
+    EntityExtras {
+        ender_dragon: EnderDragonAnims {
+            flap_time: lerp(alpha, d.prev_flap_time, d.flap_time),
+            history,
+            is_landing_or_taking_off: d.is_landing_or_taking_off(),
+            is_sitting: d.is_sitting(),
+            distance_to_egg: d.distance_to_egg,
+        },
+        // `entity_matrix` turns by 180 minus this: vanilla's `-yr`.
+        body_y_rot_deg: Some(180.0 + history[7].y_rot),
+        // The eyes.
+        overlay_tints: SLOT0_TINTS,
+        body_transform: Some(
+            glam::Mat4::from_rotation_x((climb * 10.0).to_radians())
+                * glam::Mat4::from_translation(glam::Vec3::Z),
+        ),
+        ..Default::default()
     }
 }
 
@@ -6380,6 +8028,54 @@ fn copper_golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExt
     }
 }
 
+/// The block a mob's block layer draws (`extractRenderState`): an
+/// enderman's carried block, a mooshroom's mushroom
+/// (`MushroomCow.Variant.getBlockState`), a snow golem's carved pumpkin.
+fn layer_block(
+    e: &crate::entity::LivingEntity,
+    table: crate::world::block::BlockStateTable,
+) -> Option<pomme_block::BlockState> {
+    match e.entity_type {
+        EntityKind::Enderman => e.carried_block.and_then(|id| table.try_state(id)),
+        EntityKind::Mooshroom => {
+            let mushroom = if e.variant == 1 {
+                "brown_mushroom"
+            } else {
+                "red_mushroom"
+            };
+            table.state_with(mushroom, &[])
+        }
+        EntityKind::SnowGolem if e.has_pumpkin => {
+            table.state_with("carved_pumpkin", &[("facing", "north")])
+        }
+        _ => None,
+    }
+}
+
+/// Vanilla `CreeperRenderer.scale` and `getWhiteOverlayProgress`: a lit
+/// creeper wobbles as it swells and flashes white, and a charged one wears
+/// its aura (slot 0).
+fn creeper_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
+    let swelling = e.creeper.swelling(alpha);
+    let wobble = 1.0 + crate::physics::movement::mth_sin(swelling * 100.0) * swelling * 0.01;
+    let g = swelling.clamp(0.0, 1.0);
+    let g = g * g * g * g;
+    let width = (1.0 + g * 0.4) * wobble;
+    let height = (1.0 + g * 0.1) / wobble;
+    EntityExtras {
+        overlay_tints: slot0_tints(e.powered),
+        body_transform: Some(glam::Mat4::from_scale(glam::Vec3::new(
+            width, height, width,
+        ))),
+        white_overlay_progress: if (swelling * 10.0) as i32 % 2 == 0 {
+            0.0
+        } else {
+            swelling.clamp(0.5, 1.0)
+        },
+        ..Default::default()
+    }
+}
+
 /// Vanilla `SulfurCubeRenderer.scale`: a carried block stops the squish and
 /// hides the inner cube, and a lit fuse swells it like primed TNT. A skull in
 /// the body or head slot only hides the inner cube.
@@ -6394,9 +8090,8 @@ fn sulfur_cube_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtr
     } else {
         0.0
     };
-    // `TntRenderer.getSwellAmount`.
     let swell = if fuse > 0.0 && fuse < 10.0 {
-        1.0 + (1.0 - fuse / 10.0).clamp(0.0, 1.0).powi(4) * 0.3
+        1.0 + super::non_living::tnt_swell_amount(fuse)
     } else {
         1.0
     };
@@ -6417,21 +8112,36 @@ fn sulfur_cube_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtr
     }
 }
 
-/// Vanilla `AbstractCubeMobRenderer.applySizeAndSquish` plus
-/// `downscaleSlightly` (0.999 shrink + a 0.001 drop that tucks the inner body
-/// under the shell surface; vanilla's +0.001 is in flipped space = down).
+/// `AbstractCubeMobRenderer.downscaleSlightly` (0.999 shrink + a 0.001 drop
+/// that tucks the inner body under the shell surface; vanilla's +0.001 is in
+/// flipped space = down), then `applySizeAndSquish`.
 fn cube_body_transform(e: &crate::entity::LivingEntity, alpha: f32, squishes: bool) -> glam::Mat4 {
-    let squish = if squishes {
-        e.prev_squish + (e.squish - e.prev_squish) * alpha
-    } else {
-        0.0
-    };
+    glam::Mat4::from_scale(glam::Vec3::splat(0.999))
+        * glam::Mat4::from_translation(glam::Vec3::new(0.0, -0.001, 0.0))
+        * cube_size_and_squish(e, alpha, squishes)
+}
+
+/// Vanilla `SlimeRenderState.squish`: `lerp(partialTick, oSquish, squish)`.
+fn cube_squish(e: &crate::entity::LivingEntity, alpha: f32) -> f32 {
+    e.prev_squish + (e.squish - e.prev_squish) * alpha
+}
+
+/// Vanilla `AbstractCubeMobRenderer.applySizeAndSquish`.
+fn cube_size_and_squish(e: &crate::entity::LivingEntity, alpha: f32, squishes: bool) -> glam::Mat4 {
+    let squish = if squishes { cube_squish(e, alpha) } else { 0.0 };
     let size = e.slime_size as f32;
     let ss = squish / (size * 0.5 + 1.0);
     let w = 1.0 / (ss + 1.0);
-    glam::Mat4::from_scale(glam::Vec3::splat(0.999))
-        * glam::Mat4::from_translation(glam::Vec3::new(0.0, -0.001, 0.0))
-        * glam::Mat4::from_scale(glam::Vec3::new(w * size, size / w, w * size))
+    glam::Mat4::from_scale(glam::Vec3::new(w * size, size / w, w * size))
+}
+
+/// A countdown's remaining ticks at `alpha`, zero once it has run out.
+fn remaining_ticks(ticks: u8, alpha: f32) -> f32 {
+    if ticks > 0 {
+        f32::from(ticks) - alpha
+    } else {
+        0.0
+    }
 }
 
 /// Iron golem: `IronGolemRenderer.setupRotations` body sway, the punch /
@@ -6447,11 +8157,7 @@ fn golem_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
     };
     let (overlay_tints, overlay_variants) = slot0_overlay(crack_level);
     EntityExtras {
-        golem_attack_ticks: if e.golem_attack_ticks > 0 {
-            e.golem_attack_ticks as f32 - alpha
-        } else {
-            0.0
-        },
+        golem_attack_ticks: remaining_ticks(e.golem_attack_ticks, alpha),
         golem_offer_flower_ticks: e.golem_offer_flower_ticks as u32,
         // +-6.5 degree roll in step with the walk cycle.
         body_transform: (e.walk_speed(alpha) >= 0.01).then(|| {
@@ -6531,7 +8237,7 @@ fn fish_extras(e: &crate::entity::LivingEntity, alpha: f32) -> EntityExtras {
             extras.variant_index = shape as u32;
             extras.base_tint = Some(dye_color_tint(((v >> 16) & 0xFF) as u8));
             extras.overlay_tints[shape] = Some(dye_color_tint(((v >> 24) & 0xFF) as u8));
-            extras.overlay_variants = [pattern, pattern, 0, 0];
+            extras.overlay_variants = [pattern, pattern, 0, 0, 0];
         }
         _ => {}
     }
@@ -6707,6 +8413,7 @@ fn villager_like_extras(e: &crate::entity::LivingEntity, type_hat_table: &[u8; 7
             kind as u32,
             (profession as u32).saturating_sub(1),
             e.villager_level.clamp(1, 5) - 1,
+            0,
         ],
         ..Default::default()
     }
@@ -6715,8 +8422,8 @@ fn villager_like_extras(e: &crate::entity::LivingEntity, type_hat_table: &[u8; 7
 fn sheep_eat_scales(eat_tick: u8, prev_eat_tick: u8, alpha: f32) -> (f32, f32) {
     use std::f32::consts::PI;
 
-    // Mirrors vanilla Sheep.java:127-149. Linear-blend previous and current tick
-    // first so the head dip is smooth between server ticks.
+    // Mirrors vanilla Sheep.java:127-149. Linear-blend previous and current
+    // tick first so the head dip is smooth between server ticks.
     let interp = prev_eat_tick as f32 + (eat_tick as f32 - prev_eat_tick as f32) * alpha;
     let pos_scale = if interp <= 0.0 {
         0.0
@@ -6754,7 +8461,7 @@ fn sky_partial_tick(core: &AppCore) -> f32 {
 
 /// Vanilla `LightmapRenderStateExtractor.extract`, which samples the
 /// attribute probe at the frame's partial tick.
-/// TODO: night vision, darkness, boss fog and the lightning and end flashes.
+/// TODO: night vision, darkness, boss fog and the end flash.
 fn lightmap_info(game: &GameState, brightness: f32, partial_tick: f32) -> LightmapInfo {
     let attributes = game.environment_probe.at(partial_tick);
     let with = |rgb: glam::Vec3, w: f32| rgb.extend(w).to_array();
@@ -6771,9 +8478,20 @@ fn lightmap_info(game: &GameState, brightness: f32, partial_tick: f32) -> Lightm
 mod tests {
     use super::{
         MeshGate, detached_distance, has_red_overlay, scroll_wheel, section_bit, section_bits,
-        tick_block_light_flicker, ticks_to_run,
+        tick_block_light_flicker, ticks_to_run, vehicle_chain,
     };
     use crate::app::TICK_RATE;
+
+    /// The chain climbs from a rider to its root vehicle, and a loop stops
+    /// after as many steps as there are riders.
+    #[test]
+    fn vehicle_chains_climb_to_the_root() {
+        let stack = std::collections::HashMap::from([(1, 2), (2, 3)]);
+        assert_eq!(vehicle_chain(&stack, 1).collect::<Vec<_>>(), [2, 3]);
+        assert_eq!(vehicle_chain(&stack, 3).count(), 0);
+        let looped = std::collections::HashMap::from([(1, 2), (2, 1)]);
+        assert_eq!(vehicle_chain(&looped, 1).count(), 2);
+    }
 
     #[test]
     fn owed_ticks_run_and_keep_the_residual() {
@@ -6813,7 +8531,8 @@ mod tests {
 
     #[test]
     fn block_light_flicker_stays_within_its_steady_bound() {
-        // Each step adds under 0.1 before the 0.9 decay, so it never passes 0.9.
+        // Each step adds under 0.1 before the 0.9 decay, so it never passes
+        // 0.9.
         let mut flicker = 0.0;
         for _ in 0..100_000 {
             flicker = tick_block_light_flicker(flicker);
@@ -6910,4 +8629,193 @@ mod debug_release_tests {
             );
         }
     }
+}
+
+/// `ItemPickupParticle.updatePosition`'s target on collector `id`: halfway
+/// up to its eyes. `None` when the client doesn't have it.
+pub(crate) fn pickup_target(
+    player: &crate::player::LocalPlayer,
+    entities: &crate::entity::EntityStore,
+    id: i32,
+) -> Option<Position> {
+    let (feet, eye) = if id == player.entity_id {
+        (player.position, player.eye_pos())
+    } else {
+        let entity = entities.living.get(&id)?;
+        (entity.position, entity.eye_position(1.0))
+    };
+    Some(feet.lerp(eye, 0.5))
+}
+
+/// `Entity.getRootVehicle`: the bottom of `id`'s stack, or `id` itself.
+pub(crate) fn root_vehicle(vehicle_of: &HashMap<i32, i32>, id: i32) -> i32 {
+    vehicle_chain(vehicle_of, id).last().unwrap_or(id)
+}
+
+/// The vehicles `id` rides, nearest first, bounded against a malformed loop.
+fn vehicle_chain(vehicle_of: &HashMap<i32, i32>, mut id: i32) -> impl Iterator<Item = i32> + '_ {
+    std::iter::from_fn(move || {
+        id = *vehicle_of.get(&id)?;
+        Some(id)
+    })
+    .take(vehicle_of.len())
+}
+
+/// What a projectile can hit this tick (`canBeHitByProjectile`): every
+/// alive, pickable entity, with the vehicle it rides at the root.
+fn hit_targets(game: &GameState) -> Vec<crate::entity::non_living::HitTarget> {
+    use crate::entity::non_living::HitTarget;
+    let vehicle_of = game.every_rider_vehicle();
+    let root = |id: i32| root_vehicle(&vehicle_of, id);
+    let mut targets = Vec::new();
+    if !crate::player::is_spectator(game.player.game_mode) && !game.dead {
+        targets.push(HitTarget {
+            id: game.player.entity_id,
+            position: *game.player.position,
+            aabb: game.player.bounding_box(),
+            root: root(game.player.entity_id),
+            is_player: true,
+            takes_arrow: false,
+            deflects_arrows: false,
+            wind_charges_pass: false,
+        });
+    }
+    for (&id, e) in &game.entity_store.living {
+        let boat = crate::entity::is_boat(e.entity_type);
+        if (boat || e.health > 0.0) && e.is_pickable() && !game.tab_list.is_spectator(e) {
+            targets.push(HitTarget {
+                id,
+                position: *e.position,
+                aabb: crate::entity::living_entity_aabb(e),
+                root: root(id),
+                is_player: e.entity_type == EntityKind::Player,
+                // `VehicleEntity.hurtClient` and `RemotePlayer.hurtClient`.
+                takes_arrow: boat || e.entity_type == EntityKind::Player,
+                deflects_arrows: DEFLECTS_PROJECTILES.contains(&e.entity_type),
+                wind_charges_pass: false,
+            });
+        }
+    }
+    for (id, e) in game.non_living_store.entities() {
+        if e.can_be_hit_by_projectile() {
+            targets.push(HitTarget {
+                id,
+                position: *e.position,
+                aabb: e
+                    .bounding_box()
+                    .unwrap_or_else(|| e.dimensions_box(*e.position)),
+                root: root(id),
+                is_player: false,
+                takes_arrow: e.hurt_client(),
+                deflects_arrows: false,
+                wind_charges_pass: crate::entity::non_living::is_wind_charge(e.kind)
+                    || e.kind == EntityKind::EndCrystal,
+            });
+        }
+    }
+    // `Level.getEntities` lists dragon parts after the section entities.
+    for (id, position, aabb) in game.entity_store.dragon_parts() {
+        targets.push(HitTarget {
+            id,
+            position,
+            aabb,
+            root: root(id),
+            is_player: false,
+            takes_arrow: false,
+            deflects_arrows: false,
+            wind_charges_pass: false,
+        });
+    }
+    targets
+}
+
+/// The non-living entities' client tick, after the item entities'; the ids
+/// it discarded.
+fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
+    use crate::entity::non_living::OrbTarget;
+    // `ExperienceOrb.followNearbyPlayer` skips spectators.
+    let local = (!crate::player::is_spectator(game.player.game_mode)).then(|| OrbTarget {
+        id: game.player.entity_id,
+        position: *game.player.position,
+        eye_height: f64::from(game.player.target_eye_height()),
+        dead: game.dead,
+    });
+    let players: Vec<_> = local
+        .into_iter()
+        .chain(
+            game.entity_store
+                .living
+                .iter()
+                .filter(|(_, e)| {
+                    e.entity_type == EntityKind::Player && !game.tab_list.is_spectator(e)
+                })
+                .map(|(&id, e)| OrbTarget {
+                    id,
+                    position: *e.position,
+                    eye_height: f64::from(e.player_eye_height()),
+                    dead: e.health <= 0.0,
+                }),
+        )
+        .collect();
+    let player_id = game.player.entity_id;
+    let player = crate::entity::non_living::TridentOwner {
+        eye: *game.player.eye_pos(),
+        is_player: true,
+        alive: !game.dead,
+        width: f64::from(crate::entity::dimensions::EntityDimensions::of(EntityKind::Player).width),
+    };
+    let living = &game.entity_store.living;
+    let owner_of = |id: i32| {
+        if id == player_id {
+            return Some(player);
+        }
+        living
+            .get(&id)
+            .map(|e| crate::entity::non_living::TridentOwner {
+                eye: *e.eye_position(1.0),
+                is_player: e.entity_type == EntityKind::Player,
+                alive: e.health > 0.0,
+                width: f64::from(
+                    crate::entity::dimensions::EntityDimensions::of(e.entity_type).width,
+                ),
+            })
+    };
+    let local_player = &game.player;
+    let entities = &game.entity_store;
+    let pickup_target_of = |id: i32| pickup_target(local_player, entities, id);
+    let targets = hit_targets(game);
+    // Players' scoreboard names, for their teams.
+    let player_name = |id: i32| {
+        if id == player_id {
+            Some(crate::entity::glowing::scoreboard_name(
+                &game.tab_list,
+                local_uuid,
+                Some(local_uuid),
+            ))
+        } else {
+            living.get(&id).map(|e| e.scoreboard_name(&game.tab_list))
+        }
+    };
+    let teams_allow_damage =
+        |attacker: i32, target: i32| match (player_name(attacker), player_name(target)) {
+            (Some(attacker), Some(target)) => {
+                game.scoreboard.teams_allow_damage(&attacker, &target)
+            }
+            _ => true,
+        };
+    let world = crate::entity::non_living::TickWorld {
+        chunks: &game.chunk_store,
+        block_state_table: game.block_registry.block_state_table(),
+        tags: game.block_registry.tags(),
+        players: &players,
+        owner_of: &owner_of,
+        pickup_target_of: &pickup_target_of,
+        targets: &targets,
+        teams_allow_damage: &teams_allow_damage,
+    };
+    let discarded = game.non_living_store.tick(&world);
+    for _ in 0..game.non_living_store.rockets_attached_to(player_id) {
+        game.player.firework_boost();
+    }
+    discarded
 }

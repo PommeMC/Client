@@ -2,11 +2,10 @@
 # and prismarine blend between theirs. Screenshots a few ticks apart differ on
 # the blocks.
 
-[[step]]
-wait_ms = 2000
+deterministic = false
 
 [[step]]
-chat = "/time set 6000"
+wait_ms = 2000
 
 [[step]]
 chat = "/gamemode spectator"
