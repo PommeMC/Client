@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use pomme_item::components::{BannerPatterns, DyeColor, PotDecorations};
+use pomme_protocol::registries::native_block_name;
 use pomme_registry::data::DecoratedPotPatternKey;
 use pomme_registry::{DataRegistry, DataRegistryKey, Holder, Identifier};
 use serde::Deserialize;
@@ -342,6 +343,18 @@ impl Direction {
             Direction::South => [0, 0, 1],
             Direction::West => [-1, 0, 0],
             Direction::East => [1, 0, 0],
+        }
+    }
+
+    /// Vanilla `Direction.getRotation`: turns up onto this direction.
+    pub fn rotation(self) -> Quat {
+        match self {
+            Direction::Down => Quat::from_rotation_x(PI),
+            Direction::Up => Quat::IDENTITY,
+            Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
+            Direction::South => Quat::from_rotation_x(FRAC_PI_2),
+            Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
+            Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
         }
     }
 
@@ -1916,11 +1929,21 @@ fn for_each_blockstate(
 ) {
     // Vanilla BlockStateModelLoader instantiates each definition low-to-high,
     // replacing only states supplied by that layer. No native directory bypass.
-    for (name, contents) in bundle.blockstates() {
+    for (name, contents) in native_blockstates(bundle.blockstates()) {
         if let Ok(blockstate) = serde_json::from_str::<BlockstateFile>(contents) {
             callback(name, &blockstate);
         }
     }
+}
+
+/// An older version's assets name a renamed block as it did, so its file is
+/// keyed by the native name, unless that has one of its own.
+fn native_blockstates(files: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    files.iter().filter_map(|(name, contents)| {
+        let native = native_block_name(name);
+        let shadowed = native != name && files.iter().any(|(other, _)| other == native);
+        (!shadowed).then_some((native, contents.as_str()))
+    })
 }
 
 fn extract_default_model_ref(blockstate: &BlockstateFile) -> Option<&ModelRef> {
@@ -3521,6 +3544,32 @@ mod tests {
         assert!(baked.trees.contains_key("pack:good"));
         assert!(baked.trees.contains_key("pack:nothing"));
         assert!(!baked.trees.contains_key("pack:bad_tint"));
+    }
+
+    #[test]
+    fn old_blockstate_files_take_the_native_name_unless_it_has_its_own() {
+        let files = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|&name| (name.to_owned(), name.to_owned()))
+                .collect()
+        };
+        let keyed = |files: &[(String, String)]| -> Vec<(String, String)> {
+            native_blockstates(files)
+                .map(|(name, file)| (name.to_owned(), file.to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            keyed(&files(&["chain", "grass"])),
+            [
+                ("iron_chain".to_owned(), "chain".to_owned()),
+                ("short_grass".to_owned(), "grass".to_owned())
+            ]
+        );
+        assert_eq!(
+            keyed(&files(&["grass", "short_grass"])),
+            [("short_grass".to_owned(), "short_grass".to_owned())]
+        );
     }
 
     /// The missing model bakes as a full cube.

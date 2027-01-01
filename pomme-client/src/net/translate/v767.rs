@@ -156,3 +156,24 @@ pub(super) fn translate_player_input(old_id: u32, payload: &[u8]) -> Vec<Vec<u8>
     out.push((bits >> 4) & 3); // jump, shift
     vec![out]
 }
+
+/// Rewrites serverbound `use_item_on` for 1.21.1, dropping the
+/// `worldBorderHit` bool 1.21.2 appended to the block hit after `inside`.
+pub(super) fn translate_use_item_on(old_id: u32, payload: &[u8]) -> Vec<Vec<u8>> {
+    let rewrite = || {
+        let mut cur = Cursor::new(payload);
+        varint_span(&mut cur)?; // hand
+        advance(&mut cur, 8)?; // block pos
+        varint_span(&mut cur)?; // direction
+        advance(&mut cur, 13)?; // cursor floats, inside
+        let border_at = cur.position() as usize;
+        let sequence = payload.get(border_at + 1..)?;
+
+        let mut out = Vec::with_capacity(payload.len() + 4);
+        wire::write_varint(&mut out, old_id);
+        out.extend_from_slice(&payload[..border_at]);
+        out.extend_from_slice(sequence);
+        Some(out)
+    };
+    rewrite().into_iter().collect()
+}

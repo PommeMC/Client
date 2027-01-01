@@ -10,6 +10,7 @@ pub mod distant;
 pub mod entity_outline;
 pub mod entity_renderer;
 pub mod entity_shadow;
+pub mod fire_overlay;
 pub mod gui_item;
 pub mod gui_item_atlas;
 pub mod hand;

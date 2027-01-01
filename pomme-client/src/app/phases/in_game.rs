@@ -23,7 +23,7 @@ use crate::benchmark::{
 };
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
-use crate::entity::light::entity_light;
+use crate::entity::light::{entity_light, is_on_fire};
 use crate::entity::minecart::is_minecart;
 use crate::entity::{
     EntityStore, ItemEntityStore, LivingEntity, is_container_entity, is_living_mob, lerp_angle,
@@ -400,6 +400,7 @@ pub struct GameState {
     pub ambient_light: f32,
     /// The current dimension's `default_clock`, whose ticks are its day time.
     pub default_clock: Option<String>,
+    pub fixed_time: Option<u64>,
     /// The level is superflat (`ClientLevelData.isFlat`).
     pub flat: bool,
     pub clocks: crate::world::clock::ClientClocks,
@@ -512,9 +513,11 @@ impl Drop for GameState {
 }
 
 impl GameState {
-    /// The day time is the dimension's default clock.
+    /// The day time is the dimension's default clock, unless it is fixed.
     pub fn sync_day_time(&mut self) {
-        self.sky_state.day_time = self.clocks.total_ticks(self.default_clock.as_deref());
+        self.sky_state.day_time = self
+            .fixed_time
+            .unwrap_or_else(|| self.clocks.total_ticks(self.default_clock.as_deref()));
     }
 
     /// The mob a spectator views the world from, if it's one the client knows.
@@ -748,6 +751,7 @@ impl GameState {
             cardinal_light: Default::default(),
             ambient_light: 0.0,
             default_clock: None,
+            fixed_time: None,
             flat: false,
             clocks: Default::default(),
             environment: Default::default(),
@@ -1026,16 +1030,17 @@ impl GameState {
     }
 
     /// Boxes the player collides with (`Level.getEntityCollisions`): boats
-    /// other than its own (`AbstractBoat.canBeCollidedWith`).
-    // TODO: shulkers and happy ghasts collide too.
+    /// and shulkers, other than its own vehicle and who rides along.
     pub fn collidable_entity_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
+        let vehicle = self.riding_vehicle_id;
+        let riders = vehicle.and_then(|id| self.vehicle_passengers.get(&id));
         self.entity_store
             .living
             .iter()
-            .filter(|&(&id, e)| {
-                Some(id) != self.riding_vehicle_id && crate::entity::is_boat(e.entity_type)
+            .filter(|(id, _)| {
+                Some(**id) != vehicle && !riders.is_some_and(|riders| riders.contains(id))
             })
-            .map(|(_, e)| crate::entity::boat::boat_aabb(e))
+            .filter_map(|(_, e)| crate::entity::solid_box(e))
             .collect()
     }
 
@@ -1066,19 +1071,8 @@ impl GameState {
             .entity_store
             .living
             .iter()
-            .filter(|&(&id, e)| {
-                id != boat_id
-                    && !passengers.is_some_and(|p| p.contains(&id))
-                    && (crate::entity::is_boat(e.entity_type)
-                        || crate::entity::is_pushable(e, self.tab_list.is_spectator(e)))
-            })
-            .map(|(_, e)| {
-                if crate::entity::is_boat(e.entity_type) {
-                    crate::entity::boat::boat_aabb(e)
-                } else {
-                    EntityDimensions::of(e.entity_type).make_bounding_box(*e.position)
-                }
-            })
+            .filter(|(id, _)| **id != boat_id && !passengers.is_some_and(|p| p.contains(id)))
+            .filter_map(|(_, e)| crate::entity::boat_collider(e, self.tab_list.is_spectator(e)))
             .collect();
         // `AbstractMinecart.isPushable`.
         boxes.extend(
@@ -1090,7 +1084,7 @@ impl GameState {
                 .map(|(_, e)| EntityDimensions::of(e.kind).make_bounding_box(*e.position)),
         );
         if let Some(boat) = self.entity_store.living.get(&boat_id) {
-            let bounding_box = crate::entity::boat::boat_aabb(boat);
+            let bounding_box = crate::entity::standing_box(boat);
             boxes.extend(
                 self.world_border
                     .collision_boxes(*boat.position, &bounding_box)
@@ -1439,7 +1433,7 @@ impl GameState {
                 .bundle_selection
                 .filter(|(m, _, _)| *m == menu)
                 .map(|(_, slot, selected)| (slot, selected)),
-            sound: None,
+            ..Default::default()
         }
     }
 
@@ -1577,9 +1571,7 @@ impl GameState {
         connection: &ConnectionHandle,
     ) -> bool {
         let input = InputKey::Keyboard(code);
-        if bindings.matches(Action::DebugModifier, &input)
-            || bindings.matches(Action::ToggleOverlay, &input)
-        {
+        if bindings.is_debug_modifier_or_overlay(code) {
             // Consumed, but acts on release so chords can suppress it.
             return true;
         }
@@ -2711,6 +2703,26 @@ fn toggle_bundle_selection(
     send_bundle_selection(sender, slot + packet_offset, selected);
 }
 
+/// Vanilla `BundleMouseActions.unselectedBundleItem`, if `slot` holds a bundle.
+fn unselect_bundle(
+    game: &mut GameState,
+    sender: &crate::net::sender::PacketSender,
+    menu: i32,
+    slot: u16,
+    packet_offset: u16,
+) {
+    if is_bundle_slot(game, slot) {
+        toggle_bundle_selection(
+            game,
+            sender,
+            menu,
+            slot,
+            packet_offset,
+            crate::ui::bundle::NO_SELECTION,
+        );
+    }
+}
+
 fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
     game.menu_slots()
         .get(usize::from(slot))
@@ -2756,13 +2768,12 @@ fn bundle_slot_hover(
     scroll: (f32, f32),
     (cursor, sw, sh, gs): ((f32, f32), f32, f32, f32),
 ) -> bool {
-    use crate::ui::bundle::{self, NO_SELECTION};
+    use crate::ui::bundle;
     if let Some((menu, slot, _)) = game.bundle_hovered
         && menu == menu_id
         && Some(slot) != hovered
-        && is_bundle_slot(game, slot)
     {
-        toggle_bundle_selection(game, sender, menu_id, slot, packet_offset, NO_SELECTION);
+        unselect_bundle(game, sender, menu_id, slot, packet_offset);
     }
     game.bundle_hovered = hovered.map(|slot| (menu_id, slot, is_bundle_slot(game, slot)));
 
@@ -3039,14 +3050,12 @@ fn crafter_slot_clicked(
             container_id: c.id,
             new_state: enable,
         });
-    // `player.playSound`: a local sound at the player, in the players source.
-    audio.play_world_sound(
-        &crate::audio::SoundRef::event("ui.button.click"),
-        crate::audio::CATEGORY_PLAYERS,
-        game.player.position,
+    crate::app::core::play_player_sound(
+        audio,
+        &game.player,
+        "ui.button.click",
         0.4,
         if enable { 1.0 } else { 0.75 },
-        fastrand::u64(..),
     );
 }
 
@@ -3557,7 +3566,7 @@ pub fn update_game(
     core.audio.set_volumes(core.menu.category_volumes());
     core.audio.set_subtitles_enabled(core.menu.show_subtitles);
 
-    gfx.renderer.set_vsync(core.menu.vsync);
+    gfx.renderer.set_vsync(core.vsync());
     gfx.renderer
         .set_menu_blur_radius(core.menu.menu_background_blurriness);
     gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());
@@ -3591,7 +3600,6 @@ pub fn update_game(
             &mut core.menu,
             connection,
         ) {
-            core.input.unclick(code);
             core.apply_cursor_grab(&gfx.window, Some(game));
         }
         game.on_key_released(code, &core.input, connection);
@@ -3966,15 +3974,13 @@ pub fn update_game(
     // HUD, entities/player, held item, clouds, or weather — and skipping them
     // also keeps the measured frame times honest.
     let benchmark_running = game.chunk_load_bench.is_some();
-    // Underwater overlay (vanilla ScreenEffectRenderer.submitWater): part of
-    // the 3D pass in vanilla, so it shows even with the GUI hidden, but not
-    // while sleeping.
-    if !benchmark_running
+    // Vanilla ScreenEffectRenderer's water and fire: part of the 3D pass, so
+    // they show even with the GUI hidden, but not while sleeping.
+    let screen_effects = !benchmark_running
         && gfx.renderer.is_first_person()
         && !crate::player::is_spectator(game.player.game_mode)
-        && !game.player.is_sleeping()
-        && game.player.eyes_in_water
-    {
+        && !game.player.is_sleeping();
+    if screen_effects && game.player.eyes_in_water {
         hud::build_underwater_overlay(
             &mut elements,
             sw,
@@ -3983,6 +3989,9 @@ pub fn update_game(
             game.player.look_dir.y_rot_deg(),
             game.player.look_dir.x_rot_deg(),
         );
+    }
+    if screen_effects && is_on_fire(EntityKind::Player, game.player.on_fire) {
+        elements.push(MenuElement::FireOverlay);
     }
     if !benchmark_running && !game.hide_gui {
         // Vanilla Hud.extractCameraOverlays: vignette, pumpkin, and portal
@@ -5127,16 +5136,7 @@ pub fn update_game(
                 ClickOperation::Swap(click) => click.source_slot,
                 _ => continue,
             };
-            if is_bundle_slot(game, slot) {
-                toggle_bundle_selection(
-                    game,
-                    &connection.packet_tx,
-                    menu_id,
-                    slot,
-                    0,
-                    crate::ui::bundle::NO_SELECTION,
-                );
-            }
+            unselect_bundle(game, &connection.packet_tx, menu_id, slot, 0);
         }
         send_container_clicks(game, connection, &core.audio, ops);
 
@@ -5244,7 +5244,12 @@ pub fn update_game(
             effects,
             &mut bundle,
         );
+        let unselected = bundle.unselected;
         game.finish_bundle_click(0, bundle, &core.audio);
+        if let Some(slot) = unselected {
+            let packet_offset = game.creative_state.bundle_packet_offset();
+            unselect_bundle(game, &connection.packet_tx, 0, slot, packet_offset);
+        }
         if let Some(lines) = effect_tooltip {
             crate::ui::common::push_tooltip_lines(&mut elements, cursor, sw, sh, gs, lines);
         }
@@ -5626,6 +5631,7 @@ pub fn update_game(
                     creaking: extras.creaking,
                     warden: extras.warden,
                     breeze: extras.breeze,
+                    shulker: extras.shulker,
                     arrow_shake: 0.0,
                     bite_progress: 0.0,
                     crystal_shows_bottom: true,
@@ -6133,6 +6139,7 @@ pub fn update_game(
                             .and(be.skull)
                             .map(|animation| animation.value(partial_tick)),
                         head_skin,
+                        bell_rotation: be.bell.map(|bell| bell.rotation(partial_tick)),
                     },
                 ))
             })
@@ -6933,7 +6940,6 @@ fn vault_item_render_infos(
     anchor: glam::DVec3,
     partial_tick: f32,
 ) -> Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo> {
-    use pomme_registry::Registry;
     /// `BlockEntityRenderer.getViewDistance`.
     const VIEW_DISTANCE: f64 = 64.0;
     let mut infos = Vec::new();
@@ -6947,35 +6953,55 @@ fn vault_item_render_infos(
         if game.block_registry.block_state_data(state).id() != "vault" {
             continue;
         }
-        let name = crate::player::inventory::item_resource_name(stack.kind);
-        let Some(model) = dropped_item_model(renderer, &name, Some(stack)) else {
-            continue;
-        };
-        let (ground_transform, _, z_size) = dropped_item_geometry(renderer, &model);
-        let damage = stack
-            .component::<pomme_item::components::Damage>()
-            .map_or(0, |component| component.amount);
         let origin = (pos.corner() - anchor).as_vec3();
         let base = glam::Mat4::from_translation(origin + glam::Vec3::new(0.5, 0.4, 0.5))
             * glam::Mat4::from_rotation_y(vault.spin(partial_tick).to_radians());
-        emit_item_cluster(
+        push_stack_cluster(
             &mut infos,
-            renderer.render_assets(),
-            ClusterItem {
-                name: &model,
-                id: stack.kind.to_u32(),
-                damage,
-                count: stack.count,
-                stack: Some(stack),
-            },
+            renderer,
+            stack,
             base,
-            ground_transform,
-            z_size,
             block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
             None,
         );
     }
     infos
+}
+
+/// `ItemEntityRenderer.submitMultipleFromCount` of `stack` under `base`.
+pub(super) fn push_stack_cluster(
+    infos: &mut Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo>,
+    renderer: &mut Renderer,
+    stack: &pomme_item::ItemStackData,
+    base: glam::Mat4,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
+    use pomme_registry::Registry;
+    let name = crate::player::inventory::item_resource_name(stack.kind);
+    let Some(model) = dropped_item_model(renderer, &name, Some(stack)) else {
+        return;
+    };
+    let (ground_transform, _, z_size) = dropped_item_geometry(renderer, &model);
+    let damage = stack
+        .component::<pomme_item::components::Damage>()
+        .map_or(0, |component| component.amount);
+    emit_item_cluster(
+        infos,
+        renderer.render_assets(),
+        ClusterItem {
+            name: &model,
+            id: stack.kind.to_u32(),
+            damage,
+            count: stack.count,
+            stack: Some(stack),
+        },
+        base,
+        ground_transform,
+        z_size,
+        light,
+        outline_color,
+    );
 }
 
 /// A dropped stack's mesh key, its mesh built; none when it draws nothing.
@@ -7126,6 +7152,7 @@ struct EntityExtras {
     creaking: crate::renderer::entity_model::CreakingAnims,
     warden: crate::renderer::entity_model::WardenAnims,
     breeze: crate::renderer::entity_model::BreezeAnims,
+    shulker: crate::renderer::entity_model::ShulkerAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -7240,7 +7267,12 @@ fn spawner_renders(
                 main_hand: main_hand_kind(entity),
                 held_items: held_items(entity),
                 body_y_rot_deg: 0.0,
-                body_transform: Some(pose * extras.body_transform.unwrap_or(Mat4::IDENTITY)),
+                body_transform: Some(
+                    pose * Mat4::from_rotation_y(
+                        -extras.body_y_rot_deg.unwrap_or_default().to_radians(),
+                    ) * extras.body_transform.unwrap_or(Mat4::IDENTITY),
+                ),
+                shulker: extras.shulker,
                 variant_index: extras.variant_index,
                 overlay_tints: extras.overlay_tints,
                 overlay_variants: extras.overlay_variants,
@@ -7479,6 +7511,25 @@ fn entity_extras(
                 ..Default::default()
             }
         }
+        // `ShulkerRenderer.extractRenderState` and `setupRotations`, which
+        // turns by the body yaw plus 180. The head turns by the raw yaws.
+        EntityKind::Shulker => EntityExtras {
+            variant_index: e.variant,
+            render_offset: e
+                .shulker
+                .render_offset(BlockPos::containing(*e.position), alpha),
+            body_y_rot_deg: Some(
+                lerp_angle(e.prev_body_y_rot_deg, e.body_y_rot_deg, alpha) + 180.0,
+            ),
+            body_transform: Some(crate::renderer::entity_model::shulker_body_transform(
+                e.shulker.attach_face,
+            )),
+            shulker: crate::renderer::entity_model::ShulkerAnims {
+                peek: e.shulker.peek_amount(alpha),
+                head_y_rot_deg: e.head_y_rot_deg - 180.0 - e.body_y_rot_deg,
+            },
+            ..Default::default()
+        },
         // `CreakingRenderer.extractRenderState` and its eyes layer.
         EntityKind::Creaking => {
             let c = &e.creaking;
@@ -8839,6 +8890,7 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
         pickup_target_of: &pickup_target_of,
         targets: &targets,
         teams_allow_damage: &teams_allow_damage,
+        game_time: game.sky_state.game_time,
     };
     let discarded = game.non_living_store.tick(&world);
     for _ in 0..game.non_living_store.rockets_attached_to(player_id) {

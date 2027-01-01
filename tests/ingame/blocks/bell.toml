@@ -1,0 +1,168 @@
+# A bell's body hangs still in each attachment, swings when powered or rung by
+# hand, and takes the breaking overlay.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/gamerule advance_time false"
+
+[[step]]
+chat = "/time set noon"
+
+[[step]]
+chat = "/tp @s 1551.5 -60 5.5 180 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1551, -61, 0] }
+timeout_ms = 30000
+
+# vanilla keeps a block entity's light stale when built into a fresh chunk
+[[step]]
+wait_ms = 6000
+
+[[step]]
+chat = "/setblock 1550 -58 1 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1552 -60 0 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1553 -60 1 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1555 -60 1 minecraft:stone"
+
+[[step]]
+chat = "/setblock 1548 -60 1 minecraft:bell[attachment=floor,facing=east]"
+
+[[step]]
+chat = "/setblock 1550 -59 1 minecraft:bell[attachment=ceiling,facing=east]"
+
+[[step]]
+chat = "/setblock 1552 -60 1 minecraft:bell[attachment=single_wall,facing=north]"
+
+[[step]]
+chat = "/setblock 1554 -60 1 minecraft:bell[attachment=double_wall,facing=east]"
+
+[[step]]
+expect = { block = "bell", at = [1554, -60, 1] }
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "bells"
+
+# before the redstone rings, so the sound can only be this click's
+[[step]]
+chat = "/tp @s 1550.5 -60 3.5 180 0"
+
+[[step]]
+expect = { player = { position = [1550.5, -60.0, 3.5] } }
+
+[[step]]
+look_at = [1550.5, -58.5, 1.5]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+
+[[step]]
+expect = { sound = "block.bell.use" }
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+screenshot = "rung"
+
+[[step]]
+wait_ticks = 60
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+expect = { player = { game_mode = 0 } }
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 5000
+
+[[step]]
+screenshot = "breaking"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1551.5 -60 5.5 180 0"
+
+[[step]]
+expect = { player = { position = [1551.5, -60.0, 5.5] } }
+
+[[step]]
+chat = "/setblock 1548 -60 0 minecraft:redstone_block"
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+screenshot = "powered"
+
+[[step]]
+wait_ticks = 60
+
+[[step]]
+chat = "/setblock 1548 -60 0 minecraft:air"
+
+[[step]]
+chat = "/setblock 1550 -59 0 minecraft:redstone_block"
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+screenshot = "ceiling_swing"
+
+[[step]]
+wait_ticks = 60
+
+[[step]]
+chat = "/setblock 1550 -59 0 minecraft:air"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "settled"
+
+[[step]]
+match_screenshots = ["bells", "settled"]
+
+# the bells first: they would drop as items with their supports
+[[step]]
+chat = "/fill 1548 -60 0 1555 -58 1 minecraft:air replace minecraft:bell"
+
+[[step]]
+chat = "/fill 1548 -60 0 1555 -58 1 minecraft:air"

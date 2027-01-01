@@ -1,0 +1,45 @@
+# A burning player sees flames over the lower view, held still here. Fire
+# resistance keeps the hurt tilt out of the shots and doesn't hide the flames.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+option = { gui_scale = 3 }
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/effect give @s fire_resistance 60 0 true"
+
+[[step]]
+chat = "/tp @s 1250.5 -60 0.5 180 10"
+
+[[step]]
+expect = { block = "grass_block", at = [1250, -61, 0] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 1250 -60 0 fire"
+
+[[step]]
+wait_ms = 2500
+
+[[step]]
+screenshot = "burning"
+
+[[step]]
+wait_ms = 350
+
+[[step]]
+screenshot = "burning_later"
+
+[[step]]
+match_screenshots = ["burning", "burning_later"]
+
+[[step]]
+chat = "/setblock 1250 -60 0 air"
+
+[[step]]
+chat = "/gamemode creative"

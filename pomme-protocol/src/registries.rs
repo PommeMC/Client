@@ -179,6 +179,15 @@ const RENAMED: &[(ClientRegistry, &str, &str)] = &[
     ),
 ];
 
+/// The native name of a block an older version knows by another, renamed
+/// along with its item.
+pub fn native_block_name(name: &str) -> &str {
+    RENAMED
+        .iter()
+        .find(|&&(registry, old, _)| registry == ClientRegistry::Item && old == name)
+        .map_or(name, |&(_, _, new)| new)
+}
+
 impl RegistryRemaps {
     /// Remaps from `protocol`'s id space to the native version's (for
     /// inbound packets), or `None` for versions without an embedded registry
