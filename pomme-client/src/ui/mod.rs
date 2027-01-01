@@ -15,6 +15,7 @@ pub mod death;
 pub mod debug_entries;
 pub mod effects_in_inventory;
 pub mod enchantment;
+pub mod focus_nav;
 pub mod font;
 pub mod friends;
 pub mod furnace;
@@ -44,3 +45,5 @@ pub mod world_list;
 
 pub mod bundle;
 pub mod sign_edit;
+pub mod structure_block_edit;
+pub mod test_instance_edit;

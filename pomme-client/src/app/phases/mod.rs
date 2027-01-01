@@ -28,6 +28,7 @@ pub mod lightning;
 pub mod non_living;
 pub mod saving;
 pub mod spawner;
+pub mod test_instance;
 
 pub struct Gfx {
     // Renderer must be dropped before window, as it holds Vulkan resources that

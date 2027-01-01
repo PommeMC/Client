@@ -1,0 +1,99 @@
+# A save-mode structure block's box with its air, barrier and light marks,
+# then its edit screen in save and load mode, and Cancel putting the mode back.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+option = { gui_scale = 2 }
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1500.5 -60 0.5 0 0"
+
+[[step]]
+expect = { player = { position = [1500.5, -60.0, 0.5] } }
+
+[[step]]
+chat = "/setblock 1500 -60 3 minecraft:structure_block[mode=save]{mode:\"SAVE\",name:\"pomme:box\",posX:1,posY:0,posZ:1,sizeX:3,sizeY:2,sizeZ:3,showair:1b}"
+
+[[step]]
+expect = { block = "structure_block", at = [1500, -60, 3], block_entity = "structure_block" }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 1502 -60 5 minecraft:barrier"
+
+[[step]]
+chat = "/setblock 1503 -59 6 minecraft:light"
+
+[[step]]
+chat = "/setblock 1501 -60 6 minecraft:structure_void"
+
+[[step]]
+expect = { block = "structure_void", at = [1501, -60, 6] }
+
+[[step]]
+expect = { terrain = "settled" }
+
+[[step]]
+look_at = [1502.0, -59.5, 5.5]
+
+[[step]]
+screenshot = "box"
+
+[[step]]
+look_at = [1500.5, -59.5, 3.0]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "StructureBlockEditScreen" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "save"
+
+[[step]]
+cursor_to_button = "Save"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { button = "LOAD" }
+
+[[step]]
+cursor = [2, 2]
+
+[[step]]
+screenshot = "load"
+
+[[step]]
+press = { action = "key.menu" }
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+screenshot = "cancelled"
+
+[[step]]
+chat = "/fill 1500 -60 3 1504 -58 7 minecraft:air"
+
+[[step]]
+option = { gui_scale = 0 }

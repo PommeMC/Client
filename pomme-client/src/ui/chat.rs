@@ -3245,6 +3245,11 @@ pub(crate) fn wrap_spans(
         }
     }
 
+    // `StringSplitter.splitLines`: a final newline leaves an empty line.
+    if chars.last().is_some_and(|(ch, _)| *ch == '\n') {
+        lines.push(Vec::new());
+    }
+
     lines.iter().map(|line| merge_chars(line)).collect()
 }
 
@@ -4015,6 +4020,13 @@ mod tests {
         let lines = wrap_spans(&[span("aaaaaaa", [1.0; 4])], 30.0, &width);
         let texts: Vec<String> = lines.iter().map(|l| line_text(l)).collect();
         assert_eq!(texts, vec!["aaa", "aaa", "a"]);
+    }
+
+    #[test]
+    fn wrap_spans_keeps_the_line_after_a_final_newline() {
+        let lines = wrap_spans(&[span("aa\n", [1.0; 4])], 50.0, &width);
+        let texts: Vec<String> = lines.iter().map(|l| line_text(l)).collect();
+        assert_eq!(texts, vec!["aa", ""]);
     }
 
     #[test]

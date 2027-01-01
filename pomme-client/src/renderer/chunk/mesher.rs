@@ -132,7 +132,7 @@ impl TerrainVertices {
     }
 
     /// The vanilla vertices, or `None` in a shader pack's format.
-    #[cfg(any(test, feature = "cpu-bench"))]
+    #[cfg(feature = "cpu-bench")]
     pub fn vanilla(&self) -> Option<&[PackedVertex]> {
         match self {
             Self::Vanilla(v) => Some(v),

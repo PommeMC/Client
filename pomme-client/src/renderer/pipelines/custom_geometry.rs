@@ -39,6 +39,8 @@ pub enum CustomTexture {
     EndSky,
     /// `TheEndGatewayRenderer.BEAM_LOCATION`.
     EndGatewayBeam,
+    /// `BeaconRenderer.BEAM_LOCATION`.
+    BeaconBeam,
     /// `EnderDragonRenderer.CRYSTAL_BEAM_LOCATION`.
     EndCrystalBeam,
     /// `GuardianRenderer.GUARDIAN_BEAM_LOCATION`.
@@ -70,10 +72,13 @@ pub enum CustomRender {
     /// `RenderTypes.lightning()`: the vertex colours added over the scene,
     /// drawn far to near.
     Lightning,
+    /// `RenderTypes.debugFilledBox()`: the bare vertex colours of a gizmo's
+    /// faces, both sides, blended without writing depth.
+    GizmoFill,
 }
 
 impl CustomRender {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Solid,
         Self::Cutout,
         Self::CutoutNoCull,
@@ -83,6 +88,7 @@ impl CustomRender {
         Self::Translucent,
         Self::BeamTranslucent,
         Self::Lightning,
+        Self::GizmoFill,
     ];
 
     fn is_portal(self) -> bool {
@@ -97,7 +103,7 @@ impl CustomRender {
     fn sorts(self) -> bool {
         matches!(
             self,
-            Self::Translucent | Self::BeamTranslucent | Self::Lightning
+            Self::Translucent | Self::BeamTranslucent | Self::Lightning | Self::GizmoFill
         )
     }
 }
@@ -141,7 +147,7 @@ struct Run {
 
 pub struct CustomGeometryPipeline {
     /// By `CustomRender`.
-    pipelines: [rhi::backend::RenderPipeline; 9],
+    pipelines: [rhi::backend::RenderPipeline; 10],
     pipeline_layout: rhi::backend::PipelineLayout,
     /// The portals': both their textures, and `GameTime` pushed.
     portal_layout: rhi::backend::PipelineLayout,
@@ -292,7 +298,11 @@ impl CustomGeometryPipeline {
         let guardian_beam = repeating(resource_id!(
             "minecraft:textures/entity/guardian/guardian_beam.png"
         ));
+        let beacon_beam = repeating(resource_id!(
+            "minecraft:textures/entity/beacon/beacon_beam.png"
+        ));
         self.textures.insert(CustomTexture::EndSky, end_sky);
+        self.textures.insert(CustomTexture::BeaconBeam, beacon_beam);
         self.textures.insert(CustomTexture::EndGatewayBeam, beam);
         self.textures
             .insert(CustomTexture::EndCrystalBeam, crystal_beam);
@@ -512,10 +522,12 @@ fn create_pipelines(
     targets: rhi::backend::PipelineTargets,
     layout: rhi::backend::PipelineLayout,
     portal_layout: rhi::backend::PipelineLayout,
-) -> [rhi::backend::RenderPipeline; 9] {
+) -> [rhi::backend::RenderPipeline; 10] {
     CustomRender::ALL.map(|render| {
         if render == CustomRender::Lightning {
             create_lightning_pipeline(device, targets, layout)
+        } else if render == CustomRender::GizmoFill {
+            create_gizmo_fill_pipeline(device, targets, layout)
         } else if render.is_portal() {
             create_portal_pipeline(device, targets, portal_layout, render)
         } else if render.is_beam() {
@@ -544,6 +556,30 @@ fn create_lightning_pipeline(
                 "lightning",
                 shader::include_shader!("custom_geometry.vert"),
                 shader::include_shader!("lightning.frag"),
+                &[CustomVertex::BUFFER],
+            )
+        },
+    )
+}
+
+/// `RenderPipelines.DEBUG_FILLED_BOX`.
+fn create_gizmo_fill_pipeline(
+    device: &rhi::backend::Device,
+    targets: rhi::backend::PipelineTargets,
+    layout: rhi::backend::PipelineLayout,
+) -> rhi::backend::RenderPipeline {
+    rhi::backend::create_render_pipeline(
+        device,
+        targets,
+        layout,
+        &rhi::RenderPipelineDesc {
+            depth: Some(rhi::DepthState::READ_ONLY),
+            blend: Some(rhi::BlendState::TRANSLUCENT),
+            cull_mode: rhi::CullMode::None,
+            ..rhi::RenderPipelineDesc::new(
+                "gizmo_fill",
+                shader::include_shader!("custom_geometry.vert"),
+                shader::include_shader!("gizmo_fill.frag"),
                 &[CustomVertex::BUFFER],
             )
         },

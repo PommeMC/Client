@@ -53,8 +53,6 @@ const SCROLL_RATE: f32 = 10.0;
 /// `Checkbox.getBoxSize`, and the gap to its label.
 const CHECKBOX_SIZE: f32 = LINE_H + 8.0;
 const CHECKBOX_SPACING: f32 = 4.0;
-/// `EditBox.DEFAULT_TEXT_COLOR`.
-const EDIT_TEXT: [f32; 4] = common::rgb(0xe0e0e0);
 /// `WaitingForResponseScreen.BUTTON_ACTIVE_AFTER`, in the client ticks the
 /// screen counts.
 const BUTTON_ACTIVE_AFTER: u32 = 5 * 20;
@@ -1884,38 +1882,20 @@ impl Draw<'_> {
             self.elements,
             info,
             shown,
-            Some(&[TextSpan::new(shown.to_owned(), EDIT_TEXT)]),
+            Some(&[TextSpan::new(shown.to_owned(), common::EDIT_TEXT)]),
             x,
             y,
             fs,
             gs,
             gs,
-            EDIT_TEXT,
+            common::EDIT_TEXT,
             None,
             wf,
         );
     }
 
-    /// `EditBox`: the bordered field with its scrolled text and caret.
     fn edit_box(&mut self, rect: [f32; 4], field: &TextFieldState, focused: bool, m: &Measure) {
-        let gs = self.gs;
-        self.field_box(rect, focused);
-        let fs = common::FONT_SIZE * gs;
-        let wf = |text: &str| (m.text)(text, fs);
-        // `EditBox.updateTextPosition` / `getInnerWidth`.
-        let inner_w = (rect[2] - 8.0) * gs;
-        let text_x = (rect[0] + 4.0) * gs;
-        let text_y = (rect[1] + (BUTTON_H - common::FONT_SIZE) / 2.0) * gs;
-        let info = field.render_info(inner_w, focused, &wf);
-        let shown = &field.value()[info.display_start..info.display_end];
-        self.elements.push(MenuElement::ScissorPush {
-            x: text_x,
-            y: rect[1] * gs,
-            w: inner_w,
-            h: rect[3] * gs,
-        });
-        self.field_text(&info, shown, text_x, text_y, fs, &wf);
-        self.elements.push(MenuElement::ScissorPop);
+        common::push_edit_box(self.elements, rect, self.gs, field, focused, m.text);
     }
 
     /// `MultiLineEditBox`: the wrapped lines inside the scrolled text area,

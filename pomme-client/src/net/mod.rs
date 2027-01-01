@@ -36,6 +36,7 @@ pub mod sender;
 mod session;
 mod sound_wire;
 pub mod stream;
+mod test_instance_wire;
 pub mod translate;
 mod waypoint_wire;
 #[cfg(test)]
@@ -153,6 +154,11 @@ pub enum NetworkEvent {
     /// The `minecraft:dialog` registry with its tags, sent with `Registries`
     /// and again whenever a tag update replaces the dialog tags.
     DialogRegistry(Arc<crate::ui::server_dialog::DialogRegistry>),
+    /// The answer to a test instance screen's action.
+    TestInstanceStatus {
+        status: Box<crate::chat_component::Component>,
+        size: Option<[i32; 3]>,
+    },
     ItemTags(crate::recipe::ItemTags),
     /// The painting variants `#minecraft:placeable` lists, by registry id.
     PlaceablePaintings(Vec<i32>),

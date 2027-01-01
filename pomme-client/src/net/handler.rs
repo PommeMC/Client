@@ -289,6 +289,14 @@ pub(crate) fn decode_raw_game_packet(
             super::border_wire::handle_raw_border_packet(packet_id, payload, event_tx),
         )
     })
+    .or_else(|| {
+        claimed(
+            "test_instance",
+            super::test_instance_wire::handle_raw_test_instance_packet(
+                packet_id, payload, event_tx,
+            ),
+        )
+    })
     .or_else(|| ignored(packet_id).then_some(("ignored", Ok(()))))
     .or_else(|| {
         claimed(
@@ -371,7 +379,6 @@ const IGNORED_PACKETS: &[&str] = &[
     "set_default_spawn_position",
     "store_cookie",
     "tag_query",
-    "test_instance_block_status",
     "transfer",
 ];
 
