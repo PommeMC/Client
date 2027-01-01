@@ -121,6 +121,10 @@ pub enum RendererError {
 struct PreparedMenu {
     /// A leading `EndPortalBackground`, drawn before the rest.
     portal: bool,
+    /// The leading `ScreenEffectRenderer` overlays, which go under the entity
+    /// outlines, unlike the rest.
+    water: MenuMesh,
+    fire: bool,
     /// The elements before the first blur marker, and whether it blurs in
     /// place.
     pre_blur: Option<(MenuMesh, bool)>,
@@ -139,6 +143,17 @@ impl PreparedMenu {
             Some((MenuElement::EndPortalBackground, rest)) => (true, rest),
             _ => (false, elements),
         };
+        let (effects, elements) = elements.split_at(
+            elements
+                .iter()
+                .take_while(|e| {
+                    matches!(
+                        e,
+                        MenuElement::UnderwaterOverlay { .. } | MenuElement::FireOverlay
+                    )
+                })
+                .count(),
+        );
         let blur = elements
             .iter()
             .position(|e| matches!(e, MenuElement::BlurBackground | MenuElement::BlurBackdrop));
@@ -153,6 +168,10 @@ impl PreparedMenu {
         let mut halves = rest.splitn(2, |e| matches!(e, MenuElement::PictureInPicture));
         Self {
             portal,
+            water: menu.prepare_mesh(effects, item_atlas_uvs),
+            fire: effects
+                .iter()
+                .any(|e| matches!(e, MenuElement::FireOverlay)),
             pre_blur,
             below: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
             above: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
@@ -387,6 +406,7 @@ pub struct Renderer {
     weather_pipeline: WeatherPipeline,
     world_border_pipeline: pipelines::world_border::WorldBorderPipeline,
     custom_geometry_pipeline: pipelines::custom_geometry::CustomGeometryPipeline,
+    fire_overlay_pipeline: pipelines::fire_overlay::FireOverlayPipeline,
     /// The next frame's custom geometry and `GameTime`
     /// (`set_custom_geometry`).
     custom_quads: (Vec<pipelines::custom_geometry::CustomQuad>, f32),
@@ -638,6 +658,11 @@ impl Renderer {
             &atlas,
             &lightmap,
         );
+        let fire_overlay_pipeline = pipelines::fire_overlay::FireOverlayPipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            &atlas,
+        );
 
         let particle_pipeline =
             ParticlePipeline::new(&ctx.device, swapchain_state.targets(), &atlas, &lightmap);
@@ -771,6 +796,7 @@ impl Renderer {
             weather_pipeline,
             world_border_pipeline,
             custom_geometry_pipeline,
+            fire_overlay_pipeline,
             custom_quads: (Vec::new(), 0.0),
             text_displays: Vec::new(),
             particle_pipeline,
@@ -919,9 +945,10 @@ impl Renderer {
         frame: usize,
         mut pass: rhi::backend::RenderPassEncoder,
         pre_blur: Option<(MenuMesh, bool)>,
+        vertex_base: u32,
     ) -> (rhi::backend::RenderPassEncoder, u32) {
         let Some((mesh, in_place)) = pre_blur else {
-            return (pass, 0);
+            return (pass, vertex_base);
         };
         let extent = self.swapchain.extent;
         let vbase = self.menu_pipeline.draw_prepared(
@@ -931,7 +958,7 @@ impl Renderer {
             extent.width as f32,
             extent.height as f32,
             mesh,
-            0,
+            vertex_base,
         );
         // Vanilla `extractBlurredBackground` skips a radius under 1.
         if !in_place || self.menu_blur_radius > 0 {
@@ -1307,6 +1334,8 @@ impl Renderer {
                 .recreate_pipeline(&self.ctx.device, targets);
             self.custom_geometry_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
+            self.fire_overlay_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
             self.particle_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.world_text_pipeline
@@ -1575,10 +1604,6 @@ impl Renderer {
 
     pub fn cycle_camera_mode(&mut self) {
         self.camera.mode = self.camera.mode.cycle();
-    }
-
-    pub fn hud_fov_radians(&self) -> f32 {
-        self.camera.hud_fov_radians()
     }
 
     pub fn is_first_person(&self) -> bool {
@@ -2070,6 +2095,8 @@ impl Renderer {
         self.particle_pipeline
             .rebind_atlas(&self.ctx.device, &self.atlas);
         self.custom_geometry_pipeline
+            .rebind_atlas(&self.ctx.device, &self.atlas);
+        self.fire_overlay_pipeline
             .rebind_atlas(&self.ctx.device, &self.atlas);
         // The pack binds the old atlas; it rebuilds on the next frame.
         if let Some((_, pack)) = &mut self.shader_pack
@@ -2934,6 +2961,8 @@ impl Renderer {
         };
         let PreparedMenu {
             portal,
+            water,
+            fire,
             pre_blur,
             below,
             above,
@@ -3225,12 +3254,12 @@ impl Renderer {
 
                 pass.clear_depth(scissor);
 
+                let aspect = sw / sh.max(1.0);
+                let hud_fov = self.camera.hud_fov_radians();
                 if *render_first_person_hand
                     && self.camera.mode == camera::CameraMode::FirstPerson
                     && self.camera.top_down().is_none()
                 {
-                    let aspect = sw / sh.max(1.0);
-                    let hud_fov = self.camera.hud_fov_radians();
                     // Vanilla applies bobHurt (death + hurt) and bobView to the
                     // first-person arm/item pose stack as well as the world.
                     let view_effect = self.camera.view_effect_matrix();
@@ -3294,6 +3323,20 @@ impl Renderer {
                     }
                 }
 
+                let vbase = self.menu_pipeline.draw_prepared(
+                    &self.ctx.device,
+                    &mut pass,
+                    frame,
+                    sw,
+                    sh,
+                    water,
+                    0,
+                );
+                if fire {
+                    self.fire_overlay_pipeline
+                        .draw(&mut pass, &self.atlas, aspect, hud_fov);
+                }
+
                 self.gpu_stamp(&encoder, frame, "hand");
 
                 // Vanilla blits the outline after the hand, before the GUI.
@@ -3326,7 +3369,7 @@ impl Renderer {
                     self.custom_geometry_pipeline.draw_screen_portal(&mut pass);
                 }
                 let (blurred_pass, vbase) =
-                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur);
+                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur, vbase);
                 pass = blurred_pass;
                 let vbase = self.menu_pipeline.draw_prepared(
                     &self.ctx.device,
@@ -3457,7 +3500,7 @@ impl Renderer {
                     .draw(&mut pass, frame, *scroll, aspect, 0.0);
 
                 let (blurred_pass, vbase) =
-                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur);
+                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur, 0);
                 pass = blurred_pass;
 
                 if let Some(skin) = *skin {
@@ -3604,6 +3647,7 @@ impl Drop for Renderer {
         self.weather_pipeline.destroy(&self.ctx.device);
         self.world_border_pipeline.destroy(&self.ctx.device);
         self.custom_geometry_pipeline.destroy(&self.ctx.device);
+        self.fire_overlay_pipeline.destroy(&self.ctx.device);
         self.particle_pipeline.destroy(&self.ctx.device);
         self.world_text_pipeline.destroy(&self.ctx.device);
         self.cloud_pipeline.destroy(&self.ctx.device);

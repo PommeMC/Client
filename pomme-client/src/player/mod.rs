@@ -615,6 +615,7 @@ impl LocalPlayer {
             self.velocity = Velocity::default();
             self.look_dir = LookDirection::new(-180.0, 0.0);
             self.prev_look_dir = self.look_dir;
+            self.on_fire = false;
             self.sprinting = false;
             self.crouching = false;
             self.air_supply = MAX_AIR_SUPPLY;
@@ -1064,6 +1065,7 @@ mod tests {
         player.food = 3;
         player.saturation = 0.0;
         player.velocity = Velocity::new(0.3, -0.4, 0.2);
+        player.on_fire = true;
         player.sprinting = true;
         player.crouching = true;
         player.swimming_pose = true;
@@ -1101,6 +1103,7 @@ mod tests {
         assert_eq!(player.food, 20);
         assert_eq!(player.saturation, 5.0);
         assert_eq!(player.velocity, Velocity::default());
+        assert!(!player.on_fire);
         assert!(!player.sprinting);
         assert!(!player.crouching);
         assert!(!player.flying);
