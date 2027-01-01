@@ -44,3 +44,4 @@ pub mod world_list;
 
 pub mod bundle;
 pub mod sign_edit;
+pub mod structure_block_edit;

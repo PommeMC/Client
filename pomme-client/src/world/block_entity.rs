@@ -18,6 +18,7 @@ use crate::ui::common::HeadProfile;
 use crate::world::block::{BlockStateData, PropMap};
 use crate::world::conduit::ConduitState;
 use crate::world::spawner::Spawner;
+use crate::world::structure_block::StructureBlock;
 
 #[derive(Clone)]
 pub struct StoredBlockEntity {
@@ -40,6 +41,7 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
+    pub structure: Option<Box<StructureBlock>>,
 }
 
 impl StoredBlockEntity {
@@ -61,6 +63,8 @@ impl StoredBlockEntity {
         let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
+        let structure = (kind == BlockEntityKind::StructureBlock)
+            .then(|| Box::new(StructureBlock::from_nbt(&nbt)));
         Self {
             kind,
             nbt,
@@ -72,6 +76,7 @@ impl StoredBlockEntity {
             spawner,
             pot_wobble: None,
             vault,
+            structure,
         }
     }
 
@@ -482,7 +487,7 @@ pub fn is_block_entity_block(name: &str) -> bool {
         | "beacon" | "spawner" | "trial_spawner" | "vault"
         | "brewing_stand" | "lectern" | "campfire" | "soul_campfire"
         | "beehive" | "bee_nest" | "bell" | "suspicious_sand" | "suspicious_gravel"
-        | "crafter"
+        | "crafter" | "structure_block"
     )
 }
 

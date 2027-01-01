@@ -5,6 +5,7 @@ pub mod chunk;
 pub(crate) mod distant;
 pub mod entity_model;
 pub(crate) mod fog;
+pub mod gizmo;
 pub(crate) mod packing;
 pub mod pipelines;
 pub(crate) mod rhi;
@@ -36,7 +37,6 @@ use chunk::moving_blocks::{MovingBlockBuffers, MovingBlockRender};
 use glam::{Mat4, Vec3, dvec3};
 use pipelines::block_entity::BlockEntityPipeline;
 pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo, ConduitRender};
-use pipelines::block_outline::BlockOutlinePipeline;
 use pipelines::block_overlay::BlockOverlayPipeline;
 use pipelines::book_preview::BookPreviewPipeline;
 use pipelines::chunk::ChunkPipeline;
@@ -46,6 +46,7 @@ use pipelines::entity_renderer::{ArmorRenderInfo, DrawTarget, EntityRenderInfo, 
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
+use pipelines::lines::{LineKind, LinePipeline};
 use pipelines::menu_overlay::{
     MenuElement, MenuMesh, MenuOverlayPipeline, PreparedFontAtlas, SpriteId,
 };
@@ -296,6 +297,7 @@ enum RenderMode<'a> {
         destroy_info: Option<(BlockPos, u32, BlockState)>,
         /// The targeted block's outline shape and where it sits.
         block_outline: Option<(glam::DVec3, &'static [LocalBox])>,
+        gizmo_lines: &'a [gizmo::GizmoLine],
         show_chunk_borders: bool,
         sky: SkyState,
         shadows: ShadowScene<'a>,
@@ -371,7 +373,9 @@ pub struct Renderer {
     /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
     skin_parts: u8,
     block_overlay_pipeline: BlockOverlayPipeline,
-    block_outline_pipeline: BlockOutlinePipeline,
+    block_outline_pipeline: LinePipeline,
+    gizmo_line_pipeline: LinePipeline,
+    translucent_gizmo_line_pipeline: LinePipeline,
     sky_pipeline: SkyPipeline,
     panorama_pipeline: PanoramaPipeline,
     menu_pipeline: MenuOverlayPipeline,
@@ -617,8 +621,18 @@ impl Renderer {
 
         let block_overlay_pipeline =
             BlockOverlayPipeline::new(&ctx.device, swapchain_state.targets(), resources);
-        let block_outline_pipeline =
-            BlockOutlinePipeline::new(&ctx.device, swapchain_state.targets());
+        let block_outline_pipeline = LinePipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            LineKind::Translucent,
+        );
+        let gizmo_line_pipeline =
+            LinePipeline::new(&ctx.device, swapchain_state.targets(), LineKind::Opaque);
+        let translucent_gizmo_line_pipeline = LinePipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            LineKind::TranslucentNoDepthWrite,
+        );
 
         splash(&mut menu_pipeline, 0.7, "Loading sky and panorama...");
 
@@ -750,6 +764,8 @@ impl Renderer {
             skin_parts: 0,
             block_overlay_pipeline,
             block_outline_pipeline,
+            gizmo_line_pipeline,
+            translucent_gizmo_line_pipeline,
             sky_pipeline,
             panorama_pipeline,
             menu_pipeline,
@@ -1276,6 +1292,10 @@ impl Renderer {
             self.block_overlay_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.block_outline_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
+            self.gizmo_line_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
+            self.translucent_gizmo_line_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.sky_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
@@ -1875,6 +1895,7 @@ impl Renderer {
         render_first_person_hand: bool,
         destroy_info: Option<(BlockPos, u32, BlockState)>,
         block_outline: Option<(glam::DVec3, &'static [LocalBox])>,
+        gizmo_lines: &[gizmo::GizmoLine],
         show_chunk_borders: bool,
         mut sky: SkyState,
         shadows: ShadowScene<'_>,
@@ -1937,6 +1958,7 @@ impl Renderer {
                 render_first_person_hand,
                 destroy_info,
                 block_outline,
+                gizmo_lines,
                 show_chunk_borders,
                 sky,
                 shadows,
@@ -2642,6 +2664,9 @@ impl Renderer {
             self.chunk_pipeline.update_camera(frame, &uniform);
             self.block_overlay_pipeline.update_camera(frame, &uniform);
             self.block_outline_pipeline.update_camera(frame, &uniform);
+            self.gizmo_line_pipeline.update_camera(frame, &uniform);
+            self.translucent_gizmo_line_pipeline
+                .update_camera(frame, &uniform);
             self.entity_renderer.update_camera(frame, &uniform);
             self.entity_shadow_pipeline.update_camera(frame, &uniform);
             self.block_entity_pipeline.update_camera(frame, &uniform);
@@ -2977,6 +3002,7 @@ impl Renderer {
                 render_first_person_hand,
                 destroy_info,
                 block_outline,
+                gizmo_lines,
                 show_chunk_borders,
                 sky,
                 shadows,
@@ -3149,11 +3175,27 @@ impl Renderer {
 
                     // After entities, block entities and particles, as
                     // `LevelRenderer.submitFeatures` submits it.
+                    let screen = [self.screen_width() as f32, self.screen_height() as f32];
                     if let Some((origin, boxes)) = block_outline {
                         let origin = (*origin - anchor).as_vec3();
-                        let screen = [self.screen_width() as f32, self.screen_height() as f32];
-                        self.block_outline_pipeline
-                            .draw(&mut pass, frame, boxes, origin, screen);
+                        self.block_outline_pipeline.draw_outline(
+                            &self.ctx.device,
+                            &mut pass,
+                            frame,
+                            boxes,
+                            origin,
+                            screen,
+                        );
+                    }
+                    let eye = anchor + self.camera.eye_from_anchor().as_dvec3();
+                    let forward = self.camera.forward();
+                    let groups = [
+                        (true, &mut self.gizmo_line_pipeline),
+                        (false, &mut self.translucent_gizmo_line_pipeline),
+                    ];
+                    for (opaque, pipeline) in groups {
+                        let lines = gizmo::group_lines(gizmo_lines, opaque, eye, forward, anchor);
+                        pipeline.draw(&self.ctx.device, &mut pass, frame, &lines, screen);
                     }
 
                     self.gpu_stamp(&encoder, frame, "entities");
@@ -3582,6 +3624,9 @@ impl Drop for Renderer {
         self.hand_pipeline.destroy(&self.ctx.device);
         self.block_overlay_pipeline.destroy(&self.ctx.device);
         self.block_outline_pipeline.destroy(&self.ctx.device);
+        self.gizmo_line_pipeline.destroy(&self.ctx.device);
+        self.translucent_gizmo_line_pipeline
+            .destroy(&self.ctx.device);
         self.sky_pipeline.destroy(&self.ctx.device);
         self.panorama_pipeline.destroy(&self.ctx.device);
         self.menu_pipeline.destroy(&self.ctx.device);

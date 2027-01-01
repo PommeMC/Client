@@ -1485,6 +1485,7 @@
     "serverbound/rename_item": "055374696e67",
     "serverbound/resource_pack": "0123456789abcdeffedcba987654321006",
     "serverbound/set_carried_item": "0008",
+    "serverbound/set_structure_block": "fffffd00001590460100106d696e6563726166743a746872c3a965d0010730000302030563686573743e800000d4fdffffffffffffff010a",
     "serverbound/sign_update": "fffffd0000159046036f6e650006746872c3a965013400",
     "serverbound/teleport_to_entity": "0123456789abcdeffedcba9876543210",
     "serverbound/use_item": "00ac0242b40000c1200000",

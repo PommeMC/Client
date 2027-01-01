@@ -4330,6 +4330,13 @@ fn lowers_26_3_serverbound_layouts_to_the_games_26_2_bytes() {
 
     assert_eq!(sent("sign_update"), [old_case("sign_update")]);
     assert_eq!(sent("player_action"), [old_case("player_action")]);
+    // Unchanged since 1.20.1 but for the strict flag (1.21.5), whose bit
+    // older servers ignore.
+    let structure = pomme_protocol::vanilla_fixtures::case("serverbound/set_structure_block");
+    assert_eq!(
+        sent("set_structure_block"),
+        [old("set_structure_block", &structure)]
+    );
     // An attack's punch is a main-hand swing.
     assert_eq!(sent("punch"), [old("swing", &[0])]);
 

@@ -12,7 +12,7 @@ use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::bundle::Frac;
 use crate::ui::text::TextSpan;
-use crate::ui::text_edit::TextFieldRenderInfo;
+use crate::ui::text_edit::{TextFieldRenderInfo, TextFieldState};
 use crate::util::uuid_from_ints;
 use crate::world::block::item_model::ItemHolder;
 
@@ -438,6 +438,52 @@ pub(crate) fn set_clipboard(text: &str) -> bool {
 /// Vanilla-EditBox selection highlight: a solid blue block behind the (white)
 /// text (`EditBox.extractWidgetRenderState` -> `graphics.textHighlight`).
 pub(crate) const FIELD_SELECTION: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+
+/// `EditBox.DEFAULT_TEXT_COLOR`.
+pub(crate) const EDIT_TEXT: [f32; 4] = rgb(0xe0e0e0);
+
+/// `EditBox`: the bordered field with its scrolled text and caret. `rect` is
+/// in GUI units, drawn at `gs` pixels each; `text_width` is `Font.width` at
+/// a font size.
+pub(crate) fn push_edit_box(
+    elements: &mut Vec<MenuElement>,
+    rect: [f32; 4],
+    gs: f32,
+    field: &TextFieldState,
+    focused: bool,
+    text_width: &dyn Fn(&str, f32) -> f32,
+) {
+    push_text_field_box(elements, rect.map(|v| v * gs), gs, focused);
+    let fs = FONT_SIZE * gs;
+    let wf = |text: &str| text_width(text, fs);
+    // `EditBox.updateTextPosition` / `getInnerWidth`.
+    let inner_w = (rect[2] - 8.0) * gs;
+    let text_x = (rect[0] + 4.0) * gs;
+    let text_y = (rect[1] + (rect[3] - FONT_SIZE) / 2.0) * gs;
+    let info = field.render_info(inner_w, focused, &wf);
+    let shown = &field.value()[info.display_start..info.display_end];
+    elements.push(MenuElement::ScissorPush {
+        x: text_x,
+        y: rect[1] * gs,
+        w: inner_w,
+        h: rect[3] * gs,
+    });
+    push_field_text(
+        elements,
+        &info,
+        shown,
+        Some(&[crate::ui::text::TextSpan::new(shown.to_owned(), EDIT_TEXT)]),
+        text_x,
+        text_y,
+        fs,
+        gs,
+        gs,
+        EDIT_TEXT,
+        None,
+        &wf,
+    );
+    elements.push(MenuElement::ScissorPop);
+}
 
 /// `EditBox`'s box: its field sprite, picked by focus alone.
 pub(crate) fn push_text_field_box(

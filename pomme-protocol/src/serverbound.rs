@@ -5,7 +5,69 @@ use glam::DVec3;
 
 use crate::item::ItemStack;
 use crate::packets::{PacketTable, Phase};
-use crate::wire::{write_block_pos, write_utf, write_varint};
+use crate::wire::{write_block_pos, write_utf, write_varint, write_varlong};
+
+/// `StructureBlockEntity.UpdateType`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StructureUpdateType {
+    UpdateData,
+    SaveArea,
+    LoadArea,
+    ScanArea,
+}
+
+/// `ServerboundSetStructureBlockPacket`: a structure block's settings and
+/// what to do with them. The enums are their ordinals.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructureBlockUpdate {
+    pub pos: (i32, i32, i32),
+    pub update_type: StructureUpdateType,
+    /// `StructureMode`.
+    pub mode: u32,
+    pub name: String,
+    pub offset: [i8; 3],
+    pub size: [i8; 3],
+    /// `Mirror`.
+    pub mirror: u32,
+    /// `Rotation`.
+    pub rotation: u32,
+    pub data: String,
+    pub ignore_entities: bool,
+    pub strict: bool,
+    pub show_air: bool,
+    pub show_bounding_box: bool,
+    pub integrity: f32,
+    pub seed: i64,
+}
+
+impl StructureBlockUpdate {
+    fn write(&self, buf: &mut Vec<u8>) {
+        write_block_pos(buf, self.pos);
+        write_varint(buf, self.update_type as u32);
+        write_varint(buf, self.mode);
+        write_utf(buf, &self.name);
+        buf.extend(self.offset.map(|v| v as u8));
+        buf.extend(self.size.map(|v| v as u8));
+        write_varint(buf, self.mirror);
+        write_varint(buf, self.rotation);
+        write_utf(buf, &self.data);
+        buf.extend(self.integrity.to_be_bytes());
+        write_varlong(buf, self.seed as u64);
+        let flags = [
+            (self.ignore_entities, 1),
+            (self.show_air, 2),
+            (self.show_bounding_box, 4),
+            (self.strict, 8),
+        ];
+        buf.push(
+            flags
+                .into_iter()
+                .filter(|(set, _)| *set)
+                .map(|(_, bit)| bit)
+                .sum(),
+        );
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum GamePacket {
@@ -112,6 +174,7 @@ pub enum GamePacket {
         slot: i16,
         stack: Option<ItemStack>,
     },
+    SetStructureBlock(StructureBlockUpdate),
     SignUpdate {
         pos: (i32, i32, i32),
         lines: [String; 4],
@@ -328,6 +391,7 @@ impl GamePacket {
             Self::SelectTrade { .. } => "select_trade",
             Self::SetCarriedItem { .. } => "set_carried_item",
             Self::SetCreativeModeSlot { .. } => "set_creative_mode_slot",
+            Self::SetStructureBlock(_) => "set_structure_block",
             Self::SignUpdate { .. } => "sign_update",
             Self::Punch => "punch",
             Self::TeleportToEntity { .. } => "teleport_to_entity",
@@ -502,6 +566,7 @@ impl GamePacket {
                 buf.extend(slot.to_be_bytes());
                 crate::item::write_stack(buf, stack.as_ref(), true);
             }
+            Self::SetStructureBlock(update) => update.write(buf),
             // ServerboundSignUpdatePacket.java:23: the four lines without a
             // count, then the `SignTextSlot` id, 0 for the back.
             Self::SignUpdate {
@@ -734,6 +799,23 @@ mod tests {
                 action: ResourcePackAction::FailedReload,
             },
             GamePacket::SetCarriedItem { slot: 8 },
+            GamePacket::SetStructureBlock(StructureBlockUpdate {
+                pos: POS,
+                update_type: StructureUpdateType::SaveArea,
+                mode: 0,
+                name: "minecraft:thrée".into(),
+                offset: [-48, 1, 7],
+                size: [48, 0, 3],
+                mirror: 2,
+                rotation: 3,
+                data: "chest".into(),
+                ignore_entities: false,
+                strict: true,
+                show_air: true,
+                show_bounding_box: false,
+                integrity: 0.25,
+                seed: -300,
+            }),
             GamePacket::SignUpdate {
                 pos: POS,
                 lines: ["one", "", "thrée", "4"].map(str::to_owned),

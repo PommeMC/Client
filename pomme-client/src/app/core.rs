@@ -57,6 +57,7 @@ use crate::world::block::block_registry::BlockDefinitions;
 use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
+use crate::world::structure_block::StructureMode;
 
 /// A server pack's status, as `ServerboundResourcePackPacket`.
 fn send_pack_status(connection: &ConnectionHandle, id: uuid::Uuid, action: ResourcePackAction) {
@@ -205,6 +206,31 @@ fn set_client_block(
 ) {
     sync_block_entities(game, pos, state);
     write_block(game, priority_remesh, pos, state);
+}
+
+/// `StructureBlockEntity.setMode` and `updateBlockState`: a structure
+/// block shows its entity's mode.
+pub(crate) fn set_structure_block_mode(
+    game: &mut GameState,
+    pos: crate::position::BlockPos,
+    mode: StructureMode,
+) {
+    let state = game.chunk_store.get_block_state(pos.x, pos.y, pos.z);
+    if game.block_registry.block_state_data(state).id() != "structure_block" {
+        return;
+    }
+    let Some(next) =
+        game.block_registry
+            .block_state_table()
+            .with_property(state, "mode", mode.name())
+    else {
+        return;
+    };
+    if next != state {
+        let mut remesh = Vec::new();
+        set_client_block(game, &mut remesh, pos, next);
+        enqueue_edits(game, &remesh);
+    }
 }
 
 fn sync_block_entities(
@@ -1788,6 +1814,7 @@ impl AppCore {
         // see as a screen opening.
         self.input.screen_opened();
         game.close_sign_editor(&connection.packet_tx);
+        game.structure_block_editor = None;
         game.paused = false;
         self.menu
             .screen_removed(game.options_from_game, &self.input.key_bindings);
@@ -3153,6 +3180,7 @@ impl AppCore {
                     // packet's container id, and with it any screen.
                     tracing::info!("The server closed the open menu");
                     game.close_sign_editor(&connection.packet_tx);
+                    game.structure_block_editor = None;
                     game.close_menu();
                     // The server initiated the close; don't echo one back.
                     game.container_was_open = None;
@@ -3437,7 +3465,11 @@ impl AppCore {
                             &game.registries,
                         )
                         .load_over(game.chunk_store.block_entities.get(&pos));
+                        let mode = entity.structure.as_ref().map(|structure| structure.mode);
                         game.chunk_store.block_entities.insert(pos, entity);
+                        if let Some(mode) = mode {
+                            set_structure_block_mode(game, pos, mode);
+                        }
                     }
                 }
                 NetworkEvent::BlockEvent {

@@ -14,6 +14,7 @@ use self::touch::{TouchControls, TouchLayout, TouchOutput};
 use crate::app::TICK_RATE_MS;
 use crate::app::phases::AppPhase;
 use crate::app::state_slot::StateSlot;
+use crate::ui::structure_block_edit::Close;
 
 pub mod action;
 
@@ -330,6 +331,9 @@ impl InputState {
                         should_apply_cursor_grab = true;
                     } else if game.sign_editor.is_some() {
                         game.close_sign_editor(&connection.packet_tx);
+                        should_apply_cursor_grab = true;
+                    } else if game.structure_block_editor.is_some() {
+                        game.close_structure_block_editor(Close::Cancel, &connection.packet_tx);
                         should_apply_cursor_grab = true;
                     } else if game.chunk_load_bench.is_some() {
                         // Cancel a running benchmark instead of opening the
@@ -1173,6 +1177,10 @@ impl InputState {
 
     pub fn tab_pressed(&mut self) -> bool {
         std::mem::take(&mut self.tab_pressed)
+    }
+
+    pub fn alt_held(&self) -> bool {
+        self.modifiers.state().alt_key()
     }
 
     pub fn shift_held(&self) -> bool {

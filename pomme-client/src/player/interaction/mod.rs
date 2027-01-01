@@ -258,6 +258,8 @@ pub struct InteractionState {
     last_teleport_seq: u32,
     pending_predictions: HashMap<BlockPos, ServerVerifiedState>,
     fuel_clicks: Vec<FuelClick>,
+    /// A structure block whose screen the last use opened.
+    structure_block_opened: Option<BlockPos>,
     leads_cut: Vec<i32>,
     is_destroying: bool,
     destroy_pos: BlockPos,
@@ -297,6 +299,7 @@ impl InteractionState {
             last_teleport_seq: 0,
             pending_predictions: HashMap::new(),
             fuel_clicks: Vec::new(),
+            structure_block_opened: None,
             leads_cut: Vec::new(),
             is_destroying: false,
             destroy_pos: BlockPos {
@@ -1038,6 +1041,7 @@ impl InteractionState {
                     held.stack,
                     entity_use.item_tags,
                     suppress_block_use,
+                    entity_use.game_master,
                     blocking_intent(hand, hands[1].stack, sneaking),
                     player_pos,
                     player_aabb,
@@ -1081,6 +1085,7 @@ impl InteractionState {
         held: Option<&ItemStackData>,
         item_tags: &ItemTags,
         suppress_block_use: bool,
+        game_master: bool,
         blocking_intent: bool,
         player_pos: DVec3,
         player_aabb: Aabb,
@@ -1116,6 +1121,11 @@ impl InteractionState {
                 return result;
             }
             let main_hand = hand == InteractionHand::MainHand;
+            // `StructureBlockEntity.usedBy`: anyone else's click passes on.
+            if main_hand && id == "structure_block" && game_master {
+                self.structure_block_opened = Some(hit.block_pos);
+                return UseResult::Success { swing: true };
+            }
             if main_hand && use_succeeds(id) {
                 return UseResult::Success { swing: true };
             }
@@ -1204,6 +1214,10 @@ impl InteractionState {
     /// The clicks that fuelled a furnace minecart since the last call.
     pub fn take_fuel_clicks(&mut self) -> Vec<FuelClick> {
         std::mem::take(&mut self.fuel_clicks)
+    }
+
+    pub fn take_structure_block_opened(&mut self) -> Option<BlockPos> {
+        self.structure_block_opened.take()
     }
 
     /// The entities whose leads were cut since the last call.
@@ -3383,6 +3397,7 @@ mod tests {
             None,
             held.map(|kind| ItemStackData::new(kind, 1)).as_ref(),
             &ItemTags::default(),
+            false,
             false,
             false,
             dvec3(1.5, 64.0, -0.5),

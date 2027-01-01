@@ -335,6 +335,7 @@ pub fn inventory(game: &GameState) -> InventoryInfo {
                 "pause".into()
             }
             None if game.sign_editor.is_some() => "sign".into(),
+            None if game.structure_block_editor.is_some() => "StructureBlockEditScreen".into(),
             None if game.win_screen.is_some() => "win".into(),
             None => "none".into(),
         }

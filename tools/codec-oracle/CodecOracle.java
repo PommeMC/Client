@@ -199,6 +199,7 @@ import net.minecraft.network.protocol.game.ServerboundRecipeBookChangeSettingsPa
 import net.minecraft.network.protocol.game.ServerboundRenameItemPacket;
 import net.minecraft.network.protocol.game.ServerboundSelectBundleItemPacket;
 import net.minecraft.network.protocol.game.ServerboundSetCarriedItemPacket;
+import net.minecraft.network.protocol.game.ServerboundSetStructureBlockPacket;
 import net.minecraft.network.protocol.game.ServerboundSignUpdatePacket;
 import net.minecraft.network.protocol.game.ServerboundPunchPacket;
 import net.minecraft.network.protocol.game.ServerboundTeleportToEntityPacket;
@@ -731,6 +732,15 @@ public final class CodecOracle {
         encode("serverbound/set_carried_item",
                 ServerboundSetCarriedItemPacket.STREAM_CODEC::encode,
                 new ServerboundSetCarriedItemPacket(8));
+        encode("serverbound/set_structure_block",
+                ServerboundSetStructureBlockPacket.STREAM_CODEC::encode,
+                new ServerboundSetStructureBlockPacket(pos,
+                        net.minecraft.world.level.block.entity.StructureBlockEntity.UpdateType.SAVE_AREA,
+                        net.minecraft.world.level.block.state.properties.StructureMode.SAVE, "minecraft:thrée",
+                        new BlockPos(-48, 1, 7), new net.minecraft.core.Vec3i(48, 0, 3),
+                        net.minecraft.world.level.block.Mirror.FRONT_BACK,
+                        net.minecraft.world.level.block.Rotation.COUNTERCLOCKWISE_90, "chest",
+                        false, true, true, false, 0.25f, -300L));
         encode("serverbound/sign_update",
                 ServerboundSignUpdatePacket.STREAM_CODEC::encode,
                 new ServerboundSignUpdatePacket(pos, List.of("one", "", "thrée", "4"), SignTextSlot.BACK));

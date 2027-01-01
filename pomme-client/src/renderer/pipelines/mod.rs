@@ -1,5 +1,4 @@
 pub mod block_entity;
-pub mod block_outline;
 pub mod block_overlay;
 pub mod book_preview;
 pub mod chunk;
@@ -17,6 +16,7 @@ pub mod held_item;
 pub mod item_display;
 pub mod item_entity;
 pub mod lightmap;
+pub mod lines;
 pub mod menu_overlay;
 pub mod nameplate;
 pub mod panorama;
