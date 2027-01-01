@@ -1,0 +1,164 @@
+# Maps in item frames: a plain frame, a glowing one turned once, an invisible
+# one turned twice and a map with no data on a wall, one on the floor turned
+# three times, then the wall at night. The map is drawn away from the frames,
+# so it carries no frame markers, whose order varies with the server's ticks.
+
+[[step]]
+option = { gui_scale = 3 }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+chat = "/tp @s 200.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [200, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/fill 202 -61 -6 208 -61 6 minecraft:water"
+
+[[step]]
+chat = "/fill 192 -61 -6 198 -61 6 minecraft:sand"
+
+[[step]]
+chat = "/fill -2 -60 4 3 -58 4 minecraft:stone"
+
+[[step]]
+chat = "/setblock 201 -60 1 minecraft:white_banner{CustomName:\"Home\"}"
+
+[[step]]
+expect = { block = "white_banner", at = [201, -60, 1] }
+
+[[step]]
+chat = "/give @s minecraft:map"
+
+[[step]]
+expect = { slot = 36, item = "map" }
+
+[[step]]
+look_at = [200.5, -40.0, 0.6]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { slot = 36, item = "filled_map", components = ["map_id"] }
+timeout_ms = 5000
+
+# One press: a held use repeats, and a second use takes the marker off.
+
+[[step]]
+look_at = [201.5, -59.5, 1.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 50
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+chat = "/tp @s 0.5 -60 -0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [0, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/summon item_frame -1 -59 3 {Facing:2b,Fixed:1b,Tags:[\"map\",\"framed\"]}"
+
+[[step]]
+chat = "/summon glow_item_frame 0 -59 3 {Facing:2b,Fixed:1b,ItemRotation:1b,Tags:[\"map\",\"framed\"]}"
+
+[[step]]
+chat = "/summon item_frame 1 -59 3 {Facing:2b,Fixed:1b,Invisible:1b,ItemRotation:2b,Tags:[\"map\",\"framed\"]}"
+
+[[step]]
+chat = "/summon item_frame 0 -60 -3 {Facing:1b,Fixed:1b,ItemRotation:3b,Tags:[\"map\",\"framed\"]}"
+
+[[step]]
+chat = "/summon item_frame 2 -59 3 {Facing:2b,Fixed:1b,Tags:[\"framed\"],Item:{id:\"minecraft:filled_map\",count:1,components:{\"minecraft:map_id\":999}}}"
+
+[[step]]
+chat = "/execute as @e[tag=map] run item replace entity @s contents from entity @p hotbar.0"
+
+[[step]]
+expect = { entity = "glow_item_frame", item = "filled_map" }
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 0.5 -60 -0.5 0 0"
+
+# The vignette eases toward the light level by 1% a frame.
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "wall"
+
+[[step]]
+chat = "/tp @s 0.5 -58 -2.5 0 90"
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "floor"
+
+[[step]]
+chat = "/time set 18000"
+
+[[step]]
+chat = "/tp @s 0.5 -60 -0.5 0 0"
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+screenshot = "wall_night"
+
+[[step]]
+chat = "/kill @e[tag=framed]"
+
+[[step]]
+chat = "/kill @e[type=item]"
+
+[[step]]
+chat = "/fill -2 -60 4 3 -58 4 minecraft:air"
+
+[[step]]
+chat = "/setblock 201 -60 1 minecraft:air"
+
+[[step]]
+chat = "/fill 192 -61 -6 208 -61 6 minecraft:grass_block"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+option = { gui_scale = 0 }

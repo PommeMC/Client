@@ -61,11 +61,11 @@ use crate::renderer::pipelines::shaderpack::PackWorld;
 use crate::renderer::pipelines::sign_text::{SignFace, SignRenderInfo};
 use crate::renderer::{Renderer, SkyState};
 use crate::resources::managers::ResourceManager;
-use crate::ui::chat::{ChatState, ChatUiAction};
+use crate::ui::chat::{ChatState, ChatUiAction, TooltipContext};
 use crate::ui::death::{self, DeathAction};
 use crate::ui::debug_entries::{self, DebugColumns, DebugEntryInput};
 use crate::ui::pause::{self, PauseAction, PauseScreen};
-use crate::ui::{common, hud};
+use crate::ui::{cartography_table, common, hud};
 use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
 use crate::world::block::item_model::{DisplayContext, ItemContext};
@@ -73,6 +73,7 @@ use crate::world::block::model::CardinalLightType;
 use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
+use crate::world::map_data::MapStore;
 use crate::world::tick_rate::TickRateManager;
 
 /// The F3 "Mesh gate" line: among in-frustum columns, the sections drawn and
@@ -124,6 +125,7 @@ pub enum ContainerScreen {
     Crafter,
     Smithing,
     Stonecutter,
+    CartographyTable,
     Merchant,
 }
 
@@ -144,6 +146,7 @@ impl ContainerScreen {
             Self::Crafter => ContainerKind::Crafter { disabled: 0 },
             Self::Smithing => ContainerKind::Smithing(None),
             Self::Stonecutter => ContainerKind::Stonecutter(None),
+            Self::CartographyTable => ContainerKind::CartographyTable,
             Self::Merchant => ContainerKind::Merchant,
         }
     }
@@ -321,6 +324,7 @@ pub struct GameState {
     pub server_enforces_secure_chat: bool,
     /// Locator bar waypoints tracked by the server.
     pub waypoints: crate::world::waypoints::WaypointMap,
+    pub maps: MapStore,
     /// Vanilla `Hud.toolHighlightTimer` / `lastToolHighlight` (see
     /// `tick_tool_highlight`).
     pub tool_highlight_timer: u32,
@@ -705,6 +709,7 @@ impl GameState {
             tab_list: TabList::new(),
             server_enforces_secure_chat: false,
             waypoints: crate::world::waypoints::WaypointMap::default(),
+            maps: MapStore::default(),
             tool_highlight_timer: 0,
             last_tool_highlight: pomme_item::ItemStack::Empty,
             action_bar: None,
@@ -1312,6 +1317,9 @@ impl GameState {
                     && let Some(stonecutter) = &mut c.stonecutter
                 {
                     stonecutter.input_set(&mut c.slots, &mut c.data[0], &self.recipe_book);
+                }
+                if index < 3 && c.screen == ContainerScreen::CartographyTable {
+                    cartography_table::slots_changed(&mut c.slots);
                 }
                 if index < 2
                     && let Some(merchant) = &mut c.merchant
@@ -2933,8 +2941,7 @@ pub(crate) fn send_container_clicks(
         // the click, so the slots a slot's listeners set (the stonecutter's
         // result) go out too.
         // TODO: the anvil, grindstone and loom results, which their
-        // `slotsChanged` sets on the client too, and the cartography table's,
-        // which it clears there.
+        // `slotsChanged` sets on the client too.
         let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before
@@ -4899,7 +4906,10 @@ pub fn update_game(
                             .stonecutter
                             .as_mut()
                             .expect("stonecutter screen has state"),
-                        &game.registries,
+                        TooltipContext {
+                            registries: &game.registries,
+                            maps: &game.maps,
+                        },
                         core.menu.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
@@ -4913,6 +4923,23 @@ pub fn update_game(
                     }
                     result
                 }
+                ContainerScreen::CartographyTable => cartography_table::build_cartography_table(
+                    &mut elements,
+                    sw,
+                    sh,
+                    core.input.cursor_pos(),
+                    &input,
+                    container.click_kind(&game.recipe_book),
+                    &container.slots,
+                    &container.title,
+                    &game.cursor_item,
+                    &mut game.inv_drag,
+                    &mut game.inv_last_click,
+                    gs,
+                    &game.maps,
+                    game.recipe_book.item_tags(),
+                    &|spans, s| gfx.renderer.menu_spans_width(spans, s),
+                ),
                 ContainerScreen::Merchant => {
                     let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
                     let kind = container.click_kind(&game.recipe_book);
@@ -4946,7 +4973,10 @@ pub fn update_game(
                         &container.slots,
                         &container.title,
                         merchant,
-                        &game.registries,
+                        TooltipContext {
+                            registries: &game.registries,
+                            maps: &game.maps,
+                        },
                         core.menu.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
@@ -5121,7 +5151,10 @@ pub fn update_game(
             crate::ui::common::push_stack_tooltip(
                 &mut elements,
                 stack,
-                &game.registries,
+                TooltipContext {
+                    registries: &game.registries,
+                    maps: &game.maps,
+                },
                 core.menu.advanced_item_tooltips,
                 core.input.cursor_pos(),
                 sw,
@@ -5191,7 +5224,10 @@ pub fn update_game(
             drop,
             game.player.drop_spam.can_drop(),
             &game.player.inventory,
-            &game.registries,
+            TooltipContext {
+                registries: &game.registries,
+                maps: &game.maps,
+            },
             gs,
             core.menu.advanced_item_tooltips,
             core.input.left_held(),
@@ -5821,6 +5857,7 @@ pub fn update_game(
             flames,
             block_render: game.block_registry.render_view(),
             mesh_dispatcher: &game.mesh_dispatcher,
+            maps: &game.maps,
             outline: &|glowing, uuid| {
                 outline(glowing, false, &|| {
                     scoreboard_name(&game.tab_list, uuid, None)
@@ -5842,6 +5879,7 @@ pub fn update_game(
     moving_block_renders.extend(non_living.moving_blocks);
     let mut custom_quads = non_living.quads;
     gfx.renderer.set_text_displays(non_living.text_displays);
+    gfx.renderer.set_framed_maps(non_living.framed_maps);
     let anchor = gfx.renderer.camera_anchor();
     for info in &entity_renders {
         let relative = (*info.position - anchor).as_vec3();
@@ -6316,6 +6354,7 @@ pub fn update_game(
         game.rebuild_meshes();
     }
     gfx.renderer.set_skin_parts(game.player.skin_parts);
+    gfx.renderer.sync_map_atlas(&elements, &game.maps);
     if let Err(e) = gfx.renderer.render_world(
         game.block_registry.render_view(),
         &gfx.window,
@@ -6327,6 +6366,8 @@ pub fn update_game(
         HANDS.map(|hand| game.interaction.item_use(hand)),
         core.menu.main_hand_right(),
         player_light,
+        game.player.invisible,
+        &game.maps,
         shown_hands,
         game.scoreboard.member_team_color(&core.user.username),
         renders_first_person_hand(game),

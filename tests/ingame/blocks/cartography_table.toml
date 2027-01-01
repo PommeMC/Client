@@ -1,0 +1,231 @@
+# The cartography table: a map of water, sand and a named banner put in, then
+# paper, an empty map and a glass pane in turn beside it, each framing the
+# result its own way; taking an input out clears the result, and taking the
+# locked map uses one of each.
+
+[[step]]
+option = { gui_scale = 3 }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [0, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/fill 2 -61 -6 8 -61 6 minecraft:water"
+
+[[step]]
+chat = "/fill -8 -61 -6 -2 -61 6 minecraft:sand"
+
+[[step]]
+chat = "/setblock 1 -60 1 minecraft:white_banner{CustomName:\"Home\"}"
+
+[[step]]
+expect = { block = "white_banner", at = [1, -60, 1] }
+
+[[step]]
+chat = "/setblock 0 -60 3 minecraft:cartography_table"
+
+[[step]]
+expect = { block = "cartography_table", at = [0, -60, 3] }
+
+[[step]]
+chat = "/give @s minecraft:map"
+
+[[step]]
+expect = { slot = 36, item = "map" }
+
+[[step]]
+look_at = [0.5, -40.0, 0.6]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { slot = 36, item = "filled_map", components = ["map_id"] }
+timeout_ms = 5000
+
+# One press: a held use repeats, and a second use takes the marker off.
+[[step]]
+look_at = [1.5, -59.5, 1.5]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 50
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/give @s minecraft:paper"
+
+[[step]]
+expect = { slot = 37, item = "paper" }
+
+[[step]]
+chat = "/give @s minecraft:map 2"
+
+[[step]]
+expect = { slot = 38, item = "map", count = 2 }
+
+[[step]]
+chat = "/give @s minecraft:glass_pane"
+
+[[step]]
+expect = { slot = 39, item = "glass_pane" }
+
+[[step]]
+look_at = [0.5, -59.5, 3.0]
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "cartography_table" }
+timeout_ms = 15000
+
+[[step]]
+cursor = [20, 20]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "empty"
+
+# The hotbar starts at 30 in this menu.
+[[step]]
+click = { slot = 30, op = "quick_move" }
+
+[[step]]
+expect = { slot = 0, item = "filled_map" }
+
+[[step]]
+click = { slot = 31, op = "quick_move" }
+
+[[step]]
+expect = { slot = 2, item = "filled_map", components = ["map_post_processing"] }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "scaling"
+
+[[step]]
+click = { slot = 1, op = "quick_move" }
+
+[[step]]
+expect = { slot = 3, item = "paper" }
+
+[[step]]
+expect = { slot = 2, item = "air" }
+
+[[step]]
+click = { slot = 32, op = "quick_move" }
+
+[[step]]
+expect = { slot = 2, item = "filled_map", count = 2 }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "duplicating"
+
+[[step]]
+click = { slot = 1, op = "quick_move" }
+
+[[step]]
+expect = { slot = 4, item = "map", count = 2 }
+
+[[step]]
+click = { slot = 33, op = "quick_move" }
+
+[[step]]
+expect = { slot = 2, item = "filled_map", components = ["map_post_processing"] }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "locking"
+
+[[step]]
+cursor = [385, 135]
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "locking_tooltip"
+
+[[step]]
+cursor = [20, 20]
+
+[[step]]
+click = { slot = 2, op = "quick_move" }
+
+[[step]]
+expect = { slot = 38, item = "filled_map", absent = ["map_post_processing"] }
+
+[[step]]
+expect = { slot = 0, item = "air" }
+
+[[step]]
+expect = { slot = 1, item = "air" }
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "taken"
+
+[[step]]
+close_menu = true
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+chat = "/setblock 0 -60 3 minecraft:air"
+
+[[step]]
+chat = "/setblock 1 -60 1 minecraft:air"
+
+[[step]]
+chat = "/fill -8 -61 -6 8 -61 6 minecraft:grass_block"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+option = { gui_scale = 0 }

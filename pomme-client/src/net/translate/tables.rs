@@ -378,10 +378,8 @@ impl GameIds {
                 set_score_id: id(Clientbound, "set_score"),
                 reset_score_id: id(Clientbound, "reset_score"),
                 resource_pack_push_id: id(Clientbound, "resource_pack_push"),
-                drops: [
-                    id(Clientbound, "server_data"),
-                    id(Clientbound, "map_item_data"),
-                ],
+                map_item_data_id: id(Clientbound, "map_item_data"),
+                drops: [id(Clientbound, "server_data")],
                 resource_pack_response_id: id(Serverbound, "resource_pack"),
                 resource_pack_response_old_id: required_id(
                     table,
