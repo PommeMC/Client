@@ -460,6 +460,19 @@ impl AudioEngine {
         );
     }
 
+    /// `LocalPlayer.playSound`: played locally, since the server sends it only
+    /// to other players.
+    pub fn play_player_sound(&self, event: &str, pos: Position, volume: f32, pitch: f32) {
+        self.play_world_sound(
+            &SoundRef::event(event),
+            CATEGORY_PLAYERS,
+            pos,
+            volume,
+            pitch,
+            fastrand::u64(..),
+        );
+    }
+
     /// Plays a looping sound for a vanilla `AbstractTickableSoundInstance`,
     /// which moves and changes it through [`Self::update_sound`] each tick.
     #[allow(clippy::too_many_arguments)]

@@ -146,10 +146,31 @@ struct Heightmap {
 }
 
 impl Heightmap {
-    /// Vanilla `Heightmap.setRawData`. Data of the wrong length is dropped,
-    /// where vanilla re-primes the map from the blocks.
-    fn new(kind: HeightmapKind, height: u32, min_y: i32, raw: &[u64]) -> Self {
-        let mut data = BitStorage::new(ceil_log2(height as usize + 1), 256);
+    fn empty(kind: HeightmapKind, height: u32, min_y: i32) -> Self {
+        let data = BitStorage::new(ceil_log2(height as usize + 1), 256);
+        Self { kind, data, min_y }
+    }
+
+    /// Vanilla `Heightmap.primeHeightmaps`, for a map the server left out.
+    fn primed(kind: HeightmapKind, height: u32, min_y: i32, sections: &[Section]) -> Self {
+        let mut map = Self::empty(kind, height, min_y);
+        for (x, z) in (0..16).flat_map(|x| (0..16).map(move |z| (x, z))) {
+            map.lower_from(x, min_y + height as i32, z, sections);
+        }
+        map
+    }
+
+    /// Vanilla `Heightmap.setRawData`, which re-primes the map from the blocks
+    /// when the data has the wrong length.
+    fn new(
+        kind: HeightmapKind,
+        height: u32,
+        min_y: i32,
+        raw: &[u64],
+        sections: &[Section],
+    ) -> Self {
+        let mut map = Self::empty(kind, height, min_y);
+        let data = &mut map.data;
         if data.raw().len() == raw.len() {
             data.raw_mut().copy_from_slice(raw);
         } else {
@@ -158,8 +179,9 @@ impl Heightmap {
                 data.raw().len(),
                 raw.len()
             );
+            return Self::primed(kind, height, min_y, sections);
         }
-        Self { kind, data, min_y }
+        map
     }
 
     fn index(x: u32, z: u32) -> usize {
@@ -193,14 +215,17 @@ impl Heightmap {
                 self.set_height(x, z, y + 1);
             }
         } else if first_available - 1 == y {
-            for below in (self.min_y..y).rev() {
-                if Self::is_opaque(state_in(sections, x, below, z, self.min_y)) {
-                    self.set_height(x, z, below + 1);
-                    return;
-                }
-            }
-            self.set_height(x, z, self.min_y);
+            self.lower_from(x, y, z, sections);
         }
+    }
+
+    /// Puts the column's height above its highest opaque block under `y`.
+    fn lower_from(&mut self, x: u32, y: i32, z: u32, sections: &[Section]) {
+        let height = (self.min_y..y)
+            .rev()
+            .find(|&below| Self::is_opaque(state_in(sections, x, below, z, self.min_y)))
+            .map_or(self.min_y, |below| below + 1);
+        self.set_height(x, z, height);
     }
 }
 
@@ -276,7 +301,8 @@ fn state_in(sections: &[Section], x: u32, y: i32, z: u32, min_y: i32) -> BlockSt
 #[derive(Debug)]
 pub struct Chunk {
     pub sections: Box<[Section]>,
-    // TODO: only `MotionBlocking` is read (weather); the other kinds the
+    // TODO: only `MotionBlocking` (weather), `MotionBlockingNoLeaves` (the
+    // dragon) and `WorldSurface` (beacons) are read; the other kinds the
     // server sends cost ~0.7 KB per column.
     heightmaps: Vec<Heightmap>,
 }
@@ -305,13 +331,26 @@ impl Chunk {
         let sections = (0..height / 16)
             .map(|_| Section::read(&mut r, block_states, biomes))
             .collect::<DecodeResult<Vec<_>>>()?;
-        Ok(Self {
+        let heightmaps = heightmaps
+            .iter()
+            .map(|(kind, raw)| Heightmap::new(*kind, height, min_y, raw, &sections))
+            .collect();
+        let mut chunk = Self {
             sections: sections.into(),
-            heightmaps: heightmaps
-                .iter()
-                .map(|(kind, raw)| Heightmap::new(*kind, height, min_y, raw))
-                .collect(),
-        })
+            heightmaps,
+        };
+        chunk.prime_world_surface(height, min_y);
+        Ok(chunk)
+    }
+
+    /// `ChunkAccess.getHeight` primes a map the server didn't send; only the
+    /// one beacons scan up to is worth it here.
+    fn prime_world_surface(&mut self, height: u32, min_y: i32) {
+        let kind = HeightmapKind::WorldSurface;
+        if !self.heightmaps.iter().any(|map| map.kind == kind) {
+            self.heightmaps
+                .push(Heightmap::primed(kind, height, min_y, &self.sections));
+        }
     }
 
     /// Vanilla `LevelChunk.replaceBiomes`: each section's biome container,
@@ -730,7 +769,9 @@ impl ChunkStore {
     pub(crate) fn with_origin_chunk() -> Self {
         let mut chunks = Self::new(2);
         let sections = chunks.section_count() as usize;
-        chunks.insert_chunk(ChunkPos::new(0, 0), Chunk::empty(sections));
+        let mut chunk = Chunk::empty(sections);
+        chunk.prime_world_surface(chunks.height(), chunks.min_y());
+        chunks.insert_chunk(ChunkPos::new(0, 0), chunk);
         chunks
     }
 }
@@ -748,6 +789,25 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_primed_heightmap_matches_one_kept_up_to_date() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let blocks = BlockStateTable::native();
+        let stone = blocks.first_state_of("stone").unwrap();
+        for y in [-64, 70] {
+            chunks.set_block_state(3, y, 5, stone, blocks);
+        }
+        let chunk = chunks.get_chunk(&ChunkPos::new(0, 0)).unwrap();
+        let mut chunk = chunk.write();
+        let heights = |chunk: &Chunk| {
+            [(3, 5), (4, 5)].map(|(x, z)| chunk.first_available(HeightmapKind::WorldSurface, x, z))
+        };
+        assert_eq!(heights(&chunk), [Some(71), Some(-64)]);
+        chunk.heightmaps.clear();
+        chunk.prime_world_surface(chunks.height(), chunks.min_y());
+        assert_eq!(heights(&chunk), [Some(71), Some(-64)]);
+    }
 
     #[test]
     fn sky_light_tells_absent_layers_from_dark_ones() {

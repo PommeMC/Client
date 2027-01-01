@@ -3,20 +3,21 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::{DVec3, FloatExt as _, Mat4, dvec3};
+use glam::{DVec3, FloatExt as _, Mat4, Vec3Swizzles as _, dvec3};
 use pomme_item::components::EquipmentSlot;
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_protocol::serverbound::{ContainerClick, GamePacket};
 use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
 use pomme_registry::tags::entities::DEFLECTS_PROJECTILES;
 use uuid::Uuid;
+use winit::window::CursorIcon;
 
 use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
-use crate::app::input::{Action, InputKey, KeyBindings};
+use crate::app::input::{Action, InputKey, InputState, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
-use crate::app::phases::{Gfx, spawner};
+use crate::app::phases::{Gfx, beacon_beam, spawner};
 use crate::app::{TICK_RATE, input};
-use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, CATEGORY_WEATHER, SoundRef};
+use crate::audio::{CATEGORY_AMBIENT, CATEGORY_WEATHER, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
     UploadHandle, UploadStatus, upload_result,
@@ -49,6 +50,7 @@ use crate::renderer::distant::gpu::View as DistantView;
 use crate::renderer::entity_model::{lerp, triangle_wave};
 use crate::renderer::pipelines::block_entity;
 use crate::renderer::pipelines::block_entity::PotRender;
+use crate::renderer::pipelines::custom_geometry::CustomQuad;
 use crate::renderer::pipelines::entity_renderer::{
     EntityRenderInfo, FallFlyingPose, MAX_OVERLAYS, NO_OVERLAY, PackShadow, WHITE_TINT,
     armor_render_infos, dye_color_tint, jeb_sheep_tint, standing_eye_height, wool_color_tint,
@@ -61,7 +63,9 @@ use crate::renderer::pipelines::shaderpack::PackWorld;
 use crate::renderer::pipelines::sign_text::{SignFace, SignRenderInfo};
 use crate::renderer::{Renderer, SkyState};
 use crate::resources::managers::ResourceManager;
+use crate::ui::beacon::{BeaconScreenState, build_beacon};
 use crate::ui::chat::{ChatState, ChatUiAction};
+use crate::ui::container::WidgetKeys;
 use crate::ui::death::{self, DeathAction};
 use crate::ui::debug_entries::{self, DebugColumns, DebugEntryInput};
 use crate::ui::loom::{LoomState, PatternSource, build_loom};
@@ -71,7 +75,9 @@ use crate::world::block::BedDirection;
 use crate::world::block::block_registry::{BlockDefinitions, BlockRegistry};
 use crate::world::block::item_model::{DisplayContext, ItemContext};
 use crate::world::block::model::CardinalLightType;
-use crate::world::block_entity::{decorated_pot_patterns, decorated_pot_transformation};
+use crate::world::block_entity::{
+    BlockEntities, decorated_pot_patterns, decorated_pot_transformation,
+};
 use crate::world::block_entity_anim::BlockEntityAnimStore;
 use crate::world::chunk::ChunkStore;
 use crate::world::tick_rate::TickRateManager;
@@ -127,6 +133,7 @@ pub enum ContainerScreen {
     Stonecutter,
     Loom,
     Merchant,
+    Beacon,
 }
 
 impl ContainerScreen {
@@ -148,6 +155,7 @@ impl ContainerScreen {
             Self::Stonecutter => ContainerKind::Stonecutter(None),
             Self::Loom => ContainerKind::Loom,
             Self::Merchant => ContainerKind::Merchant,
+            Self::Beacon => ContainerKind::Beacon(None),
         }
     }
 }
@@ -180,6 +188,8 @@ pub struct OpenContainer {
     pub loom: Option<LoomState>,
     /// The trades, scroll and selection; Some only for the merchant screen.
     pub merchant: Option<crate::ui::merchant::MerchantState>,
+    /// The picked powers and button focus; Some only for the beacon screen.
+    pub beacon: Option<BeaconScreenState>,
     /// This menu's latest server state id, echoed in container clicks.
     pub state_id: u32,
 }
@@ -202,6 +212,7 @@ impl OpenContainer {
             ContainerScreen::BrewingStand => ContainerKind::BrewingStand(Some(recipes)),
             ContainerScreen::Smithing => ContainerKind::Smithing(Some(recipes)),
             ContainerScreen::Stonecutter => ContainerKind::Stonecutter(Some(recipes)),
+            ContainerScreen::Beacon => ContainerKind::Beacon(Some(recipes)),
             screen => screen.click_kind(),
         }
     }
@@ -290,8 +301,7 @@ pub struct GameState {
     pub inv_drag: Option<(crate::player::click::QuickCraftKind, Vec<u16>)>,
     /// Last survival left click (slot, time) for double-click detection.
     pub inv_last_click: Option<(u16, Instant)>,
-    /// The container screen's hand cursor is up.
-    pub screen_pointer: bool,
+    pub screen_cursor: CursorIcon,
     /// The selected entry of a bundle in (menu id, slot). Vanilla keeps it on
     /// the stack but never sends it, so a server update of the slot drops it.
     pub bundle_selection: Option<(i32, u16, i32)>,
@@ -365,6 +375,8 @@ pub struct GameState {
     pub rider_yaw_turn: f32,
     /// Smoothed vignette darkness (vanilla `Hud.vignetteBrightness`).
     pub vignette_brightness: f32,
+    /// `Hud.scopeScale`: the spyglass overlay growing to size.
+    pub scope_scale: f32,
     pub interaction: InteractionState,
     pub world_border: crate::world::border::WorldBorder,
     pub sky_state: crate::renderer::SkyState,
@@ -690,7 +702,7 @@ impl GameState {
             container_was_open: None,
             inv_drag: None,
             inv_last_click: None,
-            screen_pointer: false,
+            screen_cursor: CursorIcon::Default,
             bundle_selection: None,
             bundle_hovered: None,
             bundle_scroll: (0.0, 0.0),
@@ -734,6 +746,7 @@ impl GameState {
             leash_holders: HashMap::new(),
             rider_yaw_turn: 0.0,
             vignette_brightness: 1.0,
+            scope_scale: hud::SCOPE_SCALE_START,
             interaction: InteractionState::new(),
             world_border: crate::world::border::WorldBorder::default(),
             sky_state: SkyState::default_day(),
@@ -2730,6 +2743,21 @@ fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
         .is_some_and(crate::ui::bundle::is_bundle)
 }
 
+fn widget_keys(input: &InputState) -> WidgetKeys {
+    use winit::keyboard::KeyCode as Key;
+    WidgetKeys {
+        tab: input.key_just_pressed(Key::Tab),
+        shift: input.shift_held(),
+        up: input.key_just_pressed(Key::ArrowUp),
+        down: input.key_just_pressed(Key::ArrowDown),
+        left: input.key_just_pressed(Key::ArrowLeft),
+        right: input.key_just_pressed(Key::ArrowRight),
+        select: [Key::Enter, Key::Space, Key::NumpadEnter]
+            .into_iter()
+            .any(|key| input.key_just_pressed(key)),
+    }
+}
+
 /// `AbstractContainerScreen.mouseScrolled`: a hovered bundle with items to
 /// show takes the wheel before the screen does.
 fn bundle_takes_scroll(game: &GameState) -> bool {
@@ -3050,10 +3078,9 @@ fn crafter_slot_clicked(
             container_id: c.id,
             new_state: enable,
         });
-    crate::app::core::play_player_sound(
-        audio,
-        &game.player,
+    audio.play_player_sound(
         "ui.button.click",
+        game.player.position,
         0.4,
         if enable { 1.0 } else { 0.75 },
     );
@@ -3295,6 +3322,37 @@ fn render_death_time(death_time: u32, partial_tick: f32) -> f32 {
     }
 }
 
+/// The beacons' beams, which show from the whole render distance whether or
+/// not the beacon itself is in view (`BeaconRenderer.shouldRender`).
+fn push_beacon_beams(
+    quads: &mut Vec<CustomQuad>,
+    game: &GameState,
+    camera: glam::DVec3,
+    anchor: glam::DVec3,
+    render_distance: u32,
+    partial_tick: f32,
+) {
+    let view_distance = f64::from(render_distance * 16);
+    let animation_time = beacon_beam::animation_time(game.sky_state.game_time, partial_tick);
+    for (pos, be) in game.chunk_store.block_entities.near(camera, view_distance) {
+        let Some(beacon) = &be.beacon else {
+            continue;
+        };
+        let distance = (camera - pos.center()).xz().length();
+        if distance >= view_distance {
+            continue;
+        }
+        beacon_beam::push_beacon(
+            quads,
+            beacon.beam(),
+            (pos.corner() - anchor).as_vec3(),
+            distance as f32,
+            animation_time,
+            game.interaction.is_scoping(),
+        );
+    }
+}
+
 /// `SkullBlock.getTicker`: the dragon and piglin heads animate while powered.
 fn tick_skulls(game: &mut GameState) {
     let store = &mut game.chunk_store;
@@ -3477,6 +3535,12 @@ fn run_ticks(
             .tick(&game.chunk_store, game.block_registry.block_state_table());
         game.block_entity_anim.tick();
         game.chunk_store.block_entities.tick_client();
+        BlockEntities::tick_beacons(
+            &mut game.chunk_store,
+            game.block_registry.block_state_table(),
+            game.block_registry.tags(),
+            game.sky_state.game_time,
+        );
         tick_skulls(game);
         tick_spawners(game, gfx.renderer.camera_render_position());
         crate::app::core::tick_moving_pistons(game);
@@ -3649,12 +3713,14 @@ pub fn update_game(
     }
 
     if game.input_live() && game.chunk_load_bench.is_none() {
+        let scoping = game.interaction.is_scoping_view(&gfx.renderer);
         gfx.renderer.update_camera(
             &mut core.input,
             dt,
             core.menu.sensitivity,
             core.menu.invert_mouse_x,
             core.menu.invert_mouse_y,
+            scoping,
         );
         // `Entity.turn` tells the vehicle (`onPassengerTurned`): a boat holds
         // its rider's yaw within reach of its own.
@@ -4005,11 +4071,24 @@ pub fn update_game(
         let border_warning = game
             .world_border
             .warning_strength(game.player.position.x, game.player.position.z);
+        let scoping = game.interaction.is_scoping_view(&gfx.renderer);
+        // Two ticks reach the full size, which deterministic shots want.
+        let ticks = if game.deterministic {
+            2.0
+        } else {
+            (raw_dt / TICK_RATE).min(2.0)
+        };
+        game.scope_scale = hud::advance_scope_scale(game.scope_scale, ticks);
+        if gfx.renderer.is_first_person() && !scoping {
+            game.scope_scale = hud::SCOPE_SCALE_START;
+        }
         hud::build_camera_overlays(
             &mut elements,
             sw,
             sh,
+            core.menu.gui_scale(sw, sh),
             core.menu.vignette.then_some(game.vignette_brightness),
+            scoping.then_some(game.scope_scale),
             gfx.renderer.is_first_person() && head_is_carved_pumpkin(&game.player),
             portal_intensity,
             border_warning,
@@ -4025,13 +4104,11 @@ pub fn update_game(
             {
                 let volume = 0.5 + 0.1 * (bubbles.empty - 3 + 1).max(0) as f32;
                 let pitch = 1.0 + 0.1 * (bubbles.empty - 5 + 1).max(0) as f32;
-                core.audio.play_world_sound(
-                    &SoundRef::event("ui.hud.bubble_pop"),
-                    CATEGORY_PLAYERS,
+                core.audio.play_player_sound(
+                    "ui.hud.bubble_pop",
                     game.player.position,
                     volume,
                     pitch,
-                    fastrand::u64(..),
                 );
                 game.last_bubble_pop_sound_played = bubbles.popping_pos;
             }
@@ -4605,7 +4682,8 @@ pub fn update_game(
     let mut player_preview = None;
     let mut book_preview = None;
     let mut entity_preview = None;
-    let mut screen_pointer = false;
+    let mut screen_cursor = CursorIcon::Default;
+    let mut cursor_blocked = false;
     if (game.inventory_open || game.open_container.is_some()) && !dialog_open {
         let cursor = core.input.cursor_pos();
         let raw_left = core.input.left_just_pressed();
@@ -4973,20 +5051,7 @@ pub fn update_game(
                         .merchant
                         .as_mut()
                         .expect("merchant screen has state");
-                    let keys = {
-                        use winit::keyboard::KeyCode as Key;
-                        crate::ui::merchant::Keys {
-                            tab: core.input.key_just_pressed(Key::Tab),
-                            shift: core.input.shift_held(),
-                            up: core.input.key_just_pressed(Key::ArrowUp),
-                            down: core.input.key_just_pressed(Key::ArrowDown),
-                            left: core.input.key_just_pressed(Key::ArrowLeft),
-                            right: core.input.key_just_pressed(Key::ArrowRight),
-                            select: [Key::Enter, Key::Space, Key::NumpadEnter]
-                                .into_iter()
-                                .any(|key| core.input.key_just_pressed(key)),
-                        }
-                    };
+                    let keys = widget_keys(&core.input);
                     let frame = crate::ui::merchant::build_merchant(
                         &mut elements,
                         sw,
@@ -5021,6 +5086,36 @@ pub fn update_game(
                             index: server_index,
                         });
                     }
+                    frame.container
+                }
+                ContainerScreen::Beacon => {
+                    let kind = container.click_kind(&game.recipe_book);
+                    let frame = build_beacon(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        widget_keys(&core.input),
+                        kind,
+                        &container.slots,
+                        &container.data,
+                        container.beacon.as_mut().expect("beacon screen has state"),
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                        &|t, s| gfx.renderer.menu_text_width(t, s),
+                    );
+                    if frame.pressed {
+                        core.audio.play_ui_click();
+                    }
+                    if let Some((primary, secondary)) = frame.confirmed {
+                        connection
+                            .packet_tx
+                            .send(GamePacket::SetBeacon { primary, secondary });
+                    }
+                    cursor_blocked = frame.not_allowed;
                     frame.container
                 }
                 ContainerScreen::Enchantment => {
@@ -5124,7 +5219,11 @@ pub fn update_game(
         }
 
         close_inventory = clicked_outside;
-        screen_pointer = pointer;
+        screen_cursor = if cursor_blocked {
+            CursorIcon::NotAllowed
+        } else {
+            common::cursor_icon(pointer)
+        };
 
         let menu_id = game.open_container.as_ref().map_or(0, |c| c.id);
         // Vanilla `onMouseClickAction`: a shift-click or number-key swap on a
@@ -5389,10 +5488,9 @@ pub fn update_game(
         partial_tick,
     );
 
-    if screen_pointer != game.screen_pointer {
-        game.screen_pointer = screen_pointer;
-        gfx.window
-            .set_cursor(crate::ui::common::cursor_icon(screen_pointer));
+    if screen_cursor != game.screen_cursor {
+        game.screen_cursor = screen_cursor;
+        gfx.window.set_cursor(screen_cursor);
     }
 
     if game.chat.is_open() && !dialog_open && core.input.cursor_moved_this_frame() {
@@ -5951,6 +6049,7 @@ pub fn update_game(
         Vec::new()
     } else {
         let camera = gfx.renderer.camera_render_position();
+        let scoping = game.interaction.is_scoping_view(&gfx.renderer);
         let viewer = game
             .spectated()
             .map_or(*game.player.position, |entity| *entity.position);
@@ -5965,8 +6064,7 @@ pub fn update_game(
                 }
                 let block = game.sign_block_at(pos)?;
                 // `AbstractSignRenderer.isOutlineVisible`.
-                // TODO: also while scoping through a spyglass in first person.
-                let outline_visible = center.distance_squared(viewer) < 16.0 * 16.0;
+                let outline_visible = scoping || center.distance_squared(viewer) < 16.0 * 16.0;
                 Some(SignRenderInfo {
                     pos,
                     block,
@@ -6189,6 +6287,14 @@ pub fn update_game(
                 crate::renderer::chunk::mesher::should_render_face(block, neighbour, direction)
             });
         }
+        push_beacon_beams(
+            &mut custom_quads,
+            game,
+            eye,
+            anchor,
+            effective_rd,
+            partial_tick,
+        );
     }
     gfx.renderer.set_custom_geometry(
         custom_quads,

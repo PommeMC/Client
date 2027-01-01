@@ -12,6 +12,7 @@ use pomme_protocol::packets::{Direction, PacketTable, Phase};
 use pomme_protocol::player::{self, PlayerPacket};
 use pomme_protocol::player_info::{self, PlayerInfoPacket};
 use pomme_protocol::scoreboard::{self, ObjectiveMethod, ScoreboardPacket};
+use pomme_protocol::serverbound::GamePacket;
 use pomme_protocol::sound::{self, SoundPacket};
 use pomme_protocol::wire;
 use pomme_registry::identifier::Identifier;
@@ -2229,33 +2230,73 @@ fn merchant_offers_keep_their_indices_past_a_missing_item() {
     assert_eq!(kept, [0, 2]);
 }
 
+/// An `update_mob_effect` as versions before 1.20.5 send it.
+fn old_update_mob_effect(protocol: i32, effect: u32, amplifier: u8) -> Vec<u8> {
+    let mut old = Vec::new();
+    wire::write_varint(
+        &mut old,
+        old_id(protocol, Direction::Clientbound, "update_mob_effect"),
+    );
+    wire::write_varint(&mut old, 7); // entity id
+    wire::write_varint(&mut old, effect);
+    old.push(amplifier);
+    wire::write_varint(&mut old, 600); // duration
+    old.push(0); // flags
+    old.push(0); // factor data: absent
+    old
+}
+
 /// 1.20.5 widened `update_mob_effect`'s amplifier from a byte to a varint
 /// and dropped the trailing factor-data NBT.
 #[test]
 fn translate_update_mob_effect_765() {
-    let mut old = Vec::new();
-    wire::write_varint(
-        &mut old,
-        old_id(765, Direction::Clientbound, "update_mob_effect"),
-    );
-    wire::write_varint(&mut old, 7); // entity id
-    wire::write_varint(&mut old, 1); // effect
-    old.push(2); // amplifier
-    wire::write_varint(&mut old, 600); // duration
-    old.push(0); // flags
-    old.push(0); // factor data: absent
-
     let PlayerPacket::UpdateEffect {
         entity,
         amplifier,
         duration,
         flags,
         ..
-    } = translate_and_read(765, old, "update_mob_effect", player::read)
+    } = translate_and_read(
+        765,
+        old_update_mob_effect(765, 1, 2),
+        "update_mob_effect",
+        player::read,
+    )
     else {
         panic!("wrong packet");
     };
     assert_eq!((entity, amplifier, duration, flags), (7, 2, 600, 0));
+}
+
+#[test]
+fn mob_effect_ids_start_at_one_on_763() {
+    let PlayerPacket::UpdateEffect {
+        effect, amplifier, ..
+    } = translate_and_read(
+        763,
+        old_update_mob_effect(763, 1, 1),
+        "update_mob_effect",
+        player::read,
+    )
+    else {
+        panic!("wrong packet");
+    };
+    assert_eq!((effect, amplifier), (0, 1));
+
+    let mut remove = Vec::new();
+    wire::write_varint(
+        &mut remove,
+        old_id(763, Direction::Clientbound, "remove_mob_effect"),
+    );
+    wire::write_varint(&mut remove, 7);
+    wire::write_varint(&mut remove, 1);
+
+    let PlayerPacket::RemoveEffect { entity, effect } =
+        translate_and_read(763, remove, "remove_mob_effect", player::read)
+    else {
+        panic!("wrong packet");
+    };
+    assert_eq!((entity, effect), (7, 0));
 }
 
 /// 1.20.4 `update_attributes` keys attributes by resource location (mapped
@@ -2700,6 +2741,30 @@ fn translate_login_hello_765() {
     let translated = translation_for(765).translate_login_frame(old.clone().into());
     old.push(1);
     assert_eq!(&translated[..], old);
+}
+
+#[test]
+fn set_beacon_effect_ids_start_at_one_on_763() {
+    let sent = |protocol: i32| {
+        let mut packet = GamePacket::SetBeacon {
+            primary: Some(2),
+            secondary: None,
+        };
+        let translation = translation_for(protocol);
+        translation.remap_outbound(&mut packet);
+        let frames = translation.translate_outbound_game_frame(packet.encode());
+        let [frame] = &frames[..] else {
+            panic!("one frame");
+        };
+        let mut pos = 0;
+        assert_eq!(
+            wire::read_varint(frame, &mut pos),
+            Some(old_id(protocol, Direction::Serverbound, "set_beacon"))
+        );
+        frame[pos..].to_vec()
+    };
+    assert_eq!(sent(763), [1, 3, 0]);
+    assert_eq!(sent(764), [1, 2, 0]);
 }
 
 /// A 26.2 `container_click`'s hashed stacks become bare old-form items

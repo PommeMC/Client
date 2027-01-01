@@ -26,7 +26,6 @@ use crate::renderer::pipelines::block_entity::{
 };
 use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId};
-use crate::ui::recipe_book::dye_texture_rgb;
 use crate::world::block_entity::{
     BannerBlock, MAX_BANNER_LAYERS, banner_layer_asset, pottery_pattern,
 };
@@ -1507,7 +1506,10 @@ pub fn banner_item_palette(key: &str) -> Option<Vec<u32>> {
     Some(
         layers
             .into_iter()
-            .map(|(_, color)| 0xFF00_0000 | dye_texture_rgb(color) as u32)
+            .map(|(_, color)| {
+                let [red, green, blue] = color.texture_color();
+                u32::from_be_bytes([0xFF, red, green, blue])
+            })
             .collect(),
     )
 }

@@ -1,0 +1,281 @@
+# The beacon: its beam coloured by stained glass above a full pyramid, seen
+# close and from far enough to widen, then the screen: paid with a
+# shift-clicked ingot, Speed and its second level confirmed, and reopened
+# showing the beacon's powers.
+server_properties = { view-distance = 12, sync-chunk-writes = false }
+
+[[step]]
+option = { render_distance = 12 }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 1500.5 -60 1490.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1500, -61, 1503] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/fill 1496 -60 1499 1504 -60 1507 minecraft:iron_block"
+
+[[step]]
+chat = "/fill 1497 -59 1500 1503 -59 1506 minecraft:iron_block"
+
+[[step]]
+chat = "/fill 1498 -58 1501 1502 -58 1505 minecraft:iron_block"
+
+[[step]]
+chat = "/fill 1499 -57 1502 1501 -57 1504 minecraft:iron_block"
+
+[[step]]
+chat = "/setblock 1500 -56 1503 minecraft:beacon"
+
+[[step]]
+chat = "/setblock 1500 -53 1503 minecraft:red_stained_glass"
+
+[[step]]
+chat = "/setblock 1500 -50 1503 minecraft:blue_stained_glass_pane"
+
+[[step]]
+expect = { block = "beacon", at = [1500, -56, 1503] }
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/tp @s 1512.5 -52 1486.5"
+
+[[step]]
+look_at = [1500.5, -50, 1503.5]
+
+# Levels are counted every 80 ticks.
+[[step]]
+wait_ms = 6000
+
+[[step]]
+screenshot = "beam"
+
+[[step]]
+option = { render_distance = 16 }
+
+[[step]]
+chat = "/tp @s 1500.5 -40 1363.5"
+
+[[step]]
+look_at = [1500.5, -40, 1503.5]
+
+[[step]]
+wait_ms = 5000
+
+[[step]]
+screenshot = "beam_far"
+
+# From the ground, the widened beam, then the same through a spyglass, which
+# keeps it at its own size.
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/tp @s 1500.5 -60 1363.5"
+
+[[step]]
+chat = "/give @s minecraft:spyglass"
+
+[[step]]
+expect = { slot = 36, item = "spyglass" }
+
+[[step]]
+look_at = [1500.5, -52, 1503.5]
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+screenshot = "beam_widened"
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+expect = { player = { using_item = true } }
+
+[[step]]
+wait_ms = 1500
+
+[[step]]
+screenshot = "beam_scoped"
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { player = { using_item = false } }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "beam_unscoped"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+option = { render_distance = 12, gui_scale = 2 }
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+chat = "/tp @s 1500.5 -57 1501.5 0 0"
+
+[[step]]
+chat = "/give @s minecraft:iron_ingot"
+
+[[step]]
+expect = { slot = 36, item = "iron_ingot" }
+
+[[step]]
+look_at = [1500.5, -55.5, 1503.0]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "beacon" }
+timeout_ms = 15000
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "unpaid"
+
+# The payment slot takes one ingot shift-clicked from the hotbar.
+[[step]]
+click = { slot = 28, op = "quick_move" }
+
+[[step]]
+expect = { slot = 0, item = "iron_ingot" }
+
+# Speed, at GUI scale 2's 640x342.
+[[step]]
+cursor = [269, 94]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+screenshot = "speed"
+
+[[step]]
+cursor = [384, 119]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "upgrade_tooltip"
+
+[[step]]
+cursor = [384, 119]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+cursor = [379, 179]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 100
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 300
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+expect = { player = { effect = "speed" } }
+timeout_ms = 15000
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+wait_ms = 150
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { menu = "beacon" }
+timeout_ms = 15000
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+screenshot = "powers_set"
+
+[[step]]
+close_menu = true
+
+[[step]]
+expect = { menu = "none" }
+
+[[step]]
+chat = "/effect clear @s"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+option = { gui_scale = 0 }
+
+[[step]]
+chat = "/fill 1496 -60 1499 1504 -49 1507 minecraft:air"
+
+[[step]]
+chat = "/gamemode creative"

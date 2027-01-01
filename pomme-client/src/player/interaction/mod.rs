@@ -180,6 +180,10 @@ struct ActiveUse {
 
 /// `getUseDuration` of an item held in use until released: a shield, a bow.
 const HELD_USE_DURATION: i32 = 72000;
+/// `SpyglassItem.USE_DURATION`.
+const SPYGLASS_USE_DURATION: i32 = 1200;
+const SPYGLASS_USE_SOUND: &str = "item.spyglass.use";
+const SPYGLASS_STOP_SOUND: &str = "item.spyglass.stop_using";
 
 /// Vanilla `Item.use` for an item that blocks attacks: held up until released.
 /// A swappable `equippable` swaps instead.
@@ -194,6 +198,23 @@ fn block_use(hand: InteractionHand, stack: &ItemStackData) -> Option<ActiveUse> 
         ItemUseAnimation::Block,
         HELD_USE_DURATION,
     ))
+}
+
+/// Vanilla `SpyglassItem.use`: held to the eye until released.
+fn spyglass_use(hand: InteractionHand, stack: &ItemStackData) -> Option<ActiveUse> {
+    (stack.kind == ItemKind::Spyglass).then(|| {
+        ActiveUse::new(
+            hand,
+            stack,
+            ItemUseAnimation::Spyglass,
+            SPYGLASS_USE_DURATION,
+        )
+    })
+}
+
+/// `SpyglassItem`'s sounds, which the player's own client plays.
+fn play_spyglass_sound(audio: &AudioEngine, event: &str, player_pos: DVec3) {
+    audio.play_player_sound(event, player_pos.into(), 1.0, 1.0);
 }
 
 /// Vanilla `BowItem.use`: drawn until released, given ammo or infinite
@@ -630,7 +651,7 @@ impl InteractionState {
         let mut instant_attack = false;
         if self.using_item.is_some() {
             if !input.performing_action(input::Action::Use) {
-                self.release_using_item(sender);
+                self.release_using_item(sender, audio, player_pos);
             }
         } else {
             for _ in 0..clicks.attack {
@@ -1377,7 +1398,10 @@ impl InteractionState {
         }
 
         let Some(consumable) = stack.component::<Consumable>() else {
-            if let Some(block) = block_use(hand, stack) {
+            if let Some(spyglass) = spyglass_use(hand, stack) {
+                play_spyglass_sound(audio, SPYGLASS_USE_SOUND, player_pos);
+                self.using_item = Some(spyglass);
+            } else if let Some(block) = block_use(hand, stack) {
                 self.using_item = Some(block);
             }
             return item_use_result(stack, held.worn);
@@ -1563,7 +1587,12 @@ impl InteractionState {
 
     /// Vanilla `MultiPlayerGameMode.releaseUsingItem`: an early release just
     /// cancels a consume; nothing finishes on release for food.
-    fn release_using_item(&mut self, sender: &PacketSender) {
+    fn release_using_item(
+        &mut self,
+        sender: &PacketSender,
+        audio: &AudioEngine,
+        player_pos: DVec3,
+    ) {
         send_action(
             sender,
             Action::ReleaseUseItem,
@@ -1571,7 +1600,21 @@ impl InteractionState {
             Direction::Down,
             0,
         );
+        if self.is_scoping() {
+            play_spyglass_sound(audio, SPYGLASS_STOP_SOUND, player_pos);
+        }
         self.using_item = None;
+    }
+
+    /// Vanilla `Player.isScoping`.
+    pub fn is_scoping(&self) -> bool {
+        self.using_item
+            .as_ref()
+            .is_some_and(|active| active.kind == ItemKind::Spyglass)
+    }
+
+    pub fn is_scoping_view(&self, renderer: &crate::renderer::Renderer) -> bool {
+        renderer.is_first_person() && self.is_scoping()
     }
 
     /// Client `LivingEntity.completeUsingItem` (entity event 9) →
@@ -1586,7 +1629,9 @@ impl InteractionState {
         eye_pos: DVec3,
         look: LookDirection,
     ) {
-        // Only a `Consumable` plays anything on finishing.
+        if self.is_scoping() {
+            play_spyglass_sound(audio, SPYGLASS_STOP_SOUND, player_pos);
+        }
         if let Some(active) = self.using_item.take()
             && let Some(consume) = &active.consume
         {
@@ -2982,6 +3027,20 @@ mod tests {
                 "case {i}"
             );
         }
+    }
+
+    #[test]
+    fn a_spyglass_in_use_is_scoping() {
+        let stack = ItemStackData::new(ItemKind::Spyglass, 1);
+        let held = spyglass_use(InteractionHand::OffHand, &stack).expect("a spyglass use");
+        assert_eq!(held.duration, SPYGLASS_USE_DURATION);
+        assert!(
+            spyglass_use(
+                InteractionHand::MainHand,
+                &ItemStackData::new(ItemKind::Bow, 1)
+            )
+            .is_none()
+        );
     }
 
     fn eating_apple(hand: InteractionHand) -> ActiveUse {

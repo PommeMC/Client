@@ -6,9 +6,34 @@ impl Ids763 {
             i if i == self.forget_level_chunk_id => translate_forget_level_chunk_763,
             i if i == self.block_entity_data_id => translate_block_entity_data_763,
             i if i == self.tag_query_id => translate_tag_query_763,
+            i if i == self.update_mob_effect_id => translate_update_mob_effect_763,
+            i if i == self.remove_mob_effect_id => translate_remove_mob_effect_763,
             _ => return None,
         })
     }
+}
+
+/// 1.20.2 renumbered mob effects from 1 to 0.
+fn renumber_mob_effect_763(payload: &[u8]) -> Option<Vec<u8>> {
+    let mut cur = Cursor::new(payload);
+    let entity = varint_span(&mut cur)?;
+    let effect = var_u32(&mut cur)?.checked_sub(1)?;
+
+    let mut out = payload[entity].to_vec();
+    wire::write_varint(&mut out, effect);
+    out.extend_from_slice(&payload[cur.position() as usize..]);
+    Some(out)
+}
+
+pub(super) fn translate_update_mob_effect_763(id: u32, payload: &[u8]) -> Option<Vec<u8>> {
+    translate_update_mob_effect_765(id, &renumber_mob_effect_763(payload)?)
+}
+
+pub(super) fn translate_remove_mob_effect_763(id: u32, payload: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(payload.len() + 1);
+    wire::write_varint(&mut out, id);
+    out.extend(renumber_mob_effect_763(payload)?);
+    Some(out)
 }
 
 /// Rewrites `respawn`: 1.20.2 moved `dataToKeep` from the middle of the spawn

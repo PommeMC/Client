@@ -46,6 +46,7 @@ const SMITHING_INPUTS: [&str; 3] = [
 const SMITHING_RESULT_SLOT: usize = 3;
 /// `StonecutterMenu.RESULT_SLOT`.
 const STONECUTTER_RESULT_SLOT: usize = 1;
+const BEACON_PAYMENT_SLOT: usize = 0;
 /// `MerchantMenu.RESULT_SLOT`.
 const MERCHANT_RESULT_SLOT: usize = 2;
 const BREWING_POTION_INPUTS: &str = "minecraft:brewing_potion_inputs";
@@ -201,6 +202,9 @@ pub enum ContainerKind<'a> {
     Loom,
     /// The trading menu: two payments, the result, then the inventory.
     Merchant,
+    /// The synced item tags its payment slot tests against, or `None` in a
+    /// kind only used for its slot layout.
+    Beacon(Option<&'a RecipeBookState>),
 }
 
 impl ContainerKind<'_> {
@@ -218,6 +222,7 @@ impl ContainerKind<'_> {
             Self::Stonecutter(_) => 38,
             Self::Loom => 40,
             Self::Merchant => 39,
+            Self::Beacon(_) => 37,
         }
     }
 
@@ -236,6 +241,7 @@ impl ContainerKind<'_> {
             Self::Stonecutter(_) => 2,
             Self::Loom => 4,
             Self::Merchant => 3,
+            Self::Beacon(_) => 1,
         }
     }
 
@@ -279,7 +285,8 @@ impl ContainerKind<'_> {
             | Self::Enchantment
             | Self::Hopper
             | Self::Dispenser
-            | Self::BrewingStand(_) => None,
+            | Self::BrewingStand(_)
+            | Self::Beacon(_) => None,
         }
     }
 
@@ -336,6 +343,7 @@ impl ContainerKind<'_> {
     fn max_stack_size(self, s: usize, item: &ItemStackData) -> i32 {
         match (self, s) {
             (Self::Player, ARMOR_START..ARMOR_END)
+            | (Self::Beacon(_), BEACON_PAYMENT_SLOT)
             | (Self::Enchantment, 0)
             | (Self::BrewingStand(_), 0..BREWING_INGREDIENT_SLOT) => 1,
             _ => item.kind.max_stack_size(),
@@ -372,6 +380,7 @@ impl ContainerKind<'_> {
             (Self::Loom, LOOM_BANNER_SLOT..LOOM_RESULT_SLOT) => loom_input(item) == Some(s),
             (Self::Loom, LOOM_RESULT_SLOT) => false,
             (Self::Merchant, MERCHANT_RESULT_SLOT) => false,
+            (Self::Beacon(recipes), BEACON_PAYMENT_SLOT) => beacon_accepts(recipes, item),
             (Self::Player, ARMOR_START..ARMOR_END) => {
                 worn_slot(item) == Some(ARMOR_EQUIPMENT[s - ARMOR_START])
             }
@@ -1025,6 +1034,14 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
                 input_quick_move(kind, menu, s, input.map(|input| input..input + 1));
             }
             ContainerKind::Merchant => input_quick_move(kind, menu, s, None),
+            ContainerKind::Beacon(recipes) => {
+                let pays = menu[BEACON_PAYMENT_SLOT].is_empty()
+                    && menu[s]
+                        .as_present()
+                        .is_some_and(|item| item.count == 1 && beacon_accepts(recipes, item));
+                let payment = pays.then_some(BEACON_PAYMENT_SLOT..kind.inv_start());
+                input_quick_move(kind, menu, s, payment);
+            }
             ContainerKind::Furnace => {
                 move_item_stack_to(kind, menu, s, 3..menu.len(), s == 2);
             }
@@ -1087,6 +1104,14 @@ fn input_quick_move(
     } else {
         move_within_player(kind, menu, s);
     }
+}
+
+fn beacon_accepts(recipes: Option<&RecipeBookState>, item: &ItemStackData) -> bool {
+    recipes.is_none_or(|recipes| {
+        recipes
+            .item_tags()
+            .is_tagged("beacon_payment_items", item.kind)
+    })
 }
 
 /// A player-region stack to the hotbar from the main inventory, or back:
@@ -2099,6 +2124,44 @@ mod quick_move_tests {
         let mut slots = empty;
         slots[SMITHING_RESULT_SLOT] = ItemStack::new(ItemKind::NetheriteSword, 1);
         assert!(shift_click(kind, &slots, result).is_empty());
+    }
+
+    #[test]
+    fn the_beacon_takes_one_payment_item() {
+        let recipes = RecipeBookState::default();
+        let kind = ContainerKind::Beacon(Some(&recipes));
+        assert!(kind.may_place(0, &ItemStackData::new(ItemKind::IronIngot, 1)));
+        assert!(!kind.may_place(0, &ItemStackData::new(ItemKind::Dirt, 1)));
+
+        let mut slots = vec![ItemStack::Empty; kind.slot_count()];
+        let mut cursor = ItemStack::new(ItemKind::IronIngot, 5);
+        let one = ItemStack::new(ItemKind::IronIngot, 1);
+        assert_eq!(
+            left_click(kind, &slots, &mut cursor, 0),
+            vec![(0, one.clone())]
+        );
+        assert_eq!(cursor.count(), 4);
+
+        let hotbar = kind.hotbar_menu_slot(0);
+        let shift_from_hotbar = |slots: &mut Vec<ItemStack>, count, to| {
+            let stack = ItemStack::new(ItemKind::IronIngot, count);
+            slots[usize::from(hotbar)] = stack.clone();
+            assert_eq!(
+                shift_click(kind, slots, hotbar),
+                vec![(to, stack), (hotbar, ItemStack::Empty)]
+            );
+        };
+        shift_from_hotbar(&mut slots, 1, 0);
+        shift_from_hotbar(&mut slots, 2, 1);
+        slots[0] = one.clone();
+        shift_from_hotbar(&mut slots, 1, 1);
+
+        slots[usize::from(hotbar)] = ItemStack::Empty;
+        let last = kind.slot_count() as u16 - 1;
+        assert_eq!(
+            shift_click(kind, &slots, 0),
+            vec![(0, ItemStack::Empty), (last, one)]
+        );
     }
 
     /// A stonecutter that cuts stone into stone bricks.

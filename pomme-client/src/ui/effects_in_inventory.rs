@@ -123,10 +123,7 @@ pub fn push(
 
 /// Vanilla `getEffectName`: the effect's name, with levels II to X appended.
 fn effect_name(effect: &MobEffectInstance) -> String {
-    let key = crate::mob_effect::info(effect.effect_id).map_or_else(String::new, |info| {
-        format!("effect.minecraft.{}", info.name)
-    });
-    let mut name = translated(&key);
+    let mut name = crate::mob_effect::display_name(effect.effect_id);
     if (1..=9).contains(&effect.amplifier) {
         name.push(' ');
         name.push_str(&translated(&format!(
@@ -159,7 +156,7 @@ fn format_tick_duration(ticks: i32, tick_rate: f32) -> String {
 
 /// A translation, or its key when missing, as vanilla shows it.
 fn translated(key: &str) -> String {
-    crate::lang::translate(key).unwrap_or(key).to_owned()
+    crate::lang::translate_or(key, key)
 }
 
 #[cfg(test)]

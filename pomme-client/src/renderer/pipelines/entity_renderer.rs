@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pomme_item::ItemStack;
-use pomme_item::components::{DyedColor, EquipmentSlot, Equippable};
+use pomme_item::components::{DyeColor, DyedColor, EquipmentSlot, Equippable};
 use pomme_registry::builtin::{EntityKind, ItemKind};
 use serde::Deserialize;
 
@@ -790,33 +790,12 @@ pub fn wool_color_tint(color: u8) -> [f32; 4] {
     WOOL_COLOR_RGBA[(color & 0x0F) as usize]
 }
 
-/// Vanilla `DyeColor.getTextureDiffuseColor` — the modern dye table used by
-/// collar layers (`WOOL_COLOR_RGBA` above is the legacy wool table).
-pub const DYE_COLOR_RGBA: [[f32; 4]; 16] = [
-    rgb(0xF9FFFE), // 0 white
-    rgb(0xF9801D), // 1 orange
-    rgb(0xC74EBD), // 2 magenta
-    rgb(0x3AB3DA), // 3 light_blue
-    rgb(0xFED83D), // 4 yellow
-    rgb(0x80C71F), // 5 lime
-    rgb(0xF38BAA), // 6 pink
-    rgb(0x474F52), // 7 gray
-    rgb(0x9D9D97), // 8 light_gray
-    rgb(0x169C9C), // 9 cyan
-    rgb(0x8932B8), // 10 purple
-    rgb(0x3C44AA), // 11 blue
-    rgb(0x835432), // 12 brown
-    rgb(0x5E7C16), // 13 green
-    rgb(0xB02E26), // 14 red
-    rgb(0x1D1D21), // 15 black
-];
-
-/// Out-of-range ids are white (vanilla `DyeColor.byId`).
+/// The modern dye colours, used by collar layers (`WOOL_COLOR_RGBA` above is
+/// the legacy wool table). Out-of-range ids are white (vanilla
+/// `DyeColor.byId`).
 pub fn dye_color_tint(color: u8) -> [f32; 4] {
-    DYE_COLOR_RGBA
-        .get(color as usize)
-        .copied()
-        .unwrap_or(DYE_COLOR_RGBA[0])
+    let [red, green, blue] = DyeColor::from_id(color.into()).texture_color();
+    rgb(u32::from_be_bytes([0, red, green, blue]))
 }
 
 pub fn jeb_sheep_tint(entity_id: i32, age_in_ticks: u32) -> [f32; 4] {
