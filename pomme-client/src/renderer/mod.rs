@@ -3129,7 +3129,7 @@ impl Renderer {
                             anchor,
                             *stage,
                             block_entity_vertices,
-                            block_entity.is_some_and(pipelines::block_entity::has_block_model),
+                            block_entity.is_some_and(pipelines::block_entity::cracks_block_model),
                         );
                     }
 

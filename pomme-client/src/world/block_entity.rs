@@ -42,7 +42,6 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
-    /// A bell's swing.
     pub bell: Option<BellShake>,
 }
 
@@ -79,6 +78,23 @@ impl StoredBlockEntity {
             vault,
             bell,
         }
+    }
+
+    /// `BlockEntity.triggerEvent`; false for a kind that keeps no event state
+    /// here.
+    pub fn trigger_event(&mut self, id: u8, data: u8, game_time: i64) -> bool {
+        if let Some(gateway) = &mut self.gateway {
+            gateway.trigger_event(id);
+        } else if let Some(spawner) = &mut self.spawner {
+            spawner.trigger_event(id);
+        } else if let Some(bell) = &mut self.bell {
+            bell.trigger_event(id, data);
+        } else if self.kind == BlockEntityKind::DecoratedPot {
+            self.pot_wobble = PotWobble::from_event(id, data, game_time).or(self.pot_wobble);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
@@ -163,8 +179,8 @@ impl BellShake {
     }
 
     /// `BellBlockEntity.clientTick`.
-    // TODO: `showBellParticles`, the ENTITY_EFFECT burst toward nearby
-    // raiders; vanilla's colours have no alpha, so none of it is visible.
+    // `showBellParticles` is left out: its colours have no alpha, so vanilla's
+    // burst toward nearby raiders is invisible.
     pub fn tick(&mut self) {
         if self.direction.is_some() {
             self.ticks += 1;

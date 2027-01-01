@@ -136,6 +136,13 @@ impl BlockOverlayPipeline {
             Vec::new()
         };
         vertices.extend(block_entity_vertices);
+        if vertices.len() > MAX_OVERLAY_VERTS {
+            tracing::warn!(
+                "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
+                vertices.len()
+            );
+            vertices.truncate(MAX_OVERLAY_VERTS);
+        }
         if vertices.is_empty() {
             return;
         }
@@ -225,13 +232,6 @@ fn build_overlay_vertices(
         }
     }
 
-    if verts.len() > MAX_OVERLAY_VERTS {
-        tracing::warn!(
-            "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
-            verts.len()
-        );
-        verts.truncate(MAX_OVERLAY_VERTS);
-    }
     verts
 }
 

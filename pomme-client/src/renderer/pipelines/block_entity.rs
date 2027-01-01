@@ -41,7 +41,6 @@ pub struct BlockEntityRenderInfo {
     pub head_skin: Option<String>,
     pub conduit: Option<ConduitRender>,
     pub pot: Option<PotRender>,
-    /// A bell body's swing.
     pub bell_rotation: Option<glam::Vec3>,
 }
 
@@ -159,12 +158,10 @@ pub fn crumbling(
     vertices
 }
 
-/// Whether the block's own model cracks along with the block entity's.
-pub fn has_block_model(info: &BlockEntityRenderInfo) -> bool {
+pub fn cracks_block_model(info: &BlockEntityRenderInfo) -> bool {
     info.bell_rotation.is_some()
 }
 
-/// `model`'s parts, posed for `info`, as overlay triangles.
 fn push_posed_model(
     vertices: &mut Vec<block_overlay::OverlayVertex>,
     info: &BlockEntityRenderInfo,
@@ -716,7 +713,6 @@ fn base_kind_definitions() -> Vec<KindDef> {
         KindDef {
             kind: BlockEntityKind::Bell,
             models: vec![block_entity_model::bake_bell_model()],
-            // Drawn from `atlas_sprites`.
             tex_variants: &[],
             tex_size: 32,
         },

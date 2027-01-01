@@ -8,6 +8,9 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
+chat = "/clear @s"
+
+[[step]]
 chat = "/gamerule advance_time false"
 
 [[step]]
@@ -57,6 +60,67 @@ wait_ms = 11000
 [[step]]
 screenshot = "bells"
 
+# before the redstone rings, so the sound can only be this click's
+[[step]]
+chat = "/tp @s 1550.5 -60 3.5 180 0"
+
+[[step]]
+expect = { player = { position = [1550.5, -60.0, 3.5] } }
+
+[[step]]
+look_at = [1550.5, -58.5, 1.5]
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+mouse_down = "right"
+
+[[step]]
+mouse_up = "right"
+
+[[step]]
+expect = { player = { swinging = true } }
+
+[[step]]
+expect = { sound = "block.bell.use" }
+
+[[step]]
+wait_ticks = 5
+
+[[step]]
+screenshot = "rung"
+
+[[step]]
+wait_ticks = 60
+
+[[step]]
+chat = "/gamemode survival"
+
+[[step]]
+expect = { player = { game_mode = 0 } }
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+wait_ms = 5000
+
+[[step]]
+screenshot = "breaking"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1551.5 -60 5.5 180 0"
+
+[[step]]
+expect = { player = { position = [1551.5, -60.0, 5.5] } }
+
 [[step]]
 chat = "/setblock 1548 -60 0 minecraft:redstone_block"
 
@@ -68,9 +132,6 @@ screenshot = "powered"
 
 [[step]]
 wait_ticks = 60
-
-[[step]]
-screenshot = "settled"
 
 [[step]]
 chat = "/setblock 1548 -60 0 minecraft:air"
@@ -91,52 +152,17 @@ wait_ticks = 60
 chat = "/setblock 1550 -59 0 minecraft:air"
 
 [[step]]
-chat = "/tp @s 1550.5 -60 3.5 180 0"
-
-[[step]]
-expect = { player = { position = [1550.5, -60.0, 3.5] } }
-
-[[step]]
-look_at = [1550.5, -58.5, 1.5]
-
-[[step]]
 wait_ms = 1000
 
 [[step]]
-mouse_down = "right"
+screenshot = "settled"
 
 [[step]]
-mouse_up = "right"
+match_screenshots = ["bells", "settled"]
 
+# the bells first: they would drop as items with their supports
 [[step]]
-expect = { sound = "block.bell.use" }
-
-[[step]]
-wait_ticks = 5
-
-[[step]]
-screenshot = "rung"
-
-[[step]]
-wait_ticks = 60
-
-[[step]]
-chat = "/gamemode survival"
-
-[[step]]
-mouse_down = "left"
-
-[[step]]
-wait_ms = 5000
-
-[[step]]
-screenshot = "breaking"
-
-[[step]]
-mouse_up = "left"
-
-[[step]]
-chat = "/gamemode creative"
+chat = "/fill 1548 -60 0 1555 -58 1 minecraft:air replace minecraft:bell"
 
 [[step]]
 chat = "/fill 1548 -60 0 1555 -58 1 minecraft:air"

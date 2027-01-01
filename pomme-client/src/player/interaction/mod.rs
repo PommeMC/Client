@@ -1105,6 +1105,11 @@ impl InteractionState {
             },
             sequence: self.seq as i32,
         });
+        // Vanilla `performUseItemOn`: a spectator's click is `CONSUME`, which
+        // ends it unswung.
+        if world.spectator {
+            return UseResult::Success { swing: false };
+        }
         let table = block_registry.block_state_table();
         let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
         let data = block_registry.block_state_data(target);
@@ -2152,7 +2157,7 @@ fn lectern_use(
 /// Vanilla `BellBlock.isProperHit`: whether a hit rings the bell, which the
 /// use swings on; the ring itself is the server's.
 fn bell_rings(data: &BlockStateData, face: Direction, click_y: f64) -> bool {
-    if data.id() != "bell" || face.axis() == 1 || click_y > f64::from(0.8124_f32) {
+    if data.id() != "bell" || !face.is_horizontal() || click_y > f64::from(0.8124_f32) {
         return false;
     }
     let props = data.properties();
@@ -3068,7 +3073,7 @@ mod tests {
         let mut state = InteractionState::new();
         state.item_cooldowns.set("minecraft:iron_hoe".into(), 20);
         let hoe = Some(ItemKind::IronHoe);
-        let result = use_on_state(state, "grass_block", &[], hoe, Direction::Up).0;
+        let result = use_on_state(state, "grass_block", &[], hoe, Direction::Up, false).0;
         assert_eq!(result, UseResult::Pass);
     }
 
@@ -3353,7 +3358,7 @@ mod tests {
         UseResult,
         tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
     ) {
-        use_on_state(InteractionState::new(), name, props, held, face)
+        use_on_state(InteractionState::new(), name, props, held, face, false)
     }
 
     /// As [`use_on_face`], by `state`.
@@ -3363,6 +3368,7 @@ mod tests {
         props: &[(&str, &str)],
         held: Option<ItemKind>,
         face: Direction,
+        spectator: bool,
     ) -> (
         UseResult,
         tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
@@ -3389,7 +3395,7 @@ mod tests {
             entities: &entities,
             non_living: &non_living,
             is_spectator: &|_| false,
-            spectator: false,
+            spectator,
             player_aabb,
         };
         let result = state.use_item_on(
@@ -3430,6 +3436,18 @@ mod tests {
         let bell = table.state_with("bell", &[("attachment", "ceiling")]);
         let data = table.block_state_data(bell.expect("block state"));
         assert!(!bell_rings(data, Direction::North, 0.82));
+    }
+
+    #[test]
+    fn a_spectator_s_click_ends_unswung() {
+        let bell: &[_] = &[("attachment", "ceiling"), ("facing", "north")];
+        for (name, props) in [("bell", bell), ("crafting_table", &[]), ("stone", &[])] {
+            let state = InteractionState::new();
+            let (result, mut rx) = use_on_state(state, name, props, None, Direction::North, true);
+            assert_eq!(result, UseResult::Success { swing: false }, "{name}");
+            assert!(rx.try_recv().is_ok(), "{name}");
+            assert!(rx.try_recv().is_err(), "{name}");
+        }
     }
 
     #[test]
