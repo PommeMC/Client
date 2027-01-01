@@ -2643,10 +2643,6 @@ fn emit_fluid(
     };
     let still_region = uv_map.get_region(model.still);
     let flowing_region = uv_map.get_region(model.flowing);
-    // TODO: vanilla `FluidRenderer`'s per-face light positions.
-    let fluid_light = block_lighter::light_coords(snapshot, [bx, by, bz])
-        .max(block_lighter::light_coords(snapshot, [bx, by + 1, bz]));
-
     // Water is translucent (separate blended pass); lava is opaque.
     let MeshSink {
         vertices,
@@ -2683,6 +2679,7 @@ fn emit_fluid(
             Direction::Down,
             MAX_FLUID_HEIGHT,
         );
+    let lights = block_lighter::fluid_lights(snapshot, [bx, by, bz], render_down);
     let bottom_offset = if render_down { FLUID_INSET } else { 0.0 };
 
     if render_up {
@@ -2702,7 +2699,10 @@ fn emit_fluid(
 
         let (mut positions, mut uvs) = cube_face_geometry(*dir);
         let mut region = still_region;
-        let light = [VertexLight::flat(snapshot.cardinal_lighting.by_face(*dir), fluid_light); 4];
+        let light = [VertexLight::flat(
+            snapshot.cardinal_lighting.by_face(*dir),
+            lights[*dir as usize],
+        ); 4];
         match dir {
             Direction::Up => {
                 if !render_up {

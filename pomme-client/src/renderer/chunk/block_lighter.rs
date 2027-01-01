@@ -138,6 +138,26 @@ pub(crate) fn light_coords(world: &impl LightSource, at: [i32; 3]) -> LightLevel
     light_coords_of(world.state_data(at), world, at)
 }
 
+/// `FluidRenderer.getLightCoords`: take the brighter level per channel.
+fn fluid_light(snapshot: &impl LightSource, bx: i32, by: i32, bz: i32) -> LightLevels {
+    light_coords(snapshot, [bx, by, bz]).max(light_coords(snapshot, [bx, by + 1, bz]))
+}
+
+/// The bottom face starts one cell below the top and sides.
+pub(super) fn fluid_lights(
+    snapshot: &impl LightSource,
+    [bx, by, bz]: [i32; 3],
+    render_down: bool,
+) -> [LightLevels; 6] {
+    let light = fluid_light(snapshot, bx, by, bz);
+    let mut lights = [light; 6];
+    if render_down {
+        let light = fluid_light(snapshot, bx, by - 1, bz);
+        lights[Direction::Down as usize] = light;
+    }
+    lights
+}
+
 /// Vanilla `LightCoordsUtil.getLightCoords`: full bright when `data` renders
 /// emissive, else the light engine's levels at the position with block light
 /// raised to `data`'s emission. The flat path passes the lit block's own state
@@ -660,6 +680,20 @@ mod tests {
             shade_face: Some(direction),
             emission: 0,
         }
+    }
+
+    #[test]
+    fn water_lit_from_below_keeps_the_skylight_above_off_its_underside() {
+        let mut world = World::new(LightLevels(0));
+        world.set([0, 0, 0], "water");
+        world.light.insert([0, 1, 0], LightLevels::new(15, 11));
+        world.light.insert([0, 0, 0], LightLevels::new(14, 12));
+        world.light.insert([0, -1, 0], LightLevels::new(13, 13));
+
+        let lights = fluid_lights(&world, [0, 0, 0], true);
+        assert_eq!(lights[Direction::Up as usize], LightLevels::new(15, 12));
+        assert_eq!(lights[Direction::West as usize], LightLevels::new(15, 12));
+        assert_eq!(lights[Direction::Down as usize], LightLevels::new(14, 13));
     }
 
     #[test]
