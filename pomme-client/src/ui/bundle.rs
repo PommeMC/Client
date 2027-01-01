@@ -194,14 +194,7 @@ impl Sound {
             Self::RemoveOne => ("item.bundle.remove_one", 0.8, 0.8 + fastrand::f32() * 0.4),
             Self::InsertFail => ("item.bundle.insert_fail", 1.0, 1.0),
         };
-        audio.play_world_sound(
-            &crate::audio::SoundRef::event(event),
-            crate::audio::CATEGORY_PLAYERS,
-            pos,
-            volume,
-            pitch,
-            fastrand::u64(..),
-        );
+        audio.play_player_sound(event, pos, volume, pitch);
     }
 }
 

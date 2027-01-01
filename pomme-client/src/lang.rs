@@ -91,6 +91,10 @@ pub fn translate(key: &str) -> Option<&'static str> {
         .copied()
 }
 
+pub fn translate_or(key: &str, fallback: &str) -> String {
+    translate(key).unwrap_or(fallback).to_owned()
+}
+
 pub fn item_display_name(kind: ItemKind) -> String {
     let bare = item_resource_name(kind);
     let block_key = format!("block.minecraft.{bare}");

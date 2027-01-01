@@ -397,6 +397,8 @@ impl GameIds {
                 forget_level_chunk_id: id(Clientbound, "forget_level_chunk"),
                 block_entity_data_id: id(Clientbound, "block_entity_data"),
                 tag_query_id: id(Clientbound, "tag_query"),
+                update_mob_effect_id: id(Clientbound, "update_mob_effect"),
+                remove_mob_effect_id: id(Clientbound, "remove_mob_effect"),
                 add_player_old_id: required_id(table, Phase::Game, Clientbound, "add_player"),
                 add_entity_old_id: required_id(table, Phase::Game, Clientbound, "add_entity"),
                 player_entity_type: wire_entity_type(protocol, "player"),

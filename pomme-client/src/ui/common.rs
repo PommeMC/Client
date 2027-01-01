@@ -9,7 +9,7 @@ use crate::chat_component::{Component, ComponentText};
 use crate::net::connection::nbt_string_from_compound;
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
-use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
+use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine, TooltipWidget};
 use crate::ui::bundle::Frac;
 use crate::ui::chat::TooltipContext;
 use crate::ui::text::TextSpan;
@@ -165,7 +165,29 @@ pub fn push_widget_tooltip(
     text: &str,
     widget: (f32, f32),
 ) {
+    let (top, height) = widget;
+    let widget = TooltipWidget::Hovered { top, height };
     push_tooltip_for(elements, cursor, screen_w, screen_h, gs, text, Some(widget));
+}
+
+pub fn push_focused_widget_tooltip(
+    elements: &mut Vec<MenuElement>,
+    rect: [f32; 4],
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+    text: &str,
+) {
+    let widget = Some(TooltipWidget::Focused(rect));
+    push_tooltip_for(
+        elements,
+        (rect[0], rect[1]),
+        screen_w,
+        screen_h,
+        gs,
+        text,
+        widget,
+    );
 }
 
 fn push_tooltip_for(
@@ -175,7 +197,7 @@ fn push_tooltip_for(
     screen_h: f32,
     gs: f32,
     text: &str,
-    widget: Option<(f32, f32)>,
+    widget: Option<TooltipWidget>,
 ) {
     elements.push(MenuElement::Tooltip {
         x: cursor.0,

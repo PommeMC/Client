@@ -17,8 +17,10 @@ use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::block_entity_model::SkullKind;
 use crate::ui::common::HeadProfile;
+use crate::world::beacon::{BeaconLevel, BeaconState};
 use crate::world::block::model::Direction;
-use crate::world::block::{BlockStateData, PropMap};
+use crate::world::block::{BlockStateData, BlockStateTable, BlockTags, PropMap};
+use crate::world::chunk::ChunkStore;
 use crate::world::conduit::ConduitState;
 use crate::world::spawner::Spawner;
 
@@ -44,6 +46,7 @@ pub struct StoredBlockEntity {
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
     pub bell: Option<BellShake>,
+    pub beacon: Option<Box<BeaconState>>,
 }
 
 impl StoredBlockEntity {
@@ -78,6 +81,7 @@ impl StoredBlockEntity {
             pot_wobble: None,
             vault,
             bell,
+            beacon: (kind == BlockEntityKind::Beacon).then(Box::default),
         }
     }
 
@@ -100,8 +104,8 @@ impl StoredBlockEntity {
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
     /// position: a gateway keeps its cooldown, a skull its animation, a
-    /// spawner and a vault their spin, a pot its wobble and a bell its swing,
-    /// which their data doesn't carry.
+    /// spawner and a vault their spin, a pot its wobble, a bell its swing and a
+    /// beacon its beam, which their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
@@ -127,6 +131,11 @@ impl StoredBlockEntity {
         {
             vault.spin = old.spin;
             vault.prev_spin = old.prev_spin;
+        }
+        if let (Some(beacon), Some(old)) =
+            (&mut self.beacon, old.and_then(|old| old.beacon.as_ref()))
+        {
+            beacon.clone_from(old);
         }
         self
     }
@@ -371,14 +380,16 @@ pub fn drawn_by_pipeline(kind: BlockEntityKind, has_block_model: bool) -> bool {
 
 /// The block entity a block gets the moment it's placed, before (or without)
 /// any data from the server: [`rendered_kind`]'s, signs, whose editor opens
-/// on the empty sign the placement made, and bells, whose body the pipeline
-/// draws inside their block model's frame.
+/// on the empty sign the placement made, bells, whose body the pipeline draws
+/// inside their block model's frame, and beacons, whose beam the client works
+/// out for itself.
 fn synthesized_kind(name: &str) -> Option<BlockEntityKind> {
     rendered_kind(name).or_else(|| {
         if name == "bell" {
-            return Some(BlockEntityKind::Bell);
-        }
-        if name.ends_with("_hanging_sign") {
+            Some(BlockEntityKind::Bell)
+        } else if name == "beacon" {
+            Some(BlockEntityKind::Beacon)
+        } else if name.ends_with("_hanging_sign") {
             Some(BlockEntityKind::HangingSign)
         } else {
             name.ends_with("_sign").then_some(BlockEntityKind::Sign)
@@ -403,6 +414,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::Bell
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
+            | BlockEntityKind::Beacon
     )
 }
 
@@ -490,6 +502,38 @@ impl BlockEntities {
             .collect()
     }
 
+    /// `Level.tickBlockEntities` for the beacons, which read the level their
+    /// own entries are stored in.
+    pub fn tick_beacons(
+        chunks: &mut ChunkStore,
+        table: BlockStateTable,
+        tags: &BlockTags,
+        game_time: u64,
+    ) {
+        for pos in chunks.block_entities.positions(BlockEntityKind::Beacon) {
+            let Some(mut beacon) = chunks
+                .block_entities
+                .get_mut(&pos)
+                .and_then(|entity| entity.beacon.take())
+            else {
+                continue;
+            };
+            let block = table.block_state_data(chunks.get_block_state(pos.x, pos.y, pos.z));
+            if block.id() == "beacon" {
+                let level = BeaconLevel {
+                    chunks,
+                    table,
+                    tags,
+                    game_time,
+                };
+                beacon.tick(pos, &level);
+            }
+            if let Some(entity) = chunks.block_entities.get_mut(&pos) {
+                entity.beacon = Some(beacon);
+            }
+        }
+    }
+
     /// `Level.tickBlockEntities` for the mob spawners: each one's
     /// `clientTick`, with the positions of those throwing smoke and flame.
     pub fn tick_spawners(&mut self, players: &[glam::DVec3]) -> Vec<BlockPos> {
@@ -512,13 +556,13 @@ impl BlockEntities {
         center: glam::DVec3,
         blocks: f64,
     ) -> impl Iterator<Item = (&BlockPos, &StoredBlockEntity)> {
-        let chunks = move |at: f64| {
-            ((at - blocks).floor() as i32 >> 4)..=((at + blocks).floor() as i32 >> 4)
-        };
-        chunks(center.x)
-            .flat_map(move |x| chunks(center.z).map(move |z| ChunkPos::new(x, z)))
-            .filter_map(|column| self.columns.get(&column))
-            .flatten()
+        let chunks =
+            |at: f64| ((at - blocks).floor() as i32 >> 4)..=((at + blocks).floor() as i32 >> 4);
+        let (xs, zs) = (chunks(center.x), chunks(center.z));
+        self.columns
+            .iter()
+            .filter(move |(column, _)| xs.contains(&column.x) && zs.contains(&column.z))
+            .flat_map(|(_, entities)| entities)
     }
 }
 

@@ -1,4 +1,5 @@
 pub mod anvil;
+pub mod beacon;
 pub mod boss_bar;
 pub mod brewing_stand;
 pub mod cartography_table;

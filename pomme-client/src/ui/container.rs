@@ -77,6 +77,21 @@ pub struct ContainerInput {
     pub throw_all: bool,
 }
 
+/// The keys `Screen.keyPressed` takes for a screen's buttons this frame.
+#[derive(Clone, Copy, Default)]
+pub struct WidgetKeys {
+    pub tab: bool,
+    /// Shift is held: Tab goes backwards.
+    pub shift: bool,
+    pub up: bool,
+    pub down: bool,
+    pub left: bool,
+    pub right: bool,
+    /// Enter, Space or the keypad's Enter: `AbstractButton.keyPressed`'s
+    /// selection keys.
+    pub select: bool,
+}
+
 impl ContainerInput {
     fn any_pressed(&self) -> bool {
         self.left_pressed || self.right_pressed || self.mouse_pressed
