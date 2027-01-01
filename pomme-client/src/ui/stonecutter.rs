@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use pomme_item::ItemStack;
 
+use super::chat::TooltipContext;
 use super::common::{SLOT_SIZE, push_item_glyph, push_stack_tooltip};
 use super::container::{
     ContainerInput, ContainerResult, DragState, GridScroll, ScrollGrid, SlotCtx, gesture_result,
@@ -104,7 +105,7 @@ pub fn build_stonecutter(
     data: &mut [i16],
     title: &str,
     state: &mut StonecutterState,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext,
     advanced_tooltips: bool,
     cursor_item: &ItemStack,
     drag: &mut Option<DragState>,
@@ -201,7 +202,7 @@ pub fn build_stonecutter(
         push_stack_tooltip(
             elements,
             stack,
-            registries,
+            tooltip,
             advanced_tooltips,
             cursor,
             screen_w,

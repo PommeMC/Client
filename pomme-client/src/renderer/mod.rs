@@ -81,6 +81,7 @@ use crate::world::block::item_model::{DisplayContext, ItemContext, ItemHolder, I
 use crate::world::block::render_assets::{
     BlockRenderAssets, BlockRenderView, LoadProgress, LoadStage,
 };
+use crate::world::map_data::{MAP_SIZE, MapStore};
 
 /// CPU data prepared against a candidate view before it is published, so the
 /// GPU half of a reload has nothing left that can fail.
@@ -387,6 +388,8 @@ pub struct Renderer {
 
     chunk_pipeline: ChunkPipeline,
     lightmap: Lightmap,
+    /// The map atlas's map ids and colour revisions.
+    map_atlas_keys: Vec<(i32, u64)>,
     hand_pipeline: HandPipeline,
     /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
     skin_parts: u8,
@@ -772,6 +775,7 @@ impl Renderer {
             atlas,
             chunk_pipeline,
             lightmap,
+            map_atlas_keys: Vec::new(),
             hand_pipeline,
             skin_parts: 0,
             block_overlay_pipeline,
@@ -2295,6 +2299,30 @@ impl Renderer {
 
     pub fn clear_player_entity_skins(&mut self) {
         self.entity_renderer.clear_player_skins(&self.ctx.device);
+    }
+
+    /// Loads the maps `elements` draw into the map atlas, again whenever their
+    /// colours change (`MapTextureManager.prepareMapTexture`).
+    pub fn sync_map_atlas(&mut self, elements: &[MenuElement], maps: &MapStore) {
+        let mut drawn: Vec<(i32, u64)> = elements
+            .iter()
+            .filter_map(|element| match element {
+                MenuElement::Map { id, .. } => Some((*id, maps.get(*id)?.revision())),
+                _ => None,
+            })
+            .collect();
+        drawn.sort_unstable();
+        drawn.dedup();
+        if drawn == self.map_atlas_keys {
+            return;
+        }
+        let images: Vec<(i32, Vec<u8>, u32)> = drawn
+            .iter()
+            .filter_map(|&(id, _)| Some((id, maps.get(id)?.rgba(), MAP_SIZE as u32)))
+            .collect();
+        self.menu_pipeline
+            .update_map_atlas(&self.ctx.device, &images);
+        self.map_atlas_keys = drawn;
     }
 
     pub fn update_favicon_atlas(&mut self, favicons: &[(String, Vec<u8>, u32)]) {

@@ -5,25 +5,27 @@ layout(set = 0, binding = 0) uniform Globals {
     float screen_h;
 };
 
-// Slot n's texture is at binding n, its sampler at binding 9 + n.
+// Slot n's texture is at binding n, its sampler at binding 10 + n.
 layout(set = 1, binding = 0) uniform texture2D font_tex;
-layout(set = 1, binding = 9) uniform sampler font_tex_sampler;
+layout(set = 1, binding = 10) uniform sampler font_tex_sampler;
 layout(set = 1, binding = 1) uniform texture2D sprite_tex;
-layout(set = 1, binding = 10) uniform sampler sprite_tex_sampler;
+layout(set = 1, binding = 11) uniform sampler sprite_tex_sampler;
 layout(set = 1, binding = 2) uniform texture2D item_tex;
-layout(set = 1, binding = 11) uniform sampler item_tex_sampler;
+layout(set = 1, binding = 12) uniform sampler item_tex_sampler;
 layout(set = 1, binding = 3) uniform texture2DArray mc_font_tex;
-layout(set = 1, binding = 12) uniform sampler mc_font_tex_sampler;
+layout(set = 1, binding = 13) uniform sampler mc_font_tex_sampler;
 layout(set = 1, binding = 4) uniform texture2D blur_tex;
-layout(set = 1, binding = 13) uniform sampler blur_tex_sampler;
+layout(set = 1, binding = 14) uniform sampler blur_tex_sampler;
 layout(set = 1, binding = 5) uniform texture2D favicon_tex;
-layout(set = 1, binding = 14) uniform sampler favicon_tex_sampler;
+layout(set = 1, binding = 15) uniform sampler favicon_tex_sampler;
 layout(set = 1, binding = 6) uniform texture2D overlay_tex;
-layout(set = 1, binding = 15) uniform sampler overlay_tex_sampler;
+layout(set = 1, binding = 16) uniform sampler overlay_tex_sampler;
 layout(set = 1, binding = 7) uniform texture2D underwater_tex;
-layout(set = 1, binding = 16) uniform sampler underwater_tex_sampler;
+layout(set = 1, binding = 17) uniform sampler underwater_tex_sampler;
 layout(set = 1, binding = 8) uniform texture2DArray mc_font_color_tex;
-layout(set = 1, binding = 17) uniform sampler mc_font_color_tex_sampler;
+layout(set = 1, binding = 18) uniform sampler mc_font_color_tex_sampler;
+layout(set = 1, binding = 9) uniform texture2D map_tex;
+layout(set = 1, binding = 19) uniform sampler map_tex_sampler;
 
 layout(location = 0) in vec2 v_uv;
 layout(location = 1) in vec4 v_color;
@@ -45,6 +47,12 @@ vec4 tinted(vec4 tex) {
 }
 
 void main() {
+    if (v_mode > 10.5) {
+        vec4 tex = texture(sampler2D(map_tex, map_tex_sampler), v_uv);
+        out_color = tinted(tex);
+        return;
+    }
+
     if (v_mode > 9.5) {
         // Plain premultiplied fill; color pre-converted CPU-side (sleep fade).
         out_color = v_color;

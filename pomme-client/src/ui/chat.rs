@@ -4,9 +4,10 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use pomme_item::components::{AttributeModifiers, MaxDamage, Rarity};
+use pomme_item::ItemStackData;
+use pomme_item::components::{AttributeModifiers, MapId, MaxDamage, Rarity};
 use pomme_registry::Identifier;
-use pomme_registry::builtin::ItemKind;
+use pomme_registry::builtin::{DataComponentKind, ItemKind};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use super::common;
@@ -34,6 +35,7 @@ use crate::world::block_entity::{
     BANNER_PATTERN_REGISTRY, banner_layer_description, banner_pattern_entry_key,
     banner_pattern_translation_key,
 };
+use crate::world::map_data::{MAX_SCALE, MapStore};
 
 const MAX_MESSAGES: usize = 100;
 const CHAT_X: f32 = 4.0;
@@ -2306,6 +2308,7 @@ fn push_hover_tooltip(
             None,
             None,
             None,
+            Vec::new(),
             advanced_item_tooltips,
             bindings,
         ),
@@ -2440,6 +2443,8 @@ fn entity_tooltip_lines(value: &serde_json::Value, bindings: &KeyBindings) -> Ve
 /// The stack's tooltip. `raw_components` is the item's `components` tag where
 /// the stack came as NBT, so its components keep the payloads and Java number
 /// text the JSON shape loses.
+// TODO: a filled map's `MapId.addToTooltip` lines, which read the client's
+// maps, in a hover event or a dialog's item.
 pub(crate) fn item_tooltip_lines(
     value: &serde_json::Value,
     raw_components: Option<&NbtCompound>,
@@ -2450,6 +2455,7 @@ pub(crate) fn item_tooltip_lines(
         None,
         raw_components,
         None,
+        Vec::new(),
         advanced,
         &KeyBindings::default(),
     )
@@ -2458,18 +2464,88 @@ pub(crate) fn item_tooltip_lines(
 /// A held stack's tooltip, vanilla `ItemStack.getTooltipLines`: what a
 /// container slot and the creative inventory show.
 pub(crate) fn stack_tooltip_lines(
-    data: &pomme_item::ItemStackData,
-    registries: &RegistryHolder,
+    data: &ItemStackData,
+    context: TooltipContext,
     advanced: bool,
 ) -> Vec<TooltipLine> {
     item_tooltip_lines_with_bindings(
-        &crate::net::item_codec::stack_json(data, registries),
-        Some(registries),
+        &crate::net::item_codec::stack_json(data, context.registries),
+        Some(context.registries),
         None,
         Some(data.component_kinds().len()),
+        map_id_tooltip_lines(data, context.maps, advanced),
         advanced,
         &KeyBindings::default(),
     )
+}
+
+/// Vanilla `Item.TooltipContext`: what a stack's tooltip reads beyond the
+/// stack.
+#[derive(Clone, Copy)]
+pub struct TooltipContext<'a> {
+    registries: &'a RegistryHolder,
+    maps: &'a MapStore,
+}
+
+impl<'a> TooltipContext<'a> {
+    pub fn new(registries: &'a RegistryHolder, maps: &'a MapStore) -> Self {
+        Self { registries, maps }
+    }
+}
+
+/// `MapId.addToTooltip`.
+fn map_id_tooltip_lines(data: &ItemStackData, maps: &MapStore, advanced: bool) -> Vec<TooltipLine> {
+    let Some(MapId { id }) = data.component::<MapId>() else {
+        return Vec::new();
+    };
+    let gray = |key: &str, args: Vec<String>, fallback: String| {
+        if crate::lang::translate(key).is_none() {
+            return vec![TooltipLine::new(fallback, common::rgb(0xAAAAAA))];
+        }
+        let args = args.into_iter().map(Argument::Number).collect();
+        colored_tooltip_lines(
+            &Component::translate(key, args),
+            0xAAAAAA,
+            &KeyBindings::default(),
+        )
+    };
+    let Some(map) = maps.get(id) else {
+        return gray("filled_map.unknown", Vec::new(), "Unknown Map".to_owned());
+    };
+    // `MapPostProcessing.ID_MAP` reads anything but SCALE's id as LOCK.
+    let scaling = data
+        .component_bytes(DataComponentKind::MapPostProcessing)
+        .map(|post| post == [1]);
+    let mut lines = Vec::new();
+    if data
+        .component_bytes(DataComponentKind::CustomName)
+        .is_none()
+        && scaling.is_none()
+    {
+        lines.extend(gray(
+            "filled_map.id",
+            vec![id.to_string()],
+            format!("Id #{id}"),
+        ));
+    }
+    if map.locked || scaling == Some(false) {
+        lines.extend(gray("filled_map.locked", Vec::new(), "Locked".to_owned()));
+    }
+    if advanced {
+        let scale = (i32::from(map.scale) + i32::from(scaling == Some(true))).min(MAX_SCALE.into());
+        let ratio = 1i32.wrapping_shl(scale as u32);
+        lines.extend(gray(
+            "filled_map.scale",
+            vec![ratio.to_string()],
+            format!("Scaling at 1:{ratio}"),
+        ));
+        lines.extend(gray(
+            "filled_map.level",
+            vec![scale.to_string(), MAX_SCALE.to_string()],
+            format!("(Level {scale}/{MAX_SCALE})"),
+        ));
+    }
+    lines
 }
 
 /// `component_count` is the stack's components including its item's
@@ -2479,6 +2555,7 @@ fn item_tooltip_lines_with_bindings(
     registries: Option<&RegistryHolder>,
     raw_components: Option<&NbtCompound>,
     component_count: Option<usize>,
+    map_id_lines: Vec<TooltipLine>,
     advanced: bool,
     bindings: &KeyBindings,
 ) -> Vec<TooltipLine> {
@@ -2565,6 +2642,10 @@ fn item_tooltip_lines_with_bindings(
     } else {
         vec![TooltipLine::new(default_name, common::rgb(rarity_rgb))]
     };
+
+    if tooltip_component_visible(tooltip_display, "map_id") {
+        lines.extend(map_id_lines);
+    }
 
     if tooltip_component_visible(tooltip_display, "banner_patterns")
         && let Some(layers) =
@@ -4971,6 +5052,29 @@ mod tests {
         assert!(text.iter().any(|line| line == "minecraft:diamond_sword"));
     }
 
+    #[test]
+    fn filled_map_lines_follow_its_data_and_post_processing() {
+        use crate::world::map_data::fixtures::{blank_update, filled_map};
+
+        let mut maps = MapStore::default();
+        let map = |post| filled_map(1, post);
+        let lines = |data: &ItemStackData, maps: &MapStore, advanced| {
+            map_id_tooltip_lines(data, maps, advanced)
+                .iter()
+                .map(|line| line_text(&line.spans))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&map(None), &maps, false), ["Unknown Map"]);
+
+        maps.apply(blank_update(3, 1, false));
+        assert_eq!(lines(&map(None), &maps, false), ["Id #3"]);
+        assert_eq!(lines(&map(Some(0)), &maps, false), ["Locked"]);
+        assert_eq!(
+            lines(&map(Some(1)), &maps, true),
+            ["Scaling at 1:4", "(Level 2/4)"]
+        );
+    }
+
     /// A stone stack's tooltip with `lore`, read through the JSON shape and
     /// through the raw components a dialog's item body hands over.
     fn lore_tooltips(lore: Vec<NbtTag>) -> (Vec<String>, Vec<String>) {
@@ -5034,6 +5138,7 @@ mod tests {
             None,
             None,
             None,
+            Vec::new(),
             false,
             &KeyBindings::default(),
         );

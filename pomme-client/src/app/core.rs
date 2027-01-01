@@ -2790,6 +2790,10 @@ impl AppCore {
                     if starts_new_level(login, &game.dimension, &name) {
                         game.start_new_level();
                     }
+                    // A respawn carries the old level's maps over.
+                    if login {
+                        game.maps.clear();
+                    }
                     game.dimension = name;
                 }
                 NetworkEvent::ChunkLoaded {
@@ -2973,6 +2977,7 @@ impl AppCore {
                     game.player.experience_progress = progress;
                     game.player.experience_level = level;
                 }
+                NetworkEvent::MapItemData(update) => game.maps.apply(update),
                 NetworkEvent::Waypoint {
                     operation,
                     waypoint,
@@ -3147,6 +3152,7 @@ impl AppCore {
                         MenuKind::Crafter3x3 => Some(ContainerScreen::Crafter),
                         MenuKind::Smithing => Some(ContainerScreen::Smithing),
                         MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
+                        MenuKind::CartographyTable => Some(ContainerScreen::CartographyTable),
                         MenuKind::Loom => Some(ContainerScreen::Loom),
                         MenuKind::Merchant => Some(ContainerScreen::Merchant),
                         MenuKind::Beacon => Some(ContainerScreen::Beacon),
