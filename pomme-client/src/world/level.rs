@@ -7,7 +7,7 @@ use pomme_block::BlockState;
 use super::block::block_registry::BlockRegistry;
 use super::block::{BlockStateData, BlockStateTable};
 use super::chunk::ChunkStore;
-use crate::particle::ParticleStore;
+use crate::particle::{ParticleStore, ServerParticleKind};
 use crate::position::BlockPos;
 
 /// World services for a block callback; never retains a chunk snapshot.
@@ -41,20 +41,18 @@ impl<'a> LevelContext<'a> {
         self.chunks.get_block_state(pos.x, pos.y, pos.z)
     }
 
-    /// Vanilla `Level.getRandom()`.
     pub(crate) fn get_random(&mut self) -> &mut fastrand::Rng {
         self.level_random
     }
 
-    /// State metadata for a state read from this level.
     pub(crate) fn get_block_state_data(&self, state: BlockState) -> &'static BlockStateData {
         self.block_state_table.block_state_data(state)
     }
 
-    /// Vanilla `Level.addParticle` of a `minecraft:dust` particle.
-    pub(crate) fn add_dust_particle(&mut self, pos: DVec3, color_rgb: u32, scale: f32) {
+    /// Vanilla `Level.addParticle` of a particle without speed.
+    pub(crate) fn add_particle(&mut self, kind: ServerParticleKind, pos: DVec3) {
         self.particle_store
-            .add_dust_particle(pos, color_rgb, scale, self.camera_pos);
+            .add_server_particle(kind, false, pos, DVec3::ZERO, self.camera_pos);
     }
 }
 
@@ -126,15 +124,9 @@ fn sample_animation_blocks<C>(
     );
     for _ in 0..667 {
         for radius in [16, 32] {
-            let x1 = next(context, radius);
-            let x2 = next(context, radius);
-            let y1 = next(context, radius);
-            let y2 = next(context, radius);
-            let z1 = next(context, radius);
-            let z2 = next(context, radius);
-            let x = center.x + x1 - x2;
-            let y = center.y + y1 - y2;
-            let z = center.z + z1 - z2;
+            let x = center.x + next(context, radius) - next(context, radius);
+            let y = center.y + next(context, radius) - next(context, radius);
+            let z = center.z + next(context, radius) - next(context, radius);
             sample(context, BlockPos::new(x, y, z));
         }
     }

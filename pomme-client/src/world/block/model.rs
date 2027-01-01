@@ -315,6 +315,14 @@ impl Direction {
         Direction::East,
     ];
 
+    /// Vanilla `Direction.Plane.HORIZONTAL`.
+    pub const HORIZONTAL: [Direction; 4] = [
+        Direction::North,
+        Direction::East,
+        Direction::South,
+        Direction::West,
+    ];
+
     pub fn opposite(self) -> Self {
         match self {
             Direction::Down => Direction::Up,

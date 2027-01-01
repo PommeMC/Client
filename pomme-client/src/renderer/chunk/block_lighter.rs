@@ -159,14 +159,9 @@ pub(super) fn light_coords_of(
     }
 }
 
-/// Vanilla `isSolidRender`: an occluding state whose shape fills the cell.
-pub(super) fn is_solid_render(data: &BlockStateData) -> bool {
-    data.is_solid_render()
-}
-
 /// Vanilla `isLightPermeable`.
 fn is_light_permeable(data: &BlockStateData) -> bool {
-    !is_solid_render(data) || data.light_props().dampening == 0
+    !data.is_solid_render() || data.light_props().dampening == 0
 }
 
 /// Vanilla `SizeInfo`'s indices into the face shape.
@@ -531,7 +526,7 @@ pub(super) fn ambient_occlusion(
     let c12 = diagonal(1, 2);
     let c13 = diagonal(1, 3);
 
-    let center = if shape.cubic || !is_solid_render(world.state_data(next)) {
+    let center = if shape.cubic || !world.state_data(next).is_solid_render() {
         next
     } else {
         pos

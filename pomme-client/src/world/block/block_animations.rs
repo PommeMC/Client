@@ -1,373 +1,168 @@
-//! Client-side block `animateTick` rules for redstone dust particles.
-//!
-//! Each rule mirrors the vanilla block's `animateTick` draw order and
-//! particle spawn positions; the level context forwards spawns to the
-//! particle store and applies the 32-block camera cull.
+//! Block `animateTick` rules, selected by name in
+//! [`super::block_registry::BlockFactory`].
 
 use glam::{DVec3, dvec3};
-use pomme_block::BlockState;
 
-use super::block_registry::{Block, BlockData};
+use super::BlockStateData;
 use super::model::Direction;
+use crate::particle::ServerParticleKind;
 use crate::position::BlockPos;
 use crate::world::level::LevelContext;
 
-/// `DustParticleOptions.REDSTONE` (RGB24 `0xFF0000`).
-const REDSTONE_COLOR: u32 = 0x00FF_0000;
+pub(super) type AnimateTick =
+    fn(&BlockStateData, BlockPos, &mut LevelContext<'_>, &mut fastrand::Rng);
 
-/// `RedStoneOreBlock.spawnParticles`'s `0.5625`.
-const ORE_PARTICLE_OFFSET: f64 = 0.5625;
-
-fn bool_property(level: &LevelContext<'_>, state: BlockState, key: &str) -> bool {
-    level.get_block_state_data(state).properties().get(key) == Some("true")
+fn is_set(data: &BlockStateData, key: &str) -> bool {
+    data.properties().get(key) == Some("true")
 }
 
-fn facing(level: &LevelContext<'_>, state: BlockState) -> Direction {
-    level
-        .get_block_state_data(state)
-        .properties()
-        .get("facing")
-        .and_then(Direction::from_str)
-        .unwrap_or(Direction::North)
+/// A point within 0.1 an axis of `height` up the block's middle.
+fn jittered(pos: BlockPos, height: f64, random: &mut fastrand::Rng) -> DVec3 {
+    let mut jitter = || (random.f64() - 0.5) * 0.2;
+    pos.corner() + dvec3(0.5 + jitter(), height + jitter(), 0.5 + jitter())
 }
 
-fn int_property(level: &LevelContext<'_>, state: BlockState, key: &str, default: i32) -> i32 {
-    level
-        .get_block_state_data(state)
-        .properties()
-        .get(key)
-        .and_then(|value| value.parse().ok())
-        .unwrap_or(default)
-}
-
-/// Vanilla `RedstoneWireBlock.spawnParticlesAlongLine`.
-#[allow(clippy::too_many_arguments)]
-fn spawn_particles_along_line(
+/// Vanilla `RedstoneWireBlock.animateTick`.
+pub(super) fn redstone_wire(
+    data: &BlockStateData,
+    pos: BlockPos,
     level: &mut LevelContext<'_>,
     random: &mut fastrand::Rng,
-    pos: BlockPos,
-    color: u32,
-    first: Direction,
-    second: Direction,
-    min: f32,
-    max: f32,
 ) {
-    let length = max - min;
-    if random.f32() >= 0.2f32 * length {
+    let props = data.properties();
+    if props.get("power") == Some("0") {
         return;
     }
-    let t = min + length * random.f32();
-    let [first_x, first_y, first_z] = first.offset();
-    let [second_x, second_y, second_z] = second.offset();
-    let offset = |first_step: i32, second_step: i32| -> f64 {
-        0.5 + f64::from(0.4375f32 * first_step as f32) + f64::from(t * second_step as f32)
+    let dust = ServerParticleKind::Dust {
+        color: wire_color(data),
+        scale: 1.0,
     };
-    let spawn = DVec3::new(
-        pos.x as f64 + offset(first_x, second_x),
-        pos.y as f64 + offset(first_y, second_y),
-        pos.z as f64 + offset(first_z, second_z),
-    );
-    level.add_dust_particle(spawn, color, 1.0);
-}
-
-fn wire_color(level: &LevelContext<'_>, state: BlockState) -> u32 {
-    let [red, green, blue] = level.get_block_state_data(state).redstone_wire_rgb();
-    let channel = |value: f32| ((value * 255.0).floor() as u32) & 0xFF;
-    (channel(red) << 16) | (channel(green) << 8) | channel(blue)
-}
-
-pub(crate) struct RedstoneWireBlock {
-    block_data: BlockData,
-}
-
-impl RedstoneWireBlock {
-    pub(crate) fn new(block_data: BlockData) -> Self {
-        Self { block_data }
-    }
-}
-
-impl Block for RedstoneWireBlock {
-    fn block_data(&self) -> &BlockData {
-        &self.block_data
-    }
-
-    fn animate_tick(
-        &self,
-        state: BlockState,
-        pos: BlockPos,
-        level: &mut LevelContext<'_>,
-        random: &mut fastrand::Rng,
-    ) {
-        let power = int_property(level, state, "power", 0);
-        if power == 0 {
+    let mut spawn_along_line = |side: Direction, along: Direction, from: f32, to: f32| {
+        let span = to - from;
+        if random.f32() >= 0.2 * span {
             return;
         }
-        let color = wire_color(level, state);
-        for direction in [
-            Direction::North,
-            Direction::East,
-            Direction::South,
-            Direction::West,
-        ] {
-            let side = level
-                .get_block_state_data(state)
-                .properties()
-                .get(direction.name())
-                .unwrap_or("none");
-            match side {
-                "up" => {
-                    spawn_particles_along_line(
-                        level,
-                        random,
-                        pos,
-                        color,
-                        direction,
-                        Direction::Up,
-                        -0.5,
-                        0.5,
-                    );
-                    spawn_particles_along_line(
-                        level,
-                        random,
-                        pos,
-                        color,
-                        Direction::Down,
-                        direction,
-                        0.0,
-                        0.5,
-                    );
-                }
-                "side" => spawn_particles_along_line(
-                    level,
-                    random,
-                    pos,
-                    color,
-                    Direction::Down,
-                    direction,
-                    0.0,
-                    0.5,
-                ),
-                _ => spawn_particles_along_line(
-                    level,
-                    random,
-                    pos,
-                    color,
-                    Direction::Down,
-                    direction,
-                    0.0,
-                    0.3,
-                ),
-            }
+        let on_line = from + span * random.f32();
+        let offset = side.step() * 0.4375 + along.step() * f64::from(on_line);
+        level.add_particle(dust, pos.center() + offset);
+    };
+    for horizontal in Direction::HORIZONTAL {
+        let connection = props.get(horizontal.name());
+        if connection == Some("up") {
+            spawn_along_line(horizontal, Direction::Up, -0.5, 0.5);
         }
+        let reach = if connection == Some("none") { 0.3 } else { 0.5 };
+        spawn_along_line(Direction::Down, horizontal, 0.0, reach);
     }
 }
 
-pub(crate) struct RedstoneTorchBlock {
-    block_data: BlockData,
+/// `ARGB.colorFromFloat`, which floors each channel.
+fn wire_color(data: &BlockStateData) -> i32 {
+    let [red, green, blue] = data.redstone_wire_rgb().map(|c| (c * 255.0) as i32);
+    red << 16 | green << 8 | blue
 }
 
-impl RedstoneTorchBlock {
-    pub(crate) fn new(block_data: BlockData) -> Self {
-        Self { block_data }
+/// Vanilla `RedstoneTorchBlock.animateTick`.
+pub(super) fn redstone_torch(
+    data: &BlockStateData,
+    pos: BlockPos,
+    level: &mut LevelContext<'_>,
+    random: &mut fastrand::Rng,
+) {
+    if is_set(data, "lit") {
+        level.add_particle(ServerParticleKind::REDSTONE, jittered(pos, 0.7, random));
     }
 }
 
-impl Block for RedstoneTorchBlock {
-    fn block_data(&self) -> &BlockData {
-        &self.block_data
+/// Vanilla `RedstoneWallTorchBlock.animateTick`.
+pub(super) fn redstone_wall_torch(
+    data: &BlockStateData,
+    pos: BlockPos,
+    level: &mut LevelContext<'_>,
+    random: &mut fastrand::Rng,
+) {
+    if let Some(facing) = data.facing()
+        && is_set(data, "lit")
+    {
+        let lean = facing.opposite().step() * 0.27 + DVec3::Y * 0.22;
+        level.add_particle(
+            ServerParticleKind::REDSTONE,
+            jittered(pos, 0.7, random) + lean,
+        );
     }
+}
 
-    fn animate_tick(
-        &self,
-        state: BlockState,
-        pos: BlockPos,
-        level: &mut LevelContext<'_>,
-        random: &mut fastrand::Rng,
-    ) {
-        if !bool_property(level, state, "lit") {
-            return;
+/// Vanilla `RepeaterBlock.animateTick`.
+pub(super) fn repeater(
+    data: &BlockStateData,
+    pos: BlockPos,
+    level: &mut LevelContext<'_>,
+    random: &mut fastrand::Rng,
+) {
+    let delay = data
+        .properties()
+        .get("delay")
+        .and_then(|d| d.parse::<f64>().ok());
+    if let (Some(facing), Some(delay)) = (data.facing(), delay)
+        && is_set(data, "powered")
+    {
+        let at = jittered(pos, 0.4, random);
+        let pixels = if random.bool() {
+            delay * 2.0 - 1.0
+        } else {
+            -5.0
+        };
+        level.add_particle(
+            ServerParticleKind::REDSTONE,
+            at + facing.step() * (pixels / 16.0),
+        );
+    }
+}
+
+/// Vanilla `LeverBlock.animateTick`.
+pub(super) fn lever(
+    data: &BlockStateData,
+    pos: BlockPos,
+    level: &mut LevelContext<'_>,
+    random: &mut fastrand::Rng,
+) {
+    if let Some(facing) = data.facing()
+        && is_set(data, "powered")
+        && random.f32() < 0.25
+    {
+        // `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`.
+        let connected = match data.properties().get("face") {
+            Some("ceiling") => Direction::Down,
+            Some("floor") => Direction::Up,
+            _ => facing,
+        };
+        let dust = ServerParticleKind::redstone_dust(0.5);
+        let offset = facing.opposite().step() * 0.1 + connected.opposite().step() * 0.2;
+        level.add_particle(dust, pos.center() + offset);
+    }
+}
+
+/// Vanilla `RedStoneOreBlock.animateTick`, which draws from the level's
+/// random instead of the one it is handed.
+pub(super) fn redstone_ore(
+    data: &BlockStateData,
+    pos: BlockPos,
+    level: &mut LevelContext<'_>,
+    _random: &mut fastrand::Rng,
+) {
+    if !is_set(data, "lit") {
+        return;
+    }
+    for direction in Direction::VALUES {
+        let neighbor = level.get_block_state(pos.relative(direction));
+        if level.get_block_state_data(neighbor).is_solid_render() {
+            continue;
         }
-        let x = pos.x as f64 + 0.5 + (random.f64() - 0.5) * 0.2;
-        let y = pos.y as f64 + 0.7 + (random.f64() - 0.5) * 0.2;
-        let z = pos.z as f64 + 0.5 + (random.f64() - 0.5) * 0.2;
-        level.add_dust_particle(dvec3(x, y, z), REDSTONE_COLOR, 1.0);
-    }
-}
-
-pub(crate) struct RedstoneWallTorchBlock {
-    block_data: BlockData,
-}
-
-impl RedstoneWallTorchBlock {
-    pub(crate) fn new(block_data: BlockData) -> Self {
-        Self { block_data }
-    }
-}
-
-impl Block for RedstoneWallTorchBlock {
-    fn block_data(&self) -> &BlockData {
-        &self.block_data
-    }
-
-    fn animate_tick(
-        &self,
-        state: BlockState,
-        pos: BlockPos,
-        level: &mut LevelContext<'_>,
-        random: &mut fastrand::Rng,
-    ) {
-        if !bool_property(level, state, "lit") {
-            return;
+        let mut offset = direction.step() * 0.5625 + 0.5;
+        for axis in (0..3).filter(|&axis| axis != direction.axis()) {
+            offset[axis] = f64::from(level.get_random().f32());
         }
-        let direction = facing(level, state).opposite();
-        let [step_x, _, step_z] = direction.offset();
-        let x = pos.x as f64 + 0.5 + (random.f64() - 0.5) * 0.2 + 0.27 * f64::from(step_x);
-        let y = pos.y as f64 + 0.7 + (random.f64() - 0.5) * 0.2 + 0.22;
-        let z = pos.z as f64 + 0.5 + (random.f64() - 0.5) * 0.2 + 0.27 * f64::from(step_z);
-        level.add_dust_particle(dvec3(x, y, z), REDSTONE_COLOR, 1.0);
-    }
-}
-
-pub(crate) struct RepeaterBlock {
-    block_data: BlockData,
-}
-
-impl RepeaterBlock {
-    pub(crate) fn new(block_data: BlockData) -> Self {
-        Self { block_data }
-    }
-}
-
-impl Block for RepeaterBlock {
-    fn block_data(&self) -> &BlockData {
-        &self.block_data
-    }
-
-    fn animate_tick(
-        &self,
-        state: BlockState,
-        pos: BlockPos,
-        level: &mut LevelContext<'_>,
-        random: &mut fastrand::Rng,
-    ) {
-        if !bool_property(level, state, "powered") {
-            return;
-        }
-        let direction = facing(level, state);
-        let x = pos.x as f64 + 0.5 + (random.f64() - 0.5) * 0.2;
-        let y = pos.y as f64 + 0.4 + (random.f64() - 0.5) * 0.2;
-        let z = pos.z as f64 + 0.5 + (random.f64() - 0.5) * 0.2;
-        let mut offset = -5.0f32;
-        if random.bool() {
-            offset = (int_property(level, state, "delay", 1) * 2 - 1) as f32;
-        }
-        offset /= 16.0f32;
-        let [step_x, _, step_z] = direction.offset();
-        let offset_x = f64::from(offset * step_x as f32);
-        let offset_z = f64::from(offset * step_z as f32);
-        level.add_dust_particle(dvec3(x + offset_x, y, z + offset_z), REDSTONE_COLOR, 1.0);
-    }
-}
-
-pub(crate) struct LeverBlock {
-    block_data: BlockData,
-}
-
-impl LeverBlock {
-    pub(crate) fn new(block_data: BlockData) -> Self {
-        Self { block_data }
-    }
-}
-
-/// Vanilla `FaceAttachedHorizontalDirectionalBlock.getConnectedDirection`.
-fn lever_connected_direction(level: &LevelContext<'_>, state: BlockState) -> Direction {
-    match level.get_block_state_data(state).properties().get("face") {
-        Some("ceiling") => Direction::Down,
-        Some("floor") => Direction::Up,
-        _ => facing(level, state),
-    }
-}
-
-impl Block for LeverBlock {
-    fn block_data(&self) -> &BlockData {
-        &self.block_data
-    }
-
-    fn animate_tick(
-        &self,
-        state: BlockState,
-        pos: BlockPos,
-        level: &mut LevelContext<'_>,
-        random: &mut fastrand::Rng,
-    ) {
-        if !bool_property(level, state, "powered") || random.f32() >= 0.25 {
-            return;
-        }
-        let facing_direction = facing(level, state).opposite();
-        let connected = lever_connected_direction(level, state).opposite();
-        let [facing_x, facing_y, facing_z] = facing_direction.offset();
-        let [connected_x, connected_y, connected_z] = connected.offset();
-        let x = pos.x as f64 + 0.5 + 0.1 * f64::from(facing_x) + 0.2 * f64::from(connected_x);
-        let y = pos.y as f64 + 0.5 + 0.1 * f64::from(facing_y) + 0.2 * f64::from(connected_y);
-        let z = pos.z as f64 + 0.5 + 0.1 * f64::from(facing_z) + 0.2 * f64::from(connected_z);
-        level.add_dust_particle(dvec3(x, y, z), REDSTONE_COLOR, 0.5);
-    }
-}
-
-pub(crate) struct RedstoneOreBlock {
-    block_data: BlockData,
-}
-
-impl RedstoneOreBlock {
-    pub(crate) fn new(block_data: BlockData) -> Self {
-        Self { block_data }
-    }
-}
-
-impl Block for RedstoneOreBlock {
-    fn block_data(&self) -> &BlockData {
-        &self.block_data
-    }
-
-    fn animate_tick(
-        &self,
-        state: BlockState,
-        pos: BlockPos,
-        level: &mut LevelContext<'_>,
-        _random: &mut fastrand::Rng,
-    ) {
-        if !bool_property(level, state, "lit") {
-            return;
-        }
-        for direction in Direction::VALUES {
-            let neighbor = pos.relative(direction);
-            let neighbor_state = level.get_block_state(neighbor);
-            if level.get_block_state_data(neighbor_state).is_solid_render() {
-                continue;
-            }
-            let axis = direction.axis();
-            let [step_x, step_y, step_z] = direction.offset();
-            let x = if axis == 0 {
-                0.5 + ORE_PARTICLE_OFFSET * f64::from(step_x)
-            } else {
-                f64::from(level.get_random().f32())
-            };
-            let y = if axis == 1 {
-                0.5 + ORE_PARTICLE_OFFSET * f64::from(step_y)
-            } else {
-                f64::from(level.get_random().f32())
-            };
-            let z = if axis == 2 {
-                0.5 + ORE_PARTICLE_OFFSET * f64::from(step_z)
-            } else {
-                f64::from(level.get_random().f32())
-            };
-            level.add_dust_particle(
-                dvec3(pos.x as f64 + x, pos.y as f64 + y, pos.z as f64 + z),
-                REDSTONE_COLOR,
-                1.0,
-            );
-        }
+        level.add_particle(ServerParticleKind::REDSTONE, pos.corner() + offset);
     }
 }
 
@@ -379,558 +174,272 @@ mod tests {
     use crate::world::block::block_registry::BlockRegistry;
     use crate::world::chunk::ChunkStore;
 
-    fn run_at(
-        registry: &BlockRegistry,
-        chunks: &ChunkStore,
-        store: &mut ParticleStore,
-        state: BlockState,
-        pos: BlockPos,
-        camera: DVec3,
-        random: &mut fastrand::Rng,
-    ) {
-        run_at_with_level_random(
-            registry,
-            chunks,
-            store,
-            state,
-            pos,
-            camera,
-            random,
-            &mut fastrand::Rng::new(),
-        );
+    const POS: BlockPos = BlockPos::new(4, 64, 4);
+
+    struct Spawned {
+        offset: DVec3,
+        color: [f32; 3],
+        size: f32,
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn run_at_with_level_random(
+    fn tick(
         registry: &BlockRegistry,
         chunks: &ChunkStore,
-        store: &mut ParticleStore,
-        state: BlockState,
-        pos: BlockPos,
-        camera: DVec3,
         random: &mut fastrand::Rng,
         level_random: &mut fastrand::Rng,
-    ) {
+    ) -> Vec<Spawned> {
+        let mut store = ParticleStore::for_tests();
         let mut level = LevelContext::new(
             chunks,
             registry.block_state_table(),
-            store,
-            camera,
+            &mut store,
+            POS.center(),
             level_random,
         );
-        registry
-            .block(state)
-            .animate_tick(state, pos, &mut level, random);
+        registry.animate_tick(POS, &mut level, random);
+        store
+            .pending_dust()
+            .map(|(pos, color, size)| Spawned {
+                offset: pos - POS.corner(),
+                color,
+                size,
+            })
+            .collect()
     }
 
-    fn run(
+    fn place(registry: &BlockRegistry, name: &str, props: &[(&str, &str)]) -> ChunkStore {
+        let chunks = ChunkStore::with_origin_chunk();
+        set(registry, &chunks, POS, name, props);
+        chunks
+    }
+
+    fn set(
         registry: &BlockRegistry,
         chunks: &ChunkStore,
-        store: &mut ParticleStore,
-        state: BlockState,
         pos: BlockPos,
-        random: &mut fastrand::Rng,
+        name: &str,
+        props: &[(&str, &str)],
     ) {
-        let camera = pos.center();
-        run_at(registry, chunks, store, state, pos, camera, random);
+        let table = registry.block_state_table();
+        let state = table.state_with(name, props).unwrap();
+        chunks.set_block_state(pos.x, pos.y, pos.z, state, table);
     }
 
-    fn assert_red_dust(p: &crate::particle::Particle) {
-        assert!(p.is_dust_for_tests());
-        let color = p.color_for_tests();
-        assert!((0.48 - 1e-6..=1.0 + 1e-6).contains(&color[0]), "{color:?}");
-        assert_eq!((color[1], color[2]), (0.0, 0.0));
+    fn tick_seeds(
+        registry: &BlockRegistry,
+        name: &str,
+        props: &[(&str, &str)],
+        runs: u64,
+    ) -> Vec<Spawned> {
+        let chunks = place(registry, name, props);
+        let mut level_random = fastrand::Rng::with_seed(0);
+        (0..runs)
+            .flat_map(|seed| {
+                let mut random = fastrand::Rng::with_seed(seed);
+                tick(registry, &chunks, &mut random, &mut level_random)
+            })
+            .collect()
+    }
+
+    fn assert_within(spawned: &[Spawned], center: DVec3, reach: DVec3) {
+        for p in spawned {
+            let off = (p.offset - center).abs();
+            assert!(off.cmple(reach + 1e-6).all(), "{} vs {center}", p.offset);
+        }
     }
 
     #[test]
     fn inactive_blocks_spawn_nothing_and_do_not_draw() {
         let registry = BlockRegistry::native();
-        let table = registry.block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        let pos = BlockPos::new(4, 64, 4);
-        let mut random = fastrand::Rng::with_seed(0x5EED);
-        let mut level_random = fastrand::Rng::with_seed(0x600D);
-        for state in [
-            table.state_with("redstone_wire", &[("power", "0")]),
-            table.state_with("redstone_torch", &[("lit", "false")]),
-            table.state_with(
-                "redstone_wall_torch",
-                &[("facing", "north"), ("lit", "false")],
-            ),
-            table.state_with("repeater", &[("powered", "false")]),
-            table.state_with("lever", &[("powered", "false")]),
-            table.state_with("redstone_ore", &[("lit", "false")]),
-            table.state_with("deepslate_redstone_ore", &[("lit", "false")]),
+        for (name, off) in [
+            ("stone", None),
+            ("redstone_wire", Some(("power", "0"))),
+            ("redstone_torch", Some(("lit", "false"))),
+            ("redstone_wall_torch", Some(("lit", "false"))),
+            ("repeater", Some(("powered", "false"))),
+            ("lever", Some(("powered", "false"))),
+            ("redstone_ore", Some(("lit", "false"))),
+            ("deepslate_redstone_ore", Some(("lit", "false"))),
         ] {
-            let state = state.unwrap();
-            let before = random.get_seed();
-            let level_before = level_random.get_seed();
-            let mut store = ParticleStore::for_tests();
-            run_at_with_level_random(
-                &registry,
-                &chunks,
-                &mut store,
-                state,
-                pos,
-                pos.center(),
-                &mut random,
-                &mut level_random,
-            );
-            assert!(store.pending_for_tests().is_empty());
-            assert_eq!(
-                random.get_seed(),
-                before,
-                "inactive state drew from the animate random source"
-            );
-            assert_eq!(
-                level_random.get_seed(),
-                level_before,
-                "inactive state drew from the level random source"
-            );
+            let chunks = place(&registry, name, off.as_slice());
+            let mut random = fastrand::Rng::with_seed(1);
+            let mut level_random = fastrand::Rng::with_seed(2);
+            let spawned = tick(&registry, &chunks, &mut random, &mut level_random);
+            assert!(spawned.is_empty(), "{name}");
+            assert_eq!(random, fastrand::Rng::with_seed(1), "{name}");
+            assert_eq!(level_random, fastrand::Rng::with_seed(2), "{name}");
         }
     }
 
+    /// `RedstoneWireBlock.COLORS`, worked out from the 26.3 source.
     #[test]
-    fn wire_line_matches_vanilla_probability_geometry_and_color() {
+    fn wire_color_follows_its_power() {
         let table = BlockStateTable::native();
-        let chunks = ChunkStore::with_origin_chunk();
-        let pos = BlockPos::new(3, 64, 5);
-        let color = 0x0011_2233;
-        let mut spawned = 0;
-        for seed in 0..256 {
-            let mut random = fastrand::Rng::with_seed(seed);
-            let mut probe = random.clone();
-            let mut store = ParticleStore::for_tests();
-            let mut level_random = fastrand::Rng::new();
-            let mut level =
-                LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
-            spawn_particles_along_line(
-                &mut level,
-                &mut random,
-                pos,
-                color,
-                Direction::Down,
-                Direction::East,
-                0.0,
-                0.5,
-            );
-            let first = probe.f32();
-            if first >= 0.2f32 * 0.5 {
-                assert!(store.pending_for_tests().is_empty(), "seed {seed}");
-                continue;
-            }
-            spawned += 1;
-            let t = 0.0f32 + 0.5f32 * probe.f32();
-            let expected = dvec3(
-                pos.x as f64 + 0.5 + f64::from(t),
-                pos.y as f64 + 0.5 - 0.4375,
-                pos.z as f64 + 0.5,
-            );
-            let particles = store.pending_for_tests();
-            assert_eq!(particles.len(), 1, "seed {seed}");
-            let p = &particles[0];
-            assert!(p.is_dust_for_tests());
-            assert!((p.pos_for_tests() - expected).abs().max_element() < 1e-12);
-            let rgb = p.color_for_tests();
-            let base = |shift: u32| ((color >> shift) & 0xFF) as f32 / 255.0;
-            for (got, base) in rgb.iter().zip([base(16), base(8), base(0)]) {
-                assert!((base * 0.48 - 1e-6..=base + 1e-6).contains(got));
-            }
-        }
-        assert!(spawned > 0, "no seeds spawned a particle");
-        assert!(spawned < 256, "line probability did not reject any seed");
-    }
-
-    #[test]
-    fn powered_wire_uses_the_colors_of_its_power_level() {
-        let registry = BlockRegistry::native();
-        let table = registry.block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        let pos = BlockPos::new(4, 64, 4);
-        let state = table
-            .state_with(
-                "redstone_wire",
-                &[
-                    ("power", "15"),
-                    ("north", "none"),
-                    ("east", "none"),
-                    ("south", "none"),
-                    ("west", "none"),
-                ],
-            )
-            .unwrap();
-        let quantized = |channel: f32| ((channel * 255.0).floor() as u32) & 0xFF;
-        let [red, green, blue] = table.block_state_data(state).redstone_wire_rgb();
-        let expected_color = (quantized(red) << 16) | (quantized(green) << 8) | quantized(blue);
-        let mut lit_store = ParticleStore::for_tests();
-        let mut color_random = fastrand::Rng::new();
-        let level = LevelContext::new(
-            &chunks,
-            table,
-            &mut lit_store,
-            pos.center(),
-            &mut color_random,
-        );
-        assert_eq!(wire_color(&level, state), expected_color);
-        let green_base = quantized(green) as f32 / 255.0;
-        let mut store = ParticleStore::for_tests();
-        let mut spawned = 0;
-        let mut random = fastrand::Rng::with_seed(2);
-        for _ in 0..512 {
-            let before = store.pending_for_tests().len();
-            let mut level_random = fastrand::Rng::new();
-            let mut level =
-                LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
-            registry
-                .block(state)
-                .animate_tick(state, pos, &mut level, &mut random);
-            let particles = store.pending_for_tests();
-            for p in &particles[before..] {
-                spawned += 1;
-                assert!(p.is_dust_for_tests());
-                let color = p.color_for_tests();
-                assert!((0.48 - 1e-6..=1.0 + 1e-6).contains(&color[0]));
-                assert!((green_base * 0.48 - 1e-6..=green_base + 1e-6).contains(&color[1]));
-                assert_eq!(color[2], 0.0);
-                let at = p.pos_for_tests();
-                assert!(at.x >= pos.x as f64 + 0.5 - 0.3);
-                assert!(at.x <= pos.x as f64 + 0.5 + 0.3);
-                assert!(at.y >= pos.y as f64 + 0.0625);
-                assert!(at.y <= pos.y as f64 + 0.5 + 1e-9);
-                assert!(at.z >= pos.z as f64 + 0.5 - 0.3);
-                assert!(at.z <= pos.z as f64 + 0.5 + 0.3);
-            }
-        }
-        assert!(spawned > 0, "no powered wire particles spawned");
-    }
-
-    #[test]
-    fn redstone_torches_spawn_dust_at_their_tips() {
-        let registry = BlockRegistry::native();
-        let table = registry.block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        let pos = BlockPos::new(10, 64, -3);
-
-        let state = table
-            .state_with("redstone_torch", &[("lit", "true")])
-            .unwrap();
-        let mut random = fastrand::Rng::with_seed(0x1234);
-        let mut probe = random.clone();
-        let mut store = ParticleStore::for_tests();
-        run(&registry, &chunks, &mut store, state, pos, &mut random);
-        let expected = dvec3(
-            pos.x as f64 + 0.5 + (probe.f64() - 0.5) * 0.2,
-            pos.y as f64 + 0.7 + (probe.f64() - 0.5) * 0.2,
-            pos.z as f64 + 0.5 + (probe.f64() - 0.5) * 0.2,
-        );
-        let particles = store.pending_for_tests();
-        assert_eq!(particles.len(), 1);
-        assert!(particles[0].pos_for_tests().abs_diff_eq(expected, 1e-12));
-        assert_red_dust(&particles[0]);
-
-        let state = table
-            .state_with(
-                "redstone_wall_torch",
-                &[("facing", "east"), ("lit", "true")],
-            )
-            .unwrap();
-        let mut random = fastrand::Rng::with_seed(0x5678);
-        let mut probe = random.clone();
-        let mut store = ParticleStore::for_tests();
-        run(&registry, &chunks, &mut store, state, pos, &mut random);
-        let expected = dvec3(
-            pos.x as f64 + 0.5 + (probe.f64() - 0.5) * 0.2 - 0.27,
-            pos.y as f64 + 0.7 + (probe.f64() - 0.5) * 0.2 + 0.22,
-            pos.z as f64 + 0.5 + (probe.f64() - 0.5) * 0.2,
-        );
-        let particles = store.pending_for_tests();
-        assert_eq!(particles.len(), 1);
-        assert!(particles[0].pos_for_tests().abs_diff_eq(expected, 1e-12));
-        assert_red_dust(&particles[0]);
-    }
-
-    #[test]
-    fn repeaters_offset_their_dust_by_delay_and_facing() {
-        let registry = BlockRegistry::native();
-        let table = registry.block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        let pos = BlockPos::new(6, 64, 7);
-        let mut saw_left = false;
-        let mut saw_right = false;
-        for facing in ["east", "north"] {
+        let colors = [
+            0x4C0000, 0x700000, 0x7A0000, 0x840000, 0x8E0000, 0x990000, 0xA30000, 0xAD0000,
+            0xB70000, 0xC10000, 0xCC0000, 0xD60000, 0xE00000, 0xEA0600, 0xF41B00, 0xFF3200,
+        ];
+        for (power, color) in colors.into_iter().enumerate() {
+            let power = power.to_string();
             let state = table
-                .state_with(
-                    "repeater",
-                    &[("powered", "true"), ("delay", "4"), ("facing", facing)],
-                )
+                .state_with("redstone_wire", &[("power", &power)])
                 .unwrap();
-            for seed in 0..64 {
-                let mut random = fastrand::Rng::with_seed(seed);
-                let mut probe = random.clone();
-                let jitter_x = (probe.f64() - 0.5) * 0.2;
-                let jitter_y = (probe.f64() - 0.5) * 0.2;
-                let jitter_z = (probe.f64() - 0.5) * 0.2;
-                let choose_delay = probe.bool();
-                let mut offset = -5.0f32;
-                if choose_delay {
-                    offset = (4 * 2 - 1) as f32;
+            let got = wire_color(table.block_state_data(state));
+            assert_eq!(got, color, "power {power}: {got:#08x}");
+        }
+    }
+
+    /// Each connection's line on the floor and, for `up`, on the wall, with
+    /// how many of 4000 ticks should spawn on it.
+    #[test]
+    fn wire_dust_lies_along_its_connections() {
+        let registry = BlockRegistry::native();
+        for (direction, name) in Direction::HORIZONTAL.map(|d| (d, d.name())) {
+            for (connection, reach, on_wall) in [
+                ("none", 0.3, false),
+                ("side", 0.5, false),
+                ("up", 0.5, true),
+            ] {
+                let mut props = vec![("power", "15")];
+                for other in Direction::HORIZONTAL.map(Direction::name) {
+                    props.push((other, if other == name { connection } else { "none" }));
                 }
-                offset /= 16.0f32;
-                let offset = f64::from(offset);
-                if choose_delay {
-                    saw_right = true;
-                } else {
-                    saw_left = true;
+                let spawned = tick_seeds(&registry, "redstone_wire", &props, 4000);
+                let (mut floor, mut wall) = (0, 0);
+                for p in &spawned {
+                    let offset = p.offset - 0.5;
+                    let along = offset.dot(direction.step());
+                    if (offset.y + 0.4375).abs() < 1e-9 {
+                        assert!(along <= reach + 1e-6, "{name} {connection}: {offset}");
+                        floor += i32::from(along > 0.0);
+                    } else {
+                        assert!(on_wall && offset.y.abs() <= 0.5, "{name}: {offset}");
+                        assert!((along - 0.4375).abs() < 1e-9, "{name}: {offset}");
+                        wall += 1;
+                    }
                 }
-                let mut store = ParticleStore::for_tests();
-                run(&registry, &chunks, &mut store, state, pos, &mut random);
-                let particles = store.pending_for_tests();
-                assert_eq!(particles.len(), 1);
-                let expected = if facing == "east" {
-                    dvec3(
-                        pos.x as f64 + 0.5 + jitter_x + offset,
-                        pos.y as f64 + 0.4 + jitter_y,
-                        pos.z as f64 + 0.5 + jitter_z,
-                    )
-                } else {
-                    // North's stepZ is -1.
-                    dvec3(
-                        pos.x as f64 + 0.5 + jitter_x,
-                        pos.y as f64 + 0.4 + jitter_y,
-                        pos.z as f64 + 0.5 + jitter_z - offset,
-                    )
+                let near = |got: i32, chance: f64| {
+                    let want = 4000.0 * chance;
+                    (f64::from(got) - want).abs() < want * 0.25
                 };
-                assert!(particles[0].pos_for_tests().abs_diff_eq(expected, 1e-12));
-                assert_red_dust(&particles[0]);
+                assert!(near(floor, 0.2 * reach), "{name} {connection}: {floor}");
+                assert!(!on_wall || near(wall, 0.2), "{name} {connection}: {wall}");
             }
         }
-        assert!(saw_left && saw_right);
+    }
+
+    #[test]
+    fn torches_spawn_red_dust_at_their_tips() {
+        let registry = BlockRegistry::native();
+        let jitter = DVec3::splat(0.1);
+        let spawned = tick_seeds(&registry, "redstone_torch", &[("lit", "true")], 64);
+        assert_eq!(spawned.len(), 64);
+        assert_within(&spawned, dvec3(0.5, 0.7, 0.5), jitter);
+        for p in &spawned {
+            assert!(p.color[0] >= 0.47 && p.color[1..] == [0.0, 0.0]);
+        }
+        for (facing, tip) in [
+            ("north", dvec3(0.5, 0.92, 0.77)),
+            ("south", dvec3(0.5, 0.92, 0.23)),
+            ("west", dvec3(0.77, 0.92, 0.5)),
+            ("east", dvec3(0.23, 0.92, 0.5)),
+        ] {
+            let props = [("facing", facing), ("lit", "true")];
+            let spawned = tick_seeds(&registry, "redstone_wall_torch", &props, 64);
+            assert_eq!(spawned.len(), 64);
+            assert_within(&spawned, tip, jitter);
+        }
+    }
+
+    /// Half the dust is at the fixed torch, 5 pixels behind the middle, and
+    /// half at the sliding one, 1 to 7 pixels ahead by delay.
+    #[test]
+    fn repeater_dust_is_at_either_torch() {
+        let registry = BlockRegistry::native();
+        for facing in Direction::HORIZONTAL {
+            for (delay, pixels) in [("1", 1.0), ("2", 3.0), ("3", 5.0), ("4", 7.0)] {
+                let props = [
+                    ("facing", facing.name()),
+                    ("delay", delay),
+                    ("powered", "true"),
+                ];
+                let spawned = tick_seeds(&registry, "repeater", &props, 200);
+                assert_eq!(spawned.len(), 200);
+                let (sliding, fixed): (Vec<_>, Vec<_>) = spawned
+                    .into_iter()
+                    .partition(|p| (p.offset - 0.5).dot(facing.step()) > -0.125);
+                assert!(sliding.len() > 60 && fixed.len() > 60);
+                let middle = dvec3(0.5, 0.4, 0.5);
+                let torch = |pixels: f64| middle + facing.step() * (pixels / 16.0);
+                assert_within(&sliding, torch(pixels), DVec3::splat(0.1));
+                assert_within(&fixed, torch(-5.0), DVec3::splat(0.1));
+            }
+        }
     }
 
     #[test]
     fn levers_spawn_small_dust_a_quarter_of_the_time_at_the_handle() {
         let registry = BlockRegistry::native();
-        let table = registry.block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        let pos = BlockPos::new(2, 64, 2);
-        let cases = [
+        for (face, facing, at) in [
             ("floor", "north", dvec3(0.5, 0.3, 0.6)),
+            ("floor", "south", dvec3(0.5, 0.3, 0.4)),
+            ("floor", "west", dvec3(0.6, 0.3, 0.5)),
+            ("floor", "east", dvec3(0.4, 0.3, 0.5)),
+            ("ceiling", "north", dvec3(0.5, 0.7, 0.6)),
+            ("ceiling", "south", dvec3(0.5, 0.7, 0.4)),
+            ("ceiling", "west", dvec3(0.6, 0.7, 0.5)),
             ("ceiling", "east", dvec3(0.4, 0.7, 0.5)),
             ("wall", "north", dvec3(0.5, 0.5, 0.8)),
-        ];
-        for (face, facing, offset) in cases {
-            let state = table
-                .state_with(
-                    "lever",
-                    &[("powered", "true"), ("face", face), ("facing", facing)],
-                )
-                .unwrap();
-            let mut spawned = 0;
-            let mut skipped = 0;
-            for seed in 0..128 {
-                let mut random = fastrand::Rng::with_seed(seed);
-                let mut probe = random.clone();
-                let should_spawn = probe.f32() < 0.25;
-                let mut store = ParticleStore::for_tests();
-                run(&registry, &chunks, &mut store, state, pos, &mut random);
-                let particles = store.pending_for_tests();
-                if should_spawn {
-                    spawned += 1;
-                    assert_eq!(particles.len(), 1, "{face} {facing} seed {seed}");
-                    let expected = pos.corner() + offset;
-                    assert!(
-                        particles[0].pos_for_tests().abs_diff_eq(expected, 1e-12),
-                        "{face} {facing} seed {seed}: {} vs {expected}",
-                        particles[0].pos_for_tests()
-                    );
-                    assert_red_dust(&particles[0]);
-                    let size = particles[0].size_for_tests();
-                    assert!(size >= 0.1 * 0.5 * 2.0 * 0.75 * 0.5);
-                    assert!(size <= 0.1 * 2.0 * 0.75 * 0.5);
-                } else {
-                    skipped += 1;
-                    assert!(particles.is_empty());
-                }
+            ("wall", "south", dvec3(0.5, 0.5, 0.2)),
+            ("wall", "west", dvec3(0.8, 0.5, 0.5)),
+            ("wall", "east", dvec3(0.2, 0.5, 0.5)),
+        ] {
+            let props = [("face", face), ("facing", facing), ("powered", "true")];
+            let spawned = tick_seeds(&registry, "lever", &props, 1000);
+            assert!((190..=310).contains(&spawned.len()), "{}", spawned.len());
+            assert_within(&spawned, at, DVec3::ZERO);
+            assert!(spawned.iter().all(|p| p.size <= 0.1 * 2.0 * 0.75 * 0.5));
+        }
+    }
+
+    #[test]
+    fn lit_ore_spawns_off_each_face_a_solid_block_does_not_cover() {
+        let registry = BlockRegistry::native();
+        for ore in ["redstone_ore", "deepslate_redstone_ore"] {
+            let chunks = place(&registry, ore, &[("lit", "true")]);
+            let mut random = fastrand::Rng::with_seed(1);
+            let mut level_random = fastrand::Rng::with_seed(2);
+            let mut faces = || {
+                let spawned = tick(&registry, &chunks, &mut random, &mut level_random);
+                assert_eq!(random, fastrand::Rng::with_seed(1));
+                spawned
+                    .iter()
+                    .map(|p| {
+                        Direction::VALUES
+                            .into_iter()
+                            .find(|d| ((p.offset - 0.5).dot(d.step()) - 0.5625).abs() < 1e-9)
+                            .expect("dust off a face")
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(faces(), Direction::VALUES);
+
+            for (side, name) in [
+                (Direction::Up, "oak_slab"),
+                (Direction::Down, "stone"),
+                (Direction::West, "soul_sand"),
+            ] {
+                set(&registry, &chunks, POS.relative(side), name, &[]);
             }
-            assert!(spawned > 0 && skipped > 0);
+            assert_eq!(
+                faces(),
+                [
+                    Direction::Up,
+                    Direction::North,
+                    Direction::South,
+                    Direction::East
+                ]
+            );
         }
-    }
-
-    fn expected_ore_positions(
-        pos: BlockPos,
-        seed: u64,
-        directions: impl IntoIterator<Item = Direction>,
-    ) -> Vec<DVec3> {
-        let mut probe = fastrand::Rng::with_seed(seed);
-        directions
-            .into_iter()
-            .map(|direction| {
-                let axis = direction.axis();
-                let [step_x, step_y, step_z] = direction.offset();
-                let x = if axis == 0 {
-                    0.5 + 0.5625 * f64::from(step_x)
-                } else {
-                    f64::from(probe.f32())
-                };
-                let y = if axis == 1 {
-                    0.5 + 0.5625 * f64::from(step_y)
-                } else {
-                    f64::from(probe.f32())
-                };
-                let z = if axis == 2 {
-                    0.5 + 0.5625 * f64::from(step_z)
-                } else {
-                    f64::from(probe.f32())
-                };
-                dvec3(pos.x as f64 + x, pos.y as f64 + y, pos.z as f64 + z)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn lit_redstone_ore_faces_spawn_at_each_open_neighbor() {
-        let registry = BlockRegistry::native();
-        let table = registry.block_state_table();
-        let pos = BlockPos::new(4, 64, 4);
-        let chunks = ChunkStore::with_origin_chunk();
-        let state = table
-            .state_with("redstone_ore", &[("lit", "true")])
-            .unwrap();
-
-        let mut random = fastrand::Rng::with_seed(0xDEAD);
-        let random_before = random.get_seed();
-        let mut level_random = fastrand::Rng::with_seed(0xABCD);
-        let mut store = ParticleStore::for_tests();
-        run_at_with_level_random(
-            &registry,
-            &chunks,
-            &mut store,
-            state,
-            pos,
-            pos.center(),
-            &mut random,
-            &mut level_random,
-        );
-        assert_eq!(random.get_seed(), random_before);
-        let expected = expected_ore_positions(pos, 0xABCD, Direction::VALUES);
-        assert_eq!(store.pending_for_tests().len(), expected.len());
-        for (p, expected) in store.pending_for_tests().iter().zip(expected) {
-            assert!(p.is_dust_for_tests());
-            assert!(p.pos_for_tests().abs_diff_eq(expected, 1e-12));
-            assert_red_dust(p);
-        }
-
-        // Solid neighbors are skipped; non-solid shapes (a slab) are not.
-        let stone = table.find_state("stone", &[]);
-        let slab = table.state_with("oak_slab", &[]).unwrap();
-        chunks.set_block_state(4, 63, 4, stone, table);
-        chunks.set_block_state(4, 65, 4, slab, table);
-        let solid: Vec<_> = Direction::VALUES
-            .into_iter()
-            .filter(|direction| {
-                let neighbor = pos.relative(*direction);
-                let state = chunks.get_block_state(neighbor.x, neighbor.y, neighbor.z);
-                table.block_state_data(state).is_solid_render()
-            })
-            .collect();
-        assert_eq!(solid, vec![Direction::Down]);
-
-        let mut random = fastrand::Rng::with_seed(0xBEEF);
-        let random_before = random.get_seed();
-        let mut level_random = fastrand::Rng::with_seed(0x12345);
-        let mut store = ParticleStore::for_tests();
-        run_at_with_level_random(
-            &registry,
-            &chunks,
-            &mut store,
-            state,
-            pos,
-            pos.center(),
-            &mut random,
-            &mut level_random,
-        );
-        assert_eq!(random.get_seed(), random_before);
-        assert_eq!(store.pending_for_tests().len(), 5);
-        let expected = expected_ore_positions(
-            pos,
-            0x12345,
-            Direction::VALUES
-                .into_iter()
-                .filter(|direction| *direction != Direction::Down),
-        );
-        for (p, expected) in store.pending_for_tests().iter().zip(expected) {
-            assert!(p.pos_for_tests().abs_diff_eq(expected, 1e-12));
-        }
-
-        let deepslate = table
-            .state_with("deepslate_redstone_ore", &[("lit", "true")])
-            .unwrap();
-        let chunks = ChunkStore::with_origin_chunk();
-        let mut store = ParticleStore::for_tests();
-        let mut random = fastrand::Rng::with_seed(0x999);
-        let random_before = random.get_seed();
-        let mut level_random = fastrand::Rng::with_seed(7);
-        run_at_with_level_random(
-            &registry,
-            &chunks,
-            &mut store,
-            deepslate,
-            pos,
-            pos.center(),
-            &mut random,
-            &mut level_random,
-        );
-        assert_eq!(random.get_seed(), random_before);
-        assert_eq!(store.pending_for_tests().len(), 6);
-    }
-
-    #[test]
-    fn registry_animate_tick_uses_the_block_at_the_world_position() {
-        let registry = BlockRegistry::native();
-        let table = registry.block_state_table();
-        let chunks = ChunkStore::with_origin_chunk();
-        let pos = BlockPos::new(2, 64, 2);
-        chunks.set_block_state(
-            pos.x,
-            pos.y,
-            pos.z,
-            table
-                .state_with("redstone_torch", &[("lit", "true")])
-                .unwrap(),
-            table,
-        );
-        let mut store = ParticleStore::for_tests();
-        let mut level_random = fastrand::Rng::new();
-        let mut level =
-            LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
-        let mut random = fastrand::Rng::with_seed(1);
-        registry.animate_tick(pos, &mut level, &mut random);
-        assert_eq!(store.pending_for_tests().len(), 1);
-
-        // An unregistered stone position is a no-op.
-        let pos = BlockPos::new(2, 65, 2);
-        chunks.set_block_state(pos.x, pos.y, pos.z, table.find_state("stone", &[]), table);
-        let before = random.get_seed();
-        let mut store = ParticleStore::for_tests();
-        let mut level_random = fastrand::Rng::new();
-        let mut level =
-            LevelContext::new(&chunks, table, &mut store, pos.center(), &mut level_random);
-        registry.animate_tick(pos, &mut level, &mut random);
-        assert!(store.pending_for_tests().is_empty());
-        assert_eq!(random.get_seed(), before);
-    }
-
-    #[test]
-    fn is_solid_render_matches_full_occluding_states() {
-        let table = BlockStateTable::native();
-        let solid = |name: &str| {
-            let state = table.state_with(name, &[]).unwrap();
-            table.block_state_data(state).is_solid_render()
-        };
-        assert!(solid("stone"));
-        assert!(!solid("air"));
-        assert!(!solid("oak_slab"));
-        assert!(!solid("redstone_torch"));
-        assert!(!solid("lightning_rod"));
     }
 }

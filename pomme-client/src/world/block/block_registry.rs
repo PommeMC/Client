@@ -5,10 +5,7 @@ use std::sync::Arc;
 
 use pomme_block::BlockState;
 
-use super::block_animations::{
-    LeverBlock, RedstoneOreBlock, RedstoneTorchBlock, RedstoneWallTorchBlock, RedstoneWireBlock,
-    RepeaterBlock,
-};
+use super::block_animations::{self, AnimateTick};
 use super::render_assets::{BlockRenderAssets, BlockRenderView, OwnedBlockRenderView};
 use super::{
     BlockStateData, BlockStateTable, BlockTags, load_behaviors, registry_names, resolve_block_tags,
@@ -22,12 +19,11 @@ pub trait Block {
 
     fn animate_tick(
         &self,
-        _state: BlockState,
-        _pos: BlockPos,
-        _level: &mut LevelContext<'_>,
-        _random: &mut fastrand::Rng,
-    ) {
-    }
+        state: BlockState,
+        pos: BlockPos,
+        level: &mut LevelContext<'_>,
+        random: &mut fastrand::Rng,
+    );
 }
 
 /// Immutable definition data shared by all states of one registered block.
@@ -38,34 +34,46 @@ pub struct BlockData {
     pub requires_correct_tool_for_drops: bool,
 }
 
-struct DefaultBlock {
+struct RegisteredBlock {
     block_data: BlockData,
+    animate_tick: AnimateTick,
 }
 
-impl super::Block for DefaultBlock {
+impl super::Block for RegisteredBlock {
     fn block_data(&self) -> &BlockData {
         &self.block_data
+    }
+
+    fn animate_tick(
+        &self,
+        state: BlockState,
+        pos: BlockPos,
+        level: &mut LevelContext<'_>,
+        random: &mut fastrand::Rng,
+    ) {
+        (self.animate_tick)(level.get_block_state_data(state), pos, level, random);
     }
 }
 
 /// Selects and constructs block implementations, without owning definitions
-/// or protocol bindings. Names without a specific rule use the default
-/// no-op animation behavior.
+/// or protocol bindings.
 pub(crate) struct BlockFactory;
 
 impl BlockFactory {
     pub(crate) fn create(&self, name: &str, block_data: BlockData) -> Box<dyn Block> {
-        match name {
-            "redstone_wire" => Box::new(RedstoneWireBlock::new(block_data)),
-            "redstone_torch" => Box::new(RedstoneTorchBlock::new(block_data)),
-            "redstone_wall_torch" => Box::new(RedstoneWallTorchBlock::new(block_data)),
-            "repeater" => Box::new(RepeaterBlock::new(block_data)),
-            "lever" => Box::new(LeverBlock::new(block_data)),
-            "redstone_ore" | "deepslate_redstone_ore" => {
-                Box::new(RedstoneOreBlock::new(block_data))
-            }
-            _ => Box::new(DefaultBlock { block_data }),
-        }
+        let animate_tick: AnimateTick = match name {
+            "redstone_wire" => block_animations::redstone_wire,
+            "redstone_torch" => block_animations::redstone_torch,
+            "redstone_wall_torch" => block_animations::redstone_wall_torch,
+            "repeater" => block_animations::repeater,
+            "lever" => block_animations::lever,
+            "redstone_ore" | "deepslate_redstone_ore" => block_animations::redstone_ore,
+            _ => |_, _, _, _| {},
+        };
+        Box::new(RegisteredBlock {
+            block_data,
+            animate_tick,
+        })
     }
 }
 
