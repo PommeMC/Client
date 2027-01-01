@@ -6893,7 +6893,6 @@ fn vault_item_render_infos(
     anchor: glam::DVec3,
     partial_tick: f32,
 ) -> Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo> {
-    use pomme_registry::Registry;
     /// `BlockEntityRenderer.getViewDistance`.
     const VIEW_DISTANCE: f64 = 64.0;
     let mut infos = Vec::new();
@@ -6907,35 +6906,55 @@ fn vault_item_render_infos(
         if game.block_registry.block_state_data(state).id() != "vault" {
             continue;
         }
-        let name = crate::player::inventory::item_resource_name(stack.kind);
-        let Some(model) = dropped_item_model(renderer, &name, Some(stack)) else {
-            continue;
-        };
-        let (ground_transform, _, z_size) = dropped_item_geometry(renderer, &model);
-        let damage = stack
-            .component::<pomme_item::components::Damage>()
-            .map_or(0, |component| component.amount);
         let origin = (pos.corner() - anchor).as_vec3();
         let base = glam::Mat4::from_translation(origin + glam::Vec3::new(0.5, 0.4, 0.5))
             * glam::Mat4::from_rotation_y(vault.spin(partial_tick).to_radians());
-        emit_item_cluster(
+        push_stack_cluster(
             &mut infos,
-            renderer.render_assets(),
-            ClusterItem {
-                name: &model,
-                id: stack.kind.to_u32(),
-                damage,
-                count: stack.count,
-                stack: Some(stack),
-            },
+            renderer,
+            stack,
             base,
-            ground_transform,
-            z_size,
             block_lighter::light_coords(world_light, [pos.x, pos.y, pos.z]),
             None,
         );
     }
     infos
+}
+
+/// `ItemEntityRenderer.submitMultipleFromCount` of `stack` under `base`.
+pub(super) fn push_stack_cluster(
+    infos: &mut Vec<crate::renderer::pipelines::item_entity::ItemRenderInfo>,
+    renderer: &mut Renderer,
+    stack: &pomme_item::ItemStackData,
+    base: glam::Mat4,
+    light: LightLevels,
+    outline_color: Option<u32>,
+) {
+    use pomme_registry::Registry;
+    let name = crate::player::inventory::item_resource_name(stack.kind);
+    let Some(model) = dropped_item_model(renderer, &name, Some(stack)) else {
+        return;
+    };
+    let (ground_transform, _, z_size) = dropped_item_geometry(renderer, &model);
+    let damage = stack
+        .component::<pomme_item::components::Damage>()
+        .map_or(0, |component| component.amount);
+    emit_item_cluster(
+        infos,
+        renderer.render_assets(),
+        ClusterItem {
+            name: &model,
+            id: stack.kind.to_u32(),
+            damage,
+            count: stack.count,
+            stack: Some(stack),
+        },
+        base,
+        ground_transform,
+        z_size,
+        light,
+        outline_color,
+    );
 }
 
 /// A dropped stack's mesh key, its mesh built; none when it draws nothing.
@@ -8824,6 +8843,7 @@ fn tick_non_living(game: &mut GameState, local_uuid: uuid::Uuid) -> Vec<i32> {
         pickup_target_of: &pickup_target_of,
         targets: &targets,
         teams_allow_damage: &teams_allow_damage,
+        game_time: game.sky_state.game_time,
     };
     let discarded = game.non_living_store.tick(&world);
     for _ in 0..game.non_living_store.rockets_attached_to(player_id) {

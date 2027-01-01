@@ -171,7 +171,7 @@ fn lerp_int(alpha: f32, from: i32, to: i32) -> i32 {
 }
 
 /// `ARGB.srgbLerp`: each channel with `lerpInt`.
-fn argb_lerp(alpha: f32, from: i32, to: i32) -> i32 {
+pub(crate) fn argb_lerp(alpha: f32, from: i32, to: i32) -> i32 {
     let channel = |shift: u32| {
         let c = |argb: i32| (argb >> shift) & 0xFF;
         lerp_int(alpha, c(from), c(to)) << shift
