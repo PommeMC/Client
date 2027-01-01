@@ -448,7 +448,7 @@ impl BlockRenderAssets {
                         let first = model.as_deref().map(WeightedModels::first);
                         let opaque_full_cube =
                             !block_state_data.is_air && first.is_some_and(|m| m.is_full_cube);
-                        let occludes = block_state_data.occludes_neighbor_faces();
+                        let occludes = block_state_data.is_solid_render();
                         let all_quads_cull =
                             first.is_some_and(|m| m.quads.iter().all(|q| q.cullface.is_some()));
                         StateRender {

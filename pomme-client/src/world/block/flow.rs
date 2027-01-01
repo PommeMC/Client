@@ -4,14 +4,6 @@ use pomme_block::BlockState;
 use super::model::Direction;
 use super::{BlockStateTable, BlockTags, Fluid, FluidKind};
 
-/// `Direction.Plane.HORIZONTAL` order.
-const HORIZONTAL: [Direction; 4] = [
-    Direction::North,
-    Direction::East,
-    Direction::South,
-    Direction::West,
-];
-
 /// Vanilla `FlowingFluid.getFlow`: the direction `fluid` at `pos` runs in,
 /// normalized, or zero for still fluid. `state_at` reads the world around it.
 pub(crate) fn fluid_flow(
@@ -24,7 +16,7 @@ pub(crate) fn fluid_flow(
     let affects_flow = |f: Fluid| f.kind == FluidKind::Empty || f.kind == fluid.kind;
     let own_height = fluid.height();
     let (mut flow_x, mut flow_z) = (0.0_f64, 0.0_f64);
-    for direction in HORIZONTAL {
+    for direction in Direction::HORIZONTAL {
         let [dx, _, dz] = direction.offset();
         let (nx, nz) = (x + dx, z + dz);
         let neighbor = table.block_state_data(state_at(nx, y, nz));
@@ -55,7 +47,7 @@ pub(crate) fn fluid_flow(
     }
     let mut flow = dvec3(flow_x, 0.0, flow_z);
     if fluid.falling {
-        for direction in HORIZONTAL {
+        for direction in Direction::HORIZONTAL {
             let [dx, _, dz] = direction.offset();
             // `isSolidFace`, which tests the neighbour's face on `direction`.
             let solid_face = |by| {
