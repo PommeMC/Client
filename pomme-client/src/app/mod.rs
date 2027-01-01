@@ -1177,7 +1177,6 @@ impl ApplicationHandler for App {
                                                 &mut self.core.menu,
                                                 &connection,
                                             ) {
-                                                self.core.input.unclick(code);
                                                 // A chord can open a screen.
                                                 self.core.apply_cursor_grab(
                                                     &gfx.window,

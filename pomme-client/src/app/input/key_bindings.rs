@@ -122,6 +122,13 @@ impl KeyBindings {
         self.matches(action, &InputKey::Keyboard(code))
     }
 
+    /// Whether `code` is the debug modifier or overlay key, which never act as
+    /// a chord's second key.
+    pub fn is_debug_modifier_or_overlay(&self, code: winit::keyboard::KeyCode) -> bool {
+        self.matches_key(Action::DebugModifier, code)
+            || self.matches_key(Action::ToggleOverlay, code)
+    }
+
     /// Replace editable inputs; an empty vector leaves only fixed assignments.
     pub fn set(&mut self, action: Action, mut inputs: Vec<InputKey>) {
         inputs.retain(|input| {
