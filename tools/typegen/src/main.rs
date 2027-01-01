@@ -57,7 +57,8 @@ fn generate(reference: &Path, version: &str, out: &Path) -> Result<(), Error> {
 
     let mut builtin = header.clone();
     for (name, entries) in &registries {
-        writeln!(builtin, "\nregistry!({} {{", enum_name(name))?;
+        let lookup = lookup_mode(entries);
+        writeln!(builtin, "\nregistry!({}{lookup} {{", enum_name(name))?;
         for entry in entries {
             match entry.split_once(':') {
                 None => writeln!(builtin, "    {} => \"{entry}\",", variant(entry))?,
@@ -75,9 +76,10 @@ fn generate(reference: &Path, version: &str, out: &Path) -> Result<(), Error> {
     let mut keys = header.clone();
     for (name, entries) in data_registries(&data)? {
         let registry = enum_name(name.rsplit('/').next().unwrap_or(&name));
+        let lookup = lookup_mode(&entries);
         writeln!(
             keys,
-            "\ndata_registry!({registry}, \"{name}\", {registry}Key {{"
+            "\ndata_registry!({registry}, \"{name}\", {registry}Key{lookup} {{"
         )?;
         for entry in entries {
             writeln!(keys, "    {} => \"{entry}\",", variant(&entry))?;
@@ -118,6 +120,16 @@ fn generate(reference: &Path, version: &str, out: &Path) -> Result<(), Error> {
         write(&out.join("tags").join(format!("{module}.rs")), &code)?;
     }
     Ok(())
+}
+
+/// Large string matches dominate registry compile time. The index uses
+/// paths alone, so keep matching both parts for mixed namespaces.
+fn lookup_mode(entries: &[String]) -> &'static str {
+    if entries.len() >= 256 && entries.iter().all(|entry| !entry.contains(':')) {
+        " indexed"
+    } else {
+        ""
+    }
 }
 
 /// Leads an error with the path it came from.
