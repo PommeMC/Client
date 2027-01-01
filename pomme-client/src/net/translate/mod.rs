@@ -945,6 +945,8 @@ use chunks::*;
 
 mod recipes;
 
+pub(super) mod registries;
+
 #[cfg(test)]
 mod recipe_translation_tests;
 

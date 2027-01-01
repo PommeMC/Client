@@ -393,6 +393,7 @@ pub struct GameState {
     pub ambient_light: f32,
     /// The current dimension's `default_clock`, whose ticks are its day time.
     pub default_clock: Option<String>,
+    pub fixed_time: Option<u64>,
     /// The level is superflat (`ClientLevelData.isFlat`).
     pub flat: bool,
     pub clocks: crate::world::clock::ClientClocks,
@@ -505,9 +506,11 @@ impl Drop for GameState {
 }
 
 impl GameState {
-    /// The day time is the dimension's default clock.
+    /// The day time is the dimension's default clock, unless it is fixed.
     pub fn sync_day_time(&mut self) {
-        self.sky_state.day_time = self.clocks.total_ticks(self.default_clock.as_deref());
+        self.sky_state.day_time = self
+            .fixed_time
+            .unwrap_or_else(|| self.clocks.total_ticks(self.default_clock.as_deref()));
     }
 
     /// The mob a spectator views the world from, if it's one the client knows.
@@ -740,6 +743,7 @@ impl GameState {
             cardinal_light: Default::default(),
             ambient_light: 0.0,
             default_clock: None,
+            fixed_time: None,
             flat: false,
             clocks: Default::default(),
             environment: Default::default(),

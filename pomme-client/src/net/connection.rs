@@ -300,6 +300,10 @@ async fn read_inline_registries(conn: &mut Conn) -> Result<Joined, ConnectionErr
                 .map_err(ConnectionError::Disconnected)?;
         }
     }
+    super::translate::registries::upgrade(
+        crate::version::session_protocol(),
+        &mut registries.holder,
+    );
     Ok(Joined {
         configured: Configured {
             registries: std::sync::Arc::new(registries.holder),
@@ -606,6 +610,7 @@ async fn config_sequence(
                     // TODO: timeline tags resent without registry data
                     // keep the previous resolution.
                     _ => {
+                        super::translate::registries::upgrade(protocol, &mut registries.holder);
                         super::environment_wire::resolve_timeline_tags(
                             &mut registries.holder,
                             &received_timeline_tags.unwrap_or_default(),
@@ -640,13 +645,13 @@ async fn config_sequence(
     }
 }
 
+pub(crate) const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
+
 /// The synced biome registry, in protocol-id order.
 pub(crate) fn biome_registry(
     holder: &crate::net::registry_holder::RegistryHolder,
 ) -> Option<&crate::net::registry_holder::Registry> {
-    holder.get(&pomme_registry::identifier::Identifier::new(
-        "minecraft:worldgen/biome",
-    ))
+    holder.get(&BIOME_REGISTRY.into())
 }
 
 /// How many biomes chunk sections can name.
