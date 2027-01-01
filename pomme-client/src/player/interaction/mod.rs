@@ -2161,7 +2161,7 @@ fn bell_rings(data: &BlockStateData, face: Direction, click_y: f64) -> bool {
         return false;
     }
     let props = data.properties();
-    let Some(facing) = props.get("facing").and_then(Direction::from_str) else {
+    let Some(facing) = data.facing() else {
         return false;
     };
     match props.get("attachment") {

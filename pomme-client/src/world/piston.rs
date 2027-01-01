@@ -664,7 +664,7 @@ pub fn is_piston_base(blocks: BlockStateTable, state: BlockState) -> bool {
 
 /// A piston-family block's `facing`.
 pub fn facing(blocks: BlockStateTable, state: BlockState) -> Option<Direction> {
-    Direction::from_str(blocks.block_state_data(state).properties().get("facing")?)
+    blocks.block_state_data(state).facing()
 }
 
 fn piston_type(sticky: bool) -> &'static str {

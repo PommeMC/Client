@@ -8,10 +8,9 @@ use pomme_registry::builtin::{
     BlockEntityKind, DataComponentKind, EntityKind, ItemKind, MobEffect, VillagerKind,
 };
 use pomme_registry::data::{
-    BannerPatternKind, BlockTransformer, CatSoundVariant, CatVariant, ChickenSoundVariant,
-    ChickenVariant, CowSoundVariant, CowVariant, DamageKind, FrogVariant, Instrument, JukeboxSong,
-    PaintingVariant, PigSoundVariant, PigVariant, WolfSoundVariant, WolfVariant,
-    ZombieNautilusVariant,
+    BlockTransformer, CatSoundVariant, CatVariant, ChickenSoundVariant, ChickenVariant,
+    CowSoundVariant, CowVariant, DamageKind, FrogVariant, Instrument, JukeboxSong, PaintingVariant,
+    PigSoundVariant, PigVariant, WolfSoundVariant, WolfVariant, ZombieNautilusVariant,
 };
 use pomme_registry::{DataRegistry, Identifier};
 
@@ -167,25 +166,6 @@ fn read(kind: DataComponentKind, r: &mut Reader, names: &dyn Names) -> DecodeRes
         Kind::PaintingVariant => return data_holder::<PaintingVariant>(r, names),
         Kind::Instrument => return data_holder::<Instrument>(r, names),
         Kind::JukeboxPlayable => return data_holder::<JukeboxSong>(r, names),
-        Kind::ProvidesBannerPatterns => {
-            let patterns = holder_set::<BannerPatternKind>(r)?;
-            return Ok(holder_set_value(&patterns, |pattern| {
-                data_entry_value(pattern, names)
-            }));
-        }
-        Kind::BannerPatterns => {
-            let layers = r.list(usize::MAX, |r| {
-                let pattern = data_holder::<BannerPatternKind>(r, names)?;
-                let color = DyeColor::read_id(r)?.name_value();
-                Ok(pattern.map(|pattern| {
-                    Record::new()
-                        .field("pattern", pattern)
-                        .field("color", color)
-                        .build()
-                }))
-            })?;
-            return Ok(Value::try_list(layers));
-        }
         Kind::Weapon => Record::new()
             .int("item_damage_per_attack", r.var_i32()?, 1)
             .float("disable_blocking_for_seconds", r.f32()?, 0.0)

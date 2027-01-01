@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use glam::Mat4;
 use pomme_item::ItemStackData;
 use pomme_item::components::{
-    BlockItemStateProperties, ChargedProjectiles, CustomModelData, Damage, MaxDamage, MaxStackSize,
+    BlockItemStateProperties, ChargedProjectiles, CustomModelData, Damage, DyeColor, MaxDamage,
+    MaxStackSize,
 };
 use pomme_registry::builtin::{DataComponentKind, ItemKind};
 
@@ -203,6 +204,28 @@ enum Node {
     Empty,
 }
 
+/// What a `special` renderer draws.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Special {
+    /// `BannerSpecialRenderer`, by its `baseColor`.
+    // TODO: its `attachment`, a wall banner's.
+    Banner(DyeColor),
+    // TODO: each other renderer's own fields.
+    Other,
+}
+
+impl Special {
+    fn parse(node: &serde_json::Value) -> Result<Self, String> {
+        match node_type(node) {
+            Some("banner") => DyeColor::from_name(string(node, "color")?)
+                .map(Self::Banner)
+                .ok_or_else(|| "an unknown banner `color`".to_owned()),
+            Some(ty) if SPECIAL_MODELS.contains(&ty) => Ok(Self::Other),
+            _ => Err("an unknown special model".to_owned()),
+        }
+    }
+}
+
 /// The leaves a stack reaches: its mesh, and the model whose `display`
 /// places it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -210,7 +233,7 @@ pub struct ResolvedItem {
     pub model: String,
     pub display: Option<String>,
     /// Drawn by a special renderer, as the item's own mesh.
-    pub special: bool,
+    pub special: Option<Special>,
 }
 
 impl ResolvedItem {
@@ -219,7 +242,7 @@ impl ResolvedItem {
         Self {
             model: MISSING_ITEM.to_owned(),
             display: Some(MISSING_MODEL.to_owned()),
-            special: false,
+            special: None,
         }
     }
 }
@@ -230,7 +253,7 @@ impl ResolvedItem {
 pub struct ItemModelTree {
     name: String,
     parts: Vec<ModelPart>,
-    specials: Vec<bool>,
+    specials: Vec<Option<Special>>,
     root: Node,
     keys: HashMap<Vec<usize>, String>,
 }
@@ -271,16 +294,12 @@ impl ItemModelTree {
         let node = match node_type(node) {
             Some("model") => {
                 let path = string(node, "model")?;
-                Node::Model(self.push_part(path, transform, node, false))
+                Node::Model(self.push_part(path, transform, node, None))
             }
             Some("special") => {
-                // TODO: each renderer's own fields.
-                let special = node_type(required(node, "model")?);
-                if !special.is_some_and(|ty| SPECIAL_MODELS.contains(&ty)) {
-                    return Err("an unknown special model".to_owned());
-                }
+                let special = Special::parse(required(node, "model")?)?;
                 let base = string(node, "base")?;
-                Node::Special(self.push_part(base, transform, node, true))
+                Node::Special(self.push_part(base, transform, node, Some(special)))
             }
             Some("composite") => Node::Composite(
                 array(node, "models")?
@@ -365,7 +384,7 @@ impl ItemModelTree {
                 MISSING_MODEL,
                 transform,
                 &serde_json::Value::Null,
-                false,
+                None,
             ))),
         }
     }
@@ -376,7 +395,7 @@ impl ItemModelTree {
         path: &str,
         transform: Option<Mat4>,
         node: &serde_json::Value,
-        special: bool,
+        special: Option<Special>,
     ) -> usize {
         let part = ModelPart {
             path: strip_mc_prefix(path).to_string(),
@@ -417,7 +436,9 @@ impl ItemModelTree {
         self.keys.insert(default, self.name.clone());
         let mut index = 0;
         for leaves in combinations {
-            if self.keys.contains_key(&leaves) || leaves.iter().any(|&leaf| self.specials[leaf]) {
+            if self.keys.contains_key(&leaves)
+                || leaves.iter().any(|&leaf| self.specials[leaf].is_some())
+            {
                 continue;
             }
             index += 1;
@@ -443,11 +464,12 @@ impl ItemModelTree {
     pub fn resolve(&self, stack: &ItemStackData, context: &ItemContext) -> Option<ResolvedItem> {
         let leaves = self.leaves(Some(stack), context);
         let first = *leaves.first()?;
-        let special = leaves.iter().any(|&leaf| self.specials[leaf]);
+        let special = leaves.iter().find_map(|&leaf| self.specials[leaf]);
         Some(ResolvedItem {
-            model: (!special)
-                .then(|| self.keys.get(&leaves))
-                .flatten()
+            model: self
+                .keys
+                .get(&leaves)
+                .filter(|_| special.is_none())
                 .unwrap_or(&self.name)
                 .clone(),
             display: Some(self.parts[first].path.clone()),
@@ -1066,6 +1088,7 @@ mod tests {
             |ty| parse(json!({"type": "special", "base": "item/a", "model": {"type": ty}}));
         assert!(special("minecraft:shield").is_ok());
         assert!(special("minecraft:nope").is_err());
+        assert!(special("minecraft:banner").is_err(), "no `color`");
         let cycle = |period| {
             parse(
                 json!({"type": "range_dispatch", "property": "use_cycle", "period": period, "entries": []}),

@@ -64,6 +64,7 @@ use crate::resources::managers::ResourceManager;
 use crate::ui::chat::{ChatState, ChatUiAction, TooltipContext};
 use crate::ui::death::{self, DeathAction};
 use crate::ui::debug_entries::{self, DebugColumns, DebugEntryInput};
+use crate::ui::loom::{LoomState, PatternSource, build_loom};
 use crate::ui::pause::{self, PauseAction, PauseScreen};
 use crate::ui::{cartography_table, common, hud};
 use crate::world::block::BedDirection;
@@ -126,6 +127,7 @@ pub enum ContainerScreen {
     Smithing,
     Stonecutter,
     CartographyTable,
+    Loom,
     Merchant,
 }
 
@@ -147,6 +149,7 @@ impl ContainerScreen {
             Self::Smithing => ContainerKind::Smithing(None),
             Self::Stonecutter => ContainerKind::Stonecutter(None),
             Self::CartographyTable => ContainerKind::CartographyTable,
+            Self::Loom => ContainerKind::Loom,
             Self::Merchant => ContainerKind::Merchant,
         }
     }
@@ -176,6 +179,8 @@ pub struct OpenContainer {
     /// The scroll and the input's recipes; Some only for the stonecutter
     /// screen.
     pub stonecutter: Option<crate::ui::stonecutter::StonecutterState>,
+    /// The offered patterns and scroll; Some only for the loom screen.
+    pub loom: Option<LoomState>,
     /// The trades, scroll and selection; Some only for the merchant screen.
     pub merchant: Option<crate::ui::merchant::MerchantState>,
     /// This menu's latest server state id, echoed in container clicks.
@@ -307,6 +312,8 @@ pub struct GameState {
     pub recipe_book: crate::recipe::RecipeBookState,
     /// The painting variants `#minecraft:placeable` lists, by registry id.
     pub placeable_paintings: Vec<i32>,
+    /// By the registry's ids.
+    pub banner_pattern_tags: HashMap<String, Vec<usize>>,
     pub recipe_book_ui: crate::ui::recipe_book::RecipeBookUiState,
     pub chat: ChatState,
     pub server_dialog: Option<crate::ui::server_dialog::ServerDialogState>,
@@ -695,6 +702,7 @@ impl GameState {
             block_registry,
             recipe_book: crate::recipe::RecipeBookState::default(),
             placeable_paintings: Vec::new(),
+            banner_pattern_tags: HashMap::new(),
             recipe_book_ui: crate::ui::recipe_book::RecipeBookUiState::new(),
             chat: {
                 let mut chat = ChatState::new();
@@ -1315,6 +1323,13 @@ impl GameState {
                 if index <= CARTOGRAPHY_RESULT_SLOT && c.screen == ContainerScreen::CartographyTable
                 {
                     cartography_table::slots_changed(&mut c.slots);
+                }
+                if let Some(loom) = &mut c.loom {
+                    let source = PatternSource {
+                        registries: &self.registries,
+                        tags: &self.banner_pattern_tags,
+                    };
+                    loom.slot_set(index, &mut c.slots, &mut c.data[0], source);
                 }
                 if index < 2
                     && let Some(merchant) = &mut c.merchant
@@ -2927,11 +2942,14 @@ pub(crate) fn send_container_clicks(
             other => {
                 let mut cursor = std::mem::take(&mut game.cursor_item);
                 let mut bundle = game.bundle_click(container_id);
-                let merchant_take = game.open_container.as_mut().and_then(|c| {
+                let result_take = game.open_container.as_mut().and_then(|c| {
+                    if c.screen == ContainerScreen::Loom {
+                        return menu_click::loom_result_click(&c.slots, &mut cursor, other);
+                    }
                     let trade = c.merchant.as_mut()?;
                     menu_click::merchant_result_click(trade, &c.slots, &mut cursor, other)
                 });
-                let changed = merchant_take.unwrap_or_else(|| {
+                let changed = result_take.unwrap_or_else(|| {
                     menu_click::apply_click(
                         kind,
                         game.menu_slots(),
@@ -2951,9 +2969,9 @@ pub(crate) fn send_container_clicks(
         };
         // `MultiPlayerGameMode.handleContainerInput` diffs every slot after
         // the click, so the slots a slot's listeners set (the stonecutter's
-        // result) go out too.
-        // TODO: the anvil, grindstone and loom results, which their
-        // `slotsChanged` sets on the client too.
+        // and loom's results) go out too.
+        // TODO: the anvil and grindstone results, which their `slotsChanged`
+        // sets on the client too.
         let changed = menu_click::changed_slots(&before, game.menu_slots());
 
         // Vanilla runs the click locally, where the drop swings, before
@@ -3458,7 +3476,9 @@ fn run_ticks(
             game.level_runtime.animate_tick(
                 &game.block_registry,
                 &game.chunk_store,
+                &mut game.particle_store,
                 *game.player.position,
+                camera_pos,
             );
         }
         game.particle_store
@@ -4947,6 +4967,30 @@ pub fn update_game(
                     game.recipe_book.item_tags(),
                     &|spans, s| gfx.renderer.menu_spans_width(spans, s),
                 ),
+                ContainerScreen::Loom => {
+                    let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
+                    let result = build_loom(
+                        &mut elements,
+                        sw,
+                        sh,
+                        core.input.cursor_pos(),
+                        &input,
+                        scroll,
+                        &mut container.slots,
+                        &mut container.data,
+                        &container.title,
+                        container.loom.as_mut().expect("loom screen has state"),
+                        &game.cursor_item,
+                        &mut game.inv_drag,
+                        &mut game.inv_last_click,
+                        gs,
+                    );
+                    if result.button.is_some() {
+                        core.audio
+                            .play_ui_sound("ui.loom.select_pattern", 0.25, 1.0);
+                    }
+                    result
+                }
                 ContainerScreen::Merchant => {
                     let scroll = if bundle_scrolls { 0.0 } else { menu_scroll.1 };
                     let kind = container.click_kind(&game.recipe_book);

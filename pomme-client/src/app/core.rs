@@ -56,6 +56,7 @@ use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
+use crate::world::block_entity::banner_pattern_assets;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
@@ -3075,6 +3076,7 @@ impl AppCore {
                 NetworkEvent::Registries(registries) => {
                     game.registries = registries;
                     game.set_distant_cache_key();
+                    renderer.set_banner_assets(banner_pattern_assets(&game.registries));
                 }
                 NetworkEvent::DialogRegistry(registry) => {
                     game.dialog_registry = registry;
@@ -3087,6 +3089,9 @@ impl AppCore {
                 }
                 NetworkEvent::BlockTags { tags } => {
                     game.set_block_tags(Some(tags));
+                }
+                NetworkEvent::BannerPatternTags(tags) => {
+                    game.banner_pattern_tags = tags;
                 }
                 NetworkEvent::ContainerSlot {
                     container_id,
@@ -3163,6 +3168,7 @@ impl AppCore {
                         MenuKind::Smithing => Some(ContainerScreen::Smithing),
                         MenuKind::Stonecutter => Some(ContainerScreen::Stonecutter),
                         MenuKind::CartographyTable => Some(ContainerScreen::CartographyTable),
+                        MenuKind::Loom => Some(ContainerScreen::Loom),
                         MenuKind::Merchant => Some(ContainerScreen::Merchant),
                         _ => None,
                     };
@@ -3192,6 +3198,8 @@ impl AppCore {
                                 .then(crate::ui::smithing::SmithingState::default),
                             stonecutter: (screen == ContainerScreen::Stonecutter)
                                 .then(crate::ui::stonecutter::StonecutterState::default),
+                            loom: (screen == ContainerScreen::Loom)
+                                .then(crate::ui::loom::LoomState::default),
                             merchant: (screen == ContainerScreen::Merchant)
                                 .then(crate::ui::merchant::MerchantState::default),
                             state_id: 0,
@@ -3204,9 +3212,9 @@ impl AppCore {
                         self.apply_cursor_grab(window, Some(game));
                     } else {
                         // TODO: render the remaining menu screens (beacon,
-                        // loom, ...). Until then tell the server we
-                        // closed the menu so its container state stays
-                        // consistent.
+                        // cartography table, ...). Until then tell the
+                        // server we closed the menu so its container state
+                        // stays consistent.
                         connection
                             .packet_tx
                             .send(GamePacket::ContainerClose { container_id });

@@ -1135,8 +1135,8 @@ fn explode_plays_spawns_tracks_then_knocks_back() {
     assert!(events.next().is_none());
 }
 
-/// A silent explosion plays nothing, and a block particle with options is
-/// read past and kept as one pomme doesn't draw.
+/// A silent explosion plays nothing, and its block particle is read with its
+/// options.
 #[test]
 fn silent_explode_skips_its_sound() {
     let events: Vec<_> = fixture_events("explode", "explode/silent").collect();
@@ -1153,7 +1153,7 @@ fn silent_explode_skips_its_sound() {
     let [dust] = &explosion.particles[..] else {
         panic!("one block particle");
     };
-    assert!(dust.kind.is_none());
+    assert!(matches!(dust.kind, Some(ServerParticleKind::Dust { .. })));
 }
 
 /// Every version on 26.2's `explode` layout reaches the handler with its
@@ -4338,8 +4338,7 @@ fn player_and_world_fixtures_land_as_events() {
 }
 
 /// The game's own `level_particles` reads past its particle's options to the
-/// fields after them, and a particle pomme draws nothing for is taken
-/// without an event.
+/// fields after them.
 #[test]
 fn level_particles_fixtures_read() {
     let NetworkEvent::LevelParticles {
@@ -4367,11 +4366,17 @@ fn level_particles_fixtures_read() {
         }
     ));
 
-    assert!(
-        fixture_events("level_particles", "level_particles/dust")
-            .next()
-            .is_none()
-    );
+    assert!(matches!(
+        fixture_event("level_particles", "level_particles/dust"),
+        NetworkEvent::LevelParticles {
+            kind: ServerParticleKind::Dust {
+                color: 0x00FF_0000,
+                scale: 2.0,
+            },
+            count: 3,
+            ..
+        }
+    ));
 }
 
 /// The game's own command tree lands as an event through pomme's raw handler.

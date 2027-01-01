@@ -1,0 +1,61 @@
+# A patterned banner in hand, a plain one in the offhand, one in an item frame
+# and one with a soft-edged pattern in the hotbar.
+min_version = "1.20.5"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/clear @s"
+
+[[step]]
+chat = "/tp @s 1500.5 -60 0.5 0 0"
+
+[[step]]
+expect = { block = "grass_block", at = [1500, -61, 3] }
+timeout_ms = 30000
+
+[[step]]
+chat = "/setblock 1500 -59 3 minecraft:stone"
+
+[[step]]
+chat = "/summon minecraft:item_frame 1500 -59 2 {Facing:2b,Item:{id:\"minecraft:blue_banner\",count:1,components:{\"minecraft:banner_patterns\":[{pattern:\"minecraft:creeper\",color:\"white\"}]}}}"
+
+[[step]]
+chat = "/item replace entity @s weapon.mainhand with minecraft:blue_banner[banner_patterns=[{pattern:\"minecraft:square_bottom_left\",color:\"yellow\"},{pattern:\"minecraft:creeper\",color:\"white\"}]]"
+
+[[step]]
+chat = "/item replace entity @s weapon.offhand with minecraft:white_banner"
+
+[[step]]
+chat = "/item replace entity @s hotbar.1 with minecraft:yellow_banner[banner_patterns=[{pattern:\"minecraft:gradient\",color:\"blue\"}]]"
+
+[[step]]
+expect = { slot = 45, item = "white_banner" }
+
+[[step]]
+expect = { slot = 37, item = "yellow_banner", components = ["banner_patterns"] }
+
+[[step]]
+expect = { entity = "item_frame", item = "blue_banner" }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+screenshot = "held"
+
+[[step]]
+chat = "/kill @e[type=item_frame,distance=..10]"
+
+[[step]]
+chat = "/kill @e[type=item,distance=..10]"
+
+[[step]]
+chat = "/setblock 1500 -59 3 minecraft:air"
+
+[[step]]
+chat = "/clear @s"
