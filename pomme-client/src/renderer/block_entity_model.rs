@@ -6,39 +6,6 @@ use super::entity_model::{
 };
 use crate::resources::{ResourceId, resource_id};
 
-/// Shulker box, closed state. Matches vanilla `ShulkerModel`: a 16x12x16 lid
-/// stacked on a 16x8x16 base, with the lid's bottom flush against the base's
-/// top. Texture is 64x64 `entity/shulker/shulker_<color>.png`.
-pub fn bake_shulker_box_model() -> BakedEntityModel {
-    let base = EntityPart {
-        name: "base".into(),
-        offset: Vec3::new(0.0, 8.0, 0.0),
-        default_rotation: Vec3::ZERO,
-        cubes: vec![ModelCube {
-            origin: Vec3::new(-8.0, 8.0, -8.0),
-            size: Vec3::new(16.0, 8.0, 16.0),
-            tex_offset: (0, 28),
-            deformation: 0.0,
-            mirror: false,
-        }],
-        parent: None,
-    };
-    let lid = EntityPart {
-        name: "lid".into(),
-        offset: Vec3::new(0.0, 24.0, 0.0),
-        default_rotation: Vec3::ZERO,
-        cubes: vec![ModelCube {
-            origin: Vec3::new(-8.0, -16.0, -8.0),
-            size: Vec3::new(16.0, 12.0, 16.0),
-            tex_offset: (0, 0),
-            deformation: 0.0,
-            mirror: false,
-        }],
-        parent: None,
-    };
-    bake_model(vec![lid, base], 64, 64)
-}
-
 /// A model in the literal space vanilla's `ModelPart`s are written in: one
 /// part per cube, at its `PartPose` offset and Y rotation. The caller's
 /// matrix is the renderer's own, flips included.

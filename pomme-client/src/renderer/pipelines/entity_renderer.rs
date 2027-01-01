@@ -311,6 +311,7 @@ pub struct EntityRenderInfo {
     pub creaking: entity_model::CreakingAnims,
     pub warden: entity_model::WardenAnims,
     pub breeze: entity_model::BreezeAnims,
+    pub shulker: entity_model::ShulkerAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
     /// `EvokerFangsRenderState.biteProgress`.
@@ -455,6 +456,7 @@ impl Default for EntityRenderInfo {
             creaking: entity_model::CreakingAnims::default(),
             warden: entity_model::WardenAnims::default(),
             breeze: entity_model::BreezeAnims::default(),
+            shulker: entity_model::ShulkerAnims::default(),
             arrow_shake: 0.0,
             bite_progress: 0.0,
             crystal_shows_bottom: true,
@@ -1167,6 +1169,7 @@ enum AnimationType {
     Creaking,
     Warden,
     Breeze,
+    Shulker,
     WindCharge,
     Witch,
     Wolf,
@@ -2954,6 +2957,15 @@ fn mob_definitions() -> Vec<MobDef> {
                 translucent(entity_model::bake_breeze_model(), BREEZE_TEX, 32),
             )
         },
+        single(
+            EntityKind::Shulker,
+            AnimationType::Shulker,
+            opaque(
+                entity_model::bake_shulker_model(),
+                super::block_entity::SHULKER_TEXTURES,
+                64,
+            ),
+        ),
         // `WindChargeRenderer`, for the player's charge and the breeze's.
         single(
             EntityKind::WindCharge,
@@ -3821,6 +3833,12 @@ impl EntityRenderer {
                 &info.warden,
             ),
             AnimationType::Breeze => entity_model::compute_breeze_anim(model, &info.breeze),
+            AnimationType::Shulker => entity_model::compute_shulker_anim(
+                model,
+                &info.shulker,
+                info.head_x_rot_deg,
+                info.age_in_ticks,
+            ),
             AnimationType::WindCharge => {
                 entity_model::compute_wind_charge_anim(model, info.age_in_ticks)
             }
@@ -4288,7 +4306,13 @@ impl EntityRenderer {
                     continue;
                 }
                 let variant = entry.base_variant(info.is_baby, self.effective_variant_index(info));
-                let entity_mat = Self::entity_matrix(info, anchor);
+                let mut entity_mat = Self::entity_matrix(info, anchor);
+                // `ShulkerModel`'s `entityCutoutZOffset`.
+                // TODO: the mob heads' (`SkullBlockRenderer`) and shulker
+                // boxes', in the block entity pipeline.
+                if info.entity_kind == EntityKind::Shulker {
+                    entity_mat = view_offset_z_layering((eye - anchor).as_vec3()) * entity_mat;
+                }
                 let anim = self.compute_anim(entry.anim, &variant.model, info);
                 // Shared with every overlay that isn't `own_pivots`.
                 let part_transforms = variant.model.compute_part_transforms(&anim);
@@ -5086,6 +5110,14 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
     }
 }
 
+/// Vanilla `VIEW_OFFSET_Z_LAYERING`: a scale toward the `eye`, so a face wins
+/// the depth test against a block's it lies on.
+fn view_offset_z_layering(eye: glam::Vec3) -> glam::Mat4 {
+    glam::Mat4::from_translation(eye)
+        * glam::Mat4::from_scale(glam::Vec3::splat(1.0 - 1.0 / 4096.0))
+        * glam::Mat4::from_translation(-eye)
+}
+
 /// Bounding-sphere frustum + distance cull. The frustum planes operate on
 /// camera-relative coords (like chunk cull), so the entity position is
 /// rebased against the eye in f64 first.
@@ -5105,6 +5137,7 @@ fn entity_visible(
     // well past its hitbox).
     let inflate = match info.entity_kind {
         EntityKind::Sniffer => 0.6,
+        EntityKind::Shulker => crate::entity::shulker::physical_peek(info.shulker.peek),
         _ => 0.0,
     };
     // `HappyGhastRenderer.getBoundingBoxForCulling` drops the box's floor by

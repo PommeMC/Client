@@ -17,6 +17,7 @@ pub mod minecart_lerp;
 pub mod non_living;
 pub mod ravager;
 pub mod shadow;
+pub mod shulker;
 pub mod vehicle;
 pub mod villager;
 pub mod warden;
@@ -1032,6 +1033,7 @@ pub struct LivingEntity {
     pub ravager: ravager::RavagerSim,
     pub warden: warden::WardenSim,
     pub breeze: breeze::BreezeSim,
+    pub shulker: shulker::ShulkerSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
@@ -1325,6 +1327,9 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
 }
 
 pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
+    if entity.entity_type == EntityKind::Shulker {
+        return entity.shulker.bounding_box(standing_box(entity));
+    }
     let dims = living_entity_dimensions(entity);
     Aabb::from_center(
         entity.position.into(),
@@ -1333,13 +1338,35 @@ pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
     )
 }
 
+pub(crate) fn standing_box(entity: &LivingEntity) -> Aabb {
+    EntityDimensions::of(entity.entity_type).make_bounding_box(*entity.position)
+}
+
+/// `Entity.canBeCollidedWith`: the box of what blocks movement like a block,
+/// boats (`AbstractBoat`) and living shulkers.
+// TODO: happy ghasts collide too.
+pub fn solid_box(entity: &LivingEntity) -> Option<Aabb> {
+    if is_boat(entity.entity_type) {
+        Some(standing_box(entity))
+    } else {
+        (entity.entity_type == EntityKind::Shulker && entity.health > 0.0)
+            .then(|| living_entity_aabb(entity))
+    }
+}
+
+/// `AbstractBoat.canVehicleCollide`: the box a boat hits, of what
+/// [`solid_box`] or [`is_pushable`] allows.
+pub fn boat_collider(entity: &LivingEntity, spectator: bool) -> Option<Aabb> {
+    solid_box(entity).or_else(|| is_pushable(entity, spectator).then(|| standing_box(entity)))
+}
+
 /// Per-kind `pushEntities` / `doPush` overrides. Team rules, spectators and
 /// shared vehicles are the caller's `pusher_allowed` filter.
 // TODO: Warden / Creaking gate the reciprocal impulse in isPushable.
 fn pushes_local_player(entity: &LivingEntity) -> bool {
     // `Parrot.doPush` skips players; `ArmorStand.isPushable` keeps stands out
     // of the player's `getPushableEntities`; the dragon and the vex have
-    // `noPhysics`.
+    // `noPhysics`; `Shulker.push` does nothing.
     !matches!(
         entity.entity_type,
         EntityKind::Bat
@@ -1347,6 +1374,7 @@ fn pushes_local_player(entity: &LivingEntity) -> bool {
             | EntityKind::ArmorStand
             | EntityKind::EnderDragon
             | EntityKind::Vex
+            | EntityKind::Shulker
     )
 }
 
@@ -1403,6 +1431,12 @@ impl LivingEntity {
             EntityKind::Wither => 300.0,
             _ => 20.0,
         };
+        // `Shulker.recreateFromPacket` then zeroes the body yaw.
+        let body_y_rot_deg = if entity_type == EntityKind::Shulker {
+            0.0
+        } else {
+            y_rot_deg
+        };
         Self {
             position,
             prev_position: position,
@@ -1410,8 +1444,8 @@ impl LivingEntity {
             prev_look_dir: look_dir,
             head_y_rot_deg: y_rot_deg,
             prev_head_y_rot_deg: y_rot_deg,
-            body_y_rot_deg: y_rot_deg,
-            prev_body_y_rot_deg: y_rot_deg,
+            body_y_rot_deg,
+            prev_body_y_rot_deg: body_y_rot_deg,
             entity_type,
             uuid,
             player_uuid: (entity_type == EntityKind::Player).then_some(uuid),
@@ -1430,11 +1464,13 @@ impl LivingEntity {
             wool_color: None,
             is_sheared: false,
             // Non-default-only metadata means these may never be synced:
-            // vanilla salmon default is MEDIUM (id 1), and
-            // `Cat.DEFAULT_VARIANT` is BLACK.
+            // vanilla salmon default is MEDIUM (id 1),
+            // `Cat.DEFAULT_VARIANT` is BLACK, and `Shulker.DEFAULT_COLOR` is
+            // undyed.
             variant: match entity_type {
                 EntityKind::Salmon => 1,
                 EntityKind::Cat => CAT_DEFAULT_VARIANT,
+                EntityKind::Shulker => 16,
                 _ => 0,
             },
             flap: 0.0,
@@ -1537,6 +1573,7 @@ impl LivingEntity {
             ravager: ravager::RavagerSim::default(),
             warden: warden::WardenSim::default(),
             breeze: breeze::BreezeSim::default(),
+            shulker: shulker::ShulkerSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
@@ -1639,9 +1676,33 @@ impl LivingEntity {
     }
 
     fn interpolate_to_pos(&mut self, pos: Position) {
+        if self.entity_type == EntityKind::Shulker {
+            self.set_shulker_pos(pos);
+            return;
+        }
         self.interp_target = pos;
         self.position_base = pos;
         self.interp_steps = INTERPOLATION_STEPS;
+    }
+
+    /// `Shulker.setPos`: it has no interpolation handler, and sits in the
+    /// middle of a block.
+    fn set_shulker_pos(&mut self, pos: Position) {
+        let centred = DVec3::new(
+            pos.x.floor() + 0.5,
+            (pos.y + 0.5).floor(),
+            pos.z.floor() + 0.5,
+        );
+        let (from, to) = (
+            BlockPos::containing(*self.position),
+            BlockPos::containing(centred),
+        );
+        self.position_base = pos;
+        self.position = centred.into();
+        self.interp_target = self.position;
+        if from != to && self.shulker.change_block(from, to) {
+            self.prev_position = self.position;
+        }
     }
 
     /// Vanilla `getClientPosition`: where it's interpolating to, or where it
@@ -1840,12 +1901,12 @@ impl LivingEntity {
 
     /// `PolarBear.getDefaultDimensions`' height stretch while standing. Its
     /// `tick` refreshes the dimensions before stepping the stand counter, so
-    /// they hold the previous value.
+    /// they hold the previous value. An open shulker's stretches too.
     fn stand_height_scale(&self) -> f32 {
-        if self.entity_type == EntityKind::PolarBear {
-            1.0 + self.prev_stand_anim / 6.0
-        } else {
-            1.0
+        match self.entity_type {
+            EntityKind::PolarBear => 1.0 + self.prev_stand_anim / 6.0,
+            EntityKind::Shulker => self.shulker.height_scale(),
+            _ => 1.0,
         }
     }
 
@@ -2136,6 +2197,7 @@ impl LivingEntity {
             // folds while a passenger. TODO: passengers (no client-side
             // vehicle tracking for other entities yet).
             EntityKind::Chicken | EntityKind::Parrot => self.tick_flap(),
+            EntityKind::Shulker => self.shulker.tick(),
             // TODO: `Bee.tick`'s falling-nectar drip particles (no drip
             // particle type yet).
             EntityKind::Bee => self.bee.tick(),
@@ -2229,6 +2291,13 @@ impl LivingEntity {
         // `ArmorStand.tickHeadTurn`: the body follows the yaw.
         if self.entity_type == EntityKind::ArmorStand {
             self.body_y_rot_deg = y_rot;
+            return;
+        }
+        // `ShulkerBodyRotationControl.clientTick` does nothing, and
+        // `Shulker.stopRiding` zeroes the yaw a boat gave it. A boat it still
+        // rides sets the yaw again after this.
+        if self.entity_type == EntityKind::Shulker {
+            self.body_y_rot_deg = 0.0;
             return;
         }
         // A scared armadillo's control skips its client tick.
@@ -2883,6 +2952,17 @@ impl EntityStore {
             (EntityKind::Wither, 19, Int(t)) => entity.wither.invulnerable_ticks = t,
             (EntityKind::Ghast, 16, Bool(b)) => entity.is_charging = b,
             (EntityKind::Blaze | EntityKind::Vex, 16, Byte(f)) => entity.is_charging = f & 1 != 0,
+            // `Shulker.DATA_ATTACH_FACE_ID`, `DATA_PEEK_ID` and
+            // `DATA_COLOR_ID`, a dye id or 16 for the undyed shell;
+            // `DyeColor.byId` takes a negative one as white.
+            (EntityKind::Shulker, 16, MetaValue::Direction(face)) => {
+                let face = crate::world::block::model::Direction::from_3d(face as i32);
+                entity.shulker.attach_face = face;
+            }
+            (EntityKind::Shulker, 17, Byte(peek)) => entity.shulker.raw_peek = peek as i8,
+            (EntityKind::Shulker, 18, Byte(color)) => {
+                entity.variant = (color as i8).clamp(0, 16) as u32;
+            }
             (EntityKind::Piglin, 17, Bool(b)) => entity.is_baby = b,
             (EntityKind::Piglin, 18, Bool(b)) => entity.is_charging_crossbow = b,
             (EntityKind::Piglin, 19, Bool(b)) => entity.is_dancing = b,
@@ -3284,7 +3364,7 @@ impl EntityStore {
                 }
                 boat::tick_client(entity, chunks, block_state_table);
                 // `AbstractBoat.tick`'s push, through `AbstractBoat.push`.
-                let hull = boat::boat_aabb(entity);
+                let hull = standing_box(entity);
                 if let Some(local_box) = local_push_box
                     && pusher_allowed(id, entity)
                     && hull
@@ -3575,6 +3655,7 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Stray
                 | EntityKind::Parched
                 | EntityKind::Bogged
+                | EntityKind::Shulker
                 | EntityKind::WitherSkeleton
                 | EntityKind::Wolf
                 | EntityKind::Cat
@@ -3908,6 +3989,63 @@ mod tests {
     fn spawn(store: &mut EntityStore, id: i32, kind: EntityKind, position: Position) {
         let uuid = uuid::Uuid::from_u128(id as u128);
         store.spawn_living(id, kind, position, LookDirection::default(), uuid);
+    }
+
+    #[test]
+    fn a_shulker_reads_its_face_peek_and_dye() {
+        use crate::world::block::model::Direction;
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Shulker, Position::default());
+        assert_eq!(store.living[&1].variant, 16);
+        store.apply_entity_data(1, 16, MetaValue::Direction(4));
+        store.apply_entity_data(1, 17, MetaValue::Byte(100));
+        store.apply_entity_data(1, 18, MetaValue::Byte(14));
+        let shulker = store.living.get_mut(&1).unwrap();
+        shulker.tick_kind_anims();
+        assert_eq!(shulker.shulker.attach_face, Direction::West);
+        assert!((shulker.shulker.peek_amount(1.0) - 0.05).abs() < 1e-6);
+        assert_eq!(shulker.variant, 14);
+        store.apply_entity_data(1, 18, MetaValue::Byte(16));
+        assert_eq!(store.living[&1].variant, 16);
+        store.apply_entity_data(1, 18, MetaValue::Byte(0xFF));
+        assert_eq!(store.living[&1].variant, 0);
+    }
+
+    #[test]
+    fn a_shulker_out_of_its_boat_faces_the_grid_again() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Shulker, Position::default());
+        store.living.get_mut(&1).unwrap().body_y_rot_deg = 37.0;
+        tick(&mut store);
+        assert_eq!(store.living[&1].body_y_rot_deg, 0.0);
+    }
+
+    #[test]
+    fn a_shulker_snaps_to_the_block_it_teleports_to() {
+        let mut store = EntityStore::new();
+        let start = Position::new(0.5, 64.0, 0.5);
+        spawn(&mut store, 1, EntityKind::Shulker, start);
+        store.teleport_living(1, Position::new(4.5, 65.0, 0.5), true);
+        let shulker = &store.living[&1];
+        assert_eq!(*shulker.position, DVec3::new(4.5, 65.0, 0.5));
+        assert_eq!(*shulker.prev_position, *shulker.position);
+        let block = BlockPos::containing(*shulker.position);
+        assert_eq!(
+            shulker.shulker.render_offset(block, 0.0),
+            DVec3::new(-4.0, -1.0, 0.0)
+        );
+        store.move_living_delta(1, -4.0, -1.0, 0.0, true);
+        assert_eq!(*store.living[&1].position, *start);
+    }
+
+    #[test]
+    fn only_a_living_shulker_is_solid() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Shulker, Position::default());
+        let shulker = store.living.get_mut(&1).unwrap();
+        assert!(solid_box(shulker).is_some());
+        shulker.health = 0.0;
+        assert!(solid_box(shulker).is_none() && boat_collider(shulker, false).is_none());
     }
 
     #[test]

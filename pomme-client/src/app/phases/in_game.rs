@@ -1018,16 +1018,17 @@ impl GameState {
     }
 
     /// Boxes the player collides with (`Level.getEntityCollisions`): boats
-    /// other than its own (`AbstractBoat.canBeCollidedWith`).
-    // TODO: shulkers and happy ghasts collide too.
+    /// and shulkers, other than its own vehicle and who rides along.
     pub fn collidable_entity_boxes(&self) -> Vec<crate::physics::aabb::Aabb> {
+        let vehicle = self.riding_vehicle_id;
+        let riders = vehicle.and_then(|id| self.vehicle_passengers.get(&id));
         self.entity_store
             .living
             .iter()
-            .filter(|&(&id, e)| {
-                Some(id) != self.riding_vehicle_id && crate::entity::is_boat(e.entity_type)
+            .filter(|(id, _)| {
+                Some(**id) != vehicle && !riders.is_some_and(|riders| riders.contains(id))
             })
-            .map(|(_, e)| crate::entity::boat::boat_aabb(e))
+            .filter_map(|(_, e)| crate::entity::solid_box(e))
             .collect()
     }
 
@@ -1058,19 +1059,8 @@ impl GameState {
             .entity_store
             .living
             .iter()
-            .filter(|&(&id, e)| {
-                id != boat_id
-                    && !passengers.is_some_and(|p| p.contains(&id))
-                    && (crate::entity::is_boat(e.entity_type)
-                        || crate::entity::is_pushable(e, self.tab_list.is_spectator(e)))
-            })
-            .map(|(_, e)| {
-                if crate::entity::is_boat(e.entity_type) {
-                    crate::entity::boat::boat_aabb(e)
-                } else {
-                    EntityDimensions::of(e.entity_type).make_bounding_box(*e.position)
-                }
-            })
+            .filter(|(id, _)| **id != boat_id && !passengers.is_some_and(|p| p.contains(id)))
+            .filter_map(|(_, e)| crate::entity::boat_collider(e, self.tab_list.is_spectator(e)))
             .collect();
         // `AbstractMinecart.isPushable`.
         boxes.extend(
@@ -1082,7 +1072,7 @@ impl GameState {
                 .map(|(_, e)| EntityDimensions::of(e.kind).make_bounding_box(*e.position)),
         );
         if let Some(boat) = self.entity_store.living.get(&boat_id) {
-            let bounding_box = crate::entity::boat::boat_aabb(boat);
+            let bounding_box = crate::entity::standing_box(boat);
             boxes.extend(
                 self.world_border
                     .collision_boxes(*boat.position, &bounding_box)
@@ -5595,6 +5585,7 @@ pub fn update_game(
                     creaking: extras.creaking,
                     warden: extras.warden,
                     breeze: extras.breeze,
+                    shulker: extras.shulker,
                     arrow_shake: 0.0,
                     bite_progress: 0.0,
                     crystal_shows_bottom: true,
@@ -7095,6 +7086,7 @@ struct EntityExtras {
     creaking: crate::renderer::entity_model::CreakingAnims,
     warden: crate::renderer::entity_model::WardenAnims,
     breeze: crate::renderer::entity_model::BreezeAnims,
+    shulker: crate::renderer::entity_model::ShulkerAnims,
     golem_attack_ticks: f32,
     golem_offer_flower_ticks: u32,
 }
@@ -7209,7 +7201,12 @@ fn spawner_renders(
                 main_hand: main_hand_kind(entity),
                 held_items: held_items(entity),
                 body_y_rot_deg: 0.0,
-                body_transform: Some(pose * extras.body_transform.unwrap_or(Mat4::IDENTITY)),
+                body_transform: Some(
+                    pose * Mat4::from_rotation_y(
+                        -extras.body_y_rot_deg.unwrap_or_default().to_radians(),
+                    ) * extras.body_transform.unwrap_or(Mat4::IDENTITY),
+                ),
+                shulker: extras.shulker,
                 variant_index: extras.variant_index,
                 overlay_tints: extras.overlay_tints,
                 overlay_variants: extras.overlay_variants,
@@ -7448,6 +7445,25 @@ fn entity_extras(
                 ..Default::default()
             }
         }
+        // `ShulkerRenderer.extractRenderState` and `setupRotations`, which
+        // turns by the body yaw plus 180. The head turns by the raw yaws.
+        EntityKind::Shulker => EntityExtras {
+            variant_index: e.variant,
+            render_offset: e
+                .shulker
+                .render_offset(BlockPos::containing(*e.position), alpha),
+            body_y_rot_deg: Some(
+                lerp_angle(e.prev_body_y_rot_deg, e.body_y_rot_deg, alpha) + 180.0,
+            ),
+            body_transform: Some(crate::renderer::entity_model::shulker_body_transform(
+                e.shulker.attach_face,
+            )),
+            shulker: crate::renderer::entity_model::ShulkerAnims {
+                peek: e.shulker.peek_amount(alpha),
+                head_y_rot_deg: e.head_y_rot_deg - 180.0 - e.body_y_rot_deg,
+            },
+            ..Default::default()
+        },
         // `CreakingRenderer.extractRenderState` and its eyes layer.
         EntityKind::Creaking => {
             let c = &e.creaking;
