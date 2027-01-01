@@ -128,12 +128,21 @@ impl BlockOverlayPipeline {
         anchor: glam::DVec3,
         stage: u32,
         block_entity_vertices: Vec<OverlayVertex>,
+        with_block_model: bool,
     ) {
-        let vertices = if block_entity_vertices.is_empty() {
+        let mut vertices = if with_block_model || block_entity_vertices.is_empty() {
             build_overlay_vertices(registry, state, block_pos, anchor)
         } else {
-            block_entity_vertices
+            Vec::new()
         };
+        vertices.extend(block_entity_vertices);
+        if vertices.len() > MAX_OVERLAY_VERTS {
+            tracing::warn!(
+                "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
+                vertices.len()
+            );
+            vertices.truncate(MAX_OVERLAY_VERTS);
+        }
         if vertices.is_empty() {
             return;
         }
@@ -223,13 +232,6 @@ fn build_overlay_vertices(
         }
     }
 
-    if verts.len() > MAX_OVERLAY_VERTS {
-        tracing::warn!(
-            "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
-            verts.len()
-        );
-        verts.truncate(MAX_OVERLAY_VERTS);
-    }
     verts
 }
 
@@ -388,6 +390,47 @@ mod tests {
     use crate::renderer::chunk::block_lighter::LightLevels;
     use crate::renderer::pipelines::block_entity::{BlockEntityRenderInfo, crumbling};
 
+    /// The crack vertices of a block entity, from its block's corner.
+    fn block_local_cracks(
+        kind: BlockEntityKind,
+        yaw: f32,
+        bell_rotation: Option<Vec3>,
+    ) -> Vec<Vec3> {
+        let info = BlockEntityRenderInfo {
+            pos: BlockPos::new(10, 4, -3),
+            kind,
+            yaw,
+            variant: 0,
+            lid_open: 0.0,
+            light: LightLevels::FULL_BRIGHT,
+            placement: None,
+            banner: None,
+            skull_animation: None,
+            head_skin: None,
+            conduit: None,
+            pot: None,
+            bell_rotation,
+        };
+        let anchor = glam::DVec3::new(8.0, 0.0, 0.0);
+        let corner = (info.pos.corner() - anchor).as_vec3();
+        crumbling(&info, anchor)
+            .iter()
+            .map(|vertex| Vec3::from_array(vertex.position) - corner)
+            .collect()
+    }
+
+    #[test]
+    fn the_bell_s_cracks_stay_on_the_bell() {
+        let cracks = block_local_cracks(BlockEntityKind::Bell, 0.0, Some(Vec3::ZERO));
+        assert!(!cracks.is_empty());
+        for local in cracks {
+            assert!(
+                local.min_element() >= 0.0 && local.max_element() <= 1.0,
+                "{local}"
+            );
+        }
+    }
+
     #[test]
     fn randomized_model_offset_moves_destroy_overlay_with_bamboo() {
         let block_state_table = crate::world::block::BlockStateTable::native();
@@ -414,26 +457,7 @@ mod tests {
 
     #[test]
     fn a_statue_cracks_on_its_posed_model() {
-        let info = BlockEntityRenderInfo {
-            pos: BlockPos::new(10, 4, -3),
-            kind: BlockEntityKind::CopperGolemStatue,
-            yaw: 180.0,
-            variant: 0,
-            lid_open: 0.0,
-            light: LightLevels::FULL_BRIGHT,
-            placement: None,
-            banner: None,
-            skull_animation: None,
-            head_skin: None,
-            conduit: None,
-            pot: None,
-        };
-        let anchor = glam::DVec3::new(8.0, 0.0, 0.0);
-        let corner = (info.pos.corner() - anchor).as_vec3();
-        let local: Vec<_> = crumbling(&info, anchor)
-            .iter()
-            .map(|vertex| Vec3::from_array(vertex.position) - corner)
-            .collect();
+        let local = block_local_cracks(BlockEntityKind::CopperGolemStatue, 180.0, None);
         let min = local.iter().copied().reduce(Vec3::min).unwrap();
         let max = local.iter().copied().reduce(Vec3::max).unwrap();
         // Arm to arm, feet to antenna, and the nose to the north.

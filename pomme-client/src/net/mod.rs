@@ -130,6 +130,8 @@ pub struct DimensionInfo {
     pub ambient_light: f32,
     /// The `world_clock` driving this dimension's day time.
     pub default_clock: Option<String>,
+    /// The day time of a pre-1.21.11 dimension type that stops it.
+    pub fixed_time: Option<u64>,
     /// The level is superflat (`ClientLevelData.isFlat`), which drops its
     /// horizon and void darkness to the world's floor.
     pub flat: bool,

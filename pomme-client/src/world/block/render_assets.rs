@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
 
-const BLOCK_CACHE_FILE: &str = "block_cache_v4.json";
+const BLOCK_CACHE_FILE: &str = "block_cache_v5.json";
 
 use super::block_state_table::BlockStateTable;
 use super::json_bundle::JsonBundle;

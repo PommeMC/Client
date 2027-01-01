@@ -17,6 +17,17 @@ use crate::world::environment::{
 pub(super) const TIMELINE_REGISTRY: &str = "minecraft:timeline";
 pub(super) const DIMENSION_TYPE_REGISTRY: &str = "minecraft:dimension_type";
 
+pub(super) const PIGLINS_ZOMBIFY: &str = "minecraft:gameplay/piglins_zombify";
+
+pub(super) fn compound(entries: Vec<(&str, NbtTag)>) -> NbtCompound {
+    NbtCompound::from_values(
+        entries
+            .into_iter()
+            .map(|(key, tag)| (key.into(), tag))
+            .collect(),
+    )
+}
+
 /// An attribute's value type and its codecs.
 trait WireValue: AttributeValue {
     const FLOAT: bool;
@@ -370,7 +381,7 @@ fn piglins_zombify(attributes: Option<&NbtCompound>) -> bool {
         NbtTag::Byte(b) => Some(*b != 0),
         _ => None,
     };
-    let Some(tag) = attributes.and_then(|map| map.get("minecraft:gameplay/piglins_zombify")) else {
+    let Some(tag) = attributes.and_then(|map| map.get(PIGLINS_ZOMBIFY)) else {
         return true;
     };
     let (op, argument) = match tag.compound().filter(|entry| entry.contains("modifier")) {
@@ -453,23 +464,13 @@ pub(super) fn resolve_timeline_tags(
 mod tests {
     use super::*;
 
-    fn compound(entries: Vec<(&str, NbtTag)>) -> NbtCompound {
-        NbtCompound::from_values(
-            entries
-                .into_iter()
-                .map(|(key, tag)| (key.into(), tag))
-                .collect(),
-        )
-    }
-
     /// Unset, piglins zombify; the nether's bare `false` overrides it, and
     /// a `BooleanModifier` applies to the default.
     #[test]
     fn piglins_zombify_reads_the_dimension_layer() {
-        const KEY: &str = "minecraft:gameplay/piglins_zombify";
         let modified = |modifier: &str, argument: bool| {
             compound(vec![(
-                KEY,
+                PIGLINS_ZOMBIFY,
                 NbtTag::Compound(compound(vec![
                     ("modifier", NbtTag::String(modifier.into())),
                     ("argument", NbtTag::Byte(argument as i8)),
@@ -479,7 +480,7 @@ mod tests {
         assert!(piglins_zombify(None));
         assert!(piglins_zombify(Some(&compound(vec![]))));
         assert!(!piglins_zombify(Some(&compound(vec![(
-            KEY,
+            PIGLINS_ZOMBIFY,
             NbtTag::Byte(0)
         )]))));
         assert!(!piglins_zombify(Some(&modified("xor", true))));

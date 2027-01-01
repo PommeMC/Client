@@ -8,7 +8,7 @@ use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
-use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
+use pomme_registry::builtin::{EntityKind, ItemKind};
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Fullscreen, Window};
@@ -20,6 +20,7 @@ use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
 use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
+use crate::audio::{CATEGORY_BLOCKS, CATEGORY_HOSTILE};
 use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
@@ -31,6 +32,7 @@ use crate::net::{DimensionInfo, NetworkEvent};
 use crate::particle::{ServerParticleKind, next_gaussian};
 use crate::physics::movement;
 use crate::player::LocalPlayer;
+use crate::player::interaction::play_sound_at_block;
 use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
 use crate::renderer::Renderer;
@@ -54,7 +56,6 @@ use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
-use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
@@ -598,6 +599,34 @@ const EXTINGUISH_FIRE_EVENT: u32 = 1009;
 /// `LevelEventHandler` case 2004, a spawner's spawn.
 const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
 const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
+/// `LevelEvent.PARTICLES_TRIAL_SPAWNER_SPAWN_ITEM`.
+const TRIAL_SPAWN_ITEM_EVENT: u32 = 3021;
+
+/// `LevelEventHandler`'s sounds for a blaze's shot or dispensed fire charge
+/// (1018) and a dispensed wind charge (1051).
+// TODO: 3021's sound, which comes with the trial spawner's other events.
+fn play_dispense_sound(
+    audio: &crate::audio::AudioEngine,
+    event_type: u32,
+    pos: crate::position::BlockPos,
+) {
+    let (event, category, volume, pitch) = match event_type {
+        1018 => (
+            "entity.blaze.shoot",
+            CATEGORY_HOSTILE,
+            2.0,
+            crate::entity::voice_pitch(false),
+        ),
+        1051 => (
+            "entity.wind_charge.throw",
+            CATEGORY_BLOCKS,
+            0.5,
+            0.4 / (fastrand::f32() * 0.4 + 0.8),
+        ),
+        _ => return,
+    };
+    play_sound_at_block(audio, event, category, pos, volume, pitch);
+}
 
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
@@ -780,6 +809,7 @@ impl GameState {
             cardinal_light,
             ambient_light,
             default_clock,
+            fixed_time,
             flat,
             environment,
         } = dim;
@@ -789,6 +819,7 @@ impl GameState {
         self.cardinal_light = cardinal_light;
         self.ambient_light = ambient_light;
         self.default_clock = default_clock;
+        self.fixed_time = fixed_time;
         self.flat = flat;
         self.environment = *environment;
         // Vanilla `EnvironmentAttributeProbe.reset`: no biomes until the
@@ -3529,33 +3560,19 @@ impl AppCore {
                         for (pos, state) in std::mem::take(&mut level.destroyed) {
                             block_break_effect(&self.audio, game, pos, state);
                         }
-                    } else if let Some(gateway) = game
+                    } else if !game
                         .chunk_store
                         .block_entities
                         .get_mut(&pos)
-                        .and_then(|entity| entity.gateway.as_mut())
+                        .is_some_and(|entity| {
+                            entity.trigger_event(
+                                action_id,
+                                action_parameter,
+                                game.sky_state.game_time as i64,
+                            )
+                        })
+                        && action_id == 1
                     {
-                        gateway.trigger_event(action_id);
-                    } else if let Some(spawner) = game
-                        .chunk_store
-                        .block_entities
-                        .get_mut(&pos)
-                        .and_then(|entity| entity.spawner.as_mut())
-                    {
-                        spawner.trigger_event(action_id);
-                    } else if let Some(entity) = game
-                        .chunk_store
-                        .block_entities
-                        .get_mut(&pos)
-                        .filter(|entity| entity.kind == BlockEntityKind::DecoratedPot)
-                    {
-                        entity.pot_wobble = PotWobble::from_event(
-                            action_id,
-                            action_parameter,
-                            game.sky_state.game_time as i64,
-                        )
-                        .or(entity.pot_wobble);
-                    } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);
                     }
@@ -3933,14 +3950,26 @@ impl AppCore {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
                     }
-                    if event_type == MOB_SPAWN_PARTICLES_EVENT {
+                    if event_type == MOB_SPAWN_PARTICLES_EVENT
+                        || event_type == TRIAL_SPAWN_ITEM_EVENT
+                    {
+                        // `TrialSpawner.FlameParticle.decode`.
+                        let flame = if event_type == TRIAL_SPAWN_ITEM_EVENT && data == 1 {
+                            ServerParticleKind::SoulFireFlame
+                        } else {
+                            ServerParticleKind::Flame
+                        };
                         for _ in 0..MOB_SPAWN_PARTICLE_PAIRS {
                             let offset = || (fastrand::f64() - 0.5) * 2.0;
                             let at = pos.center() + dvec3(offset(), offset(), offset());
-                            game.particle_store
-                                .add_spawner_particles(at, renderer.camera_render_position());
+                            game.particle_store.add_smoke_and(
+                                flame,
+                                at,
+                                renderer.camera_render_position(),
+                            );
                         }
                     }
+                    play_dispense_sound(&self.audio, event_type, pos);
                     if event_type == EXTINGUISH_FIRE_EVENT {
                         crate::player::interaction::play_fire_extinguish_sound(
                             &self.audio,
@@ -4647,7 +4676,7 @@ impl AppCore {
         if let Some((sound, pos)) = game.entity_store.mob_event(id, event, silent) {
             self.audio.play_world_sound(
                 &crate::audio::SoundRef::event(sound),
-                crate::audio::CATEGORY_HOSTILE,
+                CATEGORY_HOSTILE,
                 pos,
                 1.0,
                 crate::entity::voice_pitch(false),
