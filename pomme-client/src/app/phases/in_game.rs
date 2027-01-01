@@ -1517,9 +1517,7 @@ impl GameState {
         connection: &ConnectionHandle,
     ) -> bool {
         let input = InputKey::Keyboard(code);
-        if bindings.matches(Action::DebugModifier, &input)
-            || bindings.matches(Action::ToggleOverlay, &input)
-        {
+        if bindings.is_debug_modifier_or_overlay(code) {
             // Consumed, but acts on release so chords can suppress it.
             return true;
         }
@@ -3458,7 +3456,6 @@ pub fn update_game(
             &mut core.menu,
             connection,
         ) {
-            core.input.consume_debug_key(code);
             core.apply_cursor_grab(&gfx.window, Some(game));
         }
         game.on_key_released(code, &core.input, connection);

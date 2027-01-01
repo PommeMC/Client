@@ -10,6 +10,7 @@ use gilrs::{Button, GamepadId, Gilrs};
 use winit::event::{ElementState, KeyEvent, Modifiers, MouseButton, Touch};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 
+use self::action::ActionCategory;
 use self::touch::{TouchControls, TouchLayout, TouchOutput};
 use crate::app::TICK_RATE_MS;
 use crate::app::phases::AppPhase;
@@ -48,6 +49,8 @@ pub struct InputState {
     pub controls: ControlOptions,
     toggle_keys: controls::ToggleKeys,
     pressed: HashSet<KeyCode>,
+    /// Keys a debug chord let go of that are physically still down.
+    chord_keys: HashSet<KeyCode>,
     modifiers: Modifiers,
     /// Ctrl held by a harness `press`, for one frame.
     #[cfg(feature = "test-harness")]
@@ -207,6 +210,7 @@ impl InputState {
             controls: ControlOptions::default(),
             toggle_keys: controls::ToggleKeys::default(),
             pressed: HashSet::new(),
+            chord_keys: HashSet::new(),
             modifiers: Modifiers::default(),
             #[cfg(feature = "test-harness")]
             harness_ctrl: false,
@@ -732,22 +736,6 @@ impl InputState {
         }
     }
 
-    /// Vanilla `KeyboardHandler.keyPress` for a key a debug chord used: it is
-    /// never clicked and `KeyMapping.set(key, false)` leaves it up, except
-    /// the debug modifier and overlay keys, which stay down for the chord.
-    pub fn consume_debug_key(&mut self, code: KeyCode) {
-        if !self.key_bindings.matches_key(Action::DebugModifier, code)
-            && !self.key_bindings.matches_key(Action::ToggleOverlay, code)
-        {
-            self.pressed.remove(&code);
-        }
-        for action in self.bound_actions(InputKey::Keyboard(code)) {
-            if let Some(count) = self.click_counts.get_mut(&action) {
-                *count = count.saturating_sub(1);
-            }
-        }
-    }
-
     /// Every queued press of `action`, for a caller that loops over them.
     pub fn take_clicks(&mut self, action: Action) -> u32 {
         self.click_counts.remove(&action).unwrap_or(0)
@@ -780,8 +768,12 @@ impl InputState {
     }
 
     /// Tells the toggling keys whether a screen is up, chat and text fields
-    /// included.
+    /// included. The last one closing puts the keys still down back down, as
+    /// `KeyMapping.setAll` does.
     pub fn set_screen_open(&mut self, open: bool) {
+        if !open && self.toggle_keys.screen_open() {
+            self.pressed.extend(self.chord_keys.drain());
+        }
         self.toggle_keys
             .set_screen_open(open, &self.controls, &self.key_bindings);
     }
@@ -934,14 +926,35 @@ impl InputState {
         }
         match state {
             ElementState::Pressed => {
-                self.pressed.insert(code);
                 self.just_pressed.insert(code);
-                self.press_bound_actions(InputKey::Keyboard(code));
+                if self.gameplay() && self.is_debug_chord(code) {
+                    self.pressed.remove(&code);
+                    self.chord_keys.insert(code);
+                } else {
+                    self.chord_keys.remove(&code);
+                    self.pressed.insert(code);
+                    self.press_bound_actions(InputKey::Keyboard(code));
+                }
             }
-            ElementState::Released => {
-                self.pressed.remove(&code);
-            }
+            ElementState::Released => self.key_up(code),
         }
+    }
+
+    fn key_up(&mut self, code: KeyCode) {
+        self.pressed.remove(&code);
+        self.chord_keys.remove(&code);
+    }
+
+    /// Whether pressing `code` now is a debug chord, which vanilla
+    /// `KeyboardHandler.keyPress` neither holds down nor clicks. Must agree
+    /// with `GameState::handle_debug_key`.
+    fn is_debug_chord(&self, code: KeyCode) -> bool {
+        self.action_held(Action::DebugModifier)
+            && !self.key_bindings.is_debug_modifier_or_overlay(code)
+            && self
+                .key_bindings
+                .actions_for_input(&InputKey::Keyboard(code))
+                .any(|action| action.category() == ActionCategory::Debug)
     }
 
     /// Lets go of every held key and mouse button, as SDL does under vanilla
@@ -953,6 +966,7 @@ impl InputState {
         let keys: Vec<KeyCode> = self
             .pressed
             .union(&self.binding_keys_down)
+            .chain(&self.chord_keys)
             .copied()
             .collect();
         for &code in &keys {
@@ -1069,7 +1083,7 @@ impl InputState {
             }
         } else {
             self.binding_keys_down.remove(&code);
-            self.pressed.remove(&code);
+            self.key_up(code);
         }
     }
 
@@ -1520,16 +1534,80 @@ mod binding_capture_tests {
         assert!(!input.mouse_just_pressed() && !input.mouse_just_released());
     }
 
+    fn press_debug_chord(input: &mut InputState, code: KeyCode) {
+        input.on_key(KeyCode::F3, ElementState::Pressed, false);
+        input.on_key(code, ElementState::Pressed, false);
+    }
+
     #[test]
     fn debug_chord_key_is_not_held_but_the_modifier_is() {
         let mut input = InputState::released();
-        for code in [KeyCode::F3, KeyCode::KeyD] {
-            input.on_key(code, ElementState::Pressed, false);
-            input.consume_debug_key(code);
-        }
+        press_debug_chord(&mut input, KeyCode::KeyD);
         assert!(!input.action_held(Action::StrafeRight));
-        assert_eq!(input.take_clicks(Action::StrafeRight), 0);
         assert!(input.action_held(Action::DebugModifier));
+
+        input.on_key(KeyCode::F3, ElementState::Released, false);
+        input.on_key(KeyCode::KeyD, ElementState::Pressed, true);
+        assert!(input.action_held(Action::StrafeRight));
+    }
+
+    #[test]
+    fn debug_chord_runs_none_of_the_keys_other_actions() {
+        let mut input = InputState::released();
+        input.controls.toggle_crouch = true;
+        let key = InputKey::Keyboard(KeyCode::KeyC);
+        for action in [
+            Action::Sneak,
+            Action::ToggleInventory,
+            Action::DropItem,
+            Action::Hotbar3,
+        ] {
+            input.key_bindings.set(action, vec![key]);
+        }
+        press_debug_chord(&mut input, KeyCode::KeyC);
+        assert!(!input.performing_action(Action::Sneak));
+        assert!(!input.action_just_pressed(Action::ToggleInventory));
+        assert_eq!(input.take_clicks(Action::DropItem), 0);
+        assert_eq!(input.selected_slot(), 0);
+    }
+
+    #[test]
+    fn movement_on_the_modifier_or_overlay_key_still_works() {
+        let mut input = InputState::released();
+        let overlay = InputKey::Keyboard(KeyCode::KeyK);
+        input.key_bindings.set(Action::ToggleOverlay, vec![overlay]);
+        input.key_bindings.set(Action::StrafeRight, vec![overlay]);
+        input
+            .key_bindings
+            .set(Action::Forward, vec![InputKey::Keyboard(KeyCode::F3)]);
+        press_debug_chord(&mut input, KeyCode::KeyK);
+        assert!(input.action_held(Action::StrafeRight));
+        assert!(input.action_held(Action::Forward));
+    }
+
+    #[test]
+    fn closing_a_screen_holds_a_chord_key_that_is_still_down() {
+        for still_down in [true, false] {
+            let mut input = InputState::released();
+            press_debug_chord(&mut input, KeyCode::KeyD);
+            input.set_menu_capture(true);
+            input.set_screen_open(true);
+            if !still_down {
+                input.on_key(KeyCode::KeyD, ElementState::Released, false);
+            }
+            input.set_menu_capture(false);
+            input.set_screen_open(false);
+            assert_eq!(input.action_held(Action::StrafeRight), still_down);
+        }
+    }
+
+    #[test]
+    fn debug_chord_in_a_screen_leaves_the_key_held() {
+        let mut input = InputState::released();
+        input.set_menu_capture(true);
+        press_debug_chord(&mut input, KeyCode::KeyD);
+        input.set_menu_capture(false);
+        assert!(input.action_held(Action::StrafeRight));
     }
 
     #[test]
