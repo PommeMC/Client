@@ -24,10 +24,10 @@ pub enum Precip {
 }
 
 /// Classifies precipitation for a biome at a given Y, mirroring vanilla
-/// `Biome.getPrecipitationAt`: no precipitation when the biome has no downfall,
+/// `Biome.getPrecipitationAt`: none when the biome has no precipitation,
 /// snow when the (height-adjusted) temperature is below 0.15, else rain.
 pub fn precipitation_for(climate: &BiomeClimate, y: i32) -> Precip {
-    if climate.downfall <= 0.0 {
+    if !climate.has_precipitation {
         return Precip::None;
     }
     let snow_line = SEA_LEVEL + 17;
@@ -439,5 +439,15 @@ mod tests {
         assert_eq!(snow_light(LightLevels::new(0, 0)), LightLevels::new(3, 3));
         assert_eq!(snow_light(LightLevels::new(15, 4)), LightLevels::new(15, 6));
         assert_eq!(snow_light(LightLevels::new(7, 14)), LightLevels::new(9, 14));
+    }
+
+    #[test]
+    fn a_biome_without_precipitation_stays_dry_whatever_its_downfall() {
+        let dry = BiomeClimate {
+            has_precipitation: false,
+            ..Default::default()
+        };
+        assert!(precipitation_for(&dry, 64) == Precip::None);
+        assert!(precipitation_for(&BiomeClimate::default(), 64) == Precip::Rain);
     }
 }
