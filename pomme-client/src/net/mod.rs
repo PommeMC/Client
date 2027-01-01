@@ -43,6 +43,7 @@ mod wire_corpus;
 #[cfg(test)]
 mod wire_tests;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -162,6 +163,8 @@ pub enum NetworkEvent {
     BlockTags {
         tags: Vec<(String, Vec<i32>)>,
     },
+    /// By the registry's ids.
+    BannerPatternTags(HashMap<String, Vec<usize>>),
     BiomeColors {
         colors: std::collections::HashMap<u32, crate::renderer::chunk::mesher::BiomeClimate>,
     },

@@ -2,25 +2,28 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 
 use pomme_block::BlockState;
 use pomme_item::ItemStackData;
 use pomme_item::components::{
-    CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotDecorations, PotionContents,
+    BannerPatterns, CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotDecorations,
+    PotionContents,
 };
-use pomme_registry::Registry;
 use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
+use pomme_registry::{Identifier, Registry};
 use serde::{Deserialize, Serialize};
 
-use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
+use super::item_model::{ItemContext, ItemModelTree, ResolvedItem, Special};
 
 const BLOCK_CACHE_FILE: &str = "block_cache_v5.json";
 
 use super::block_state_table::BlockStateTable;
 use super::json_bundle::JsonBundle;
-use super::model::{BakedModel, WeightedModels};
+use super::model::{BakedModel, TextureId, WeightedModels};
 use super::{BlockTags, model};
+use crate::net::registry_holder::RegistryHolder;
+use crate::world::block_entity::banner_pattern_assets;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Tint {
@@ -111,6 +114,9 @@ pub struct BlockRenderAssets {
     item_trees: HashMap<String, ItemModelTree>,
     item_bundle_selections: std::collections::HashSet<String>,
     default_grass_color: u32,
+    banner_textures: Vec<TextureId>,
+    /// The server's banner pattern `asset_id`s, by protocol id.
+    banner_assets: RwLock<Vec<Identifier>>,
 }
 
 /// Lightweight view of CPU assets paired with the session's explicitly selected
@@ -290,6 +296,8 @@ impl BlockRenderAssets {
             item_trees,
             item_bundle_selections,
             default_grass_color,
+            banner_textures: inputs.banner_textures.clone(),
+            banner_assets: RwLock::new(banner_pattern_assets(&RegistryHolder::default())),
         }
     }
 
@@ -304,8 +312,21 @@ impl BlockRenderAssets {
         if let Some(model) = self.item_models.get(name) {
             return Some(Cow::Borrowed(model));
         }
-        let plain = self.item_models.get(model::pot_item_base(name))?;
-        model::pot_item_variant(plain, name).map(Cow::Owned)
+        let plain = self.item_models.get(model::item_mesh_base(name))?;
+        model::item_mesh_variant(plain, name).map(Cow::Owned)
+    }
+
+    pub fn set_banner_assets(&self, assets: Vec<Identifier>) {
+        *self
+            .banner_assets
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = assets;
+    }
+
+    pub fn banner_assets(&self) -> RwLockReadGuard<'_, Vec<Identifier>> {
+        self.banner_assets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The mesh and display model `stack` draws with in `context`: its item
@@ -323,13 +344,19 @@ impl BlockRenderAssets {
             return Some(ResolvedItem::missing());
         };
         let mut resolved = tree.resolve(stack, context)?;
+        // Every colour's banner draws the one banner mesh, in its layers.
+        if let Some(Special::Banner(base)) = resolved.special {
+            let patterns = stack.component::<BannerPatterns>();
+            let assets = self.banner_assets();
+            resolved.model = model::banner_item_key(base, &patterns.unwrap_or_default(), &assets);
+        }
         // A special renderer Pomme draws as its flat sprite is placed as one,
         // not by a `base` posed for the renderer's model.
-        if resolved.special && !self.item_models.contains_key(&resolved.model) {
+        if resolved.special.is_some() && !self.has_item_mesh(&resolved.model) {
             resolved.display = None;
         }
         if stack.kind == ItemKind::DecoratedPot
-            && resolved.model == model::pot_item_base(&resolved.model)
+            && resolved.model == model::item_mesh_base(&resolved.model)
             && let Some(key) = stack
                 .component::<PotDecorations>()
                 .and_then(|decorations| model::pot_item_key(&decorations))
@@ -369,7 +396,8 @@ impl BlockRenderAssets {
 
     /// Whether `key` bakes a 3D model or a generated flat sprite.
     pub fn has_item_mesh(&self, key: &str) -> bool {
-        self.item_models.contains_key(key) || self.flat_item_texture_keys.contains_key(key)
+        self.item_models.contains_key(model::item_mesh_base(key))
+            || self.flat_item_texture_keys.contains_key(key)
     }
 
     /// Every item with a baked 3D model or a generated flat sprite.
@@ -402,6 +430,9 @@ impl BlockRenderAssets {
         stack: Option<&ItemStackData>,
         team_color: Option<u32>,
     ) -> Vec<u32> {
+        if let Some(palette) = model::banner_item_palette(name) {
+            return palette;
+        }
         self.item_tint_sources
             .get(name)
             .map(|sources| {
@@ -415,14 +446,14 @@ impl BlockRenderAssets {
 
     pub(crate) fn get_item_gui_transform(&self, name: &str) -> model::DisplayTransform {
         self.item_gui_transforms
-            .get(model::pot_item_base(name))
+            .get(model::item_mesh_base(name))
             .copied()
             .unwrap_or(model::DisplayTransform::IDENTITY)
     }
 
     pub fn get_item_ground_transform(&self, name: &str) -> Option<glam::Mat4> {
         self.item_ground_transforms
-            .get(model::pot_item_base(name))
+            .get(model::item_mesh_base(name))
             .copied()
     }
 
@@ -535,7 +566,12 @@ impl BlockRenderAssets {
             models.flat_map(|model| model.quads.iter().map(|quad| quad.texture.name()));
         let pot_patterns = model::POT_PATTERN_TEXTURES.iter().map(String::as_str);
 
-        face_textures.chain(quad_textures).chain(pot_patterns)
+        let banner_patterns = self.banner_textures.iter().map(|texture| texture.name());
+
+        face_textures
+            .chain(quad_textures)
+            .chain(pot_patterns)
+            .chain(banner_patterns)
     }
 }
 
@@ -970,6 +1006,8 @@ mod tint_tests {
             item_trees: HashMap::new(),
             item_bundle_selections: Default::default(),
             default_grass_color: 0,
+            banner_textures: Vec::new(),
+            banner_assets: Default::default(),
         };
         for (name, base) in [
             ("trident", "item/trident_in_hand"),

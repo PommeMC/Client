@@ -4,10 +4,13 @@
 //! reconciles, so a wrong prediction only causes a self-correcting glitch,
 //! never item dup/loss.
 
-use pomme_item::components::{BundleContents, EquipmentSlot, Equippable};
+use pomme_item::components::{
+    BundleContents, Dye, EquipmentSlot, Equippable, ProvidesBannerPatterns,
+};
 use pomme_item::defaults::ItemKindExt;
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::ItemKind;
+use pomme_registry::tags::items::{BANNERS, LOOM_DYES, LOOM_PATTERNS};
 
 use crate::player::click::{
     ClickOperation, PickupAllClick, PickupClick, QuickCraftKind, QuickMoveClick, ThrowClick,
@@ -16,6 +19,13 @@ use crate::player::inventory::{
     ARMOR_END, ARMOR_EQUIPMENT, ARMOR_START, CRAFT_INPUT_START, CRAFT_OUTPUT, MAIN_START, OFFHAND,
 };
 use crate::recipe::RecipeBookState;
+use crate::ui::merchant::MerchantState;
+
+/// `LoomMenu`'s slots.
+const LOOM_BANNER_SLOT: usize = 0;
+const LOOM_DYE_SLOT: usize = 1;
+const LOOM_PATTERN_SLOT: usize = 2;
+pub const LOOM_RESULT_SLOT: usize = 3;
 
 /// A menu's slots, in menu order.
 type Menu = Vec<ItemStack>;
@@ -187,6 +197,8 @@ pub enum ContainerKind<'a> {
     /// The synced stonecutter recipes its input slot's quick moves test
     /// against, or `None` in a kind only used for its slot layout.
     Stonecutter(Option<&'a RecipeBookState>),
+    /// The loom: banner, dye, pattern item, result, then the inventory.
+    Loom,
     /// The trading menu: two payments, the result, then the inventory.
     Merchant,
 }
@@ -204,6 +216,7 @@ impl ContainerKind<'_> {
             Self::Crafter { .. } => 46,
             Self::Smithing(_) => 40,
             Self::Stonecutter(_) => 38,
+            Self::Loom => 40,
             Self::Merchant => 39,
         }
     }
@@ -221,6 +234,7 @@ impl ContainerKind<'_> {
             Self::Dispenser | Self::Crafter { .. } => 9,
             Self::Smithing(_) => 4,
             Self::Stonecutter(_) => 2,
+            Self::Loom => 4,
             Self::Merchant => 3,
         }
     }
@@ -248,7 +262,8 @@ impl ContainerKind<'_> {
     /// unpredicted. The crafter's result (`NonInteractiveResultSlot`) ignores
     /// every click, so nothing changes there either. The furnace result slot
     /// is none of these: taking from it is a plain pickup. Nor is the
-    /// merchant's, which `merchant_result_click` predicts.
+    /// merchant's or the loom's, which `merchant_result_click` and
+    /// `loom_result_click` predict.
     fn crafting_result_slot(self) -> Option<usize> {
         match self {
             Self::Player | Self::CraftingTable => Some(0),
@@ -258,6 +273,7 @@ impl ContainerKind<'_> {
             Self::Crafter { .. } => Some(45),
             Self::Furnace
             | Self::Merchant
+            | Self::Loom
             | Self::Chest { .. }
             | Self::ShulkerBox
             | Self::Enchantment
@@ -353,6 +369,8 @@ impl ContainerKind<'_> {
             }
             (Self::Smithing(_), SMITHING_RESULT_SLOT) => false,
             (Self::Stonecutter(_), STONECUTTER_RESULT_SLOT) => false,
+            (Self::Loom, LOOM_BANNER_SLOT..LOOM_RESULT_SLOT) => loom_input(item) == Some(s),
+            (Self::Loom, LOOM_RESULT_SLOT) => false,
             (Self::Merchant, MERCHANT_RESULT_SLOT) => false,
             (Self::Player, ARMOR_START..ARMOR_END) => {
                 worn_slot(item) == Some(ARMOR_EQUIPMENT[s - ARMOR_START])
@@ -960,9 +978,9 @@ fn crafting_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
 
 /// Shift-click, repeating until it stops making progress (vanilla loops too).
 /// Chests move between the contents and player regions like `ChestMenu`
-/// (player-bound reversed); the anvil and smithing table as
-/// [`item_combiner_quick_move`] does; the furnace moves its own slots to the
-/// player region like `AbstractFurnaceMenu` (result reversed; player-slot
+/// (player-bound reversed); the anvil, smithing table, stonecutter, loom and
+/// merchant as [`input_quick_move`] does; the furnace moves its own slots to
+/// the player region like `AbstractFurnaceMenu` (result reversed; player-slot
 /// clicks never get predicted); the brewing stand does too, player-bound
 /// reversed, and routes player slots by what each slot takes
 /// (`BrewingStandMenu`). The crafter routes like a chest (`CrafterMenu`). The
@@ -987,13 +1005,26 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
                     move_item_stack_to(kind, menu, s, 0..split, false);
                 }
             }
-            ContainerKind::Anvil => item_combiner_quick_move(kind, menu, s, true),
+            ContainerKind::Anvil => input_quick_move(kind, menu, s, Some(0..kind.inv_start() - 1)),
             ContainerKind::Smithing(recipes) => {
-                let into_inputs = smithing_can_move_into_inputs(recipes, menu, s);
-                item_combiner_quick_move(kind, menu, s, into_inputs);
+                let inputs = smithing_can_move_into_inputs(recipes, menu, s)
+                    .then_some(0..SMITHING_RESULT_SLOT);
+                input_quick_move(kind, menu, s, inputs);
             }
-            ContainerKind::Stonecutter(recipes) => stonecutter_quick_move(kind, recipes, menu, s),
-            ContainerKind::Merchant => merchant_quick_move(kind, menu, s),
+            ContainerKind::Stonecutter(recipes) => {
+                let accepted = recipes
+                    .zip(menu[s].as_present())
+                    .is_some_and(|(recipes, item)| {
+                        crate::ui::recipe_book::stonecutter_accepts(recipes, item)
+                    });
+                let input = accepted.then_some(0..STONECUTTER_RESULT_SLOT);
+                input_quick_move(kind, menu, s, input);
+            }
+            ContainerKind::Loom => {
+                let input = menu[s].as_present().and_then(loom_input);
+                input_quick_move(kind, menu, s, input.map(|input| input..input + 1));
+            }
+            ContainerKind::Merchant => input_quick_move(kind, menu, s, None),
             ContainerKind::Furnace => {
                 move_item_stack_to(kind, menu, s, 3..menu.len(), s == 2);
             }
@@ -1037,19 +1068,22 @@ fn quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
 /// stacks across `range` (back to front when `reverse`), then place what's
 /// left into the first empty slot that accepts it, each up to the slot's
 /// limit. Returns whether anything moved.
-/// Vanilla `ItemCombinerMenu.quickMoveStack`: the result goes to the player
-/// region from its end, the inputs to it from its start, and a player stack
-/// to the inputs when `into_inputs` (`canMoveIntoInputSlots`), else between
-/// the main inventory and the hotbar.
-fn item_combiner_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize, into_inputs: bool) {
-    let result = kind.inv_start() - 1;
-    let player = result + 1..kind.inv_end();
-    if s == result {
-        move_item_stack_to(kind, menu, s, player, true);
-    } else if s < result {
-        move_item_stack_to(kind, menu, s, player, false);
-    } else if into_inputs {
-        move_item_stack_to(kind, menu, s, 0..result, false);
+/// The `quickMoveStack` of a menu with a few inputs then a result: the result
+/// goes to the player region from its end, the inputs to it from its start,
+/// and a player stack to the `inputs` that take it, else between the main
+/// inventory and the hotbar.
+fn input_quick_move(
+    kind: ContainerKind,
+    menu: &mut Menu,
+    s: usize,
+    inputs: Option<std::ops::Range<usize>>,
+) {
+    let player = kind.inv_start()..kind.inv_end();
+    if s < player.start {
+        let from_end = s + 1 == player.start;
+        move_item_stack_to(kind, menu, s, player, from_end);
+    } else if let Some(inputs) = inputs {
+        move_item_stack_to(kind, menu, s, inputs, false);
     } else {
         move_within_player(kind, menu, s);
     }
@@ -1066,62 +1100,101 @@ fn move_within_player(kind: ContainerKind, menu: &mut Menu, s: usize) {
     }
 }
 
-/// Vanilla `StonecutterMenu.quickMoveStack`: the result and the input go to
-/// the player region, a player stack that some recipe takes to the input, and
-/// any other between the main inventory and the hotbar.
-fn stonecutter_quick_move(
-    kind: ContainerKind,
-    recipes: Option<&RecipeBookState>,
-    menu: &mut Menu,
-    s: usize,
-) {
-    let player = kind.inv_start()..kind.inv_end();
-    if s < player.start {
-        move_item_stack_to(kind, menu, s, player, s == STONECUTTER_RESULT_SLOT);
-        return;
+/// A result slot its menu fills from the inputs.
+trait ComputedResult {
+    const SLOT: usize;
+
+    fn may_pickup(&self, _menu: &[ItemStack]) -> bool {
+        true
     }
-    let accepted = recipes.zip(menu.get(s)).is_some_and(|(recipes, stack)| {
-        stack
-            .as_present()
-            .is_some_and(|item| crate::ui::recipe_book::stonecutter_accepts(recipes, item))
-    });
-    if accepted {
-        move_item_stack_to(kind, menu, s, 0..1, false);
-    } else {
-        move_within_player(kind, menu, s);
+
+    /// `Slot.onTake`, once `taken` has left the result slot.
+    fn on_take(&mut self, menu: &mut Menu, taken: &ItemStack);
+
+    /// `Slot.setChanged`.
+    fn set_changed(&mut self, _menu: &mut Menu) {}
+}
+
+/// `MerchantResultSlot`: `mayPickup` wants the active offer paid for, and a
+/// take pays and re-fills the result.
+impl ComputedResult for MerchantState {
+    const SLOT: usize = MERCHANT_RESULT_SLOT;
+
+    fn may_pickup(&self, menu: &[ItemStack]) -> bool {
+        Self::may_pickup(self, menu)
+    }
+
+    fn on_take(&mut self, menu: &mut Menu, _taken: &ItemStack) {
+        // The result slot's `setChanged` re-fills it, then `onTake`.
+        self.update_sell_item(menu);
+        Self::on_take(self, menu);
+    }
+
+    fn set_changed(&mut self, menu: &mut Menu) {
+        self.update_sell_item(menu);
     }
 }
 
-/// Vanilla `MerchantResultSlot` under a click, which the generic paths
-/// don't cover: `mayPickup` wants the active offer paid for, the container
-/// hands over the whole result whatever the amount
-/// (`MerchantContainer.removeItem`), and every take ends in `onTake`, which
-/// pays and re-fills the result. `None` for a click elsewhere or one the
-/// generic paths predict (a creative clone).
-// TODO: a pickup with a bundle on the cursor or as the result is predicted
-// as changing nothing; vanilla still takes a bundle result with an empty
-// cursor.
+/// `LoomMenu`'s result slot: a take uses a banner and a dye, and
+/// `slotsChanged` then makes the same result again while both remain.
+struct LoomResult;
+
+impl ComputedResult for LoomResult {
+    const SLOT: usize = LOOM_RESULT_SLOT;
+
+    fn on_take(&mut self, menu: &mut Menu, taken: &ItemStack) {
+        shrink_slot(menu, LOOM_BANNER_SLOT, 1);
+        shrink_slot(menu, LOOM_DYE_SLOT, 1);
+        let refills = menu[LOOM_BANNER_SLOT].is_present() && menu[LOOM_DYE_SLOT].is_present();
+        let result = if refills {
+            taken.clone()
+        } else {
+            ItemStack::Empty
+        };
+        put_slot(menu, LOOM_RESULT_SLOT, result);
+    }
+}
+
 pub fn merchant_result_click(
-    trade: &mut crate::ui::merchant::MerchantState,
+    trade: &mut MerchantState,
     slots: &[ItemStack],
     cursor: &mut ItemStack,
     op: &ClickOperation,
 ) -> Option<Vec<(u16, ItemStack)>> {
-    let kind = ContainerKind::Merchant;
-    let s = MERCHANT_RESULT_SLOT;
+    computed_result_click(ContainerKind::Merchant, trade, slots, cursor, op)
+}
+
+pub fn loom_result_click(
+    slots: &[ItemStack],
+    cursor: &mut ItemStack,
+    op: &ClickOperation,
+) -> Option<Vec<(u16, ItemStack)>> {
+    computed_result_click(ContainerKind::Loom, &mut LoomResult, slots, cursor, op)
+}
+
+/// A computed result slot under a click, which the generic paths don't
+/// cover: the container hands over the whole result whatever the amount
+/// (`ResultContainer.removeItem`), and every take ends in `onTake`. `None`
+/// for a click elsewhere or one the generic paths predict (a creative clone).
+// TODO: a pickup with a bundle on the cursor or as the result is predicted
+// as changing nothing; vanilla still takes a bundle result with an empty
+// cursor.
+fn computed_result_click<R: ComputedResult>(
+    kind: ContainerKind,
+    result: &mut R,
+    slots: &[ItemStack],
+    cursor: &mut ItemStack,
+    op: &ClickOperation,
+) -> Option<Vec<(u16, ItemStack)>> {
+    let s = R::SLOT;
     if op.slot_num().map(usize::from) != Some(s) {
         return None;
     }
     let mut menu = kind.build_menu(slots);
-    // The result slot's `setChanged` re-fills it, then `onTake`.
-    let on_take = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
-        trade.update_sell_item(menu);
-        trade.on_take(menu);
-    };
     // `Slot.tryRemove`: the whole result.
-    let take = |trade: &mut crate::ui::merchant::MerchantState, menu: &mut Menu| {
+    let take = |result: &mut R, menu: &mut Menu| {
         let stack = take_slot(menu, s);
-        on_take(trade, menu);
+        result.on_take(menu, &stack);
         stack
     };
     match op {
@@ -1129,28 +1202,28 @@ pub fn merchant_result_click(
             if bundle_contents(cursor).is_some() || bundle_contents(&menu[s]).is_some() {
                 return Some(Vec::new());
             }
-            if menu[s].is_present() && trade.may_pickup(&menu) {
+            if menu[s].is_present() && result.may_pickup(&menu) {
                 if cursor.is_empty() {
-                    *cursor = take(trade, &mut menu);
+                    *cursor = take(result, &mut menu);
                 } else if same_item(cursor, &menu[s])
                     && cursor.count() + menu[s].count() <= cursor.kind().max_stack_size()
                 {
-                    let mut taken = take(trade, &mut menu);
+                    let mut taken = take(result, &mut menu);
                     merge_into(cursor, &mut taken);
                 }
             }
             // `slot.setChanged`.
-            trade.update_sell_item(&mut menu);
+            result.set_changed(&mut menu);
         }
         // `doClick` QUICK_MOVE: `quickMoveStack` again while the result is
         // the same item.
-        ClickOperation::QuickMove(_) if trade.may_pickup(&menu) => {
+        ClickOperation::QuickMove(_) if result.may_pickup(&menu) => {
             let player = kind.inv_start()..kind.inv_end();
-            while let Some(clicked) = menu[s].as_present().map(|stack| stack.kind)
+            while let taken @ ItemStack::Present(_) = menu[s].clone()
                 && move_item_stack_to(kind, &mut menu, s, player.clone(), true)
             {
-                on_take(trade, &mut menu);
-                if menu[s].kind() != clicked {
+                result.on_take(&mut menu, &taken);
+                if menu[s].kind() != taken.kind() {
                     break;
                 }
             }
@@ -1159,8 +1232,8 @@ pub fn merchant_result_click(
         // `doClick` THROW: one take, or for a stack throw again while the
         // result is the same item.
         ClickOperation::Throw(throw) if cursor.is_empty() => {
-            while menu[s].is_present() && trade.may_pickup(&menu) {
-                let thrown = take(trade, &mut menu);
+            while menu[s].is_present() && result.may_pickup(&menu) {
+                let thrown = take(result, &mut menu);
                 if matches!(throw, ThrowClick::Single { .. }) || menu[s].kind() != thrown.kind() {
                     break;
                 }
@@ -1172,8 +1245,8 @@ pub fn merchant_result_click(
         // slots.
         ClickOperation::Swap(swap) => {
             let target = usize::from(kind.swap_target_slot(swap.target_slot)?);
-            if menu[target].is_empty() && menu[s].is_present() && trade.may_pickup(&menu) {
-                let taken = take(trade, &mut menu);
+            if menu[target].is_empty() && menu[s].is_present() && result.may_pickup(&menu) {
+                let taken = take(result, &mut menu);
                 put_slot(&mut menu, target, taken);
             }
         }
@@ -1182,15 +1255,18 @@ pub fn merchant_result_click(
     Some(changed_slots(slots, &menu))
 }
 
-/// Vanilla `MerchantMenu.quickMoveStack` for every slot but the result
-/// (`merchant_result_click`): the payments go to the player region, a
-/// main-inventory stack to the hotbar and a hotbar stack to the main
-/// inventory. Nothing goes into the payments.
-fn merchant_quick_move(kind: ContainerKind, menu: &mut Menu, s: usize) {
-    if s < kind.inv_start() {
-        move_item_stack_to(kind, menu, s, kind.inv_start()..kind.inv_end(), false);
+/// The `LoomMenu` input slot `item` goes in, if any.
+fn loom_input(item: &ItemStackData) -> Option<usize> {
+    if BANNERS.contains(&item.kind) {
+        Some(LOOM_BANNER_SLOT)
+    } else if LOOM_DYES.contains(&item.kind) && item.component::<Dye>().is_some() {
+        Some(LOOM_DYE_SLOT)
+    } else if LOOM_PATTERNS.contains(&item.kind)
+        && item.component::<ProvidesBannerPatterns>().is_some()
+    {
+        Some(LOOM_PATTERN_SLOT)
     } else {
-        move_within_player(kind, menu, s);
+        None
     }
 }
 
@@ -1349,9 +1425,15 @@ fn pickup_all(kind: ContainerKind, menu: &mut Menu, cursor: &mut ItemStack, slot
                 continue; // leave full stacks for the second pass
             }
             let take = (max - cursor.count()).min(slot_count);
+            let taken = menu[s].clone();
             shrink_slot(menu, s, take);
             if let ItemStack::Present(c) = cursor {
                 c.count += take;
+            }
+            // The loom's result is gathered too (`canTakeItemForPickAll`), and
+            // its `onTake` may refill it for the second pass.
+            if matches!(kind, ContainerKind::Loom) && s == LOOM_RESULT_SLOT {
+                LoomResult.on_take(menu, &taken);
             }
         }
     }
@@ -1546,6 +1628,28 @@ mod quick_move_tests {
         let mut menu = menu_with(kind, slots);
         pickup_all(kind, &mut menu, &mut cursor, s);
         (menu, cursor)
+    }
+
+    #[test]
+    fn a_double_click_takes_the_refilled_loom_result_again() {
+        let kind = ContainerKind::Loom;
+        let banners = |count| ItemStack::new(ItemKind::WhiteBanner, count);
+        // An input the gather skips, as one short of the result's layer is.
+        let input = |count| ItemStack::new(ItemKind::BlueBanner, count);
+        let dyes = ItemStack::new(ItemKind::RedDye, 3);
+        let mut menu = menu_with(
+            kind,
+            &[
+                (LOOM_BANNER_SLOT, input(3)),
+                (LOOM_DYE_SLOT, dyes),
+                (LOOM_RESULT_SLOT, banners(1)),
+            ],
+        );
+        let mut cursor = banners(1);
+        pickup_all(kind, &mut menu, &mut cursor, 5);
+
+        assert_eq!(cursor.count(), 3);
+        assert_eq!(menu[LOOM_BANNER_SLOT].count(), 1);
     }
 
     #[test]
