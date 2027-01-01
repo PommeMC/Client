@@ -468,23 +468,39 @@ pub(super) fn play_entity_sound(
     )
 }
 
+/// `LocalPlayer.playSound`: played locally, since the server sends it only to
+/// other players.
+pub(crate) fn play_player_sound(
+    audio: &crate::audio::AudioEngine,
+    player: &LocalPlayer,
+    event: &str,
+    volume: f32,
+    pitch: f32,
+) {
+    audio.play_world_sound(
+        &crate::audio::SoundRef::event(event),
+        crate::audio::CATEGORY_PLAYERS,
+        player.position,
+        volume,
+        pitch,
+        fastrand::u64(..),
+    );
+}
+
 /// Plays the sounds the player's moves queued this tick, its own and the
-/// pistons' pushes alike, where it stands: vanilla `LocalPlayer.playSound`,
-/// which plays them locally while the server sends them only to other
-/// players.
+/// pistons' pushes alike.
 pub(crate) fn play_movement_sounds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
     let silent = game.silent_entities.contains(&game.player.entity_id);
     for queued in std::mem::take(&mut game.player.movement_sounds.pending) {
         if queued.unless_silent && silent {
             continue;
         }
-        audio.play_world_sound(
-            &crate::audio::SoundRef::event(queued.event),
-            crate::audio::CATEGORY_PLAYERS,
-            game.player.position,
+        play_player_sound(
+            audio,
+            &game.player,
+            queued.event,
             queued.volume,
             queued.pitch,
-            fastrand::u64(..),
         );
     }
 }
@@ -588,6 +604,11 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
             game.block_registry.tags(),
         ))
     .then(|| game.player.bounding_box())
+}
+
+/// `LivingEntity.handleDamageEvent` and `handleEntityEvent(3)`'s sound.
+fn play_own_damage_sound(audio: &crate::audio::AudioEngine, player: &LocalPlayer, event: &str) {
+    play_player_sound(audio, player, event, 1.0, crate::entity::voice_pitch(false));
 }
 
 /// Starts an entity's hurt animation, with a direction for the packets that
@@ -4137,22 +4158,21 @@ impl AppCore {
                         game.entity_store.start_swing(id);
                     }
                 }
-                NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
+                NetworkEvent::EntityDamaged { id, damage_type } => {
+                    hurt_entity(game, id, None);
+                    if id == game.player.entity_id {
+                        let sound = crate::player::hurt_sound(
+                            &game.registries,
+                            damage_type,
+                            crate::version::session_protocol(),
+                        );
+                        play_own_damage_sound(&self.audio, &game.player, sound);
+                    }
+                }
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
                 NetworkEvent::EntityDied { id } => {
-                    // TODO: vanilla's event 3 plays every living entity's
-                    // getDeathSound client-side; pomme has no per-kind death
-                    // sound table yet, so only the player's is played here.
                     if id == game.player.entity_id {
-                        let pitch = (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
-                        self.audio.play_world_sound(
-                            &crate::audio::SoundRef::event("entity.player.death"),
-                            crate::audio::CATEGORY_PLAYERS,
-                            game.player.position,
-                            1.0,
-                            pitch,
-                            fastrand::u64(..),
-                        );
+                        play_own_damage_sound(&self.audio, &game.player, "entity.player.death");
                     }
                     game.entity_store.mark_dead(id);
                     thrown_item_break(game, id, renderer.camera_render_position());

@@ -3038,14 +3038,12 @@ fn crafter_slot_clicked(
             container_id: c.id,
             new_state: enable,
         });
-    // `player.playSound`: a local sound at the player, in the players source.
-    audio.play_world_sound(
-        &crate::audio::SoundRef::event("ui.button.click"),
-        crate::audio::CATEGORY_PLAYERS,
-        game.player.position,
+    crate::app::core::play_player_sound(
+        audio,
+        &game.player,
+        "ui.button.click",
         0.4,
         if enable { 1.0 } else { 0.75 },
-        fastrand::u64(..),
     );
 }
 
