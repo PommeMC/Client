@@ -548,8 +548,7 @@ fn push_ground_item(
     });
 }
 
-/// `OminousItemSpawnerRenderer`: the item spinning full-bright, growing in
-/// over its first ticks.
+/// `OminousItemSpawnerRenderer.submit`.
 fn ominous_item_spawner(
     out: &mut NonLivingRenders,
     renderer: &mut Renderer,

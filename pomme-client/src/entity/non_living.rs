@@ -1853,8 +1853,7 @@ fn tick_evoker_fangs(e: &mut NonLivingEntity, particles: &mut Vec<EntityParticle
     }
 }
 
-/// `OminousItemSpawner.addParticles`: one to three particles flying in from
-/// around it.
+/// `OminousItemSpawner.addParticles`.
 fn add_ominous_spawning(at: DVec3, particles: &mut Vec<EntityParticle>) {
     let spread = || OMINOUS_SPAWN_SPREAD * (next_gaussian() - next_gaussian());
     for _ in 0..fastrand::u32(1..=3) {

@@ -2511,7 +2511,6 @@ fn play_block_sound(audio: &AudioEngine, event: &str, pos: BlockPos, volume: f32
     play_sound_at_block(audio, event, CATEGORY_BLOCKS, pos, volume, pitch);
 }
 
-/// Plays `event` at the block centre in `category`. No-op for an empty event.
 pub(crate) fn play_sound_at_block(
     audio: &AudioEngine,
     event: &str,

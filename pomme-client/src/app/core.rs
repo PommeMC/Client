@@ -554,8 +554,8 @@ const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
 /// `LevelEvent.PARTICLES_TRIAL_SPAWNER_SPAWN_ITEM`.
 const TRIAL_SPAWN_ITEM_EVENT: u32 = 3021;
 
-/// `LevelEventHandler`'s sounds for a dispensed fire charge (1018) and wind
-/// charge (1051).
+/// `LevelEventHandler`'s sounds for a blaze's shot or dispensed fire charge
+/// (1018) and a dispensed wind charge (1051).
 // TODO: 3021's sound, which comes with the trial spawner's other events.
 fn play_dispense_sound(
     audio: &crate::audio::AudioEngine,
@@ -567,7 +567,7 @@ fn play_dispense_sound(
             "entity.blaze.shoot",
             CATEGORY_HOSTILE,
             2.0,
-            (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0,
+            crate::entity::voice_pitch(false),
         ),
         1051 => (
             "entity.wind_charge.throw",
@@ -3888,11 +3888,10 @@ impl AppCore {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
                     }
-                    // Case 2004, and 3021 whose data picks the flame
-                    // (`TrialSpawner.FlameParticle`).
                     if event_type == MOB_SPAWN_PARTICLES_EVENT
                         || event_type == TRIAL_SPAWN_ITEM_EVENT
                     {
+                        // `TrialSpawner.FlameParticle.decode`.
                         let flame = if event_type == TRIAL_SPAWN_ITEM_EVENT && data == 1 {
                             ServerParticleKind::SoulFireFlame
                         } else {

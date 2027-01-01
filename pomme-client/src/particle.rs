@@ -8,6 +8,7 @@ use std::sync::Arc;
 use glam::{DVec3, dvec3};
 use pomme_block::BlockState;
 
+use crate::entity::display::argb_lerp;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::{self, CollisionContext, LocalBox};
 use crate::physics::collision::resolve_collision;
@@ -16,7 +17,7 @@ use crate::renderer::ParticleQuad;
 use crate::renderer::chunk::atlas::{AtlasRegion, AtlasUVMap};
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::{
-    BiomeClimate, Colormap, blend_color, dry_foliage_color, foliage_color, grass_color,
+    BiomeClimate, Colormap, blend_color, dry_foliage_color, foliage_color, grass_color, int_to_rgb,
     tint_sample_y,
 };
 use crate::renderer::pipelines::particle::MAX_PARTICLE_QUADS as MAX_PARTICLES;
@@ -326,16 +327,21 @@ impl Particle {
         p
     }
 
-    /// Vanilla `NautilusProvider`: starts `vel` away from `pos`, where it
-    /// flies to.
-    fn fly_towards(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
-        let mut p = Self::base(Kind::FlyTowards, pos + vel, vel);
+    /// A particle that starts `offset` away from `pos`, where it flies to.
+    fn flying_to(kind: Kind, pos: DVec3, offset: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::base(kind, pos + offset, offset);
         p.start = pos;
         p.size = 0.1 * (fastrand::f32() * 0.5 + 0.2);
+        p.set_sprite(region);
+        p
+    }
+
+    /// Vanilla `NautilusProvider`.
+    fn fly_towards(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::flying_to(Kind::FlyTowards, pos, vel, region);
         let brightness = fastrand::f32() * 0.6 + 0.4;
         p.color = [0.9 * brightness, 0.9 * brightness, brightness];
         p.lifetime = (fastrand::f32() * 10.0) as i32 + 30;
-        p.set_sprite(region);
         p
     }
 
@@ -350,14 +356,11 @@ impl Particle {
         at
     }
 
-    /// Vanilla `OminousSpawnProvider`: starts `vel` away from `pos`, where it
-    /// flies to, at 3 to 5 times the quad size.
+    /// Vanilla `OminousSpawnProvider`.
     fn fly_straight(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
-        let mut p = Self::base(Kind::FlyStraight, pos + vel, vel);
-        p.start = pos;
-        p.size = 0.1 * (fastrand::f32() * 0.5 + 0.2) * (fastrand::f32() * 2.0 + 3.0);
+        let mut p = Self::flying_to(Kind::FlyStraight, pos, vel, region);
+        p.size *= fastrand::f32() * 2.0 + 3.0;
         p.lifetime = (fastrand::f32() * 5.0) as i32 + 25;
-        p.set_sprite(region);
         p
     }
 
@@ -366,10 +369,11 @@ impl Particle {
         self.age += 1;
         let progress = self.age as f32 / self.lifetime as f32;
         self.pos = self.start + self.vel * f64::from(1.0 - progress);
-        self.color = OMINOUS_SPAWN_START_COLOR.map(|from| {
-            // `Mth.lerpInt` towards white.
-            (from + (progress * (255.0 - from)).floor()) / 255.0
-        });
+        self.color = int_to_rgb(argb_lerp(
+            progress,
+            OMINOUS_SPAWN_START_COLOR,
+            OMINOUS_SPAWN_END_COLOR,
+        ));
     }
 
     /// Vanilla `DragonBreathParticle` as `DragonBreathParticle.Provider` makes
@@ -480,7 +484,6 @@ impl Particle {
         let emission = match self.kind {
             Kind::Flame => (self.age as f32 + partial_tick) / self.lifetime as f32,
             Kind::FlyTowards => (self.age as f32 / self.lifetime as f32).powi(4),
-            // `LightCoordsUtil.withBlock(.., 15)`.
             Kind::FlyStraight => 1.0,
             _ => return levels.lane(),
         };
@@ -759,8 +762,9 @@ pub const SOUL_FIRE_FLAME_SPRITE: &str = "particle/soul_fire_flame";
 /// `assets/minecraft/particles/ominous_spawning.json`'s only texture.
 pub const OMINOUS_SPAWNING_SPRITE: &str = "particle/ominous_spawning";
 
-/// `OminousSpawnProvider`'s start color, -12210434.
-const OMINOUS_SPAWN_START_COLOR: [f32; 3] = [69.0, 174.0, 254.0];
+/// `OminousSpawnProvider`'s colors.
+const OMINOUS_SPAWN_START_COLOR: i32 = -12210434;
+const OMINOUS_SPAWN_END_COLOR: i32 = -1;
 
 /// Every sprite a particle animation samples, for the atlas to pack: a set
 /// missing here draws as nothing.
@@ -1029,7 +1033,6 @@ impl ServerParticleKind {
             | Self::DragonBreath(_)
             | Self::SmallGust
             | Self::Nautilus => false,
-            // `ParticleTypes.register("ominous_spawning", true)`.
             Self::OminousSpawning => true,
             // `ParticleTypes.register("gust", true)`.
             Self::Gust | Self::GustEmitterLarge | Self::GustEmitterSmall => true,
@@ -1232,7 +1235,7 @@ impl ParticleStore {
             let tint = match faces.tint {
                 Tint::Redstone => block_state_data.redstone_wire_rgb(),
                 Tint::Stem => block_state_data.stem_rgb(),
-                Tint::Constant(color) => crate::renderer::chunk::mesher::int_to_rgb(color as i32),
+                Tint::Constant(color) => int_to_rgb(color as i32),
                 _ => self.blend_tint(
                     faces.tint,
                     state,
@@ -1415,13 +1418,11 @@ impl ParticleStore {
         }
     }
 
-    /// `BaseSpawner.clientTick`'s and `LevelEventHandler` case 2004's pair of
-    /// smoke and flame at `pos`.
+    /// `BaseSpawner.clientTick`'s pair of smoke and flame at `pos`.
     pub fn add_spawner_particles(&mut self, pos: DVec3, camera_pos: DVec3) {
         self.add_smoke_and(ServerParticleKind::Flame, pos, camera_pos);
     }
 
-    /// A smoke and a `flame` particle at rest at `pos`.
     pub fn add_smoke_and(&mut self, flame: ServerParticleKind, pos: DVec3, camera_pos: DVec3) {
         for kind in [ServerParticleKind::Smoke, flame] {
             self.add_server_particle(kind, false, pos, DVec3::ZERO, camera_pos);
