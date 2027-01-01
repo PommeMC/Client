@@ -15,9 +15,11 @@ members = [
     "pomme-dirs",
     "pomme-protocol",
     "pomme-singleplayer",
+    "tfg-data",
     "tools/blockgen",
     "tools/ingame-test",
     "tools/protogen",
+    "tools/tfg-extract",
     "tools/typegen"
 ]
 # Steel is its own workspace; pomme-singleplayer reaches into it by path.

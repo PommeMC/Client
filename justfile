@@ -77,9 +77,21 @@ ingame-server *args:
 android_app := "com.pommemc.client"
 
 android-build:
-    @python3 tools/build_openal.py android pomme-android/app/src/main/jniLibs/arm64-v8a
+    @python3 tools/build_openal.py android --abi arm64-v8a pomme-android/app/src/main/jniLibs/arm64-v8a
     @cargo ndk -t arm64-v8a -o pomme-android/app/src/main/jniLibs build -p pomme-android
     @cd pomme-android && ./gradlew -q assembleDebug
+
+# Multi-ABI debug APKs (`arm64-v8a`, `armeabi-v7a`, `x86_64`, and `universal`).
+# Never bundles Mojang `client.jar`/`server.jar` or third-party mod JARs.
+android-build-all abis="arm64-v8a,armeabi-v7a,x86_64":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    IFS=',' read -ra list <<< "{{ abis }}"
+    for abi in "${list[@]}"; do
+        python3 tools/build_openal.py android --abi "$abi" "pomme-android/app/src/main/jniLibs/$abi"
+        cargo ndk -t "$abi" -o pomme-android/app/src/main/jniLibs build -p pomme-android
+    done
+    cd pomme-android && ./gradlew assembleDebug -PabiSplits=true -PabiList="{{ abis }}"
 
 android-install: android-build
     @adb install -r pomme-android/app/build/outputs/apk/debug/app-debug.apk
