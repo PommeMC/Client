@@ -1,6 +1,9 @@
 # Parched next to a skeleton for scale: one bare with a bow, one in iron armour
 # with a stone sword, seen from the front and from behind.
 
+# The parched arrived in 1.21.11.
+min_version = "1.21.11"
+
 [[step]]
 wait_ms = 2000
 

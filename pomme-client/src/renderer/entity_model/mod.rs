@@ -3142,19 +3142,11 @@ pub fn bake_skeleton_model() -> BakedEntityModel {
     bake_model(skeleton_parts(), 64, 32)
 }
 
-/// Vanilla `SkeletonModel.createSingleModelDualBodyLayer`
-/// (`ModelLayers.PARCHED`): the thin bones with the wrappings over them on one
-/// 64×64 sheet, no hat, and nothing mirrored.
+/// Vanilla `SkeletonModel.createSingleModelDualBodyLayer`.
 pub fn bake_parched_model() -> BakedEntityModel {
-    // The same box again on its own texture, puffed out over the first.
-    let layer = |cube: ModelCube, tex_offset, deformation| ModelCube {
-        tex_offset,
-        deformation,
-        ..cube
-    };
     let part = |name, offset: (f32, f32, f32), cubes| vpart(name, None, offset.into(), cubes);
-    let head = vbox((0, 0), (-4.0, -8.0, -4.0), (8.0, 8.0, 8.0));
-    let body = vbox((16, 16), (-4.0, 0.0, -2.0), (8.0, 12.0, 4.0));
+    let head = |uv| vbox(uv, (-4.0, -8.0, -4.0), (8.0, 8.0, 8.0));
+    let body = |uv| vbox(uv, (-4.0, 0.0, -2.0), (8.0, 12.0, 4.0));
     let arm = (-1.0, -2.0, -1.0);
     let leg = (-1.0, 0.0, -1.0);
     let bone = (2.0, 12.0, 2.0);
@@ -3164,15 +3156,15 @@ pub fn bake_parched_model() -> BakedEntityModel {
             part(
                 "head",
                 (0.0, 0.0, 0.0),
-                vec![head, layer(head, (0, 32), 0.2)],
+                vec![head((0, 0)), deformed(head((0, 32)), 0.2)],
             ),
             part(
                 "body",
                 (0.0, 0.0, 0.0),
                 vec![
-                    body,
+                    body((16, 16)),
                     vbox((28, 0), (-4.0, 10.0, -2.0), (8.0, 1.0, 4.0)),
-                    layer(body, (16, 48), 0.025),
+                    deformed(body((16, 48)), 0.025),
                 ],
             ),
             part(
