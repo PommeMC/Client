@@ -227,18 +227,22 @@ struct WalkGrid {
     section_count: i32,
     nodes: Vec<Option<Node>>,
     visible: Vec<u32>,
+    /// One bit per grid corner. Several exits trace the same ray from there.
+    clear_rays: Vec<u64>,
 }
 
 impl WalkGrid {
     fn new(cam_col: ChunkPos, render_distance: i32, section_count: i32) -> Self {
         let side = 2 * render_distance + 1;
         let columns = (side * side) as usize;
+        let corners = (side as usize + 1).pow(2) * (section_count as usize + 1);
         Self {
             corner: (cam_col.x - render_distance, cam_col.z - render_distance),
             side,
             section_count,
             nodes: vec![None; columns * section_count as usize],
             visible: vec![0; columns],
+            clear_rays: vec![0; corners.div_ceil(64)],
         }
     }
 
@@ -254,6 +258,14 @@ impl WalkGrid {
     fn reached(&self, section: (i32, i32, i32)) -> bool {
         self.section(section)
             .is_some_and(|slot| self.nodes[slot].is_some())
+    }
+
+    /// Corners include the upper boundary on each axis.
+    fn corner_index(&self, (x, y, z): (i32, i32, i32)) -> usize {
+        let dx = (x - self.corner.0) as usize;
+        let dz = (z - self.corner.1) as usize;
+        let column = dx * (self.side as usize + 1) + dz;
+        column * (self.section_count as usize + 1) + y as usize
     }
 
     /// Reaches the section at `slot` from the camera, visible from then on.
@@ -297,14 +309,7 @@ pub fn compute_visible_mask(
     let mut grid = WalkGrid::new(cam_col, render_distance, section_count);
     let mut queue: VecDeque<(i32, i32, i32)> = VecDeque::new();
 
-    let cam_center = DVec3::new(
-        (cam_col.x * 16 + 8) as f64,
-        (min_y + cam_si * 16 + 8) as f64,
-        (cam_col.z * 16 + 8) as f64,
-    );
-    let world_min_y = min_y as f64;
-    let world_max_y = (min_y + section_count * 16) as f64;
-
+    let camera = (cam_col.x, cam_si, cam_col.z);
     let start = (cam_col.x, cam_si.clamp(0, section_count - 1), cam_col.z);
     let start_slot = grid.section(start).expect("the camera is in the grid");
     grid.insert(start_slot, Node { source: 0, cone: 0 });
@@ -334,29 +339,15 @@ pub fn compute_visible_mask(
             {
                 continue;
             }
-            // Distant sections also get a coarse ray-march back to the camera:
-            // if a step lands in a section the walk never reached, the line of
-            // sight is blocked, so don't propagate.
-            if distant
-                && ray_occluded(
-                    &grid,
-                    eye,
-                    cam_center,
-                    face,
-                    (x, si, z),
-                    min_y,
-                    world_min_y,
-                    world_max_y,
-                )
-            {
-                continue;
-            }
             let (dx, dy, dz) = face.offset();
             let next = (x + dx, si + dy, z + dz);
             // Outside the world's height or the render distance.
             let Some(next_slot) = grid.section(next) else {
                 continue;
             };
+            if distant && ray_occluded(&mut grid, eye, camera, face, (x, si, z), min_y) {
+                continue;
+            }
             if let Some(existing) = &mut grid.nodes[next_slot] {
                 existing.source |= face.bit();
                 continue;
@@ -377,35 +368,42 @@ pub fn compute_visible_mask(
 /// Step from the distant section's corner facing the camera toward the camera
 /// by one section diagonal at a time; if a step lands in a section the walk
 /// hasn't reached (occluded or unloaded), the line of sight is blocked.
-#[allow(clippy::too_many_arguments)]
 fn ray_occluded(
-    grid: &WalkGrid,
+    grid: &mut WalkGrid,
     eye: DVec3,
-    cam_center: DVec3,
+    (cx, cy, cz): (i32, i32, i32),
     face: Face,
-    (sx, ssi, sz): (i32, i32, i32),
+    (sx, sy, sz): (i32, i32, i32),
     min_y: i32,
-    world_min_y: f64,
-    world_max_y: f64,
 ) -> bool {
-    let ox = (sx * 16) as f64;
-    let oy = (min_y + ssi * 16) as f64;
-    let oz = (sz * 16) as f64;
-    // Per-axis corner the ray starts from (vanilla's advanced-cull pick).
-    let corner = |axis: u8, c: f64, o: f64| {
-        let max = if face.axis() == axis { c > o } else { c < o };
-        o + if max { 16.0 } else { 0.0 }
+    // Vanilla picks the near corner along the exit axis and the far
+    // corner along the other two, relative to the camera section's center.
+    let corner = |axis, camera, section| {
+        let upper = if face.axis() == axis {
+            camera >= section
+        } else {
+            camera < section
+        };
+        section + i32::from(upper)
     };
-    let mut check = DVec3::new(
-        corner(0, cam_center.x, ox),
-        corner(1, cam_center.y, oy),
-        corner(2, cam_center.z, oz),
-    );
+    let x = corner(0, cx, sx);
+    let y = corner(1, cy, sy);
+    let z = corner(2, cz, sz);
+    let index = grid.corner_index((x, y, z));
+    let bit = 1u64 << (index % 64);
+    if grid.clear_rays[index / 64] & bit != 0 {
+        return false;
+    }
+
+    let world_min_y = min_y as f64;
+    let world_max_y = (min_y + grid.section_count * 16) as f64;
+    let mut check = DVec3::new(x as f64, y as f64, z as f64) * 16.0;
+    check.y += world_min_y;
     let step = (eye - check).normalize() * CEILED_SECTION_DIAGONAL;
     while check.distance_squared(eye) > ADV_CULL_MIN_DIST_SQ {
         check += step;
         if check.y > world_max_y || check.y < world_min_y {
-            return false;
+            break;
         }
         let cx = (check.x / 16.0).floor() as i32;
         let csi = ((check.y - min_y as f64) / 16.0).floor() as i32;
@@ -414,6 +412,9 @@ fn ray_occluded(
             return true;
         }
     }
+    // A reached section stays reached for this walk. A blocked ray can
+    // become clear as the walk advances, so only reuse clear rays.
+    grid.clear_rays[index / 64] |= bit;
     false
 }
 
@@ -743,6 +744,25 @@ mod tests {
         assert!(mask.get(&ChunkPos::new(0, -1)).copied().unwrap_or(0) & (1 << 4) != 0);
         // ...but the section directly behind it on the same row/height is not.
         assert!(mask.get(&ChunkPos::new(0, -2)).copied().unwrap_or(0) & (1 << 4) == 0);
+    }
+
+    #[test]
+    fn distant_visibility_tracks_the_eye_and_new_walls() {
+        let camera = ChunkPos::new(0, 0);
+        let target = ChunkPos::new(9, 1);
+        let visible = |sections: &HashMap<_, _>, z| {
+            let eye = DVec3::new(8.0, 8.0, z);
+            compute_visible_mask(sections, camera, 0, eye, 0, 1, 9).contains_key(&target)
+        };
+        let mut sections = HashMap::new();
+        assert!(visible(&sections, 8.0));
+
+        // The walk can go around the wall along z=1, but the last ray
+        // steps behind it in z=0 until the eye moves toward the opening.
+        sections.insert((ChunkPos::new(1, 0), 0), VisibilitySet::none());
+        assert!(!visible(&sections, 8.0));
+        assert!(visible(&sections, 15.0));
+        assert!(!visible(&sections, 8.0));
     }
 
     fn far_walk() -> Walk {
