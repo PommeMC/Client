@@ -1004,8 +1004,7 @@ impl LocalPlayer {
     }
 }
 
-/// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`, as
-/// the client of `protocol` has them.
+/// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`.
 pub fn hurt_sound(registries: &RegistryHolder, damage_type: u32, protocol: i32) -> &'static str {
     let effects = registries
         .entry(&DAMAGE_TYPE_REGISTRY.into(), damage_type)
