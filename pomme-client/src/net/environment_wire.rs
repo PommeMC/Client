@@ -111,7 +111,7 @@ fn moon_phase(tag: &NbtTag) -> Option<f32> {
         .map(|i| i as f32)
 }
 
-fn number(tag: &NbtTag) -> Option<f32> {
+pub(super) fn number(tag: &NbtTag) -> Option<f32> {
     Some(match tag {
         NbtTag::Byte(v) => *v as f32,
         NbtTag::Short(v) => *v as f32,
