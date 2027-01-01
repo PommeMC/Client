@@ -19,6 +19,8 @@ use crate::chat_component::ComponentText;
 use crate::net::registry_holder::RegistryHolder;
 use crate::world::block::model::CardinalLightType;
 
+pub(super) const CLOCK_REGISTRY: &str = "minecraft:world_clock";
+
 /// Decodes a lifecycle packet other than `login`, which the game loop reads
 /// itself; `None` for any other packet.
 pub(super) fn handle_raw_lifecycle_packet(
@@ -176,7 +178,7 @@ fn handle(
             },
         ),
         LifecyclePacket::SetTime { game_time, clocks } => {
-            let names = registry_holder.get(&Identifier::new("minecraft:world_clock"));
+            let names = registry_holder.get(&Identifier::new(CLOCK_REGISTRY));
             let clocks = clocks
                 .into_iter()
                 .filter_map(|(id, state)| {
@@ -277,7 +279,10 @@ fn dimension_info(
             .and_then(|tag| tag.float())
             .unwrap_or(0.0),
         default_clock: string("default_clock"),
-        fixed_time: dim.long("fixed_time").map(|ticks| ticks as u64),
+        fixed_time: dim
+            .get("fixed_time")
+            .and_then(super::environment_wire::number)
+            .map(|ticks| ticks as i64 as u64),
         flat,
         environment: Box::new(super::environment_wire::environment(
             dim,
@@ -310,7 +315,7 @@ mod tests {
 
         let mut registries = RegistryHolder::default();
         registries.append(
-            Identifier::new("minecraft:world_clock"),
+            Identifier::new(CLOCK_REGISTRY),
             ["minecraft:overworld", "minecraft:the_end"]
                 .map(|name| (Identifier::new(name), Some(NbtCompound::new())))
                 .into(),
@@ -344,9 +349,22 @@ mod tests {
         );
     }
 
+    fn info(extra: &[(&str, NbtTag)]) -> DimensionInfo {
+        let event = dimension_info(
+            &dimension(extra),
+            "minecraft:overworld",
+            false,
+            &RegistryHolder::default(),
+        );
+        let NetworkEvent::DimensionInfo(info) = event else {
+            panic!("dimension_info returned the wrong event variant");
+        };
+        info
+    }
+
     #[test]
     fn dimension_info_reads_vanilla_extras() {
-        let NetworkEvent::DimensionInfo(DimensionInfo {
+        let DimensionInfo {
             height,
             min_y,
             has_skylight,
@@ -354,27 +372,19 @@ mod tests {
             ambient_light,
             default_clock,
             ..
-        }) = dimension_info(
-            &dimension(&[
-                ("has_skylight", NbtTag::Byte(1)),
-                ("cardinal_light", NbtTag::String("nether".into())),
-                ("ambient_light", NbtTag::Float(0.1)),
-                (
-                    "timelines",
-                    NbtTag::String("#minecraft:in_overworld".into()),
-                ),
-                (
-                    "default_clock",
-                    NbtTag::String("minecraft:overworld".into()),
-                ),
-            ]),
-            "minecraft:overworld",
-            false,
-            &RegistryHolder::default(),
-        )
-        else {
-            panic!("dimension_info returned the wrong event variant");
-        };
+        } = info(&[
+            ("has_skylight", NbtTag::Byte(1)),
+            ("cardinal_light", NbtTag::String("nether".into())),
+            ("ambient_light", NbtTag::Float(0.1)),
+            (
+                "timelines",
+                NbtTag::String("#minecraft:in_overworld".into()),
+            ),
+            (
+                "default_clock",
+                NbtTag::String("minecraft:overworld".into()),
+            ),
+        ]);
         assert_eq!((height, min_y, has_skylight), (384, -64, true));
         assert_eq!(cardinal_light, CardinalLightType::Nether);
         assert_eq!(ambient_light, 0.1);
@@ -382,22 +392,21 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_time_reads_any_number() {
+        for tag in [NbtTag::Long(18000), NbtTag::Int(18000)] {
+            assert_eq!(info(&[("fixed_time", tag)]).fixed_time, Some(18000));
+        }
+    }
+
+    #[test]
     fn dimension_info_defaults_like_vanilla() {
-        let NetworkEvent::DimensionInfo(DimensionInfo {
+        let DimensionInfo {
             has_skylight,
             cardinal_light,
             ambient_light,
             default_clock,
             ..
-        }) = dimension_info(
-            &dimension(&[]),
-            "minecraft:overworld",
-            false,
-            &RegistryHolder::default(),
-        )
-        else {
-            panic!("dimension_info returned the wrong event variant");
-        };
+        } = info(&[]);
         assert!(has_skylight);
         assert_eq!(cardinal_light, CardinalLightType::Default);
         assert_eq!(ambient_light, 0.0);

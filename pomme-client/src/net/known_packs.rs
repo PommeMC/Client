@@ -54,7 +54,6 @@ pub(super) fn fill_known_entries(
         .collect()
 }
 
-/// The native pack's entries for `ids`.
 pub(in crate::net) fn native_entries(
     registry: &str,
     ids: &[&str],

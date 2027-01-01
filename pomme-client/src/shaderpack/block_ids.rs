@@ -184,7 +184,8 @@ impl BlockIds {
                 if entry.tag {
                     tag_entries.push((*id, entry));
                 } else if entry.namespace == "minecraft" && entry.name != "air" {
-                    blocks.entry(&entry.name).or_default().push((*id, entry));
+                    let name = table.block_name(&entry.name);
+                    blocks.entry(name).or_default().push((*id, entry));
                 }
             }
         }
@@ -291,6 +292,21 @@ mod tests {
         assert_eq!(id("grass_block", &[("snowy", "true")]), 20);
         assert_eq!(id("stone", &[]), 20);
         assert_eq!(id("dirt", &[]), -1);
+    }
+
+    #[test]
+    fn a_renamed_block_matches_the_name_its_version_gave_it() {
+        let ids = BlockIds::parse("block.10=grass\nblock.20=chain\n");
+        let id = |protocol, name| {
+            let table = BlockStateTable::for_protocol(protocol);
+            let state_ids = ids.state_ids(table, &BlockTags::default());
+            state_ids[table.first_state_of(name).unwrap().id() as usize]
+        };
+        assert_eq!(id(763, "short_grass"), 10);
+        assert_eq!(id(763, "iron_chain"), 20);
+        assert_eq!(id(767, "short_grass"), -1);
+        assert_eq!(id(767, "iron_chain"), 20);
+        assert_eq!(id(777, "iron_chain"), -1);
     }
 
     #[test]

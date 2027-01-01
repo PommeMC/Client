@@ -645,13 +645,13 @@ async fn config_sequence(
     }
 }
 
+pub(crate) const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
+
 /// The synced biome registry, in protocol-id order.
 pub(crate) fn biome_registry(
     holder: &crate::net::registry_holder::RegistryHolder,
 ) -> Option<&crate::net::registry_holder::Registry> {
-    holder.get(&pomme_registry::identifier::Identifier::new(
-        "minecraft:worldgen/biome",
-    ))
+    holder.get(&BIOME_REGISTRY.into())
 }
 
 /// How many biomes chunk sections can name.

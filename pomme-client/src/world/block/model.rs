@@ -3393,7 +3393,6 @@ mod tests {
         assert!(!baked.trees.contains_key("pack:bad_tint"));
     }
 
-    /// The missing model bakes as a full cube.
     #[test]
     fn old_blockstate_files_take_the_native_name_unless_it_has_its_own() {
         let files = |names: &[&str]| -> Vec<(String, String)> {
@@ -3420,6 +3419,7 @@ mod tests {
         );
     }
 
+    /// The missing model bakes as a full cube.
     #[test]
     fn the_missing_item_model_bakes() {
         let root = test_temp_dir("missing_item_model");
