@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 
 use pomme_block::BlockState;
+use pomme_protocol::registries::{ClientRegistry, RegistryTable, native_block_name};
 
 use super::{
     BEDROCK_LIGHT, BLOCK_DATA, BLOCK_TABLES, BlockStateData, FIRST_STATES, Fluid, FluidKind,
@@ -41,6 +42,20 @@ impl BlockStateTable {
     /// The version whose data files this table was built from.
     pub(crate) fn version(self) -> &'static str {
         BLOCK_DATA[self.slot].version
+    }
+
+    /// This table's name for the block its version calls `name`.
+    pub(crate) fn block_name(self, name: &str) -> &str {
+        let knows_old_name = || {
+            RegistryTable::for_protocol(BLOCK_DATA[self.slot].protocol)
+                .is_some_and(|table| table.id_of(ClientRegistry::Item, name).is_some())
+        };
+        let native = native_block_name(name);
+        if native != name && knows_old_name() {
+            native
+        } else {
+            name
+        }
     }
 
     /// Validates a wire-side state id in this selected table.

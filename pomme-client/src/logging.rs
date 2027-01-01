@@ -23,7 +23,9 @@ pub fn init(log_dir: &Path) -> Option<WorkerGuard> {
         .buffered_lines_limit(16_384)
         .finish(file_appender);
 
-    let file_filter = EnvFilter::new("debug");
+    // Naga logs its candidate types for every shader expression at debug
+    // level: hundreds of MiB for a few shader pack loads.
+    let file_filter = EnvFilter::new("debug,naga=info");
     let stdout_filter =
         EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
 

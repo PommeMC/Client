@@ -20,7 +20,7 @@ use super::components::Position;
 use super::dimensions::EntityDimensions;
 use super::minecart::{MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart, is_on_rails};
 use super::minecart_lerp::MinecartLerp;
-use crate::particle::ServerParticleKind;
+use crate::particle::{ServerParticleKind, next_gaussian};
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
@@ -128,6 +128,7 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::LeashKnot
                 | EntityKind::LightningBolt
                 | EntityKind::ShulkerBullet
+                | EntityKind::OminousItemSpawner
         )
         || is_minecart(kind)
         || super::display::is_display(kind)
@@ -149,6 +150,8 @@ const SHAKE_TIME: i32 = 7;
 /// `AbstractArrow.ID_FLAGS`' crit and no-physics bits.
 const FLAG_CRIT: u8 = 1;
 const FLAG_NO_PHYSICS: u8 = 2;
+/// How far `OminousItemSpawner.addParticles` scatters its particles' starts.
+const OMINOUS_SPAWN_SPREAD: f64 = 0.4;
 /// `LlamaSpit.getDefaultGravity`.
 const LLAMA_SPIT_GRAVITY: f64 = 0.06;
 /// `EvokerFangs.lifeTicks`' start and the `LIFE_OFFSET` its animation
@@ -196,8 +199,8 @@ pub struct NonLivingEntity {
     in_water: bool,
     horizontal_collision: bool,
     first_tick: bool,
-    /// The item it shows: a thrown item's or firework's stack, or what an
-    /// item frame holds.
+    /// The item it shows: a thrown item's or firework's stack, what an item
+    /// frame holds, or what an ominous item spawner is about to drop.
     pub item: Option<ItemStackData>,
     // Arrows and tridents.
     arrow_flags: u8,
@@ -780,6 +783,8 @@ pub struct TickWorld<'a> {
     pub targets: &'a [HitTarget],
     /// `Entity.doTeamsAllowDamage` between two players, by id.
     pub teams_allow_damage: &'a dyn Fn(i32, i32) -> bool,
+    /// `Level.getGameTime`.
+    pub game_time: u64,
 }
 
 /// An entity a projectile can hit.
@@ -1169,8 +1174,8 @@ impl NonLivingStore {
     }
 
     /// The item stack value at `index`: `DATA_ITEM_STACK` (8) on the thrown
-    /// items and fireworks, `ItemFrame.DATA_ITEM` (9), and
-    /// `ItemDisplay.DATA_ITEM_STACK_ID` (23).
+    /// items, fireworks and ominous item spawners, `ItemFrame.DATA_ITEM` (9),
+    /// and `ItemDisplay.DATA_ITEM_STACK_ID` (23).
     pub fn set_item(&mut self, id: i32, index: u8, item: Option<ItemStackData>) {
         let Some(e) = self.entities.get_mut(&id) else {
             return;
@@ -1181,7 +1186,10 @@ impl NonLivingStore {
             _ => 8,
         };
         let holds_item = is_item_frame(e.kind)
-            || e.kind == EntityKind::ItemDisplay
+            || matches!(
+                e.kind,
+                EntityKind::ItemDisplay | EntityKind::OminousItemSpawner
+            )
             || default_item(e.kind).is_some();
         if index != slot || !holds_item {
             return;
@@ -1295,6 +1303,12 @@ impl NonLivingStore {
                 EntityKind::LightningBolt => tick_lightning(id, e, strikes, sky_flash),
                 EntityKind::ShulkerBullet => {
                     tick_shulker_bullet(e, particles);
+                    true
+                }
+                EntityKind::OminousItemSpawner => {
+                    if world.game_time.is_multiple_of(5) {
+                        add_ominous_spawning(*e.position, particles);
+                    }
                     true
                 }
                 _ if let Some(display) = &mut e.display => {
@@ -1835,6 +1849,18 @@ fn tick_evoker_fangs(e: &mut NonLivingEntity, particles: &mut Vec<EntityParticle
                     spread(half_width),
                 ),
             velocity: DVec3::new(spread(0.3), 0.3 + fastrand::f64() * 0.3, spread(0.3)),
+        });
+    }
+}
+
+/// `OminousItemSpawner.addParticles`.
+fn add_ominous_spawning(at: DVec3, particles: &mut Vec<EntityParticle>) {
+    let spread = || OMINOUS_SPAWN_SPREAD * (next_gaussian() - next_gaussian());
+    for _ in 0..fastrand::u32(1..=3) {
+        particles.push(EntityParticle {
+            kind: ServerParticleKind::OminousSpawning,
+            pos: at,
+            velocity: DVec3::new(spread(), spread(), spread()),
         });
     }
 }
@@ -2572,6 +2598,7 @@ mod tests {
             pickup_target_of: &|_| None,
             targets: &[],
             teams_allow_damage: &|_, _| true,
+            game_time: 0,
         }
     }
 
@@ -2973,6 +3000,30 @@ mod tests {
             assert_eq!(skull.velocity.x, 2.1 * f64::from(inertia));
             assert!((skull.y_rot - 18.0).abs() < 1e-3, "{}", skull.y_rot);
         }
+    }
+
+    #[test]
+    fn an_ominous_item_spawner_holds_its_item_and_pulls_particles_every_fifth_tick() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let at = DVec3::new(0.5, 64.0, 0.5);
+        let mut store = spawn(EntityKind::OminousItemSpawner, at, 0);
+        store.set_item(1, 8, Some(ItemStackData::new(ItemKind::Diamond, 1)));
+        assert!(store.get(1).unwrap().item.is_some());
+        for game_time in 1..=5 {
+            let world = TickWorld {
+                game_time,
+                ..quiet_world(&chunks)
+            };
+            store.tick(&world);
+            let particles = store.take_particles();
+            if game_time < 5 {
+                assert!(particles.is_empty());
+            } else {
+                assert!((1..=3).contains(&particles.len()));
+                assert!(particles.iter().all(|p| p.pos == at));
+            }
+        }
+        assert_eq!(*store.get(1).unwrap().position, at);
     }
 
     #[test]

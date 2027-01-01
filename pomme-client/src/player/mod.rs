@@ -14,6 +14,8 @@ use inventory::Inventory;
 use crate::attribute::{AttributeKind, AttributeMap};
 use crate::entity::HURT_DURATION;
 use crate::entity::components::{LookDirection, Position, Velocity};
+use crate::net::DAMAGE_TYPE_REGISTRY;
+use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateTable, BlockTags, Fluid, FluidKind, fluid_flow};
@@ -615,6 +617,7 @@ impl LocalPlayer {
             self.velocity = Velocity::default();
             self.look_dir = LookDirection::new(-180.0, 0.0);
             self.prev_look_dir = self.look_dir;
+            self.on_fire = false;
             self.sprinting = false;
             self.crouching = false;
             self.air_supply = MAX_AIR_SUPPLY;
@@ -1003,8 +1006,27 @@ impl LocalPlayer {
     }
 }
 
+/// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`.
+pub fn hurt_sound(registries: &RegistryHolder, damage_type: u32, protocol: i32) -> &'static str {
+    let effects = registries
+        .entry(&DAMAGE_TYPE_REGISTRY.into(), damage_type)
+        .and_then(|(_, nbt)| nbt.string("effects").map(|s| s.to_str()));
+    match effects.as_deref() {
+        // From 1.21.5 the server sends the thorns sound itself.
+        Some("thorns") if protocol < 770 => "enchant.thorns.hit",
+        Some("drowning") => "entity.player.hurt_drown",
+        Some("burning") => "entity.player.hurt_on_fire",
+        Some("poking") => "entity.player.hurt_sweet_berry_bush",
+        Some("freezing") => "entity.player.hurt_freeze",
+        _ => "entity.player.hurt",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use pomme_registry::Identifier;
+    use simdnbt::owned::{NbtCompound, NbtTag};
+
     use super::*;
 
     #[test]
@@ -1064,6 +1086,7 @@ mod tests {
         player.food = 3;
         player.saturation = 0.0;
         player.velocity = Velocity::new(0.3, -0.4, 0.2);
+        player.on_fire = true;
         player.sprinting = true;
         player.crouching = true;
         player.swimming_pose = true;
@@ -1101,6 +1124,7 @@ mod tests {
         assert_eq!(player.food, 20);
         assert_eq!(player.saturation, 5.0);
         assert_eq!(player.velocity, Velocity::default());
+        assert!(!player.on_fire);
         assert!(!player.sprinting);
         assert!(!player.crouching);
         assert!(!player.flying);
@@ -1509,5 +1533,50 @@ mod tests {
             player.hurt_time, HURT_DURATION,
             "later decreases in the new life should trigger hurt feedback"
         );
+    }
+
+    fn damage_types(effects: &[Option<&str>]) -> RegistryHolder {
+        let entries = effects
+            .iter()
+            .enumerate()
+            .map(|(i, effects)| {
+                let mut nbt = NbtCompound::new();
+                if let Some(effects) = effects {
+                    nbt.insert("effects", NbtTag::String((*effects).into()));
+                }
+                (Identifier::new(format!("minecraft:type_{i}")), Some(nbt))
+            })
+            .collect();
+        let mut holder = RegistryHolder::default();
+        holder.append(DAMAGE_TYPE_REGISTRY.into(), entries);
+        holder
+    }
+
+    #[test]
+    fn the_player_hurt_sound_follows_the_damage_type_effects() {
+        let holder = damage_types(&[
+            None,
+            Some("hurt"),
+            Some("thorns"),
+            Some("drowning"),
+            Some("burning"),
+            Some("poking"),
+            Some("freezing"),
+        ]);
+        let sounds: Vec<_> = (0..8).map(|i| hurt_sound(&holder, i, 770)).collect();
+        assert_eq!(
+            sounds,
+            [
+                "entity.player.hurt",
+                "entity.player.hurt",
+                "entity.player.hurt",
+                "entity.player.hurt_drown",
+                "entity.player.hurt_on_fire",
+                "entity.player.hurt_sweet_berry_bush",
+                "entity.player.hurt_freeze",
+                "entity.player.hurt",
+            ]
+        );
+        assert_eq!(hurt_sound(&holder, 2, 769), "enchant.thorns.hit");
     }
 }

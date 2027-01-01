@@ -299,7 +299,7 @@ An `expect` is retried every frame until it holds or times out. It can check:
 | The open menu | `menu` (a container's menu type, e.g. `generic_9x3`, or `inventory`, `creative`, `pause`, `sign` (the sign editor), `win` (the credits after leaving the End), `none`), optional `title`; on the creative screen also `tab` (its vanilla id, e.g. `building_blocks`), `row` (the first catalog row shown) and `search` |
 | A scrolling list | `list`: where an options screen's or Key Binds' list sits, `top`, `end` or `middle` (other lists don't report it yet) |
 | The HUD text | `hud = { ... }` with any of `title`, `subtitle` and `sidebar_title` (`""` when none is shown), `boss_bars` (every name, top to bottom), `sidebar` (every row as `"name number"`, top to bottom), `tab_list` (every listed player as `{ name, game_mode? }`, in tab order), `chat_open` and `action_bar` (`""` when none shows) |
-| A played sound | `sound` (event name, e.g. `block.note_block.harp`), among the last 64 played |
+| A played sound | `sound` (event name, e.g. `block.note_block.harp`), among the last 64 played; `played = false` for not |
 
 Slots are menu slots. In the player inventory, 5-8 are armor (head to feet),
 9-35 the main inventory, 36-44 the hotbar and 45 the offhand. `/give` fills

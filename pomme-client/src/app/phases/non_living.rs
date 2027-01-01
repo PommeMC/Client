@@ -61,6 +61,9 @@ const DISPLAY_SCALE: f32 = 0.75;
 const DISPLAY_BASE: i32 = 8;
 /// `oldRender`'s lift onto the rails.
 const RAIL_LIFT: f32 = 0.375;
+/// `OminousItemSpawnerRenderer`'s `TICKS_SCALING` and `ROTATION_SPEED`.
+const OMINOUS_GROW_TICKS: f32 = 50.0;
+const OMINOUS_SPIN_DEGREES: f32 = 40.0;
 /// `oldRender`'s slope scale: `atan(slope) * 73`.
 const SLOPE_DEGREES: f64 = 73.0;
 
@@ -236,6 +239,9 @@ fn push_entity(
             push_ground_item(out, renderer, e, pose, light(), outline);
         }
         kind if is_item_frame(kind) => item_frame(out, renderer, e, relative, light(), outline),
+        EntityKind::OminousItemSpawner => {
+            ominous_item_spawner(out, renderer, e, relative, partial, outline);
+        }
         _ if e.display.is_some() => {
             super::display::push(out, renderer, frame, e, position, partial, light(), outline);
         }
@@ -540,6 +546,32 @@ fn push_ground_item(
         light,
         overlay: NO_OVERLAY,
     });
+}
+
+/// `OminousItemSpawnerRenderer.submit`.
+fn ominous_item_spawner(
+    out: &mut NonLivingRenders,
+    renderer: &mut Renderer,
+    e: &NonLivingEntity,
+    relative: Vec3,
+    partial: f32,
+    outline_color: Option<u32>,
+) {
+    let Some(stack) = &e.item else {
+        return;
+    };
+    let age = e.tick_count as f32 + partial;
+    let pose = Mat4::from_translation(relative)
+        * Mat4::from_scale(Vec3::splat((age / OMINOUS_GROW_TICKS).min(1.0)))
+        * Mat4::from_rotation_y((age * OMINOUS_SPIN_DEGREES % 360.0).to_radians());
+    super::in_game::push_stack_cluster(
+        &mut out.items,
+        renderer,
+        stack,
+        pose,
+        LightLevels::FULL_BRIGHT,
+        outline_color,
+    );
 }
 
 /// `AbstractMinecartRenderer.submit`'s jitter: three bits of the id's seed

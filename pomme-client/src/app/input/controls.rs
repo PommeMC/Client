@@ -83,6 +83,10 @@ impl ToggleKeys {
         self.down.contains(&action)
     }
 
+    pub fn screen_open(&self) -> bool {
+        self.screen_open
+    }
+
     /// `KeyMapping.resetToggleKeys`.
     pub fn reset(&mut self) {
         self.down.clear();

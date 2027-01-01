@@ -8,6 +8,7 @@ use std::sync::Arc;
 use glam::{DVec3, dvec3};
 use pomme_block::BlockState;
 
+use crate::entity::display::argb_lerp;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::{self, CollisionContext, LocalBox};
 use crate::physics::collision::resolve_collision;
@@ -16,7 +17,7 @@ use crate::renderer::ParticleQuad;
 use crate::renderer::chunk::atlas::{AtlasRegion, AtlasUVMap};
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::{
-    BiomeClimate, Colormap, blend_color, dry_foliage_color, foliage_color, grass_color,
+    BiomeClimate, Colormap, blend_color, dry_foliage_color, foliage_color, grass_color, int_to_rgb,
     tint_sample_y,
 };
 use crate::renderer::pipelines::particle::MAX_PARTICLE_QUADS as MAX_PARTICLES;
@@ -76,6 +77,10 @@ enum Kind {
     /// (7 for the small one), opaque layer.
     Gust,
     SmallGust,
+    /// `FlyStraightTowardsParticle` (the `ominous_spawning`): no collision,
+    /// block light 15, a straight path to the point it was given, its color
+    /// fading to white, opaque.
+    FlyStraight,
     /// `DustParticle` over `DustParticleBase` (a `SingleQuadParticle`):
     /// collision physics, world-lit, an 8-frame animation by age, opaque
     /// layer, and a quad that grows over its first 1/32 of life.
@@ -215,22 +220,29 @@ impl Particle {
         p
     }
 
+    /// What the `BaseAshSmokeParticle` and `DustParticleBase` constructors
+    /// share.
+    fn ash(kind: Kind, pos: DVec3, vel: DVec3, frames: &[AtlasRegion; 8], scale: f32) -> Self {
+        let mut p = Self::base(kind, pos, vel);
+        p.friction = f64::from(0.96f32);
+        p.speed_up_when_y_blocked = true;
+        p.size *= 0.75 * scale;
+        p.set_sprite(&frames[0]);
+        p
+    }
+
     /// Vanilla `SmokeParticle` as `SmokeParticle.Provider` makes it (scale
     /// 1, or 2.5 for `LargeSmokeParticle`): `BaseAshSmokeParticle` over the
     /// 7-argument `Particle`
     /// constructor, its velocity scaled to 10% plus the spawn velocity.
     fn smoke(pos: DVec3, velocity: DVec3, frames: &[AtlasRegion; 8], scale: f32) -> Self {
         let vel = Self::jittered_velocity(DVec3::ZERO) * 0.1 + velocity;
-        let mut p = Self::base(Kind::Smoke, pos, vel);
+        let mut p = Self::ash(Kind::Smoke, pos, vel, frames, scale);
         p.gravity = f64::from(-0.1f32);
-        p.friction = f64::from(0.96f32);
-        p.speed_up_when_y_blocked = true;
         let grey = fastrand::f32() * 0.3;
         p.color = [grey; 3];
-        p.size *= 0.75 * scale;
         p.lifetime =
             ((8.0 / (f64::from(fastrand::f32()) * 0.8 + 0.2) * f64::from(scale)) as i32).max(1);
-        p.set_sprite(&frames[p.sprite_index(frames.len())]);
         p
     }
 
@@ -326,16 +338,21 @@ impl Particle {
         p
     }
 
-    /// Vanilla `NautilusProvider`: starts `vel` away from `pos`, where it
-    /// flies to.
-    fn fly_towards(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
-        let mut p = Self::base(Kind::FlyTowards, pos + vel, vel);
+    /// A particle that starts `offset` away from `pos`, where it flies to.
+    fn flying_to(kind: Kind, pos: DVec3, offset: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::base(kind, pos + offset, offset);
         p.start = pos;
         p.size = 0.1 * (fastrand::f32() * 0.5 + 0.2);
+        p.set_sprite(region);
+        p
+    }
+
+    /// Vanilla `NautilusProvider`.
+    fn fly_towards(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::flying_to(Kind::FlyTowards, pos, vel, region);
         let brightness = fastrand::f32() * 0.6 + 0.4;
         p.color = [0.9 * brightness, 0.9 * brightness, brightness];
         p.lifetime = (fastrand::f32() * 10.0) as i32 + 30;
-        p.set_sprite(region);
         p
     }
 
@@ -348,6 +365,26 @@ impl Particle {
         let mut at = self.start + self.vel * f64::from(remaining);
         at.y -= f64::from(sag * 1.2);
         at
+    }
+
+    /// Vanilla `OminousSpawnProvider`.
+    fn fly_straight(pos: DVec3, vel: DVec3, region: &AtlasRegion) -> Self {
+        let mut p = Self::flying_to(Kind::FlyStraight, pos, vel, region);
+        p.size *= fastrand::f32() * 2.0 + 3.0;
+        p.lifetime = (fastrand::f32() * 5.0) as i32 + 25;
+        p
+    }
+
+    /// `FlyStraightTowardsParticle.tick`.
+    fn tick_fly_straight(&mut self) {
+        self.age += 1;
+        let progress = self.age as f32 / self.lifetime as f32;
+        self.pos = self.start + self.vel * f64::from(1.0 - progress);
+        self.color = int_to_rgb(argb_lerp(
+            progress,
+            OMINOUS_SPAWN_START_COLOR,
+            OMINOUS_SPAWN_END_COLOR,
+        ));
     }
 
     /// Vanilla `DragonBreathParticle` as `DragonBreathParticle.Provider` makes
@@ -370,27 +407,22 @@ impl Particle {
         p
     }
 
-    /// Vanilla `DustParticle` as `DustParticle.Provider` makes it:
-    /// `DustParticleBase` over the 7-argument `Particle` constructor, its
-    /// velocity scaled to 10%, a scaled quad size and lifetime, and its
-    /// colour randomized once from the RGB24 input.
-    fn dust(pos: DVec3, color_rgb: u32, scale: f32, frames: &[AtlasRegion; 8]) -> Self {
+    /// Vanilla `DustParticle` over `DustParticleBase`, `color` in RGB24. Unlike
+    /// smoke, the spawn velocity is scaled down with the jitter.
+    fn dust(
+        pos: DVec3,
+        velocity: DVec3,
+        color: i32,
+        scale: f32,
+        frames: &[AtlasRegion; 8],
+    ) -> Self {
         let scale = scale.clamp(0.01, 4.0);
-        let mut p = Self::base(Kind::Dust, pos, Self::jittered_velocity(DVec3::ZERO) * 0.1);
-        p.friction = f64::from(0.96f32);
-        p.speed_up_when_y_blocked = true;
-        p.size *= 0.75 * scale;
+        let vel = Self::jittered_velocity(velocity) * f64::from(0.1f32);
+        let mut p = Self::ash(Kind::Dust, pos, vel, frames, scale);
         let base_lifetime = (8.0 / (fastrand::f64() * 0.8 + 0.2)) as i32;
         p.lifetime = (base_lifetime as f32 * scale).max(1.0) as i32;
-        p.set_sprite(&frames[p.sprite_index(frames.len())]);
         let factor = fastrand::f32() * 0.4 + 0.6;
-        let channel = |shift: u32| ((color_rgb >> shift) & 0xFF) as f32 / 255.0;
-        let randomize = |value: f32| (fastrand::f32() * 0.2 + 0.8) * value * factor;
-        p.color = [
-            randomize(channel(16)),
-            randomize(channel(8)),
-            randomize(channel(0)),
-        ];
+        p.color = int_to_rgb(color).map(|c| (fastrand::f32() * 0.2 + 0.8) * c * factor);
         p
     }
 
@@ -438,7 +470,8 @@ impl Particle {
             | Kind::Bubble
             | Kind::Gust
             | Kind::SmallGust
-            | Kind::FlyTowards => self.size,
+            | Kind::FlyTowards
+            | Kind::FlyStraight => self.size,
         }
     }
 
@@ -454,6 +487,7 @@ impl Particle {
             | Kind::Bubble
             | Kind::DragonBreath
             | Kind::FlyTowards
+            | Kind::FlyStraight
             | Kind::Dust => {
                 let at = self.pos.floor().as_ivec3();
                 let loaded = world
@@ -481,6 +515,7 @@ impl Particle {
         let emission = match self.kind {
             Kind::Flame => (self.age as f32 + partial_tick) / self.lifetime as f32,
             Kind::FlyTowards => (self.age as f32 / self.lifetime as f32).powi(4),
+            Kind::FlyStraight => 1.0,
             _ => return levels.lane(),
         };
         let emitted = (emission.clamp(0.0, 1.0) * SMOOTH_LIGHT_MAX).trunc();
@@ -554,6 +589,10 @@ impl Particle {
                 self.pos = self.fly_towards_pos();
                 return true;
             }
+            Kind::FlyStraight => {
+                self.tick_fly_straight();
+                return true;
+            }
             _ => {}
         }
         self.age += 1;
@@ -574,7 +613,8 @@ impl Particle {
             | Kind::DragonBreath
             | Kind::Gust
             | Kind::SmallGust
-            | Kind::FlyTowards => {}
+            | Kind::FlyTowards
+            | Kind::FlyStraight => {}
         }
         if self.speed_up_when_y_blocked {
             self.speed_up_when_level();
@@ -592,7 +632,8 @@ impl Particle {
             | Kind::DragonBreath
             | Kind::Gust
             | Kind::SmallGust
-            | Kind::FlyTowards => {}
+            | Kind::FlyTowards
+            | Kind::FlyStraight => {}
             // `BaseAshSmokeParticle.tick`, `DustParticleBase.tick`:
             // `setSpriteFromAge`.
             Kind::Smoke | Kind::Poof | Kind::Dust => {
@@ -747,6 +788,16 @@ pub const FLAME_SPRITE: &str = "particle/flame";
 /// `assets/minecraft/particles/crit.json`'s only texture.
 pub const CRIT_SPRITE: &str = "particle/critical_hit";
 
+/// `assets/minecraft/particles/soul_fire_flame.json`'s only texture.
+pub const SOUL_FIRE_FLAME_SPRITE: &str = "particle/soul_fire_flame";
+
+/// `assets/minecraft/particles/ominous_spawning.json`'s only texture.
+pub const OMINOUS_SPAWNING_SPRITE: &str = "particle/ominous_spawning";
+
+/// `OminousSpawnProvider`'s colors.
+const OMINOUS_SPAWN_START_COLOR: i32 = -12210434;
+const OMINOUS_SPAWN_END_COLOR: i32 = -1;
+
 /// Every sprite a particle animation samples, for the atlas to pack: a set
 /// missing here draws as nothing.
 pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
@@ -756,6 +807,8 @@ pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
         &EXPLOSION_SPRITES,
         &[NAUTILUS_SPRITE],
         &[FLAME_SPRITE],
+        &[SOUL_FIRE_FLAME_SPRITE],
+        &[OMINOUS_SPAWNING_SPRITE],
         &[CRIT_SPRITE],
         &[BUBBLE_SPRITE],
         &DRAGON_BREATH_SPRITES,
@@ -771,11 +824,13 @@ pub fn atlas_sprites<'a>() -> impl Iterator<Item = &'a str> {
 #[derive(Clone, Copy)]
 struct ParticleSprites {
     end_rod: [AtlasRegion; 8],
-    /// `smoke` and `poof`.
+    /// `smoke`, `poof` and `dust`.
     generic: [AtlasRegion; 8],
     explosion: [AtlasRegion; 16],
     nautilus: AtlasRegion,
     flame: AtlasRegion,
+    soul_fire_flame: AtlasRegion,
+    ominous_spawning: AtlasRegion,
     crit: AtlasRegion,
     bubble: AtlasRegion,
     dragon_breath: [AtlasRegion; 3],
@@ -944,6 +999,11 @@ pub enum ServerParticleKind {
     LargeSmoke,
     /// `ParticleTypes.FLAME`.
     Flame,
+    /// `ParticleTypes.SOUL_FIRE_FLAME`.
+    SoulFireFlame,
+    /// `ParticleTypes.OMINOUS_SPAWNING`: its speed is the offset it flies in
+    /// from.
+    OminousSpawning,
     /// `ParticleTypes.CRIT`.
     Crit,
     /// `ParticleTypes.EXPLOSION`: its x speed is the particle's size.
@@ -956,6 +1016,11 @@ pub enum ServerParticleKind {
     Bubble,
     /// `ParticleTypes.DRAGON_BREATH`, with its `PowerParticleOption.power`.
     DragonBreath(f32),
+    /// `ParticleTypes.DUST`, with its `DustParticleOptions`.
+    Dust {
+        color: i32,
+        scale: f32,
+    },
     /// `ParticleTypes.GUST`.
     Gust,
     /// `ParticleTypes.SMALL_GUST`.
@@ -967,6 +1032,16 @@ pub enum ServerParticleKind {
 }
 
 impl ServerParticleKind {
+    /// `DustParticleOptions.REDSTONE`.
+    pub(crate) const REDSTONE: Self = Self::redstone_dust(1.0);
+
+    pub(crate) const fn redstone_dust(scale: f32) -> Self {
+        Self::Dust {
+            color: 0x00FF_0000,
+            scale,
+        }
+    }
+
     /// Maps a particle registry id (`ParticleTypes` registration order in the
     /// 26.3 reference; ids shift between versions), with default options.
     pub fn from_id(id: u32) -> Option<Self> {
@@ -974,6 +1049,7 @@ impl ServerParticleKind {
             3 => Some(Self::Bubble),
             13 => Some(Self::Crit),
             15 => Some(Self::DragonBreath(1.0)),
+            21 => Some(Self::REDSTONE),
             27 => Some(Self::EndRod),
             29 => Some(Self::ExplosionEmitter),
             30 => Some(Self::Explosion),
@@ -984,6 +1060,8 @@ impl ServerParticleKind {
             65 => Some(Self::LargeSmoke),
             69 => Some(Self::Poof),
             39 => Some(Self::Flame),
+            50 => Some(Self::SoulFireFlame),
+            122 => Some(Self::OminousSpawning),
             72 => Some(Self::Smoke),
             85 => Some(Self::Nautilus),
             _ => None,
@@ -997,11 +1075,14 @@ impl ServerParticleKind {
             | Self::Smoke
             | Self::LargeSmoke
             | Self::Flame
+            | Self::SoulFireFlame
             | Self::Crit
             | Self::Bubble
             | Self::DragonBreath(_)
+            | Self::Dust { .. }
             | Self::SmallGust
             | Self::Nautilus => false,
+            Self::OminousSpawning => true,
             // `ParticleTypes.register("gust", true)`.
             Self::Gust | Self::GustEmitterLarge | Self::GustEmitterSmall => true,
             // `ParticleTypes.register("poof", true)`.
@@ -1067,6 +1148,8 @@ impl ParticleStore {
             explosion: EXPLOSION_SPRITES.map(|k| uv_map.get_region(k)),
             nautilus: uv_map.get_region(NAUTILUS_SPRITE),
             flame: uv_map.get_region(FLAME_SPRITE),
+            soul_fire_flame: uv_map.get_region(SOUL_FIRE_FLAME_SPRITE),
+            ominous_spawning: uv_map.get_region(OMINOUS_SPAWNING_SPRITE),
             crit: uv_map.get_region(CRIT_SPRITE),
             bubble: uv_map.get_region(BUBBLE_SPRITE),
             dragon_breath: DRAGON_BREATH_SPRITES.map(|k| uv_map.get_region(k)),
@@ -1141,15 +1224,6 @@ impl ParticleStore {
         }
     }
 
-    /// Vanilla `ClientLevel.addParticle` of a `minecraft:dust` particle
-    /// (`DustParticle.Provider`), culled past 32 blocks from the camera.
-    pub fn add_dust_particle(&mut self, pos: DVec3, color_rgb: u32, scale: f32, camera_pos: DVec3) {
-        if beyond_particle_range(camera_pos, pos) {
-            return;
-        }
-        self.push(Particle::dust(pos, color_rgb, scale, &self.sprites.generic));
-    }
-
     /// Vanilla `ClientLevel.addParticle` of a `minecraft:block` particle
     /// (`TerrainParticle.Provider`) with zero speed, tinted at the block
     /// containing `pos`.
@@ -1210,7 +1284,7 @@ impl ParticleStore {
             let tint = match faces.tint {
                 Tint::Redstone => block_state_data.redstone_wire_rgb(),
                 Tint::Stem => block_state_data.stem_rgb(),
-                Tint::Constant(color) => crate::renderer::chunk::mesher::int_to_rgb(color as i32),
+                Tint::Constant(color) => int_to_rgb(color as i32),
                 _ => self.blend_tint(
                     faces.tint,
                     state,
@@ -1393,10 +1467,13 @@ impl ParticleStore {
         }
     }
 
-    /// `BaseSpawner.clientTick`'s and `LevelEventHandler` case 2004's pair of
-    /// smoke and flame at `pos`.
+    /// `BaseSpawner.clientTick`'s pair of smoke and flame at `pos`.
     pub fn add_spawner_particles(&mut self, pos: DVec3, camera_pos: DVec3) {
-        for kind in [ServerParticleKind::Smoke, ServerParticleKind::Flame] {
+        self.add_smoke_and(ServerParticleKind::Flame, pos, camera_pos);
+    }
+
+    pub fn add_smoke_and(&mut self, flame: ServerParticleKind, pos: DVec3, camera_pos: DVec3) {
+        for kind in [ServerParticleKind::Smoke, flame] {
             self.add_server_particle(kind, false, pos, DVec3::ZERO, camera_pos);
         }
     }
@@ -1431,6 +1508,14 @@ impl ParticleStore {
                 LARGE_SMOKE_SCALE,
             )),
             ServerParticleKind::Flame => self.push(Particle::flame(pos, vel, &self.sprites.flame)),
+            ServerParticleKind::SoulFireFlame => {
+                self.push(Particle::flame(pos, vel, &self.sprites.soul_fire_flame))
+            }
+            ServerParticleKind::OminousSpawning => self.push(Particle::fly_straight(
+                pos,
+                vel,
+                &self.sprites.ominous_spawning,
+            )),
             ServerParticleKind::Crit => self.push(Particle::crit(pos, vel, &self.sprites.crit)),
             ServerParticleKind::Gust => self.push(Particle::gust(pos, false, &self.sprites.gust)),
             ServerParticleKind::SmallGust => {
@@ -1445,6 +1530,13 @@ impl ParticleStore {
             ServerParticleKind::Bubble => {
                 self.push(Particle::bubble(pos, vel, &self.sprites.bubble))
             }
+            ServerParticleKind::Dust { color, scale } => self.push(Particle::dust(
+                pos,
+                vel,
+                color,
+                scale,
+                &self.sprites.generic,
+            )),
             ServerParticleKind::DragonBreath(power) => self.push(Particle::dragon_breath(
                 pos,
                 vel,
@@ -1621,7 +1713,6 @@ impl ParticleStore {
 
 #[cfg(test)]
 impl ParticleStore {
-    /// A store with fallback sprites and colormaps, for animation tests.
     pub(crate) fn for_tests() -> Self {
         let colormap = || Arc::new(Colormap::fallback());
         Self::new(
@@ -1632,28 +1723,12 @@ impl ParticleStore {
         )
     }
 
-    /// Particles spawned this tick and not yet moved into the live list.
-    pub(crate) fn pending_for_tests(&self) -> &[Particle] {
-        &self.pending
-    }
-}
-
-#[cfg(test)]
-impl Particle {
-    pub(crate) fn is_dust_for_tests(&self) -> bool {
-        matches!(self.kind, Kind::Dust)
-    }
-
-    pub(crate) fn pos_for_tests(&self) -> DVec3 {
-        self.pos
-    }
-
-    pub(crate) fn size_for_tests(&self) -> f32 {
-        self.size
-    }
-
-    pub(crate) fn color_for_tests(&self) -> [f32; 3] {
-        self.color
+    /// The position, color and size of each dust particle waiting to go live.
+    pub(crate) fn pending_dust(&self) -> impl Iterator<Item = (DVec3, [f32; 3], f32)> {
+        self.pending
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Dust))
+            .map(|p| (p.pos, p.color, p.size))
     }
 }
 
@@ -1758,12 +1833,30 @@ mod tests {
             explosion: numbered_frames(),
             nautilus: AtlasRegion::UNIT,
             flame: AtlasRegion::UNIT,
+            soul_fire_flame: AtlasRegion::UNIT,
+            ominous_spawning: AtlasRegion::UNIT,
             crit: AtlasRegion::UNIT,
             bubble: AtlasRegion::UNIT,
             dragon_breath: numbered_frames(),
             gust: numbered_frames(),
             small_gust: numbered_frames(),
         }
+    }
+
+    #[test]
+    fn an_ominous_spawning_particle_flies_straight_fading_to_white() {
+        let chunks = ChunkStore::new(8);
+        let sprites = sprites();
+        let end = DVec3::new(0.5, 64.0, 0.5);
+        let offset = DVec3::new(0.4, -0.2, 0.6);
+        let mut p = Particle::fly_straight(end, offset, &sprites.ominous_spawning);
+        assert_eq!(p.pos, end + offset);
+        assert!((25..30).contains(&p.lifetime));
+        assert!(p.tick(&chunks, BlockStateTable::native(), &sprites));
+        assert!(p.color[0] < 0.35);
+        while p.tick(&chunks, BlockStateTable::native(), &sprites) {}
+        assert_eq!(p.pos, end);
+        assert_eq!(p.color, [1.0; 3]);
     }
 
     #[test]
@@ -2059,6 +2152,7 @@ mod tests {
             ("explosion_emitter", ServerParticleKind::ExplosionEmitter),
             ("bubble", ServerParticleKind::Bubble),
             ("dragon_breath", ServerParticleKind::DragonBreath(1.0)),
+            ("dust", ServerParticleKind::REDSTONE),
             ("gust", ServerParticleKind::Gust),
             ("small_gust", ServerParticleKind::SmallGust),
             ("gust_emitter_large", ServerParticleKind::GustEmitterLarge),
@@ -2207,14 +2301,14 @@ mod tests {
         assert!((blocked.vel.x - 0.01 * 1.1 * f64::from(0.96f32)).abs() < 1e-12);
     }
 
-    /// `DustParticleBase`/`DustParticle`: scaled quad and lifetime, jittered
-    /// velocity at 10%, 0.96 friction, collision physics, and one random
-    /// colour multiplier per RGB channel.
+    fn red_dust(pos: DVec3, scale: f32) -> Particle {
+        Particle::dust(pos, DVec3::ZERO, 0x00FF_0000, scale, &numbered_frames())
+    }
+
     #[test]
     fn dust_takes_the_redstone_dust_constructor_values() {
-        let frames = numbered_frames();
         for _ in 0..200 {
-            let p = Particle::dust(DVec3::ZERO, 0x00FF_0000, 1.0, &frames);
+            let p = red_dust(DVec3::ZERO, 1.0);
             assert!(matches!(p.kind, Kind::Dust) && !p.kind.translucent());
             assert_eq!(p.friction, f64::from(0.96f32));
             assert!(p.speed_up_when_y_blocked);
@@ -2229,14 +2323,14 @@ mod tests {
             let reach = 0.45 * 0.4 * 0.1;
             assert!(p.vel.x.abs() <= reach && p.vel.z.abs() <= reach);
             assert!((p.vel.y - 0.01).abs() <= reach);
-            assert_eq!(p.u0, frames[0].u_min);
+            assert_eq!(p.u0, 0.0);
         }
 
         // `ScalableParticleOptionsBase` clamps the scale to 0.01..=4.0.
-        let tiny = Particle::dust(DVec3::ZERO, 0x00FF_0000, 0.0, &frames);
+        let tiny = red_dust(DVec3::ZERO, 0.0);
         assert_eq!(tiny.lifetime, 1);
         assert!(tiny.size <= 0.1 * 2.0 * 0.75 * 0.01);
-        let huge = Particle::dust(DVec3::ZERO, 0x00FF_0000, 100.0, &frames);
+        let huge = red_dust(DVec3::ZERO, 100.0);
         assert!(huge.lifetime >= 32, "{}", huge.lifetime);
         assert!(huge.size <= 0.1 * 2.0 * 0.75 * 4.0);
     }
@@ -2246,7 +2340,7 @@ mod tests {
         let chunks = ChunkStore::new(8);
         let table = BlockStateTable::native();
         let sprites = sprites();
-        let mut p = Particle::dust(DVec3::ZERO, 0x00FF_0000, 1.0, &sprites.generic);
+        let mut p = red_dust(DVec3::ZERO, 1.0);
         p.lifetime = 16;
         for age in 1..=16 {
             assert!(p.tick(&chunks, table, &sprites));
@@ -2254,13 +2348,13 @@ mod tests {
         }
         assert!(!p.tick(&chunks, table, &sprites));
 
-        let mut growth = Particle::dust(DVec3::ZERO, 0x00FF_0000, 1.0, &sprites.generic);
+        let mut growth = red_dust(DVec3::ZERO, 1.0);
         (growth.size, growth.lifetime, growth.age) = (0.2, 32, 0);
         assert_eq!(growth.quad_size(0.0), 0.0);
         assert_eq!(growth.quad_size(0.5), 0.1);
         assert_eq!(growth.quad_size(1.0), 0.2);
 
-        let mut moving = Particle::dust(dvec3(0.5, 64.0, 0.5), 0x00FF_0000, 1.0, &sprites.generic);
+        let mut moving = red_dust(dvec3(0.5, 64.0, 0.5), 1.0);
         moving.lifetime = 100;
         moving.vel = dvec3(0.01, 0.0, 0.0);
         assert!(moving.tick(&chunks, table, &sprites));
@@ -2275,25 +2369,17 @@ mod tests {
             chunks: &chunks,
             table: BlockStateTable::native(),
         };
-        let dust = Particle::dust(
-            DVec3::new(0.5, 64.0, 0.5),
-            0x00FF_0000,
-            1.0,
-            &numbered_frames(),
-        );
+        let dust = red_dust(dvec3(0.5, 64.0, 0.5), 1.0);
         assert_eq!(dust.light(&world), LightLevels::new(15, 0));
     }
 
     #[test]
-    fn dust_store_culls_past_thirty_two_blocks() {
+    fn dust_is_culled_past_thirty_two_blocks() {
         let mut store = ParticleStore::for_tests();
-        let pos = dvec3(0.5, 64.0, 0.5);
-        let far = pos + dvec3(33.0, 0.0, 0.0);
-        let near = pos + dvec3(0.1, 0.0, 0.0);
-        store.add_dust_particle(pos, 0x00FF_0000, 1.0, far);
-        assert!(store.pending_for_tests().is_empty());
-        store.add_dust_particle(pos, 0x00FF_0000, 1.0, near);
-        assert_eq!(store.pending_for_tests().len(), 1);
-        assert!(store.pending_for_tests()[0].is_dust_for_tests());
+        let dust = ServerParticleKind::REDSTONE;
+        for (away, spawned) in [(33.0, 0), (31.0, 1)] {
+            store.add_server_particle(dust, false, DVec3::X * away, DVec3::ZERO, DVec3::ZERO);
+            assert_eq!(store.pending_dust().count(), spawned);
+        }
     }
 }

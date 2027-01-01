@@ -128,12 +128,21 @@ impl BlockOverlayPipeline {
         anchor: glam::DVec3,
         stage: u32,
         block_entity_vertices: Vec<OverlayVertex>,
+        with_block_model: bool,
     ) {
-        let vertices = if block_entity_vertices.is_empty() {
+        let mut vertices = if with_block_model || block_entity_vertices.is_empty() {
             build_overlay_vertices(registry, state, block_pos, anchor)
         } else {
-            block_entity_vertices
+            Vec::new()
         };
+        vertices.extend(block_entity_vertices);
+        if vertices.len() > MAX_OVERLAY_VERTS {
+            tracing::warn!(
+                "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
+                vertices.len()
+            );
+            vertices.truncate(MAX_OVERLAY_VERTS);
+        }
         if vertices.is_empty() {
             return;
         }
@@ -223,13 +232,6 @@ fn build_overlay_vertices(
         }
     }
 
-    if verts.len() > MAX_OVERLAY_VERTS {
-        tracing::warn!(
-            "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
-            verts.len()
-        );
-        verts.truncate(MAX_OVERLAY_VERTS);
-    }
     verts
 }
 
@@ -296,20 +298,8 @@ fn push_face(
 fn project_crack_uv(world: Vec3, dir: Direction) -> [f32; 2] {
     let mut p = Quat::from_rotation_y(PI) * world;
     p = Quat::from_rotation_x(-FRAC_PI_2) * p;
-    p = face_rotation(dir) * p;
+    p = dir.rotation() * p;
     [-p.x, -p.y]
-}
-
-/// `Direction.getRotation()` (Direction.java:157).
-fn face_rotation(dir: Direction) -> Quat {
-    match dir {
-        Direction::Down => Quat::from_rotation_x(PI),
-        Direction::Up => Quat::IDENTITY,
-        Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
-        Direction::South => Quat::from_rotation_x(FRAC_PI_2),
-        Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
-        Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
-    }
 }
 
 fn load_destroy_atlas(
@@ -394,7 +384,42 @@ fn create_pipeline(
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::BlockEntityKind;
+
     use super::*;
+    use crate::renderer::chunk::block_lighter::LightLevels;
+    use crate::renderer::pipelines::block_entity::{BlockEntityRenderInfo, crumbling};
+
+    #[test]
+    fn the_bell_s_cracks_stay_on_the_bell() {
+        let info = BlockEntityRenderInfo {
+            pos: BlockPos::new(10, 4, -3),
+            kind: BlockEntityKind::Bell,
+            yaw: 0.0,
+            variant: 0,
+            lid_open: 0.0,
+            light: LightLevels::FULL_BRIGHT,
+            placement: None,
+            banner: None,
+            skull_animation: None,
+            head_skin: None,
+            conduit: None,
+            pot: None,
+            bell_rotation: Some(Vec3::ZERO),
+        };
+        let anchor = glam::DVec3::new(8.0, 0.0, 0.0);
+        let verts = crumbling(&info, anchor);
+        let corner = (info.pos.corner() - anchor).as_vec3();
+
+        assert!(!verts.is_empty());
+        for vertex in verts {
+            let local = Vec3::from_array(vertex.position) - corner;
+            assert!(
+                local.min_element() >= 0.0 && local.max_element() <= 1.0,
+                "{local}"
+            );
+        }
+    }
 
     #[test]
     fn randomized_model_offset_moves_destroy_overlay_with_bamboo() {
