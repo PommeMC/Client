@@ -522,6 +522,10 @@ fn particle_kind(r: &mut Reader) -> DecodeResult<Option<ServerParticleKind>> {
         Some(ServerParticleKind::DragonBreath(_)) => {
             Some(ServerParticleKind::DragonBreath(value.f32()?))
         }
+        Some(ServerParticleKind::Dust { .. }) => Some(ServerParticleKind::Dust {
+            color: value.i32()?,
+            scale: value.f32()?,
+        }),
         kind => kind,
     })
 }

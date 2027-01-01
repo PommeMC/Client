@@ -4,12 +4,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::assets::load_resource_image;
 use crate::player::default_skin;
+use crate::renderer::pipelines::block_entity::{BANNER_PATTERN_DIR, entity_texture_ids};
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, packing, rhi, shader, util};
 use crate::resources::pack_resources::{POMME_ICON, POMME_ICONS_FONT, POMME_UI_FONT};
 use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
 use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphInfo, GlyphMap};
 use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
 use crate::world::block::item_model::ItemHolder;
+use crate::world::block::model::TextureId;
 
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
@@ -2684,7 +2686,8 @@ pub enum SpriteId {
     LocatorDotDefault2,
     LocatorDotDefault3,
     LocatorDotBowtie,
-    LocatorDotMissing,
+    /// Stands in for a sprite the server names and no pack has.
+    Missing,
     LocatorArrowUp0,
     LocatorArrowUp1,
     LocatorArrowDown0,
@@ -2732,6 +2735,19 @@ pub enum SpriteId {
     StonecutterRecipe,
     StonecutterRecipeHighlighted,
     StonecutterRecipeSelected,
+    LoomBackground,
+    LoomError,
+    LoomPattern,
+    LoomPatternHighlighted,
+    LoomPatternSelected,
+    LoomScroller,
+    LoomScrollerDisabled,
+    LoomBannerSlot,
+    LoomDyeSlot,
+    LoomPatternSlot,
+    /// `entity/banner/banner_base`, the flag under its patterns.
+    BannerFlag,
+    BannerPattern(TextureId),
     VillagerBackground,
     VillagerOutOfStock,
     VillagerXpBarBackground,
@@ -3541,6 +3557,56 @@ fn build_sprite_atlas(
         (
             SpriteId::BeaconCancel,
             resource_id!("minecraft:textures/gui/sprites/container/beacon/cancel.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomError,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPattern,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternSelected,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern_selected.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomScrollerDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/scroller_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomBannerSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/banner.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomDyeSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/dye.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/banner_pattern.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BannerFlag,
+            resource_id!("minecraft:textures/entity/banner/banner_base.png"),
             0.0,
         ),
         (
@@ -4499,8 +4565,12 @@ fn build_sprite_atlas(
                 ),
             ]
         });
+    let banner_patterns = entity_texture_ids(resources, BANNER_PATTERN_DIR)
+        .into_iter()
+        .map(|(asset, id)| (SpriteId::BannerPattern(TextureId::intern(&asset)), id, 0.0));
     for (id, asset_key, border) in sprites
         .into_iter()
+        .chain(banner_patterns)
         .chain(effect_icons)
         .chain(boss_bar_sprites)
         .chain(sign_sprites)
@@ -4631,14 +4701,7 @@ fn build_sprite_atlas(
         }
     }
 
-    // Placeholder for unknown waypoint styles (vanilla shows missingno).
-    images.push((
-        SpriteId::LocatorDotMissing,
-        vec![255, 0, 255, 255],
-        1,
-        1,
-        0.0,
-    ));
+    images.push((SpriteId::Missing, vec![255, 0, 255, 255], 1, 1, 0.0));
 
     // Container backgrounds live in a 256x256 atlas; crop out the used region
     // from texel `src` (vanilla's blit `u`, `v`).
@@ -4758,6 +4821,13 @@ fn build_sprite_atlas(
         (
             SpriteId::StonecutterBackground,
             resource_id!("minecraft:textures/gui/container/stonecutter.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::LoomBackground,
+            resource_id!("minecraft:textures/gui/container/loom.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,

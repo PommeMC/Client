@@ -2,14 +2,15 @@ use std::collections::HashMap;
 use std::f32::consts::PI;
 
 use glam::{Mat4, Vec3};
-use pomme_item::components::ProvidesPotteryPattern;
+use pomme_item::components::{DirectBannerPattern, ProvidesPotteryPattern};
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::{BlockEntityKind, ItemKind};
-use pomme_registry::data::DecoratedPotPatternKey;
-use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
+use pomme_registry::data::{BannerPatternKind, BannerPatternKindKey, DecoratedPotPatternKey};
+use pomme_registry::{DataRegistry, DataRegistryKey, Holder, Identifier};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::lang;
 use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::movement::mth_sin;
@@ -858,8 +859,8 @@ pub struct BannerLayer {
 }
 
 /// `BannerBlockEntity.loadAdditional`'s `patterns`: each layer's pattern a
-/// synced `banner_pattern` entry by name or one sent inline, at most the 16
-/// `BannerRenderer` draws. A layer that doesn't resolve is skipped.
+/// synced `banner_pattern` entry by name or one sent inline, at most the
+/// [`MAX_BANNER_LAYERS`] drawn. A layer that doesn't resolve is skipped.
 // TODO: servers before 1.20.5 send `Patterns` with short codes and dye ids,
 // which `net::translate` doesn't rewrite yet, so those banners show plain.
 pub fn banner_layers(
@@ -886,11 +887,58 @@ pub fn banner_layers(
                 color: DYE_COLOR_NAMES.iter().position(|&n| n == color)? as u8,
             })
         })
-        .take(16)
+        .take(MAX_BANNER_LAYERS)
         .collect()
 }
 
-const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+pub(crate) const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+/// `BannerRenderer.submitPatterns` stops after this many layers.
+pub(crate) const MAX_BANNER_LAYERS: usize = 16;
+
+/// A synced `banner_pattern` entry's `asset_id`.
+pub(crate) fn banner_pattern_asset(entry: &NbtCompound) -> Identifier {
+    let asset_id = entry.string("asset_id").map(|id| id.to_string());
+    Identifier::new(asset_id.unwrap_or_default())
+}
+
+/// The `asset_id` of a banner item's `pattern`, a reference looked up in
+/// `assets` ([`banner_pattern_assets`]).
+pub(crate) fn banner_layer_asset<'a>(
+    pattern: &'a Holder<BannerPatternKind, DirectBannerPattern>,
+    assets: &'a [Identifier],
+) -> Option<&'a Identifier> {
+    match pattern {
+        Holder::Reference(entry) => assets.get(entry.protocol_id() as usize),
+        Holder::Direct(direct) => Some(&direct.asset_id),
+    }
+}
+
+/// The `translation_key` the game's own pattern `id` has.
+pub(crate) fn banner_pattern_translation_key(id: &Identifier) -> String {
+    format!("block.{}.banner.{}", id.namespace(), id.path())
+}
+
+pub(crate) fn banner_pattern_entry_key(entry: &NbtCompound) -> Option<String> {
+    entry.string("translation_key").map(|key| key.to_string())
+}
+
+/// `BannerPatternLayers.Layer.description`.
+pub(crate) fn banner_layer_description(translation_key: &str, color: &str) -> String {
+    let key = format!("{translation_key}.{color}");
+    lang::translate(&key).map_or_else(|| key.clone(), str::to_owned)
+}
+
+/// Each banner pattern's `asset_id`, by protocol id; the game's own where
+/// the server syncs no registry.
+pub fn banner_pattern_assets(registries: &RegistryHolder) -> Vec<Identifier> {
+    match registries.get(&BANNER_PATTERN_REGISTRY.into()) {
+        Some(registry) => registry.map.values().map(banner_pattern_asset).collect(),
+        None => BannerPatternKindKey::ALL
+            .iter()
+            .map(|key| key.clone().into_ident())
+            .collect(),
+    }
+}
 
 /// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
 /// about the block's center to face `facing`.

@@ -1437,7 +1437,7 @@ fn locator_dot_sprite(style: WaypointStyleId, index: usize) -> SpriteId {
                 DEFAULT[(index - 1).min(3)]
             }
         }
-        WaypointStyleId::Missing => SpriteId::LocatorDotMissing,
+        WaypointStyleId::Missing => SpriteId::Missing,
     }
 }
 

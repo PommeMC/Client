@@ -40,8 +40,8 @@ pub struct ContainerResult {
 }
 
 impl ContainerResult {
-    /// A frame whose click went to one of the screen's own widgets.
-    pub fn without_gesture(hovered: Option<u16>) -> Self {
+    /// For a press a menu button took, which clicks no slot.
+    pub fn consumed(hovered: Option<u16>) -> Self {
         Self {
             clicked_outside: false,
             ops: Vec::new(),
@@ -90,6 +90,174 @@ pub struct WidgetKeys {
     /// Enter, Space or the keypad's Enter: `AbstractButton.keyPressed`'s
     /// selection keys.
     pub select: bool,
+}
+
+impl ContainerInput {
+    fn any_pressed(&self) -> bool {
+        self.left_pressed || self.right_pressed || self.mouse_pressed
+    }
+}
+
+/// The scrolled grid of menu buttons the stonecutter and the loom list their
+/// choices in, in GUI units.
+pub struct ScrollGrid {
+    pub origin: (f32, f32),
+    pub cell: (f32, f32),
+    pub rows: usize,
+    /// The top of the scroller at rest.
+    pub scroller_y: f32,
+    pub track_height: f32,
+}
+
+impl ScrollGrid {
+    const COLUMNS: usize = 4;
+    const SCROLLER_X: f32 = 119.0;
+    const SCROLLER_SIZE: (f32, f32) = (12.0, 15.0);
+    /// Where `mouseClicked` takes hold of the scroller, above its track.
+    const GRAB_Y: f32 = 9.0;
+
+    pub fn shown(&self) -> usize {
+        Self::COLUMNS * self.rows
+    }
+
+    pub fn offscreen_rows(&self, count: usize) -> usize {
+        count.div_ceil(Self::COLUMNS).saturating_sub(self.rows)
+    }
+
+    /// The `[x, y, w, h]` of the cell `pos` places from the first shown.
+    pub fn cell(&self, pos: usize) -> [f32; 4] {
+        let (w, h) = self.cell;
+        [
+            self.origin.0 + (pos % Self::COLUMNS) as f32 * w,
+            self.origin.1 + (pos / Self::COLUMNS) as f32 * h,
+            w,
+            h,
+        ]
+    }
+
+    /// The scroller's track from `y` down.
+    fn track(&self, y: f32) -> [f32; 4] {
+        [
+            Self::SCROLLER_X,
+            y,
+            Self::SCROLLER_SIZE.0,
+            self.track_height,
+        ]
+    }
+
+    pub fn track_holds(&self, panel: &Panel, cursor: (f32, f32)) -> bool {
+        panel.holds(cursor, self.track(self.scroller_y))
+    }
+}
+
+#[derive(Default)]
+pub struct GridScroll {
+    /// `scrollOffs`, 0 to 1.
+    offs: f32,
+    start_row: usize,
+    held: bool,
+}
+
+impl GridScroll {
+    pub fn reset(&mut self) {
+        self.offs = 0.0;
+        self.start_row = 0;
+    }
+
+    pub fn first(&self) -> usize {
+        self.start_row * ScrollGrid::COLUMNS
+    }
+
+    pub fn scroll_to(&mut self, grid: &ScrollGrid, offs: f32, count: usize) {
+        self.offs = offs.clamp(0.0, 1.0);
+        self.start_row = (self.offs * grid.offscreen_rows(count) as f32 + 0.5) as usize;
+    }
+
+    /// The mouse over a grid of `count` cells: a wheel or drag scrolls it, and
+    /// a press picks the cell `pick` takes, returned as its button, or else
+    /// holds the scroller.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update(
+        &mut self,
+        grid: &ScrollGrid,
+        panel: &Panel,
+        cursor: (f32, f32),
+        input: &ContainerInput,
+        wheel: f32,
+        count: usize,
+        pick: impl FnMut(usize) -> bool,
+    ) -> Option<u32> {
+        if grid.offscreen_rows(count) > 0 {
+            self.drag_and_wheel(grid, panel, cursor, input, wheel, count);
+        }
+        let pressed = count > 0 && input.any_pressed();
+        let button = pressed
+            .then(|| self.picked(grid, panel, cursor, pick))
+            .flatten();
+        if pressed && button.is_none() && panel.holds(cursor, grid.track(ScrollGrid::GRAB_Y)) {
+            self.held = true;
+        }
+        // After the press, so a click within a frame ends too.
+        if input.mouse_released {
+            self.held = false;
+        }
+        button
+    }
+
+    /// `mouseDragged` and `mouseScrolled`.
+    fn drag_and_wheel(
+        &mut self,
+        grid: &ScrollGrid,
+        panel: &Panel,
+        cursor: (f32, f32),
+        input: &ContainerInput,
+        wheel: f32,
+        count: usize,
+    ) {
+        if self.held && input.cursor_moved {
+            let top = panel.oy + grid.origin.1 * panel.scale;
+            let height = grid.track_height * panel.scale;
+            let grip = ScrollGrid::SCROLLER_SIZE.1 * panel.scale;
+            let offs = (cursor.1 - top - grip / 2.0) / (height - grip);
+            self.scroll_to(grid, offs, count);
+        }
+        if wheel != 0.0 {
+            let rows = grid.offscreen_rows(count) as f32;
+            self.scroll_to(grid, self.offs - wheel / rows, count);
+        }
+    }
+
+    /// `mouseClicked`, for any mouse button: the cell under the cursor that
+    /// `pick` takes, by its index.
+    fn picked(
+        &self,
+        grid: &ScrollGrid,
+        panel: &Panel,
+        cursor: (f32, f32),
+        mut pick: impl FnMut(usize) -> bool,
+    ) -> Option<u32> {
+        (0..grid.shown())
+            .find(|&pos| panel.holds(cursor, grid.cell(pos)) && pick(self.first() + pos))
+            .map(|pos| (self.first() + pos) as u32)
+    }
+
+    pub fn push_scroller(
+        &self,
+        elements: &mut Vec<MenuElement>,
+        grid: &ScrollGrid,
+        panel: &Panel,
+        count: usize,
+        [active, disabled]: [SpriteId; 2],
+    ) {
+        let sprite = if grid.offscreen_rows(count) > 0 {
+            active
+        } else {
+            disabled
+        };
+        let (w, h) = ScrollGrid::SCROLLER_SIZE;
+        let y = grid.scroller_y + (41.0 * self.offs).trunc();
+        panel.image(elements, sprite, ScrollGrid::SCROLLER_X, y, w, h);
+    }
 }
 
 /// The centered container panel's placement on screen.

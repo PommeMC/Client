@@ -440,7 +440,7 @@ pub fn build_beacon(
     let mut container = if clicked.is_some() || closes {
         ContainerResult {
             clicked_outside: closes,
-            ..ContainerResult::without_gesture(hovered)
+            ..ContainerResult::consumed(hovered)
         }
     } else {
         gesture_result(

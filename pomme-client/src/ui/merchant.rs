@@ -423,7 +423,7 @@ pub fn build_merchant(
     }
 
     let mut container = if select_trade.is_some() {
-        ContainerResult::without_gesture(hovered)
+        ContainerResult::consumed(hovered)
     } else {
         gesture_result(
             input,
