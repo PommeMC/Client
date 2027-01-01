@@ -165,6 +165,8 @@ fn main() {
         ("lightning.frag", shaderc::ShaderKind::Fragment),
         ("end_portal.vert", shaderc::ShaderKind::Vertex),
         ("end_portal_screen.vert", shaderc::ShaderKind::Vertex),
+        ("fire_overlay.vert", shaderc::ShaderKind::Vertex),
+        ("fire_overlay.frag", shaderc::ShaderKind::Fragment),
         ("end_portal.frag", shaderc::ShaderKind::Fragment),
         ("end_gateway.frag", shaderc::ShaderKind::Fragment),
         ("beacon_beam.vert", shaderc::ShaderKind::Vertex),

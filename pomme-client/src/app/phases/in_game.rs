@@ -23,7 +23,7 @@ use crate::benchmark::{
 };
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::dimensions::EntityDimensions;
-use crate::entity::light::entity_light;
+use crate::entity::light::{entity_light, is_on_fire};
 use crate::entity::minecart::is_minecart;
 use crate::entity::{
     EntityStore, ItemEntityStore, LivingEntity, is_container_entity, is_living_mob, lerp_angle,
@@ -3962,15 +3962,13 @@ pub fn update_game(
     // HUD, entities/player, held item, clouds, or weather — and skipping them
     // also keeps the measured frame times honest.
     let benchmark_running = game.chunk_load_bench.is_some();
-    // Underwater overlay (vanilla ScreenEffectRenderer.submitWater): part of
-    // the 3D pass in vanilla, so it shows even with the GUI hidden, but not
-    // while sleeping.
-    if !benchmark_running
+    // Vanilla ScreenEffectRenderer's water and fire: part of the 3D pass, so
+    // they show even with the GUI hidden, but not while sleeping.
+    let screen_effects = !benchmark_running
         && gfx.renderer.is_first_person()
         && !crate::player::is_spectator(game.player.game_mode)
-        && !game.player.is_sleeping()
-        && game.player.eyes_in_water
-    {
+        && !game.player.is_sleeping();
+    if screen_effects && game.player.eyes_in_water {
         hud::build_underwater_overlay(
             &mut elements,
             sw,
@@ -3979,6 +3977,9 @@ pub fn update_game(
             game.player.look_dir.y_rot_deg(),
             game.player.look_dir.x_rot_deg(),
         );
+    }
+    if screen_effects && is_on_fire(EntityKind::Player, game.player.on_fire) {
+        elements.push(MenuElement::FireOverlay);
     }
     if !benchmark_running && !game.hide_gui {
         // Vanilla Hud.extractCameraOverlays: vignette, pumpkin, and portal
