@@ -121,7 +121,7 @@ fn should_render(
     e: &NonLivingEntity,
     position: Position,
 ) -> bool {
-    if !display.in_view_range(e.position.distance_squared(frame.camera)) {
+    if !display.in_view_range(e.position.distance_squared(frame.camera), frame.view_scale) {
         return false;
     }
     if display.width == 0.0 || display.height == 0.0 {

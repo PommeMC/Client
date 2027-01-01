@@ -423,9 +423,9 @@ impl DisplayState {
         self.flags & flag != 0
     }
 
-    /// `shouldRenderAtSqrDistance` at the default entity distance scale.
-    pub fn in_view_range(&self, distance_sqr: f64) -> bool {
-        distance_sqr < (f64::from(self.view_range) * 64.0).powi(2)
+    /// `Display.shouldRenderAtSqrDistance` at the client's entity view scale.
+    pub fn in_view_range(&self, distance_sqr: f64, view_scale: f64) -> bool {
+        distance_sqr < (f64::from(self.view_range) * 64.0 * view_scale).powi(2)
     }
 }
 
@@ -485,6 +485,14 @@ mod tests {
         }
         d.tick(tick_count);
         d
+    }
+
+    #[test]
+    fn display_range_uses_both_the_server_range_and_client_view_scale() {
+        let d = ticked(EntityKind::TextDisplay, &[(17, MetaValue::Float(0.5))], 1);
+        assert!(!d.in_view_range(40.0_f64.powi(2), 1.0));
+        assert!(d.in_view_range(40.0_f64.powi(2), 2.0));
+        assert!(!d.in_view_range(64.0_f64.powi(2), 2.0));
     }
 
     /// With no interpolation the state is the synced data as is.
