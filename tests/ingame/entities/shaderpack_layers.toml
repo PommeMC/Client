@@ -8,9 +8,6 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
 chat = "/gamemode creative"
 
 [[step]]
@@ -91,8 +88,3 @@ press = { action = "key.toggleGui" }
 [[step]]
 chat = "/kill @e[tag=layers]"
 
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
-chat = "/gamerule advance_time true"

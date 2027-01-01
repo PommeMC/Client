@@ -412,7 +412,8 @@ pub(super) fn push_server_status(
             let status_text = if incompatible {
                 version.clone()
             } else {
-                // Vanilla `multiplayer.status.unknown` when the count is absent.
+                // Vanilla `multiplayer.status.unknown` when the count is
+                // absent.
                 players.map_or_else(
                     || "???".to_owned(),
                     |(online, max)| format!("{online}/{max}"),
@@ -1531,7 +1532,8 @@ impl MainMenu {
         let cursor = input.cursor;
         let clicked = input.clicked;
         let cx = common::gui_half_width(screen_w, gs);
-        // `ConfirmScreen` centres its layout with `FrameLayout.centerInRectangle`.
+        // `ConfirmScreen` centres its layout with
+        // `FrameLayout.centerInRectangle`.
         let row_x = common::gui_centered(screen_w, 2.0 * CONFIRM_BTN_W + BTN_GAP, gs);
 
         let column_h = (fs + spacing) * 2.0 + row_pad + btn_h;

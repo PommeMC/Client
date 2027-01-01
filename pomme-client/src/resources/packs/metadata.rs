@@ -89,7 +89,8 @@ fn invalid_format(message: impl Into<String>) -> io::Error {
 
 fn parse_bound(value: &Value, default_minor: u32) -> Option<PackFormat> {
     if let Some(list) = value.as_array() {
-        // Vanilla fullCodec validates 1..=256 components, then uses the first two.
+        // Vanilla fullCodec validates 1..=256 components, then uses the first
+        // two.
         if !(1..=256).contains(&list.len()) {
             return None;
         }

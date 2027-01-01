@@ -8,16 +8,23 @@
 use glam::{DVec3, Mat3, Mat4, Vec3};
 use pomme_registry::builtin::EntityKind;
 
+use super::lightning;
 use crate::entity::components::Position;
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::light::entity_light;
 use crate::entity::minecart::{is_minecart, rail_points};
-use crate::entity::non_living::{self, NonLivingEntity, PaintingShape, is_arrow, is_item_frame};
+use crate::entity::non_living::{
+    self, NonLivingEntity, PaintingShape, is_arrow, is_hurting_projectile, is_item_frame,
+    is_wind_charge,
+};
 use crate::position::BlockPos;
 use crate::renderer::Renderer;
 use crate::renderer::chunk::block_lighter::{self, LightLevels, WorldLight};
 use crate::renderer::chunk::mesher::MeshDispatcher;
 use crate::renderer::chunk::moving_blocks::MovingBlockRender;
+use crate::renderer::entity_model::{
+    leash_knot_body_transform, llama_spit_body_transform, pack_normal, wither_skull_body_transform,
+};
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
 };
@@ -67,6 +74,8 @@ pub struct Frame<'a> {
     /// `Camera.yRot` and `xRot`.
     pub camera_rot: (f32, f32),
     pub partial: f32,
+    /// `Entity.viewScale`.
+    pub view_scale: f64,
     pub flames: super::flame::Flames,
     pub block_render: BlockRenderView<'a>,
     pub mesh_dispatcher: &'a MeshDispatcher,
@@ -154,8 +163,8 @@ fn push_entity(
             );
         }
     };
-    // TODO: a glowing painting's or orb's outline; the custom geometry has no
-    // outline pass.
+    // TODO: a glowing painting's, orb's or dragon fireball's outline; the
+    // custom geometry has no outline pass.
     if let Some(style) = non_living::thrown_item_style(e.kind) {
         // `ThrowableProjectile.shouldRenderAtSqrDistance`'s first two ticks,
         // and `Fireball`'s and `EyeOfEnder`'s copies of it, from the current
@@ -174,8 +183,47 @@ fn push_entity(
         kind if is_arrow(kind) => out
             .entities
             .push(arrow(e, position, partial, outline, light())),
+        // `LlamaSpitRenderer`: an arrow's turns, lifted.
+        EntityKind::LlamaSpit => out.entities.push(EntityRenderInfo {
+            body_transform: Some(llama_spit_body_transform(e.lerped_x_rot(partial))),
+            ..arrow(e, position, partial, outline, light())
+        }),
+        // `WindChargeRenderer`: no turn, just the model's own spin.
+        kind if is_wind_charge(kind) => out.entities.push(EntityRenderInfo {
+            age_in_ticks: e.tick_count as f32 + partial,
+            ..unturned(e, position, outline, light())
+        }),
+        EntityKind::EvokerFangs => {
+            // `EvokerFangsRenderer.submit`: nothing until the bite starts.
+            let bite_progress = e.bite_progress(partial);
+            if bite_progress != 0.0 {
+                out.entities.push(EntityRenderInfo {
+                    position,
+                    entity_kind: e.kind,
+                    // `entity_matrix` turns by 180 - this: `90 - yRot`.
+                    body_y_rot_deg: 90.0 + e.y_rot,
+                    bite_progress,
+                    outline_color: outline,
+                    light: light(),
+                    ..Default::default()
+                });
+            }
+        }
+        EntityKind::WitherSkull => out.entities.push(EntityRenderInfo {
+            body_transform: Some(wither_skull_body_transform(
+                e.lerped_y_rot(partial),
+                e.lerped_x_rot(partial),
+            )),
+            variant_index: e.dangerous.into(),
+            ..unturned(e, position, outline, light())
+        }),
+        EntityKind::DragonFireball => {
+            out.quads
+                .push(dragon_fireball(relative, frame.orientation, light()));
+        }
         EntityKind::FireworkRocket => {
-            // `FireworkRocketEntity.shouldRender`: never while boosting a flyer.
+            // `FireworkRocketEntity.shouldRender`: never while boosting a
+            // flyer.
             if e.attached_to.is_some() {
                 return;
             }
@@ -214,18 +262,22 @@ fn push_entity(
         }
         // `CushionRenderer`: no shadow.
         EntityKind::Cushion => out.entities.push(EntityRenderInfo {
-            position: (*position).into(),
-            entity_kind: e.kind,
-            // `entity_matrix` turns by 180 minus this: no turn.
-            body_y_rot_deg: 180.0,
             body_transform: Some(crate::renderer::entity_model::cushion_body_transform(
                 e.lerped_y_rot(partial),
             )),
             variant_index: e.color.into(),
-            outline_color: outline,
-            light: light(),
-            ..Default::default()
+            ..unturned(e, position, outline, light())
         }),
+        // `LeashKnotRenderer`: no shadow.
+        EntityKind::LeashKnot => out.entities.push(EntityRenderInfo {
+            body_transform: Some(leash_knot_body_transform()),
+            ..unturned(e, position, outline, light())
+        }),
+        EntityKind::LightningBolt => {
+            if let Some(bolt) = &e.lightning {
+                lightning::push(&mut out.quads, relative, bolt.seed);
+            }
+        }
         EntityKind::EndCrystal => {
             out.entities.push(EntityRenderInfo {
                 outline_color: outline,
@@ -240,10 +292,6 @@ fn push_entity(
             // `ShulkerBulletRenderer`'s glow colour, 0x26FFFFFF.
             overlay_tints[0] = Some([1.0, 1.0, 1.0, f32::from(0x26u8) / 255.0]);
             out.entities.push(EntityRenderInfo {
-                position: (*position).into(),
-                entity_kind: e.kind,
-                // `entity_matrix` turns by 180 minus this: no turn.
-                body_y_rot_deg: 180.0,
                 body_transform: Some(
                     crate::renderer::entity_model::shulker_bullet_body_transform(
                         age_in_ticks,
@@ -253,9 +301,7 @@ fn push_entity(
                 ),
                 age_in_ticks,
                 overlay_tints,
-                outline_color: outline,
-                light: light(),
-                ..Default::default()
+                ..unturned(e, position, outline, light())
             });
         }
         EntityKind::ExperienceOrb => {
@@ -318,9 +364,13 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
         }
     }
     let size = (aabb.max - aabb.min).element_sum() / 3.0;
-    let reach = render_reach(e.kind, size);
+    let reach = render_reach(e.kind, size, frame.view_scale);
     if position.distance_squared(frame.camera) >= reach * reach {
         return false;
+    }
+    // `LightningBoltRenderer.affectedByCulling`.
+    if e.kind == EntityKind::LightningBolt {
+        return true;
     }
     // `FallingBlockRenderer.shouldRender`: not over the same block in place.
     if e.kind == EntityKind::FallingBlock {
@@ -333,32 +383,46 @@ fn should_render(frame: &Frame<'_>, e: &NonLivingEntity, position: DVec3) -> boo
             return false;
         }
     }
-    in_frustum(frame, aabb.min, aabb.max)
+    in_frustum(frame.camera, &frame.frustum, aabb.min, aabb.max)
+}
+
+/// `Entity.setViewScale`'s value at an effective render distance.
+/// TODO: the Entity Distance option.
+pub fn view_scale(render_distance: u32) -> f64 {
+    (f64::from(render_distance) / 8.0).clamp(1.0, 2.5)
 }
 
 /// `shouldRenderAtSqrDistance`: how far off an entity of this kind and
 /// average box `size` still draws.
-fn render_reach(kind: EntityKind, size: f64) -> f64 {
+/// TODO: only the bolt scales by `view_scale`; `ItemFrame` and
+/// `Entity.shouldRenderAtSqrDistance`'s default should too.
+fn render_reach(kind: EntityKind, size: f64, view_scale: f64) -> f64 {
     match kind {
         // `ItemFrame`'s fixed size 16, `FireworkRocketEntity`'s 64 blocks,
         // `ShulkerBullet`'s 128.
         kind if is_item_frame(kind) => 16.0 * 64.0,
         EntityKind::FireworkRocket => 64.0,
         EntityKind::ShulkerBullet => 128.0,
+        // `LeashFenceKnotEntity.shouldRenderAtSqrDistance`.
+        EntityKind::LeashKnot => 32.0,
+        // `LightningBolt.shouldRenderAtSqrDistance`.
+        EntityKind::LightningBolt => 64.0 * view_scale,
         // `ThrowableProjectile`, `AbstractHurtingProjectile`, `EyeOfEnder`.
-        kind if non_living::thrown_item_style(kind).is_some() => size * 4.0 * 64.0,
+        kind if non_living::thrown_item_style(kind).is_some() || is_hurting_projectile(kind) => {
+            size * 4.0 * 64.0
+        }
         _ => size * 64.0,
     }
 }
 
 /// `shouldRender`'s frustum test: the culling box from `min` to `max`,
-/// grown by half a block, in the frame's view.
-pub(super) fn in_frustum(frame: &Frame<'_>, min: DVec3, max: DVec3) -> bool {
-    let corner = |at: DVec3| (at - frame.camera).as_vec3().to_array();
+/// grown by half a block, in view of `camera` and the planes relative to it.
+pub(super) fn in_frustum(camera: DVec3, frustum: &[[f32; 4]; 6], min: DVec3, max: DVec3) -> bool {
+    let corner = |at: DVec3| (at - camera).as_vec3().to_array();
     crate::renderer::chunk::occlusion_graph::aabb_in_frustum(
         &corner(min - 0.5),
         &corner(max + 0.5),
-        &frame.frustum,
+        frustum,
     )
 }
 
@@ -389,6 +453,67 @@ fn arrow(
         light,
         ..Default::default()
     }
+}
+
+/// A model whose renderer doesn't turn it by the entity's yaw.
+fn unturned(
+    e: &NonLivingEntity,
+    position: Position,
+    outline_color: Option<u32>,
+    light: LightLevels,
+) -> EntityRenderInfo {
+    EntityRenderInfo {
+        position,
+        entity_kind: e.kind,
+        // `entity_matrix` turns by 180 minus this.
+        body_y_rot_deg: 180.0,
+        outline_color,
+        light,
+        ..Default::default()
+    }
+}
+
+/// `DragonFireballRenderer.submit`.
+fn dragon_fireball(relative: Vec3, orientation: Mat3, light: LightLevels) -> CustomQuad {
+    CustomQuad {
+        texture: CustomTexture::DragonFireball,
+        render: CustomRender::CutoutNoCull,
+        corners: billboard(
+            relative,
+            orientation,
+            2.0,
+            [0.0, 0.0, 1.0, 1.0],
+            [255; 4],
+            light,
+        ),
+    }
+}
+
+/// A camera-facing square `size` wide, its bottom a quarter of that below
+/// `origin`, showing `[u0, v0, u1, v1]`. As in vanilla its normal is the
+/// camera's up, not its face normal.
+fn billboard(
+    origin: Vec3,
+    orientation: Mat3,
+    size: f32,
+    [u0, v0, u1, v1]: [f32; 4],
+    color: [u8; 4],
+    light: LightLevels,
+) -> [CustomVertex; 4] {
+    let normal = pack_normal(orientation * Vec3::Y);
+    [
+        (-0.5, -0.25, u0, v1),
+        (0.5, -0.25, u1, v1),
+        (0.5, 0.75, u1, v0),
+        (-0.5, 0.75, u0, v0),
+    ]
+    .map(|(x, y, u, v)| CustomVertex {
+        position: (origin + orientation * Vec3::new(x, y, 0.0) * size).into(),
+        uv: [u, v],
+        color,
+        normal,
+        light: light.lane(),
+    })
 }
 
 /// An item submitted under `ItemDisplayContext.GROUND` after `pose`.
@@ -502,13 +627,8 @@ fn minecart(
     pose *= Mat4::from_rotation_x(e.minecart.hurt.wobble_degrees(partial).to_radians());
     let relative = (*position - frame.anchor).as_vec3();
     out.entities.push(EntityRenderInfo {
-        position,
-        entity_kind: e.kind,
-        body_y_rot_deg: 180.0,
         body_transform: Some(crate::renderer::entity_model::minecart_body_transform(pose)),
-        outline_color,
-        light,
-        ..Default::default()
+        ..unturned(e, position, outline_color, light)
     });
     let Some(state) = e.minecart.display_state(e.kind, table) else {
         return;
@@ -709,26 +829,17 @@ fn orb(
     let rr = age / 2.0;
     let red = (((rr.sin() + 1.0) * 0.5) * 255.0) as u8;
     let blue = (((rr + 4.188_790_3).sin() + 1.0) * 0.1 * 255.0) as u8;
-    let pose = Mat4::from_translation(relative + Vec3::new(0.0, 0.1, 0.0))
-        * Mat4::from_mat3(orientation)
-        * Mat4::from_scale(Vec3::splat(0.3));
-    let normal = crate::renderer::entity_model::pack_normal(orientation * Vec3::Y);
-    let vertex = |x: f32, y: f32, u: f32, v: f32| CustomVertex {
-        position: pose.transform_point3(Vec3::new(x, y, 0.0)).into(),
-        uv: [u, v],
-        color: [red, 255, blue, 128],
-        normal,
-        light: light.lane(),
-    };
     CustomQuad {
         texture: CustomTexture::ExperienceOrb,
         render: CustomRender::Translucent,
-        corners: [
-            vertex(-0.5, -0.25, u0, v1),
-            vertex(0.5, -0.25, u1, v1),
-            vertex(0.5, 0.75, u1, v0),
-            vertex(-0.5, 0.75, u0, v0),
-        ],
+        corners: billboard(
+            relative + Vec3::Y * 0.1,
+            orientation,
+            0.3,
+            [u0, v0, u1, v1],
+            [red, 255, blue, 128],
+            light,
+        ),
     }
 }
 
@@ -772,7 +883,7 @@ fn painting(
                 position: pose.transform_point3(Vec3::new(x, y, z)).into(),
                 uv: [u, v],
                 color: [255; 4],
-                normal: crate::renderer::entity_model::pack_normal(rotation * normal),
+                normal: pack_normal(rotation * normal),
                 light,
             };
             let quad = |texture: &CustomTexture, corners| CustomQuad {
@@ -857,8 +968,17 @@ mod tests {
     /// A shulker bullet draws out to 128 blocks, not the 20 its size gives.
     #[test]
     fn a_shulker_bullet_draws_out_to_128_blocks() {
-        assert_eq!(render_reach(EntityKind::ShulkerBullet, 0.3125), 128.0);
-        assert_eq!(render_reach(EntityKind::EndCrystal, 0.3125), 20.0);
+        assert_eq!(render_reach(EntityKind::ShulkerBullet, 0.3125, 1.0), 128.0);
+        assert_eq!(render_reach(EntityKind::EndCrystal, 0.3125, 1.0), 20.0);
+    }
+
+    #[test]
+    fn a_lightning_bolt_draws_further_at_higher_render_distances() {
+        let reach = |chunks| render_reach(EntityKind::LightningBolt, 0.0, view_scale(chunks));
+        assert_eq!(
+            [4, 8, 12, 20, 32].map(reach),
+            [64.0, 64.0, 96.0, 160.0, 160.0]
+        );
     }
 
     #[test]
@@ -876,6 +996,19 @@ mod tests {
             .collect();
         assert_eq!(lit, [true, true, false, false, true, true]);
         assert!(!tnt_is_lit(-0.5));
+    }
+
+    #[test]
+    fn a_dragon_fireball_spans_two_blocks_from_half_a_block_down() {
+        let quad = dragon_fireball(
+            Vec3::new(1.0, 2.0, 3.0),
+            Mat3::IDENTITY,
+            LightLevels::FULL_BRIGHT,
+        );
+        assert_eq!(quad.corners[0].position, [0.0, 1.5, 3.0]);
+        assert_eq!(quad.corners[2].position, [2.0, 3.5, 3.0]);
+        assert_eq!(quad.corners[0].uv, [0.0, 1.0]);
+        assert_eq!(quad.corners[2].uv, [1.0, 0.0]);
     }
 
     /// The orb's sheet cells: column `icon % 4`, row `icon / 4`.

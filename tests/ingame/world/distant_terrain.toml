@@ -12,12 +12,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/fill 0 -60 0 2 -20 2 minecraft:stone"
 
 [[step]]
@@ -81,10 +75,6 @@ timeout_ms = 30000
 [[step]]
 look_at = [1.5, -40.0, 1.5]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "on"
 
@@ -130,9 +120,3 @@ chat = "/fill 0 -60 0 2 -20 2 minecraft:air"
 
 [[step]]
 expect = { block = "air", at = [1, -20, 1] }
-
-[[step]]
-option = { render_distance = 12 }
-
-[[step]]
-chat = "/gamerule advance_time true"

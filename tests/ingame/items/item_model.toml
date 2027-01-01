@@ -63,7 +63,7 @@ expect = { entity = "item_frame", item = "diamond_sword" }
 look_at = [0.0, -59.5, 4.0]
 
 [[step]]
-wait_ms = 1000
+wait_ticks = 60
 
 [[step]]
 screenshot = "world"
@@ -115,7 +115,7 @@ press = { action = "key.hotbar.1" }
 look_at = [0.0, -59.5, 4.0]
 
 [[step]]
-wait_ms = 1000
+wait_ticks = 60
 
 [[step]]
 screenshot = "holders"

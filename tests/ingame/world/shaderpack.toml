@@ -12,13 +12,7 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
 chat = "/gamemode creative"
-
-[[step]]
-chat = "/time set 6000"
 
 [[step]]
 chat = "/tp @s 60.5 -60 50.5 0 15"
@@ -101,7 +95,7 @@ screenshot = "pack_sun"
 chat = "/time set 18000"
 
 [[step]]
-wait_ms = 1000
+wait_ticks = 80
 
 [[step]]
 screenshot = "pack_night"
@@ -117,6 +111,9 @@ wait_ms = 1000
 
 [[step]]
 expect = { terrain = "settled" }
+
+[[step]]
+wait_ticks = 60
 
 [[step]]
 screenshot = "pack_dusk"
@@ -195,7 +192,7 @@ screenshot = "off_sun"
 chat = "/time set 18000"
 
 [[step]]
-wait_ms = 1000
+wait_ticks = 80
 
 [[step]]
 screenshot = "off_night"
@@ -213,10 +210,10 @@ wait_ms = 1000
 expect = { terrain = "settled" }
 
 [[step]]
-screenshot = "off_dusk"
+wait_ticks = 60
 
 [[step]]
-chat = "/time set 6000"
+screenshot = "off_dusk"
 
 [[step]]
 chat = "/tp @s 60.5 -60 50.5 0 15"
@@ -242,5 +239,3 @@ press = { action = "key.toggleGui" }
 [[step]]
 chat = "/gamemode survival"
 
-[[step]]
-chat = "/gamerule advance_time true"

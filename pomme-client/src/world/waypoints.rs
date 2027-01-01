@@ -622,7 +622,8 @@ mod tests {
             fov_y_deg: 70.0,
         };
         let dots = map.extract_dots(&cam, cam.position, local, &|_| None);
-        // Self is skipped; azimuth (infinite distance) sorts first (drawn under).
+        // Self is skipped; azimuth (infinite distance) sorts first (drawn
+        // under).
         assert_eq!(dots.len(), 2);
         assert_eq!(dots[0].sprite_index, 3); // infinity -> farthest default sprite
         assert_eq!(dots[1].sprite_index, 0); // ~10 blocks -> nearest sprite

@@ -212,6 +212,7 @@ fn client_updates_text(channel: Channel) -> (&'static str, &'static str) {
         ),
     }
 }
+const HIDE_SKY_FLASHES: &str = "Hide Sky Flashes:";
 const CHUNK_FADE: &str = "Chunk Fade:";
 const INACTIVITY_FPS_LIMIT: &str = "Reduce fps when:";
 
@@ -930,7 +931,8 @@ impl MainMenu {
             text_width_fn,
             time_secs: self.created.elapsed().as_secs_f64(),
         };
-        // Names sit level with the button labels; category names a pixel higher.
+        // Names sit level with the button labels; category names a pixel
+        // higher.
         let text_dy = (btn_h - fs) / 2.0 + 1.0;
 
         push_scrollbar(
@@ -1010,21 +1012,17 @@ impl MainMenu {
                     let text = crate::lang::translate("controls.keybinds.duplicateKeybinds")
                         .unwrap_or("This key is also used for:\n%s")
                         .replace("%s", &collisions.join(", "));
-                    let width0 = |spans: &[TextSpan]| {
-                        spans
-                            .iter()
-                            .map(|span| text_width_fn(&span.text, common::FONT_SIZE))
-                            .sum()
-                    };
-                    let lines = crate::ui::chat::wrap_spans(
-                        &[TextSpan::new(text, WHITE)],
+                    common::push_wrapped_tooltip(
+                        &mut elements,
+                        input.cursor,
+                        sw,
+                        sh,
+                        gs,
+                        text,
+                        WHITE,
                         common::TOOLTIP_WRAP,
-                        &width0,
-                    )
-                    .into_iter()
-                    .map(TooltipLine::from_spans)
-                    .collect();
-                    common::push_tooltip_lines(&mut elements, input.cursor, sw, sh, gs, lines);
+                        text_width_fn,
+                    );
                 }
                 if push_button_label_f(
                     &mut elements,
@@ -1266,6 +1264,7 @@ impl MainMenu {
         let spacing = percent_label(CHAT_LINE_SPACING, o.line_spacing.into());
         let delay = chat_delay_label(o.delay_secs);
         let (blur_label, blur_frac) = self.menu_background_blur_slider();
+        let hide_flashes = format!("{HIDE_SKY_FLASHES} {}", on_off(self.hide_lightning_flashes));
         let rows: Vec<OptRow> = vec![
             OptRow::Pair("Narrator: OFF", self.show_subtitles_label()),
             OptRow::Pair("High Contrast: OFF", &blur_label),
@@ -1275,7 +1274,7 @@ impl MainMenu {
             OptRow::Pair(self.view_bobbing_label(), "Distortion Effects: 100%"),
             OptRow::Pair(&fov_effect_label, "Darkness Pulsing: 100%"),
             OptRow::Pair(&damage_tilt_label, "Glint Speed: 100%"),
-            OptRow::Pair("Glint Strength: 100%", "Hide Lightning Flashes: OFF"),
+            OptRow::Pair("Glint Strength: 100%", &hide_flashes),
             OptRow::Pair("Dark Loading Screen: OFF", "Panorama Scroll Speed: 100%"),
             OptRow::Pair("Hide Splash Texts: OFF", "Narrator Hotkey: ON"),
             OptRow::Pair("Rotate with Minecart: OFF", "High Contrast Outlines: OFF"),
@@ -1299,7 +1298,6 @@ impl MainMenu {
             "Darkness Pulsing:",
             "Glint Speed:",
             "Glint Strength:",
-            "Hide Lightning Flashes:",
             "Dark Loading Screen:",
             "Panorama Scroll Speed:",
             "Hide Splash Texts:",
@@ -1307,6 +1305,11 @@ impl MainMenu {
             "Rotate with Minecart:",
             "High Contrast Outlines:",
         ];
+        let tooltips: &[(&str, &str)] = &[(
+            HIDE_SKY_FLASHES,
+            "Prevents Lightning Bolts or other environmental effects from making the sky flash. \
+             The sources of flashes themselves will still be visible.",
+        )];
         self.build_options_grid(
             sw,
             sh,
@@ -1318,7 +1321,7 @@ impl MainMenu {
             sliders,
             disabled,
             true,
-            &[],
+            tooltips,
             text_width_fn,
             key_bindings,
         )
@@ -1616,8 +1619,8 @@ impl MainMenu {
         }
 
         let content_pad = if options_list { 4.0 * gs } else { 0.0 };
-        // Vertical advance per row (vanilla OptionsList: 25px pitch; headers pad
-        // above).
+        // Vertical advance per row (vanilla OptionsList: 25px pitch; headers
+        // pad above).
         let header_pad_top = |i: usize| if i == 0 { 0.0 } else { 2.0 * lh };
         let row_advance = |i: usize, row: &OptRow| -> f32 {
             match row {
@@ -1807,7 +1810,8 @@ impl MainMenu {
                         }
                     }
                     if label.starts_with("GUI Scale:") {
-                        // Capped at what Auto resolves to, as vanilla's range is.
+                        // Capped at what Auto resolves to, as vanilla's range
+                        // is.
                         let max =
                             crate::ui::hud::gui_scale(sw, sh, 0, self.force_unicode_font) as u32;
                         self.gui_scale_setting = (self.gui_scale_setting + 1) % (max + 1);
@@ -1851,6 +1855,10 @@ impl MainMenu {
                     }
                     if label.starts_with("Show Subtitles:") {
                         self.show_subtitles = !self.show_subtitles;
+                        self.save_settings(key_bindings);
+                    }
+                    if label.starts_with(HIDE_SKY_FLASHES) {
+                        self.hide_lightning_flashes = !self.hide_lightning_flashes;
                         self.save_settings(key_bindings);
                     }
                     if label.starts_with(FORCE_UNICODE_FONT) {

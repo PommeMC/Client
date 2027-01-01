@@ -360,8 +360,9 @@ pub fn tick<L: PistonLevel>(
             let piston = level.pistons().remove(&pos).expect("entry checked above");
             let blocks = level.blocks();
             if is(blocks, level.block(pos), "moving_piston") {
-                // TODO: `Block.updateFromNeighbourShapes` and its `updateOrDestroy`
-                // when the shape update yields air; the server sends the result.
+                // TODO: `Block.updateFromNeighbourShapes` and its
+                // `updateOrDestroy` when the shape update yields air; the
+                // server sends the result.
                 let state = blocks
                     .with_property(piston.moved_state, "waterlogged", "false")
                     .unwrap_or(piston.moved_state);

@@ -4,16 +4,18 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s ~ ~ ~ 0 60"
+
+# The teleport's turn comes back from the server.
+[[step]]
+wait_ticks = 20
 
 [[step]]
 press = { action = "key.togglePerspective" }
 
+# The key takes effect on the next tick.
 [[step]]
-wait_ms = 11000
+wait_ticks = 2
 
 [[step]]
 screenshot = "visible"
@@ -22,7 +24,7 @@ screenshot = "visible"
 chat = "/effect give @s minecraft:invisibility infinite 0 true"
 
 [[step]]
-wait_ms = 11000
+expect = { player = { effect = "invisibility" } }
 
 [[step]]
 screenshot = "invisible"

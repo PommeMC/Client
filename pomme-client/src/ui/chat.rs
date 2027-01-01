@@ -1552,7 +1552,8 @@ impl ChatState {
                 normalized
             });
             if self.in_bed {
-                // `closeOnSubmit=false`: `setValue("")`, then `resetChatScroll`.
+                // `closeOnSubmit=false`: `setValue("")`, then
+                // `resetChatScroll`.
                 self.set_input_value("", inner_w, width_fn, tree);
                 self.reset_chat_scroll();
             } else {

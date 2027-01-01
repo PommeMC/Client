@@ -18,7 +18,8 @@ impl Resolver for ClientText<'_> {
     /// The bound key's name, or the translated id for an unknown mapping.
     fn keybind<'a>(&self, key: &'a str) -> Cow<'a, str> {
         match Action::from_id(key) {
-            // Chat presents a single key, so use the first effective assignment.
+            // Chat presents a single key, so use the first effective
+            // assignment.
             Some(action) => self.0.key_name(action),
             None => Cow::Borrowed(crate::lang::translate(key).unwrap_or(key)),
         }

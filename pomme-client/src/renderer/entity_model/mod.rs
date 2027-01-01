@@ -13,6 +13,8 @@ mod armor_stand;
 mod axolotl;
 mod bee;
 mod blaze;
+mod breeze;
+mod breeze_anim;
 mod copper_golem_anim;
 mod creaking;
 mod creaking_anim;
@@ -28,6 +30,7 @@ mod goat;
 mod guardian;
 mod hoglin;
 mod illager;
+mod leash_knot;
 mod llama;
 mod magma_cube;
 mod minecart;
@@ -37,13 +40,17 @@ mod phantom;
 mod piglin;
 mod polar_bear;
 mod projectile;
+mod ravager;
 mod shulker_bullet;
 mod silverfish;
 mod sniffer_anim;
 mod strider;
+mod tadpole;
 mod turtle;
+mod vex;
 mod warden;
 mod warden_anim;
+mod wind_charge;
 mod wither;
 pub use animation_utils::ArmedAnims;
 pub use armadillo::*;
@@ -51,6 +58,7 @@ pub use armor_stand::*;
 pub use axolotl::*;
 pub use bee::*;
 pub use blaze::*;
+pub use breeze::*;
 pub use creaking::*;
 pub use cushion::*;
 pub use dolphin::*;
@@ -64,6 +72,7 @@ pub use goat::*;
 pub use guardian::*;
 pub use hoglin::*;
 pub use illager::*;
+pub use leash_knot::*;
 pub use llama::*;
 pub use magma_cube::*;
 pub use minecart::*;
@@ -73,11 +82,15 @@ pub use phantom::*;
 pub use piglin::*;
 pub use polar_bear::*;
 pub use projectile::*;
+pub use ravager::*;
 pub use shulker_bullet::*;
 pub use silverfish::*;
 pub use strider::*;
+pub use tadpole::*;
 pub use turtle::*;
+pub use vex::*;
 pub use warden::*;
+pub use wind_charge::*;
 pub use wither::*;
 
 /// An entity or block-entity model vertex: its position, UV and face normal.
@@ -697,8 +710,8 @@ fn humanoid_parts(
     leg_cube_right: ModelCube,
     right_leg_x: f32,
 ) -> Vec<EntityPart> {
-    // Pomme's `mirror` flag only flips UVs, so mirror the geometry origin across
-    // x=0 too (vanilla `.mirror()` does both, e.g. arm origin -3 -> -1).
+    // Pomme's `mirror` flag only flips UVs, so mirror the geometry origin
+    // across x=0 too (vanilla `.mirror()` does both, e.g. arm origin -3 -> -1).
     let mirror_x = |c: ModelCube| ModelCube {
         mirror: true,
         ..mirror_x_geom(c)
@@ -718,7 +731,8 @@ fn humanoid_parts(
                     deformation: 0.0,
                     mirror: false,
                 },
-                // Hat / headwear outer layer (vanilla `HumanoidModel` head child).
+                // Hat / headwear outer layer (vanilla `HumanoidModel` head
+                // child).
                 ModelCube {
                     origin: Vec3::new(-4.0, -8.0, -4.0),
                     size: Vec3::new(8.0, 8.0, 8.0),
@@ -4848,8 +4862,8 @@ pub fn compute_skeleton_anim(
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
-            // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point where the
-            // head looks, the off hand swung slightly inward.
+            // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point
+            // where the head looks, the off hand swung slightly inward.
             "right_arm" if aggressive && holding_bow => {
                 bobbed(Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0), 1.0)
             }

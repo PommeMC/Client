@@ -1,11 +1,12 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use pomme_block::BlockState;
 
 use crate::position::BlockPos;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::mesher::{CUBE_FACE_DIRS, cube_face_geometry};
+use crate::renderer::entity_model::EntityVertex;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
 use crate::resources::{ResourceId, ResourceManager, resource_id};
 use crate::world::block::BlockStateData;
@@ -19,7 +20,7 @@ const MAX_OVERLAY_VERTS: usize = 1536;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct OverlayVertex {
+pub(crate) struct OverlayVertex {
     position: [f32; 3],
     uv: [f32; 2],
 }
@@ -126,12 +127,18 @@ impl BlockOverlayPipeline {
         block_pos: &BlockPos,
         anchor: glam::DVec3,
         stage: u32,
+        block_entity_vertices: Vec<OverlayVertex>,
     ) {
-        let vertices = build_overlay_vertices(registry, state, block_pos, anchor);
+        let vertices = if block_entity_vertices.is_empty() {
+            build_overlay_vertices(registry, state, block_pos, anchor)
+        } else {
+            block_entity_vertices
+        };
         if vertices.is_empty() {
             return;
         }
-        // TODO: one overlay per frame; multiple draws would need a write cursor.
+        // TODO: one overlay per frame; multiple draws would need a write
+        // cursor.
         let bytes = bytemuck::cast_slice::<OverlayVertex, u8>(&vertices);
         self.vertex_buffers[frame].write(bytes);
 
@@ -208,7 +215,8 @@ fn build_overlay_vertices(
             push_quad(&mut verts, origin, quad);
         }
     } else if registry.get_textures(state).is_some() {
-        // Blocks rendered as a plain opaque cube (no baked model): crack a unit cube.
+        // Blocks rendered as a plain opaque cube (no baked model): crack a unit
+        // cube.
         for dir in CUBE_FACE_DIRS {
             let (positions, _) = cube_face_geometry(dir);
             push_face(&mut verts, origin, &positions, dir);
@@ -223,6 +231,30 @@ fn build_overlay_vertices(
         verts.truncate(MAX_OVERLAY_VERTS);
     }
     verts
+}
+
+/// A block entity's model triangles, `matrix` placing them in the block, as
+/// `ModelFeatureRenderer` hands them to `SheetedDecalTextureGenerator`: the
+/// crack projects from the block-local position, on the face the placed
+/// normal is nearest to.
+pub(crate) fn push_model_triangles(
+    verts: &mut Vec<OverlayVertex>,
+    model: &[EntityVertex],
+    matrix: Mat4,
+    origin: [f32; 3],
+) {
+    for triangle in model.as_chunks::<3>().0 {
+        let [x, y, z, _] = triangle[0].normal;
+        let normal = Vec3::new(f32::from(x), f32::from(y), f32::from(z)) / 127.0;
+        let dir = Direction::approximate_nearest(matrix.transform_vector3(normal).as_dvec3());
+        for vertex in triangle {
+            let local = matrix.transform_point3(Vec3::from_array(vertex.position));
+            verts.push(OverlayVertex {
+                position: (Vec3::from_array(origin) + local).to_array(),
+                uv: project_crack_uv(local, dir),
+            });
+        }
+    }
 }
 
 fn push_quad(verts: &mut Vec<OverlayVertex>, origin: [f32; 3], quad: &BakedQuad) {
@@ -376,6 +408,16 @@ mod tests {
         assert_ne!(offset, glam::DVec3::ZERO);
         let block = glam::DVec3::new(pos.x as f64, pos.y as f64, pos.z as f64);
         assert_eq!(origin, (block + offset).as_vec3().to_array());
+    }
+
+    #[test]
+    fn a_block_entity_model_cracks_where_its_triangles_are() {
+        let [shell, ..] = crate::renderer::block_entity_model::bake_conduit_models();
+        let mut verts = Vec::new();
+        push_model_triangles(&mut verts, &shell.vertices, Mat4::IDENTITY, [1.0, 2.0, 3.0]);
+        assert_eq!(verts.len(), shell.vertices.len());
+        let first = Vec3::from_array(shell.vertices[0].position) + Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(verts[0].position, first.to_array());
     }
 
     /// Each axis-aligned cube face must project to exactly one crack tile: its

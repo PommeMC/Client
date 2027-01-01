@@ -2,14 +2,10 @@
 # terrain: stone turns the pack's red, a container's title takes the pack's
 # partial en_us.json while every other key keeps the base text, and
 # deselecting it brings back the stock picture and title. The shots look down
-# at the stone with the GUI hidden: the sky still brightens for a while after
-# /time set, which would differ between them on its own.
+# at the stone with the GUI hidden.
 
 [[step]]
 wait_ms = 2000
-
-[[step]]
-chat = "/time set 6000"
 
 [[step]]
 chat = "/fill 40 -61 0 46 -61 8 minecraft:stone"

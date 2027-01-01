@@ -55,8 +55,9 @@ impl PackRepository {
             }
         }
         let mut by_id = HashMap::new();
-        // COMPAT: Rust compares Unicode scalar order; Java compares UTF-16 code units.
-        // Ordering can differ for supplementary characters versus some BMP characters.
+        // COMPAT: Rust compares Unicode scalar order; Java compares UTF-16 code
+        // units. Ordering can differ for supplementary characters versus some
+        // BMP characters.
         available.sort_by(|a, b| a.location().id.cmp(&b.location().id));
         by_id.extend(
             available

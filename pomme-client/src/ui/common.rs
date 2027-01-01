@@ -1,14 +1,19 @@
 use pomme_item::components::{CustomName, ItemName, Profile, ProfileContents, ProfileProperty};
 use pomme_item::{ItemStack, ItemStackData};
+use pomme_registry::Identifier;
 use pomme_registry::tags::items::BUNDLES;
+use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::benchmark::UploadStatus;
 use crate::chat_component::{Component, ComponentText};
+use crate::net::connection::nbt_string_from_compound;
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::{CooldownGroup, ItemCooldowns};
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::bundle::Frac;
+use crate::ui::text::TextSpan;
 use crate::ui::text_edit::TextFieldRenderInfo;
+use crate::util::uuid_from_ints;
 use crate::world::block::item_model::ItemHolder;
 
 pub const WHITE: [f32; 4] = [1.0, 1.0, 1.0, 1.0];
@@ -200,6 +205,33 @@ pub fn push_stack_tooltip(
     }
 }
 
+/// `text` in one colour as a tooltip at the cursor, split like vanilla
+/// `Font.split(text, max_width)`, `max_width` in gui units.
+#[allow(clippy::too_many_arguments)]
+pub fn push_wrapped_tooltip(
+    elements: &mut Vec<MenuElement>,
+    cursor: (f32, f32),
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+    text: String,
+    color: [f32; 4],
+    max_width: f32,
+    text_width_fn: &dyn Fn(&str, f32) -> f32,
+) {
+    let width0 = |spans: &[TextSpan]| {
+        spans
+            .iter()
+            .map(|span| text_width_fn(&span.text, FONT_SIZE))
+            .sum()
+    };
+    let lines = super::chat::wrap_spans(&[TextSpan::new(text, color)], max_width, &width0)
+        .into_iter()
+        .map(TooltipLine::from_spans)
+        .collect();
+    push_tooltip_lines(elements, cursor, screen_w, screen_h, gs, lines);
+}
+
 pub fn push_tooltip_lines(
     elements: &mut Vec<MenuElement>,
     cursor: (f32, f32),
@@ -327,7 +359,8 @@ pub fn push_results_overlay(
         });
     }
 
-    // Debug builds produce unrepresentative timings, so don't let them be shared.
+    // Debug builds produce unrepresentative timings, so don't let them be
+    // shared.
     let debug_build = crate::benchmark::is_debug_build();
     let (label, enabled) = if debug_build {
         ("Upload disabled (debug build)", false)
@@ -733,7 +766,10 @@ impl HeadProfile {
         if definition.as_deref() != Some("player_head") {
             return None;
         }
-        let profile = data.component::<Profile>()?;
+        Some(Self::of_profile(data.component::<Profile>()?))
+    }
+
+    fn of_profile(profile: Profile) -> Self {
         let textures = |properties: &[ProfileProperty]| {
             properties
                 .iter()
@@ -745,7 +781,7 @@ impl HeadProfile {
             .body
             .as_ref()
             .map(|texture| format!("{}:{}", texture.namespace(), texture.path()));
-        Some(match profile.contents {
+        match profile.contents {
             ProfileContents::Partial {
                 name,
                 id,
@@ -766,6 +802,71 @@ impl HeadProfile {
                 textures: textures(&properties),
                 patch_texture,
             },
+        }
+    }
+
+    /// A skull block entity's owner: `SkullBlockEntity.loadAdditional`'s
+    /// `profile` (`ResolvableProfile.CODEC`: a name, or a compound), or the
+    /// `SkullOwner` older servers send (a name, or a compound of `Name`,
+    /// `Id` and `Properties`).
+    pub(crate) fn of_skull_nbt(nbt: &NbtCompound) -> Option<Self> {
+        if let Some(profile) = nbt.get("profile") {
+            return Self::of_profile_nbt(profile);
+        }
+        match nbt.get("SkullOwner")? {
+            NbtTag::String(name) => Some(Self::named(name.to_string())),
+            NbtTag::Compound(owner) => {
+                let textures = owner
+                    .compound("Properties")
+                    .and_then(|properties| properties.list("textures"))
+                    .and_then(|list| list.compounds())
+                    .and_then(|list| list.iter().find_map(|texture| texture.string("Value")))
+                    .map(|value| value.to_string());
+                Some(Self {
+                    id: owner.int_array("Id").and_then(uuid_from_ints),
+                    name: nbt_string_from_compound(owner, "Name"),
+                    textures,
+                    patch_texture: None,
+                })
+            }
+            _ => None,
+        }
+    }
+
+    fn named(name: String) -> Self {
+        Self {
+            id: None,
+            name: Some(name),
+            textures: None,
+            patch_texture: None,
+        }
+    }
+
+    fn of_profile_nbt(profile: &NbtTag) -> Option<Self> {
+        let profile = match profile {
+            NbtTag::String(name) => return Some(Self::named(name.to_string())),
+            NbtTag::Compound(profile) => profile,
+            _ => return None,
+        };
+        let textures = profile
+            .list("properties")
+            .and_then(|list| list.compounds())
+            .and_then(|list| {
+                list.iter().find(|property| {
+                    property
+                        .string("name")
+                        .is_some_and(|n| n.to_string() == "textures")
+                })
+            })
+            .and_then(|property| property.string("value"))
+            .map(|value| value.to_string());
+        let patch_texture = nbt_string_from_compound(profile, "texture")
+            .map(|texture| Identifier::new(texture).to_string());
+        Some(Self {
+            id: profile.int_array("id").and_then(uuid_from_ints),
+            name: nbt_string_from_compound(profile, "name"),
+            textures,
+            patch_texture,
         })
     }
 
@@ -802,12 +903,12 @@ impl HeadProfile {
             .chain([Self::asset_skin_key(&self.asset_skin())])
     }
 
-    /// The key its skin is held under: its id, else its skin textures, else
-    /// its name.
+    /// The key its skin is held under: its skin textures, which heads sharing
+    /// an id can differ in, else its id, else its name.
     pub(crate) fn skin_key(&self) -> String {
-        match (self.id, &self.textures, &self.name) {
-            (Some(id), _, _) => id.to_string(),
-            (None, Some(textures), _) => format!("textures:{textures}"),
+        match (&self.textures, self.id, &self.name) {
+            (Some(textures), _, _) => format!("textures:{textures}"),
+            (None, Some(id), _) => id.to_string(),
             (None, None, name) => name.clone().unwrap_or_default(),
         }
     }
@@ -1336,6 +1437,7 @@ mod tests {
     use pomme_item::components::{BundleContents, Damage, MaxDamage, Unbreakable};
     use pomme_item::{ItemStack, ItemStackData};
     use pomme_registry::builtin::ItemKind;
+    use simdnbt::owned::{NbtCompound, NbtList, NbtTag};
 
     use super::{
         BUNDLE_BAR_COLOR, BUNDLE_FULL_BAR_COLOR, HeadProfile, MenuElement, item_bar,
@@ -1455,6 +1557,72 @@ mod tests {
             ["asset:pack:skins/knight"]
         );
         assert_eq!(head(None, Some("Steve"), None).skin_keys().count(), 2);
+    }
+
+    #[test]
+    fn a_skull_reads_its_owner_from_the_profile_or_the_legacy_skull_owner() {
+        let string = |value: &str| NbtTag::String(value.into());
+        let compound = |pairs: Vec<(&str, NbtTag)>| {
+            let mut nbt = NbtCompound::default();
+            for (key, tag) in pairs {
+                nbt.insert(key, tag);
+            }
+            nbt
+        };
+        let owner = |tag| HeadProfile::of_skull_nbt(&compound(vec![tag]));
+        let named = owner(("profile", string("Steve"))).unwrap();
+        assert_eq!(named.name.as_deref(), Some("Steve"));
+        assert_eq!(named.id, None);
+
+        let property = compound(vec![("name", string("textures")), ("value", string("abc"))]);
+        let profile = compound(vec![
+            ("id", NbtTag::IntArray(vec![0, 1, 0, 2])),
+            (
+                "properties",
+                NbtTag::List(NbtList::Compound(vec![property])),
+            ),
+            ("texture", string("pack:skins/knight")),
+        ]);
+        let full = owner(("profile", NbtTag::Compound(profile))).unwrap();
+        assert_eq!(full.id, Some(uuid::Uuid::from_u64_pair(1, 2)));
+        assert_eq!(full.textures.as_deref(), Some("abc"));
+        assert_eq!(full.patch_texture.as_deref(), Some("pack:skins/knight"));
+
+        let texture = compound(vec![("Value", string("legacy"))]);
+        let legacy = compound(vec![
+            ("Name", string("Alex")),
+            ("Id", NbtTag::IntArray(vec![0, 0, 0, 5])),
+            (
+                "Properties",
+                NbtTag::Compound(compound(vec![(
+                    "textures",
+                    NbtTag::List(NbtList::Compound(vec![texture])),
+                )])),
+            ),
+        ]);
+        let legacy = owner(("SkullOwner", NbtTag::Compound(legacy))).unwrap();
+        assert_eq!(legacy.name.as_deref(), Some("Alex"));
+        assert_eq!(legacy.id, Some(uuid::Uuid::from_u64_pair(0, 5)));
+        assert_eq!(legacy.textures.as_deref(), Some("legacy"));
+        let unidentified = compound(vec![("Name", string("Alex"))]);
+        let unidentified = owner(("SkullOwner", NbtTag::Compound(unidentified))).unwrap();
+        assert_eq!(unidentified.name.as_deref(), Some("Alex"));
+        assert!(owner(("other", string("x"))).is_none());
+    }
+
+    #[test]
+    fn heads_sharing_an_id_keep_their_own_skins() {
+        let key = |textures: Option<&str>| {
+            HeadProfile {
+                id: Some(uuid::Uuid::nil()),
+                name: None,
+                textures: textures.map(str::to_owned),
+                patch_texture: None,
+            }
+            .skin_key()
+        };
+        assert_ne!(key(Some("a")), key(Some("b")));
+        assert_eq!(key(None), uuid::Uuid::nil().to_string());
     }
 
     fn present(stack: ItemStack) -> ItemStackData {

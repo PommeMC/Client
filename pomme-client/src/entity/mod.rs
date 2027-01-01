@@ -1,5 +1,6 @@
 pub mod boat;
 pub mod body_rotation;
+pub mod breeze;
 pub mod components;
 pub mod creaking;
 pub mod dimensions;
@@ -9,10 +10,12 @@ pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
+pub mod leash;
 pub mod light;
 pub mod minecart;
 pub mod minecart_lerp;
 pub mod non_living;
+pub mod ravager;
 pub mod shadow;
 pub mod vehicle;
 pub mod villager;
@@ -1026,7 +1029,9 @@ pub struct LivingEntity {
     pub illusioner: illusioner::IllusionerSim,
     pub guardian: guardian::GuardianSim,
     pub creaking: creaking::CreakingSim,
+    pub ravager: ravager::RavagerSim,
     pub warden: warden::WardenSim,
+    pub breeze: breeze::BreezeSim,
     pub wither: wither::WitherSim,
     body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
@@ -1330,14 +1335,18 @@ pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
 
 /// Per-kind `pushEntities` / `doPush` overrides. Team rules, spectators and
 /// shared vehicles are the caller's `pusher_allowed` filter.
-// TODO: once these kinds are modeled: Vex ticks with noPhysics (no push),
-// and Warden / Creaking gate the reciprocal impulse in isPushable.
+// TODO: Warden / Creaking gate the reciprocal impulse in isPushable.
 fn pushes_local_player(entity: &LivingEntity) -> bool {
     // `Parrot.doPush` skips players; `ArmorStand.isPushable` keeps stands out
-    // of the player's `getPushableEntities`; the dragon has `noPhysics`.
+    // of the player's `getPushableEntities`; the dragon and the vex have
+    // `noPhysics`.
     !matches!(
         entity.entity_type,
-        EntityKind::Bat | EntityKind::Parrot | EntityKind::ArmorStand | EntityKind::EnderDragon
+        EntityKind::Bat
+            | EntityKind::Parrot
+            | EntityKind::ArmorStand
+            | EntityKind::EnderDragon
+            | EntityKind::Vex
     )
 }
 
@@ -1421,8 +1430,8 @@ impl LivingEntity {
             wool_color: None,
             is_sheared: false,
             // Non-default-only metadata means these may never be synced:
-            // vanilla salmon default is MEDIUM (id 1), and `Cat.DEFAULT_VARIANT`
-            // is BLACK.
+            // vanilla salmon default is MEDIUM (id 1), and
+            // `Cat.DEFAULT_VARIANT` is BLACK.
             variant: match entity_type {
                 EntityKind::Salmon => 1,
                 EntityKind::Cat => CAT_DEFAULT_VARIANT,
@@ -1525,7 +1534,9 @@ impl LivingEntity {
             illusioner: illusioner::IllusionerSim::default(),
             guardian: guardian::GuardianSim::default(),
             creaking: creaking::CreakingSim::default(),
+            ravager: ravager::RavagerSim::default(),
             warden: warden::WardenSim::default(),
+            breeze: breeze::BreezeSim::default(),
             wither: wither::WitherSim::default(),
             body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
@@ -2192,6 +2203,12 @@ impl LivingEntity {
             // TODO: `Endermite.aiStep`'s two PORTAL particles a tick (no
             // PORTAL particle in `ServerParticleKind` yet; the Enderman needs
             // it too).
+            // TODO: `Ravager.aiStep`'s stun `ENTITY_EFFECT` particles at the
+            // head (no colored `ENTITY_EFFECT` particle yet).
+            EntityKind::Ravager if self.health > 0.0 => {
+                self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
+                self.ravager.tick();
+            }
             // `Hoglin.aiStep`, `Zoglin.aiStep`.
             EntityKind::Hoglin | EntityKind::Zoglin => {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
@@ -2753,7 +2770,9 @@ impl EntityStore {
                 entity.aggressive = f & 0x04 != 0;
             }
             (k, 16, Bool(b)) if is_baby_kind(k) => entity.is_baby = b,
-            (k, 17, Bool(b)) if is_ageable_mob(k) => entity.age_locked = b,
+            (k, 17, Bool(b)) if is_ageable_mob(k) || k == EntityKind::Tadpole => {
+                entity.age_locked = b;
+            }
             // Skeleton: powder-snow stray conversion; drives the vanilla
             // `isShaking` body jitter.
             (EntityKind::Skeleton, 16, Bool(b)) => entity.is_converting = b,
@@ -2863,7 +2882,7 @@ impl EntityStore {
             }
             (EntityKind::Wither, 19, Int(t)) => entity.wither.invulnerable_ticks = t,
             (EntityKind::Ghast, 16, Bool(b)) => entity.is_charging = b,
-            (EntityKind::Blaze, 16, Byte(f)) => entity.is_charging = f & 1 != 0,
+            (EntityKind::Blaze | EntityKind::Vex, 16, Byte(f)) => entity.is_charging = f & 1 != 0,
             (EntityKind::Piglin, 17, Bool(b)) => entity.is_baby = b,
             (EntityKind::Piglin, 18, Bool(b)) => entity.is_charging_crossbow = b,
             (EntityKind::Piglin, 19, Bool(b)) => entity.is_dancing = b,
@@ -2893,8 +2912,8 @@ impl EntityStore {
             }
             // `Strider.DATA_BOOST_TIME` (18) only feeds a piloting player's
             // steering.
-            // TODO: piloting a strider as the local player (`Strider.tickRidden`,
-            // `ItemBasedSteering`).
+            // TODO: piloting a strider as the local player
+            // (`Strider.tickRidden`, `ItemBasedSteering`).
             (EntityKind::Strider, 19, Bool(b)) => entity.is_suffocating = b,
             // A pufferfish puff state outside 0/1 renders big (vanilla `switch`
             // default).
@@ -2920,8 +2939,10 @@ impl EntityStore {
     pub fn set_pose(&mut self, id: i32, pose: u32) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.is_crouching = pose == POSE_CROUCHING;
-            if entity.entity_type == EntityKind::Warden {
-                entity.warden.set_pose(pose as i32, entity.age_in_ticks);
+            match entity.entity_type {
+                EntityKind::Warden => entity.warden.set_pose(pose as i32, entity.age_in_ticks),
+                EntityKind::Breeze => entity.breeze.set_pose(pose, entity.age_in_ticks),
+                _ => {}
             }
         }
     }
@@ -3114,13 +3135,17 @@ impl EntityStore {
     }
 
     /// Iron golem punch (entity event 4): vanilla runs a 10-tick swing. The
-    /// hoglin and zoglin headbutt on the same event
-    /// (`Hoglin.handleEntityEvent`, `Zoglin.handleEntityEvent`).
+    /// hoglin and zoglin headbutt and the ravager's lunge on the same event
+    /// (`Hoglin.handleEntityEvent`, `Zoglin.handleEntityEvent`,
+    /// `Ravager.handleEntityEvent`).
     pub fn golem_punch(&mut self, id: i32) {
         if let Some(entity) = self.living.get_mut(&id)
             && matches!(
                 entity.entity_type,
-                EntityKind::IronGolem | EntityKind::Hoglin | EntityKind::Zoglin
+                EntityKind::IronGolem
+                    | EntityKind::Hoglin
+                    | EntityKind::Zoglin
+                    | EntityKind::Ravager
             )
         {
             entity.golem_attack_ticks = 10;
@@ -3149,6 +3174,12 @@ impl EntityStore {
                 entity
                     .warden
                     .handle_entity_event(event as u8, entity.age_in_ticks);
+                None
+            }
+            EntityKind::Ravager => {
+                if event == ravager::EVENT_STUNNED {
+                    entity.ravager.stun();
+                }
                 None
             }
             _ => None,
@@ -3507,7 +3538,11 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
         || is_guardian(*kind)
         || matches!(
             kind,
-            EntityKind::Giant | EntityKind::Phantom | EntityKind::Creaking | EntityKind::Warden
+            EntityKind::Giant
+                | EntityKind::Phantom
+                | EntityKind::Creaking
+                | EntityKind::Warden
+                | EntityKind::Breeze
         )
         || matches!(
             kind,
@@ -3525,7 +3560,10 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Spider
                 | EntityKind::CaveSpider
                 | EntityKind::Silverfish
+                | EntityKind::Ravager
                 | EntityKind::Endermite
+                | EntityKind::Tadpole
+                | EntityKind::Vex
                 | EntityKind::Villager
                 | EntityKind::Enderman
                 | EntityKind::Slime
@@ -3601,6 +3639,7 @@ fn probes_water(kind: &EntityKind) -> bool {
             | EntityKind::Panda
             | EntityKind::Turtle
             | EntityKind::Axolotl
+            | EntityKind::Tadpole
     ) || is_guardian(*kind)
 }
 
@@ -4302,6 +4341,26 @@ mod tests {
         assert_eq!(living_entity_dimensions(happy).width, 4.0 * 0.2375);
     }
 
+    /// `Tadpole.AGE_LOCKED` (17), past `AbstractFish.FROM_BUCKET`.
+    #[test]
+    fn a_tadpole_locks_its_age_at_index_17() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Tadpole, Position::default());
+        store.apply_entity_data(1, 17, MetaValue::Bool(true));
+        assert!(store.living[&1].age_locked);
+    }
+
+    /// `Vex.DATA_FLAGS_ID` (16): bit 1 is `isCharging`.
+    #[test]
+    fn a_vex_charges_with_flag_one() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Vex, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::Byte(0x01));
+        assert!(store.living[&1].is_charging);
+        store.apply_entity_data(1, 16, MetaValue::Byte(0x00));
+        assert!(!store.living[&1].is_charging);
+    }
+
     /// `Blaze.DATA_FLAGS_ID` (16): bit 1 is `isCharged`, which `Blaze.isOnFire`
     /// reads in place of the shared fire flag, fire immune as it is.
     #[test]
@@ -4421,6 +4480,22 @@ mod tests {
         assert_eq!(store.living[&1].use_item_ticks, Some(2));
         store.apply_entity_data(1, 8, MetaValue::Byte(0));
         assert_eq!(store.living[&1].use_item_ticks, None);
+    }
+
+    /// A ravager's lunge (event 4) and stun (event 39) count down in its
+    /// `aiStep`, which stops once it's dead.
+    #[test]
+    fn ravager_lunge_and_stun_count_down() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Ravager, Position::default());
+        store.golem_punch(1);
+        assert_eq!(store.mob_event(1, ravager::EVENT_STUNNED, false), None);
+        tick(&mut store);
+        store.living.get_mut(&1).unwrap().health = 0.0;
+        tick(&mut store);
+        let e = &store.living[&1];
+        assert_eq!(e.golem_attack_ticks, 9);
+        assert_eq!(e.ravager.stunned_ticks(), 39);
     }
 
     /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` (18) past `AgeableMob`'s flags,
@@ -4587,6 +4662,7 @@ mod tests {
             (5, EntityKind::Zombie),
             (6, EntityKind::Parrot),
             (7, EntityKind::EnderDragon),
+            (8, EntityKind::Vex),
         ] {
             spawn(&mut store, id, kind, Position::new(0.25, 64.0, 0.0));
         }
@@ -4608,15 +4684,17 @@ mod tests {
 
         // A normal mob, a remote player, and a dying mob all push the local
         // player. Bat and Parrot override the vanilla push path and don't, and
-        // the dragon has `noPhysics`.
+        // the dragon and the vex have `noPhysics`.
         assert_eq!(impulse, DVec3::new(-expected * 3.0, 0.0, 0.0));
         assert_eq!(store.living[&1].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&2].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&3].velocity, DVec3::ZERO);
         assert_eq!(store.living[&6].velocity, DVec3::ZERO);
         assert_eq!(store.living[&7].velocity, DVec3::ZERO);
+        assert_eq!(store.living[&8].velocity, DVec3::ZERO);
         // Dead LivingEntity::isPushable is false, so it does not receive the
-        // reciprocal impulse even though its tick still pushes the local player.
+        // reciprocal impulse even though its tick still pushes the local
+        // player.
         assert_eq!(store.living[&4].velocity, DVec3::ZERO);
         assert_eq!(store.living[&5].velocity, DVec3::ZERO);
     }

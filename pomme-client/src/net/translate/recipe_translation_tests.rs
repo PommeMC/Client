@@ -60,8 +60,8 @@ fn smithing_trim_keeps_the_pattern_holder_from_1_21_5() {
 
 #[test]
 fn smithing_trim_pattern_display_through_1_21_4_keeps_the_base() {
-    // 1.21.4's pattern is a SlotDisplay (here item 26): the native display carries
-    // no equivalent, so the result keeps just the untrimmed base.
+    // 1.21.4's pattern is a SlotDisplay (here item 26): the native display
+    // carries no equivalent, so the result keeps just the untrimmed base.
     let display = [4, 0, 0, 0, 5, 2, 26, 2, 26, 2, 26, 0];
     assert_eq!(
         translate_display(769, &display).unwrap(),

@@ -20,6 +20,7 @@ mod steel {
     use std::fs::{File, OpenOptions, TryLockError};
     use std::path::{Path, PathBuf};
 
+    pub use pomme_singleplayer::can_open;
     use pomme_singleplayer::{
         Difficulty, GameType, LaunchOptions, PendingWorld, Progress, ServerTransport, WorldHandle,
         launch,
@@ -122,6 +123,14 @@ mod steel {
         dir: &Path,
         view_distance: u8,
     ) -> Result<(World, MemoryEnd), String> {
+        if world.incompatible {
+            // Vanilla `selectWorld.incompatible.description`.
+            return Err(format!(
+                "This world cannot be opened in this version.
+It was last played in version {}.",
+                world.version
+            ));
+        }
         let lock = SessionLock::take(dir)?;
         let (client, server) = memory_pipes();
 
@@ -191,6 +200,10 @@ mod steel {
         }
     }
 
+    pub const fn can_open(_dir: &Path) -> bool {
+        true
+    }
+
     pub fn open(
         _world: &WorldSummary,
         _dir: &Path,
@@ -200,4 +213,4 @@ mod steel {
     }
 }
 
-pub use steel::{World, open};
+pub use steel::{World, can_open, open};

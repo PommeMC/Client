@@ -227,7 +227,8 @@ impl CloudPipeline {
 
         // Rebuild the cached mesh only when the camera crosses a cell, the mode
         // changes, or the camera moves above/below the layer (which face is
-        // visible changes); the smooth sub-cell scroll is applied via the offset.
+        // visible changes); the smooth sub-cell scroll is applied via the
+        // offset.
         if !self.have_mesh
             || cell_x != self.prev_cell_x
             || cell_z != self.prev_cell_z
@@ -302,8 +303,8 @@ impl CloudPipeline {
             }
         };
 
-        // Vanilla `CloudRenderer.buildMesh`: walk rings outward from the centre so
-        // nearer cells draw first (depth-write keeps the closest face).
+        // Vanilla `CloudRenderer.buildMesh`: walk rings outward from the centre
+        // so nearer cells draw first (depth-write keeps the closest face).
         for ring in 0..=(2 * RADIUS_CELLS) {
             for rcx in -ring..=ring {
                 let rcz = ring - rcx.abs();

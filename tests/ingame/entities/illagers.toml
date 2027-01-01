@@ -11,12 +11,6 @@ wait_ms = 2000
 chat = "/gamemode creative"
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
-[[step]]
 chat = "/tp @s 0.5 -59 0.5 0 10"
 
 [[step]]
@@ -49,10 +43,6 @@ expect = { entity = "illusioner" }
 [[step]]
 look_at = [0.5, -59.0, 6.5]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "illagers"
 
@@ -62,8 +52,9 @@ chat = "/effect give @e[type=minecraft:illusioner] minecraft:invisibility infini
 [[step]]
 chat = "/damage @e[type=minecraft:illusioner,limit=1] 1"
 
+# Past the hurt flash, with the images spread.
 [[step]]
-wait_ms = 11000
+wait_ticks = 20
 
 [[step]]
 screenshot = "illusions"
@@ -71,5 +62,3 @@ screenshot = "illusions"
 [[step]]
 chat = "/kill @e[type=!player]"
 
-[[step]]
-chat = "/gamerule advance_time true"

@@ -13,6 +13,7 @@
 //! runs on a server of its own that pushes that pack, a fixture served over
 //! HTTP from here or a URL as given.
 
+use std::fmt::Display;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,8 @@ const SCRIPT_DIR: &str = "tests/ingame";
 const SHADER_PACKS: &str = "fixtures/shaderpacks";
 /// Resource packs the scripts select, copied the same way.
 const RESOURCE_PACKS: &str = "fixtures/resourcepacks";
+/// Singleplayer saves the scripts open, copied in for that script alone.
+const SAVES: &str = "fixtures/saves";
 const FIXTURE_DIR: &str = "pomme-client/src/net/wire-fixtures";
 /// Game packets kept per packet id in a fixture, so repeats (chunks above all)
 /// don't bloat it.
@@ -347,6 +350,15 @@ fn script_properties(script: &Path) -> Result<String, String> {
         .collect()
 }
 
+/// A script's `save`: the name of the `fixtures/saves` world it opens.
+fn script_save(script: &Path) -> Result<Option<String>, String> {
+    match script_table(script)?.remove("save") {
+        None => Ok(None),
+        Some(toml::Value::String(name)) => Ok(Some(name)),
+        Some(_) => Err(format!("{}: save must be a string", script.display())),
+    }
+}
+
 /// Whether `script` runs on `version`: its optional top-level `min_version`
 /// and `max_version` bound the versions it's valid on.
 fn script_runs_on(script: &Path, version: &ProtocolVersion) -> Result<bool, String> {
@@ -539,7 +551,13 @@ fn offline_uuid(name: &str) -> uuid::Uuid {
     uuid::Builder::from_md5_bytes(digest.into()).into_uuid()
 }
 
+/// Set to run the `target/debug` client as it is, e.g. one built elsewhere.
+const NOBUILD_VAR: &str = "INGAME_TEST_NOBUILD";
+
 fn build_client() -> Result<(), String> {
+    if std::env::var_os(NOBUILD_VAR).is_some() {
+        return Ok(());
+    }
     let status = Command::new(env!("CARGO"))
         .args(["build", "-p", "pomme-client", "--features", "test-harness"])
         .status()
@@ -571,11 +589,19 @@ fn run_script(
         &Path::new(SCRIPT_DIR).join(RESOURCE_PACKS),
         &game_dir.join("resourcepacks"),
     )?;
+    // Options a script saved would otherwise start the next one.
+    let _ = std::fs::remove_file(game_dir.join("options.json"));
     let log_path = out.join("client.log");
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
     let client =
         Path::new("target/debug").join(format!("pomme-client{}", std::env::consts::EXE_SUFFIX));
     let frames = out.join("frames.bin");
+    let save = script_save(script)?
+        .map(|name| {
+            let to = game_dir.join("saves").join(&name);
+            copy_dir(&Path::new(SCRIPT_DIR).join(SAVES).join(name), &to).map(|()| to)
+        })
+        .transpose()?;
     let started = Instant::now();
     let mut command = Command::new(&client);
     command
@@ -594,7 +620,11 @@ fn run_script(
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .status()
-        .map_err(|e| format!("starting {}: {e}", client.display()))?;
+        .map_err(|e| format!("starting {}: {e}", client.display()));
+    if let Some(save) = &save {
+        std::fs::remove_dir_all(save).map_err(|e| format!("{}: {e}", save.display()))?;
+    }
+    let status = status?;
     let secs = started.elapsed().as_secs_f32();
     let passed = status.success();
     let v = version.name;
@@ -743,7 +773,7 @@ impl Server {
 
     /// Sets a game rule by its 26.x and older names; each version rejects
     /// the name it lacks.
-    fn gamerule(&mut self, names: [&str; 2], value: bool) {
+    fn gamerule(&mut self, names: [&str; 2], value: impl Display) {
         for name in names {
             self.command(&format!("gamerule {name} {value}"));
         }
@@ -775,10 +805,13 @@ impl Server {
         Ok(())
     }
 
-    /// Noon, clear and ticking, so a script that doesn't set the time or
-    /// weather sees the same sky whether it runs first or after others.
+    /// Noon, clear and frozen, with no random ticks or mob loot (killed mobs'
+    /// drops would lie in later shots), so a script that doesn't set them
+    /// sees the same world whether it runs first or after others.
     fn reset_world(&mut self) {
-        self.gamerule(["advance_time", "doDaylightCycle"], true);
+        self.gamerule(["advance_time", "doDaylightCycle"], false);
+        self.gamerule(["random_tick_speed", "randomTickSpeed"], 0);
+        self.gamerule(["mob_drops", "doMobLoot"], false);
         self.command("time set 6000");
         self.command("weather clear");
     }

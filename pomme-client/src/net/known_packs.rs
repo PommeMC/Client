@@ -139,7 +139,8 @@ mod tests {
         }));
         assert!(matches!(compound.list("strings"), Some(NbtList::String(s)) if s.len() == 2));
         assert!(matches!(compound.list("compounds"), Some(NbtList::Compound(c)) if c.len() == 1));
-        // A mixed list wraps its elements in compounds keyed "", as `NbtOps` does.
+        // A mixed list wraps its elements in compounds keyed "", as `NbtOps`
+        // does.
         let Some(NbtList::Compound(mixed)) = compound.list("mixed") else {
             panic!("mixed list");
         };

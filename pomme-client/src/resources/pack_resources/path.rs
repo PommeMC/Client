@@ -61,7 +61,8 @@ impl ResourcesSupplier for PathResourcesSupplier {
             return Ok(vec![primary]);
         }
         // Pack metadata already validated and selected these directories.
-        // Composition keeps overlays within one manager entry, in declaration order.
+        // Composition keeps overlays within one manager entry, in declaration
+        // order.
         let overlays = metadata
             .overlays
             .iter()
@@ -630,7 +631,8 @@ mod path_validation {
         ]
         .into_iter()
         .map(|(namespace, path)| ResourceId::from_parts(namespace, path).unwrap());
-        // Native drive prefixes are not ResourceIds; root-resource tests cover them.
+        // Native drive prefixes are not ResourceIds; root-resource tests cover
+        // them.
         #[cfg(unix)]
         let absolute = Some(
             ResourceId::from_parts(

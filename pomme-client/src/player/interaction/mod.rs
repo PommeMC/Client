@@ -23,7 +23,7 @@ use crate::net::sender::PacketSender;
 use crate::particle::ParticleStore;
 use crate::physics::aabb::{self, Aabb, Axis, Face};
 use crate::physics::block_shape::{self, LocalBox};
-use crate::player::entity_interact::{self, Clicker, Taken, Target};
+use crate::player::entity_interact::{self, Clicker, Leads, Taken, Target};
 use crate::player::inventory::item_resource_name;
 use crate::player::item_cooldowns::ItemCooldowns;
 use crate::position::BlockPos;
@@ -111,6 +111,9 @@ pub struct EntityUse<'a> {
     pub non_living: &'a crate::entity::non_living::NonLivingStore,
     /// Every vehicle's passengers.
     pub passengers: &'a HashMap<i32, Vec<i32>>,
+    /// Each leashed entity's holder.
+    pub leash_holders: &'a HashMap<i32, i32>,
+    pub player_id: i32,
     pub item_tags: &'a ItemTags,
     /// Whether a tab list entry is in spectator mode.
     pub is_spectator: &'a dyn Fn(&crate::entity::LivingEntity) -> bool,
@@ -255,6 +258,7 @@ pub struct InteractionState {
     last_teleport_seq: u32,
     pending_predictions: HashMap<BlockPos, ServerVerifiedState>,
     fuel_clicks: Vec<FuelClick>,
+    leads_cut: Vec<i32>,
     is_destroying: bool,
     destroy_pos: BlockPos,
     /// Held stack captured when the break started, vanilla `destroyingItem`;
@@ -293,6 +297,7 @@ impl InteractionState {
             last_teleport_seq: 0,
             pending_predictions: HashMap::new(),
             fuel_clicks: Vec::new(),
+            leads_cut: Vec::new(),
             is_destroying: false,
             destroy_pos: BlockPos {
                 x: -1,
@@ -370,7 +375,12 @@ impl InteractionState {
         );
         mark_dirty(&pos, dirty_chunks);
         let table = block_registry.block_state_table();
-        play_break_sound_for_id(audio, table, table.block_state_data(state).id(), pos);
+        let id = table.block_state_data(state).id();
+        // `BaseFireBlock.spawnDestroyByEntityParticles` does nothing.
+        if matches!(id, "fire" | "soul_fire") {
+            return;
+        }
+        play_break_sound_for_id(audio, table, id, pos);
         effects.particles.add_destroy_block_effect(
             pos,
             state,
@@ -393,8 +403,8 @@ impl InteractionState {
         dirty_chunks: &mut Vec<BlockPos>,
     ) -> Option<DVec3> {
         let snap_allowed = self.last_teleport_seq < seq;
-        // Keep the lowest block pos among overlapping reverts so the chosen snap
-        // is deterministic (HashMap iteration order is not).
+        // Keep the lowest block pos among overlapping reverts so the chosen
+        // snap is deterministic (HashMap iteration order is not).
         let mut snap_to: Option<((i32, i32, i32), DVec3)> = None;
         self.pending_predictions.retain(|pos, verified| {
             if verified.seq > seq {
@@ -980,6 +990,7 @@ impl InteractionState {
                         position: player_pos,
                         thundering: entity_use.entities.thundering,
                         game_master: entity_use.game_master,
+                        protocol: block_registry.protocol(),
                     };
                     let taken = match entity_use.entities.living.get(&hit.entity_id) {
                         None => entity_use.non_living.get(hit.entity_id).and_then(|entity| {
@@ -992,7 +1003,21 @@ impl InteractionState {
                             entity_interact::non_living_interact(entity, passengers, clicker)
                         }),
                         Some(entity) => {
-                            entity_interact::interact_on(Target { entity, passengers }, clicker)
+                            let target = Target {
+                                entity,
+                                passengers,
+                                leads: Leads::of(
+                                    hit.entity_id,
+                                    entity_use.player_id,
+                                    entity_use.leash_holders,
+                                    entity_use.entities,
+                                    entity_use.non_living,
+                                ),
+                            };
+                            if entity_interact::cuts_leads(target, clicker) {
+                                self.leads_cut.push(hit.entity_id);
+                            }
+                            entity_interact::interact_on(target, clicker)
                         }
                     };
                     match taken {
@@ -1131,9 +1156,9 @@ impl InteractionState {
                 );
                 return UseResult::Success { swing: true };
             }
-            // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on the
-            // client, which ends the click unswung, so no item use or off-hand
-            // packet follows the server's teleport into the bed.
+            // Vanilla `AbstractBedBlock.useWithoutItem`: `SUCCESS_SERVER` on
+            // the client, which ends the click unswung, so no item use or
+            // off-hand packet follows the server's teleport into the bed.
             if main_hand && id.ends_with("_bed") {
                 return UseResult::Success { swing: false };
             }
@@ -1179,6 +1204,11 @@ impl InteractionState {
     /// The clicks that fuelled a furnace minecart since the last call.
     pub fn take_fuel_clicks(&mut self) -> Vec<FuelClick> {
         std::mem::take(&mut self.fuel_clicks)
+    }
+
+    /// The entities whose leads were cut since the last call.
+    pub fn take_leads_cut(&mut self) -> Vec<i32> {
+        std::mem::take(&mut self.leads_cut)
     }
 
     /// Vanilla `Item.useOn` for the items whose client-side result is a
@@ -1668,7 +1698,8 @@ impl InteractionState {
             state = placed;
         }
 
-        // Only predict into an empty cell; replacing grass/water isn't handled yet.
+        // Only predict into an empty cell; replacing grass/water isn't handled
+        // yet.
         if !block_state_table
             .block_state_data(chunks.get_block_state(pos.x, pos.y, pos.z))
             .is_air()
@@ -1676,7 +1707,8 @@ impl InteractionState {
             return;
         }
 
-        // Don't predict a solid block overlapping the player; the server denies it.
+        // Don't predict a solid block overlapping the player; the server denies
+        // it.
         if block_state_table.block_state_data(state).has_collision()
             && Aabb::block(pos.x, pos.y, pos.z).intersects(&player_aabb)
         {
@@ -2364,6 +2396,18 @@ pub(crate) fn play_break_sound_for_id(
 ) {
     let sounds = block_sounds_for_id(table, id);
     play_placed_or_broken(audio, &sounds.break_event, sounds, pos);
+}
+
+/// Vanilla `LevelEventHandler` event 1009: a block's fire put out (`data` 0),
+/// or a burning entity's frost, which only older servers send (`data` 1).
+pub(crate) fn play_fire_extinguish_sound(audio: &AudioEngine, pos: BlockPos, data: u32) {
+    let (event, volume, pitch, spread) = match data {
+        0 => ("block.fire.extinguish", 0.5, 2.6, 0.8),
+        1 => ("entity.generic.extinguish_fire", 0.7, 1.6, 0.4),
+        _ => return,
+    };
+    let pitch = pitch + (fastrand::f32() - fastrand::f32()) * spread;
+    play_block_sound(audio, event, pos, volume, pitch);
 }
 
 /// A block's place or break `event`, which vanilla plays at volume
@@ -3645,7 +3689,8 @@ mod tests {
     #[test]
     fn item_frames_are_picked() {
         let mut hanging = NonLivingStore::new();
-        // Facing south (3), on the block at z = 2: its box sits at z 2.0..2.0625.
+        // Facing south (3), on the block at z = 2: its box sits at z
+        // 2.0..2.0625.
         hanging.spawn(
             4,
             EntityKind::ItemFrame,
@@ -3979,7 +4024,8 @@ mod tests {
         set_attribute(&mut attributes, AttributeKind::BlockBreakSpeed, 2.0);
         let effects = effects(&[(HASTE, 1), (MINING_FATIGUE, 0)]);
 
-        // (6 + 3) * haste 1.4 * fatigue 0.3 * break 2 * submerged 0.2 / airborne 5
+        // (6 + 3) * haste 1.4 * fatigue 0.3 * break 2 * submerged 0.2 /
+        // airborne 5
         let speed = destroy_speed(
             6.0,
             false,

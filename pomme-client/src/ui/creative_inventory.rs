@@ -701,8 +701,9 @@ pub fn build_creative_inventory(
                                 } else if let ItemStack::Present(clicked) = &item
                                     && carried.is_same_item_and_components(clicked)
                                 {
-                                    // Left-click the same item: grow the carried stack up to its
-                                    // max. A different item or empty cell discards it (stays
+                                    // Left-click the same item: grow the
+                                    // carried stack up to its max. A different
+                                    // item or empty cell discards it (stays
                                     // empty).
                                     if carried.count < carried.kind.max_stack_size() {
                                         carried.count += 1;
@@ -762,7 +763,8 @@ pub fn build_creative_inventory(
                     None => {}
                 }
             } else {
-                // Released: commit the split and keep the remainder on the cursor.
+                // Released: commit the split and keep the remainder on the
+                // cursor.
                 if let Some(preview) = &drag_preview {
                     if let ItemStack::Present(carried) = state.cursor_item.clone() {
                         state.cursor_item = stack_with_count(&carried, preview.remainder);
@@ -818,8 +820,8 @@ pub fn build_creative_inventory(
         }
     }
 
-    // Drop item from a hovered real slot (vanilla sends SetCreativeModeSlot with
-    // slot -1 via handleCreativeModeItemDrop).
+    // Drop item from a hovered real slot (vanilla sends SetCreativeModeSlot
+    // with slot -1 via handleCreativeModeItemDrop).
     if let Some(whole_stack) = drop
         && can_drop
         && matches!(action, CreativeAction::None)

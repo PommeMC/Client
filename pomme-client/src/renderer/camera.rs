@@ -238,7 +238,8 @@ impl Camera {
             return Mat4::IDENTITY;
         }
         use std::f32::consts::PI;
-        // Vanilla's `backwardsInterpolatedWalkDistance` is the negated walk distance.
+        // Vanilla's `backwardsInterpolatedWalkDistance` is the negated walk
+        // distance.
         let f = -self.bob_walk_dist;
         let bob = self.bob_amount;
         let tx = (f * PI).sin() * bob * 0.5;
@@ -310,7 +311,8 @@ impl Camera {
 
     pub fn set_sleeping_look(&mut self, yaw_deg: Option<f32>) {
         self.sleeping_look_dir = yaw_deg.map(|yaw| {
-            // `LivingEntity.tick` zeroes xRot while sleeping; yaw stays the entity's.
+            // `LivingEntity.tick` zeroes xRot while sleeping; yaw stays the
+            // entity's.
             self.look_dir = LookDirection::new(self.look_dir.y_rot_deg(), 0.0);
             LookDirection::new(yaw, 0.0)
         });
@@ -401,7 +403,8 @@ impl Camera {
 
     fn culling_fov(&self) -> f32 {
         // Vanilla createProjectionMatrixForCulling never culls narrower than
-        // the configured base FOV, even when death/fluid effects narrow render FOV.
+        // the configured base FOV, even when death/fluid effects narrow render
+        // FOV.
         self.fov_radians(self.render_partial_tick)
             .max(self.base_fov_degrees.to_radians())
     }
@@ -495,7 +498,8 @@ impl Camera {
     /// override and front-facing third person.
     fn view_basis(&self) -> (Vec3, Vec3) {
         if self.top_down.is_some() {
-            // Looking straight down Y; Y can't be the up hint, so use -Z (north up).
+            // Looking straight down Y; Y can't be the up hint, so use -Z (north
+            // up).
             return (Vec3::NEG_Y, Vec3::NEG_Z);
         }
         let look_dir = self.render_look_dir().as_vec();

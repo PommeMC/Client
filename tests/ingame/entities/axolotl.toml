@@ -9,12 +9,6 @@ wait_ms = 2000
 [[step]]
 chat = "/gamemode creative"
 
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
-
 # A pillar to look down from.
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:stone"
@@ -64,15 +58,15 @@ expect = { entity = "axolotl", baby = true }
 [[step]]
 look_at = [0.5, -60.0, 5.0]
 
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
 [[step]]
 screenshot = "on_ground"
 
 [[step]]
 chat = "/kill @e[type=!player]"
+
+# The killed mobs lie dying for 20 ticks.
+[[step]]
+wait_ticks = 25
 
 # A two-deep pool cut into the dirt and grass.
 [[step]]
@@ -94,10 +88,10 @@ chat = "/summon minecraft:axolotl 2 -61.6 4.5 {NoAI:1b,Variant:4,Age:-24000,Rota
 expect = { entity = "axolotl", baby = true }
 
 [[step]]
-look_at = [0.5, -61.5, 5.0]
+expect = { terrain = "settled" }
 
 [[step]]
-wait_ms = 11000
+look_at = [0.5, -61.5, 5.0]
 
 [[step]]
 screenshot = "in_water"
@@ -117,5 +111,3 @@ expect = { block = "grass_block", at = [-2, -61, 3] }
 [[step]]
 chat = "/fill 0 -60 0 0 -58 0 minecraft:air"
 
-[[step]]
-chat = "/gamerule advance_time true"

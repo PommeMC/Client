@@ -9,7 +9,7 @@ use rand::Rng;
 use rand::rand_core::UnwrapErr;
 use rand::rngs::SysRng;
 use rsa::pkcs8::DecodePublicKey;
-use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
+use rsa::{Pkcs1v15Encrypt, PublicKey};
 
 pub type Encryptor = cfb8::Encryptor<Aes128>;
 pub type Decryptor = cfb8::Decryptor<Aes128>;
@@ -29,7 +29,7 @@ pub fn key_exchange(public_key: &[u8], challenge: &[u8]) -> Result<KeyExchange, 
     let mut random = UnwrapErr(SysRng);
     let mut secret_key = [0u8; 16];
     random.fill_bytes(&mut secret_key);
-    let public_key = RsaPublicKey::from_public_key_der(public_key).map_err(|e| e.to_string())?;
+    let public_key = PublicKey::from_public_key_der(public_key).map_err(|e| e.to_string())?;
     let mut encrypt = |bytes: &[u8]| {
         public_key
             .encrypt(&mut random, Pkcs1v15Encrypt, bytes)
@@ -65,7 +65,7 @@ pub fn decrypt(cipher: &mut Decryptor, bytes: &mut [u8]) {
 /// The server's end of the key exchange, for tests.
 #[cfg(test)]
 pub(super) struct ServerKey {
-    private_key: rsa::RsaPrivateKey,
+    private_key: rsa::PrivateKey,
     /// DER-encoded, as the hello carries it.
     pub public_key: Vec<u8>,
 }
@@ -75,7 +75,7 @@ impl ServerKey {
     pub fn new() -> Self {
         use rsa::pkcs8::EncodePublicKey;
 
-        let private_key = rsa::RsaPrivateKey::new(&mut rand::rng(), 1024).unwrap();
+        let private_key = rsa::PrivateKey::new(&mut rand::rng(), 1024).unwrap();
         let public_key = private_key.to_public_key().to_public_key_der().unwrap();
         Self {
             public_key: public_key.into_vec(),

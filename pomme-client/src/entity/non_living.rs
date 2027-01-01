@@ -20,6 +20,7 @@ use super::components::Position;
 use super::dimensions::EntityDimensions;
 use super::minecart::{MinecartState, PRIME_FUSE_EVENT, PRIMED_FUSE, is_minecart, is_on_rails};
 use super::minecart_lerp::MinecartLerp;
+use crate::particle::ServerParticleKind;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::{CollisionWorld, resolve_collision};
@@ -79,11 +80,27 @@ fn default_item(kind: EntityKind) -> Option<ItemKind> {
     })
 }
 
+/// `AbstractHurtingProjectile`'s subclasses this store tracks.
+pub fn is_hurting_projectile(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Fireball
+            | EntityKind::SmallFireball
+            | EntityKind::WitherSkull
+            | EntityKind::DragonFireball
+    ) || is_wind_charge(kind)
+}
+
 pub fn is_arrow(kind: EntityKind) -> bool {
     matches!(
         kind,
         EntityKind::Arrow | EntityKind::SpectralArrow | EntityKind::Trident
     )
+}
+
+/// `AbstractWindCharge`: the player's charge and the breeze's.
+pub fn is_wind_charge(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::WindCharge | EntityKind::BreezeWindCharge)
 }
 
 pub fn is_item_frame(kind: EntityKind) -> bool {
@@ -94,10 +111,13 @@ pub fn is_item_frame(kind: EntityKind) -> bool {
 pub fn is_non_living(kind: EntityKind) -> bool {
     is_arrow(kind)
         || thrown_item_style(kind).is_some()
+        || is_hurting_projectile(kind)
         || is_item_frame(kind)
         || matches!(
             kind,
             EntityKind::FireworkRocket
+                | EntityKind::LlamaSpit
+                | EntityKind::EvokerFangs
                 | EntityKind::ExperienceOrb
                 | EntityKind::Painting
                 | EntityKind::Tnt
@@ -105,21 +125,41 @@ pub fn is_non_living(kind: EntityKind) -> bool {
                 | EntityKind::EndCrystal
                 | EntityKind::Interaction
                 | EntityKind::Cushion
+                | EntityKind::LeashKnot
+                | EntityKind::LightningBolt
                 | EntityKind::ShulkerBullet
         )
         || is_minecart(kind)
         || super::display::is_display(kind)
 }
 
+/// `AbstractWindCharge.makeBoundingBox`' drop of the box below its position.
+const WIND_CHARGE_BOX_DROP: f64 = -0.15f32 as f64;
 /// `MinecartFurnace.tick`'s `LARGE_SMOKE` height.
 const FURNACE_SMOKE_HEIGHT: f64 = 0.8;
 /// `MinecartTNT.tick`'s `SMOKE` height.
 const TNT_SMOKE_HEIGHT: f64 = 0.5;
+/// `LeashFenceKnotEntity.OFFSET_Y`: how far above its block's bottom a knot
+/// sits.
+const KNOT_OFFSET_Y: f64 = 0.375;
+/// `LightningBolt.START_LIFE`.
+const LIGHTNING_START_LIFE: i32 = 2;
 /// `AbstractArrow.SHAKE_TIME`.
 const SHAKE_TIME: i32 = 7;
 /// `AbstractArrow.ID_FLAGS`' crit and no-physics bits.
 const FLAG_CRIT: u8 = 1;
 const FLAG_NO_PHYSICS: u8 = 2;
+/// `LlamaSpit.getDefaultGravity`.
+const LLAMA_SPIT_GRAVITY: f64 = 0.06;
+/// `EvokerFangs.lifeTicks`' start and the `LIFE_OFFSET` its animation
+/// counts down to.
+const FANGS_LIFE_TICKS: i32 = 22;
+const FANGS_LIFE_OFFSET: i32 = 2;
+/// `EvokerFangs.ATTACK_TRIGGER_TICKS`: the life left when it throws crits.
+const FANGS_ATTACK_TRIGGER_TICKS: i32 = 14;
+/// `EvokerFangs.ATTACK_DURATION`.
+const FANGS_ATTACK_DURATION: f32 = 20.0;
+const FANGS_CRITS: usize = 12;
 /// `LinearInterpolationHandler`'s default step count.
 const INTERPOLATION_STEPS: u32 = 3;
 /// `ItemPickupParticle.LIFE_TIME`.
@@ -177,6 +217,12 @@ pub struct NonLivingEntity {
     /// `Arrow.ID_EFFECT_COLOR`.
     pub arrow_color: i32,
     pub trident_loyalty: u8,
+    /// `EvokerFangs.clientSideAttackStarted`.
+    fangs_attacking: bool,
+    /// `EvokerFangs.lifeTicks`.
+    fangs_life_ticks: i32,
+    /// `WitherSkull.DATA_DANGEROUS`.
+    pub dangerous: bool,
     // Fireworks.
     /// `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET`: the entity it boosts.
     pub attached_to: Option<i32>,
@@ -222,6 +268,25 @@ pub struct NonLivingEntity {
     interaction_resized: bool,
     /// `Cushion.DATA_COLOR`: a `DyeColor` id.
     pub color: u8,
+    pub lightning: Option<LightningState>,
+}
+
+/// What `LightningBolt` keeps on the client.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LightningState {
+    life: i32,
+    flashes: i32,
+    pub seed: i64,
+}
+
+impl LightningState {
+    fn new() -> Self {
+        Self {
+            life: LIGHTNING_START_LIFE,
+            flashes: fastrand::i32(1..=3),
+            seed: fastrand::i64(..),
+        }
+    }
 }
 
 impl NonLivingEntity {
@@ -267,6 +332,9 @@ impl NonLivingEntity {
             pierced: Vec::new(),
             arrow_color: -1,
             trident_loyalty: 0,
+            fangs_attacking: false,
+            fangs_life_ticks: FANGS_LIFE_TICKS,
+            dangerous: false,
             attached_to: None,
             shot_at_angle: false,
             xp_value: 0,
@@ -297,6 +365,7 @@ impl NonLivingEntity {
             interaction_response: false,
             interaction_resized: false,
             color: 0,
+            lightning: (kind == EntityKind::LightningBolt).then(LightningState::new),
         }
     }
 
@@ -323,8 +392,11 @@ impl NonLivingEntity {
         super::shared_flags_glowing(self.shared_flags)
     }
 
+    /// `Entity.isOnFire`: the synced flag, or a fireball's own
+    /// `AbstractHurtingProjectile.shouldBurn`, which lights it every tick.
     pub fn is_on_fire(&self) -> bool {
-        super::shared_flags_on_fire(self.shared_flags)
+        let burns = matches!(self.kind, EntityKind::Fireball | EntityKind::SmallFireball);
+        super::shared_flags_on_fire(self.shared_flags) || burns && self.tick_count > 0
     }
 
     /// `AbstractArrow.isNoPhysics` on the client: the synced flag.
@@ -346,6 +418,19 @@ impl NonLivingEntity {
         glam::FloatExt::lerp(self.prev_x_rot, self.x_rot, partial)
     }
 
+    /// `EvokerFangs.getAnimationProgress`: 0 until the attack event.
+    pub fn bite_progress(&self, partial: f32) -> f32 {
+        if !self.fangs_attacking {
+            return 0.0;
+        }
+        let remaining = self.fangs_life_ticks - FANGS_LIFE_OFFSET;
+        if remaining <= 0 {
+            1.0
+        } else {
+            1.0 - (remaining as f32 - partial) / FANGS_ATTACK_DURATION
+        }
+    }
+
     /// `ExperienceOrb.getIcon`.
     pub fn xp_icon(&self) -> u32 {
         const STEPS: [i32; 10] = [3, 7, 17, 37, 73, 149, 307, 617, 1237, 2477];
@@ -365,7 +450,10 @@ impl NonLivingEntity {
     /// `HangingEntity.recalculateBoundingBox`: the entity sits at the centre
     /// of the box `calculateBoundingBox` gives for its block and facing.
     fn recalculate_bounding_box(&mut self) {
-        if let Some(aabb) = self.bounding_box() {
+        if self.is_leash_knot() {
+            self.position = Position::from(knot_position(self.block_pos));
+            self.prev_position = self.position;
+        } else if let Some(aabb) = self.bounding_box() {
             let center = aabb.center();
             self.position = Position::from(center);
             self.prev_position = self.position;
@@ -379,6 +467,9 @@ impl NonLivingEntity {
 
     /// `Painting.calculateBoundingBox` and `ItemFrame.createBoundingBox`.
     pub fn bounding_box(&self) -> Option<Aabb> {
+        if self.is_leash_knot() {
+            return Some(EntityDimensions::of(self.kind).make_bounding_box(*self.position));
+        }
         let direction = self.direction;
         let center = self.block_pos.center() - direction.step() * 0.46875;
         let (center, width, height) = match self.kind {
@@ -435,12 +526,22 @@ impl NonLivingEntity {
         self.kind == EntityKind::Painting || is_item_frame(self.kind)
     }
 
+    pub fn is_leash_knot(&self) -> bool {
+        self.kind == EntityKind::LeashKnot
+    }
+
+    /// A `BlockAttachedEntity` whose `setPos` re-derives its position from
+    /// the block the point is in.
+    pub fn is_block_anchored(&self) -> bool {
+        self.is_hanging() || self.is_leash_knot()
+    }
+
     /// `Entity.hurtClient` for a projectile's hit: true for a hanging
     /// `BlockAttachedEntity`, a `VehicleEntity` and a `ShulkerBullet`, so the
     /// projectile is spent.
     // TODO: `EndCrystal` and `Cushion` take a player's projectile too.
     pub fn hurt_client(&self) -> bool {
-        self.is_hanging() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
+        self.is_block_anchored() || is_minecart(self.kind) || self.kind == EntityKind::ShulkerBullet
     }
 
     /// `AbstractArrow.setInGround`: the client's own `set`, which fires
@@ -464,7 +565,7 @@ impl NonLivingEntity {
     /// `Interaction`, `PrimedTnt`, `FallingBlockEntity`, `ShulkerBullet`, and
     /// `Projectile` for a `#redirectable_projectile`.
     pub fn is_pickable(&self) -> bool {
-        self.is_hanging()
+        self.is_block_anchored()
             || self.picks_by_its_box()
             || self.kind == EntityKind::ShulkerBullet
             || tags::entities::REDIRECTABLE_PROJECTILE.contains(&self.kind)
@@ -495,7 +596,7 @@ impl NonLivingEntity {
     /// The box a pick ray tests: the bounding box grown by `getPickRadius`,
     /// 1 for a pickable projectile.
     pub fn pick_box(&self) -> Option<Aabb> {
-        if self.is_hanging() {
+        if self.is_block_anchored() {
             self.bounding_box()
         } else if self.picks_by_its_box() {
             Some(self.dimensions_box(*self.position))
@@ -518,7 +619,12 @@ impl NonLivingEntity {
     /// Its box at `position`.
     pub fn dimensions_box(&self, position: DVec3) -> Aabb {
         let (width, height) = self.size();
-        Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0)
+        let aabb = Aabb::from_center(position, f64::from(width) / 2.0, f64::from(height) / 2.0);
+        if is_wind_charge(self.kind) {
+            aabb.offset(DVec3::new(0.0, WIND_CHARGE_BOX_DROP, 0.0))
+        } else {
+            aabb
+        }
     }
 
     /// Where its `seat`th passenger rides (`getPassengerRidingPosition`),
@@ -543,7 +649,7 @@ impl NonLivingEntity {
     /// `may_snap` for a position sync or teleport, which snap a jump over 64
     /// blocks where a move packet always eases.
     fn set_position(&mut self, position: Position, may_snap: bool) {
-        if self.is_hanging() {
+        if self.is_block_anchored() {
             self.block_pos = BlockPos::containing(*position);
             self.recalculate_bounding_box();
         } else if self.snaps_moves()
@@ -688,6 +794,11 @@ pub struct HitTarget {
     /// Its `hurtClient` takes an arrow's hit: a hanging entity's or a
     /// vehicle's, so a non-piercing arrow goes.
     pub takes_arrow: bool,
+    /// `Entity.deflection` isn't `NONE` for an arrow: a breeze's.
+    pub deflects_arrows: bool,
+    /// `AbstractWindCharge.canHitEntity` refuses it: another wind charge or
+    /// an end crystal.
+    pub wind_charges_pass: bool,
 }
 
 /// What `ThrownTrident.tick` reads off its owner.
@@ -704,17 +815,35 @@ pub struct TridentOwner {
 pub struct NonLivingStore {
     entities: HashMap<i32, NonLivingEntity>,
     pickups: Vec<NonLivingPickup>,
-    /// Where lit TNT asked for a `SMOKE` particle this tick, until
-    /// [`Self::take_smoke`] drains them.
-    smoke: Vec<DVec3>,
-    /// Where a furnace minecart asked for a `LARGE_SMOKE` particle, until
-    /// [`Self::take_large_smoke`] drains them.
-    large_smoke: Vec<DVec3>,
+    /// The particles entities asked for this tick, until
+    /// [`Self::take_particles`] drains them.
+    particles: Vec<EntityParticle>,
+    /// The bolts whose strike sounds are due and where, until
+    /// [`Self::take_strikes`] drains them.
+    strikes: Vec<(i32, Position)>,
+    /// A bolt flashed the sky this tick, until [`Self::take_sky_flash`].
+    sky_flash: bool,
     /// `AbstractMinecart.useExperimentalMovement`, from the enabled features.
     experimental_minecarts: bool,
-    /// Where a shulker bullet asked for an `END_ROD` particle this tick,
-    /// until [`Self::take_end_rod`] drains them.
-    end_rod: Vec<DVec3>,
+}
+
+/// A particle an entity's tick adds to the level.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityParticle {
+    pub kind: ServerParticleKind,
+    pub pos: DVec3,
+    pub velocity: DVec3,
+}
+
+impl EntityParticle {
+    /// A particle at rest `lift` above `pos`.
+    fn above(kind: ServerParticleKind, pos: DVec3, lift: f64) -> Self {
+        Self {
+            kind,
+            pos: pos + DVec3::Y * lift,
+            velocity: DVec3::ZERO,
+        }
+    }
 }
 
 impl NonLivingStore {
@@ -761,15 +890,19 @@ impl NonLivingStore {
             .count()
     }
 
-    /// The `SMOKE` particles lit TNT asked for since the last call.
-    pub fn take_smoke(&mut self) -> Vec<DVec3> {
-        std::mem::take(&mut self.smoke)
+    /// The particles entities asked for since the last call.
+    pub fn take_particles(&mut self) -> Vec<EntityParticle> {
+        std::mem::take(&mut self.particles)
     }
 
-    /// The `LARGE_SMOKE` particles furnace minecarts asked for since the
-    /// last call.
-    pub fn take_large_smoke(&mut self) -> Vec<DVec3> {
-        std::mem::take(&mut self.large_smoke)
+    /// The bolts that struck since the last call.
+    pub fn take_strikes(&mut self) -> Vec<(i32, Position)> {
+        std::mem::take(&mut self.strikes)
+    }
+
+    /// Whether a bolt's `setSkyFlashTime(2)` ran since the last call.
+    pub fn take_sky_flash(&mut self) -> bool {
+        std::mem::take(&mut self.sky_flash)
     }
 
     /// `AbstractMinecart.animateHurt`, from a hurt animation packet.
@@ -789,11 +922,6 @@ impl NonLivingStore {
         {
             e.fuse = PRIMED_FUSE;
         }
-    }
-
-    /// The `END_ROD` particles shulker bullets asked for since the last call.
-    pub fn take_end_rod(&mut self) -> Vec<DVec3> {
-        std::mem::take(&mut self.end_rod)
     }
 
     pub fn get(&self, id: i32) -> Option<&NonLivingEntity> {
@@ -833,6 +961,8 @@ impl NonLivingStore {
         if entity.is_hanging() {
             entity.block_pos = BlockPos::containing(*position);
             entity.set_direction(Direction::from_3d(data));
+        } else if entity.is_leash_knot() {
+            entity.set_position(position, false);
         } else if kind == EntityKind::FallingBlock {
             // `FallingBlockEntity.recreateFromPacket`.
             entity.block_state = Some(data as u32);
@@ -850,7 +980,7 @@ impl NonLivingStore {
     /// which the caller passes only if that entity is loaded.
     pub fn set_owner(&mut self, id: i32, owner: i32) {
         if let Some(e) = self.entities.get_mut(&id)
-            && !e.is_hanging()
+            && !e.is_block_anchored()
             && e.kind != EntityKind::ExperienceOrb
         {
             e.owner = Some(owner);
@@ -900,6 +1030,17 @@ impl NonLivingStore {
                 e.x_rot = x_rot;
             }
         }
+    }
+
+    /// `EvokerFangs.handleEntityEvent`'s event 4: the bite starts. Returns
+    /// where it was, for the sound.
+    pub fn start_fangs_attack(&mut self, id: i32) -> Option<Position> {
+        let e = self
+            .entities
+            .get_mut(&id)
+            .filter(|e| e.kind == EntityKind::EvokerFangs)?;
+        e.fangs_attacking = true;
+        Some(e.position)
     }
 
     /// `DATA_POSE`, whose `refreshDimensions` takes an interaction's size
@@ -972,6 +1113,9 @@ impl NonLivingStore {
             // `ThrownTrident.ID_LOYALTY`.
             (11, MetaValue::Byte(loyalty)) if e.kind == EntityKind::Trident => {
                 e.trident_loyalty = loyalty;
+            }
+            (8, MetaValue::Bool(dangerous)) if e.kind == EntityKind::WitherSkull => {
+                e.dangerous = dangerous;
             }
             // `FireworkRocketEntity.DATA_ATTACHED_TO_TARGET` and
             // `DATA_SHOT_AT_ANGLE`.
@@ -1096,8 +1240,8 @@ impl NonLivingStore {
     /// spent TNT, a falling block of air).
     pub fn tick(&mut self, world: &TickWorld<'_>) -> Vec<i32> {
         let mut discarded = Vec::new();
-        let (smoke, large_smoke) = (&mut self.smoke, &mut self.large_smoke);
-        let end_rod = &mut self.end_rod;
+        let particles = &mut self.particles;
+        let (strikes, sky_flash) = (&mut self.strikes, &mut self.sky_flash);
         self.entities.retain(|&id, e| {
             // Entities outside loaded chunks don't tick.
             if !super::chunk_loaded(world.chunks, *e.position) {
@@ -1121,18 +1265,23 @@ impl NonLivingStore {
             e.tick_count += 1;
             let alive = match e.kind {
                 kind if is_arrow(kind) => tick_arrow(e, id, world),
-                EntityKind::Tnt => tick_tnt(e, world, smoke),
+                EntityKind::Tnt => tick_tnt(e, world, particles),
                 kind if is_minecart(kind) => {
-                    tick_minecart(e, world, smoke, large_smoke);
+                    tick_minecart(e, world, particles);
                     true
                 }
                 EntityKind::FallingBlock => tick_falling_block(e, world),
-                kind if thrown_item_style(kind).is_some() => {
-                    tick_thrown(e, id, world);
+                kind if thrown_item_style(kind).is_some() || is_hurting_projectile(kind) => {
+                    tick_thrown(e, id, world, particles);
                     true
                 }
                 EntityKind::FireworkRocket => {
                     tick_firework(e, world);
+                    true
+                }
+                EntityKind::LlamaSpit => tick_llama_spit(e, world),
+                EntityKind::EvokerFangs => {
+                    tick_evoker_fangs(e, particles);
                     true
                 }
                 EntityKind::ExperienceOrb => {
@@ -1143,8 +1292,9 @@ impl NonLivingStore {
                     e.crystal_time += 1;
                     true
                 }
+                EntityKind::LightningBolt => tick_lightning(id, e, strikes, sky_flash),
                 EntityKind::ShulkerBullet => {
-                    tick_shulker_bullet(e, end_rod);
+                    tick_shulker_bullet(e, particles);
                     true
                 }
                 _ if let Some(display) = &mut e.display => {
@@ -1369,10 +1519,12 @@ fn step_move_and_hit(
             return true;
         };
         e.position = Position::from(location);
-        // `hitTargetsOrDeflectSelf`.
-        // TODO: an entity's own `deflection` (a breeze's, a shield's), which
-        // ends the step.
+        // `hitTargetsOrDeflectSelf`: a deflection ends the step, with no hit
+        // (the server turns the arrow).
         for (target, _) in &hits {
+            if target.deflects_arrows {
+                return true;
+            }
             if !arrow_hit_entity(e, target) {
                 return false;
             }
@@ -1489,6 +1641,7 @@ fn hit_candidates<'w>(
             && Some(target.root) != owner_root
             && !e.pierced.contains(&target.id)
             && !spared
+            && !(is_wind_charge(e.kind) && target.wind_charges_pass)
     })
 }
 
@@ -1541,19 +1694,47 @@ fn update_in_water(e: &mut NonLivingEntity, world: &TickWorld<'_>, pushed: bool)
     }
 }
 
+/// `ThrowableProjectile.applyInertia`'s bubbles a tick in water.
+const BUBBLES_IN_WATER: usize = 4;
+
 /// `ThrowableProjectile.tick`, `AbstractHurtingProjectile.tick` and
 /// `EyeOfEnder.tick` movement; hits are server-side.
-// TODO: the particles they spawn: underwater bubbles, a fireball's
-// `createParticleTrail` smoke and an eye of ender's PORTAL trail.
-fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
+// TODO: an eye of ender's PORTAL trail.
+fn tick_thrown(
+    e: &mut NonLivingEntity,
+    id: i32,
+    world: &TickWorld<'_>,
+    particles: &mut Vec<EntityParticle>,
+) {
     let in_water = e.in_water;
+    if in_water && e.kind != EntityKind::EyeOfEnder {
+        // `applyInertia`: four bubbles trailing the flight.
+        let trail = *e.position - e.velocity * 0.25;
+        for _ in 0..BUBBLES_IN_WATER {
+            particles.push(EntityParticle {
+                kind: ServerParticleKind::Bubble,
+                pos: trail,
+                velocity: e.velocity,
+            });
+        }
+    }
     match e.kind {
         // `EyeOfEnder.tick` runs `baseTick` before it moves.
         EntityKind::EyeOfEnder => update_in_water(e, world, true),
-        EntityKind::Fireball | EntityKind::SmallFireball => {
-            // `accelerationPower` stays its default on the client.
-            let inertia = f64::from(if in_water { 0.8f32 } else { 0.95 });
-            e.velocity = (e.velocity + crate::util::java_normalize(e.velocity) * 0.1) * inertia;
+        kind if is_hurting_projectile(kind) => {
+            // A wind charge has no `accelerationPower` and an inertia of 1.
+            if !is_wind_charge(kind) {
+                // `accelerationPower` stays its default on the client.
+                let inertia = f64::from(if in_water {
+                    0.8f32
+                } else if e.dangerous {
+                    0.73
+                } else {
+                    0.95
+                });
+                e.velocity = (e.velocity + crate::util::java_normalize(e.velocity) * 0.1) * inertia;
+            }
+            rotate_towards_movement(e, 0.2);
         }
         kind => {
             let gravity = match kind {
@@ -1580,16 +1761,96 @@ fn tick_thrown(e: &mut NonLivingEntity, id: i32, world: &TickWorld<'_>) {
     // `super.tick()`: `Projectile.checkLeftOwner`, then `baseTick`.
     check_left_owner(e, id, world);
     update_in_water(e, world, true);
+    // `AbstractHurtingProjectile.createParticleTrail`, half a block up.
+    if let Some(trail) = trail_particle(e.kind) {
+        particles.push(EntityParticle::above(trail, *e.position, 0.5));
+    }
+}
+
+/// `AbstractHurtingProjectile.getTrailParticle`; a wind charge has none.
+fn trail_particle(kind: EntityKind) -> Option<ServerParticleKind> {
+    match kind {
+        EntityKind::Fireball | EntityKind::SmallFireball | EntityKind::WitherSkull => {
+            Some(ServerParticleKind::Smoke)
+        }
+        EntityKind::DragonFireball => Some(ServerParticleKind::DragonBreath(1.0)),
+        _ => None,
+    }
+}
+
+/// `LlamaSpit.tick` as the client runs it: false once it touches no air or
+/// water, which it discards; hits are the server's.
+// TODO: its SPIT particles on spawn (`recreateFromPacket`).
+fn tick_llama_spit(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
+    update_in_water(e, world, true);
+    let movement = e.velocity;
+    update_rotation(e);
+    if e.in_water || touches_no_air(e, world) {
+        return false;
+    }
+    e.velocity = movement * f64::from(0.99f32);
+    if !e.no_gravity {
+        e.velocity.y -= LLAMA_SPIT_GRAVITY;
+    }
+    e.position += movement;
+    true
+}
+
+/// `level.findBlocksIn(box).filterState(isAir).noneMatched()`: every block
+/// the entity's box touches is solid or fluid.
+fn touches_no_air(e: &NonLivingEntity, world: &TickWorld<'_>) -> bool {
+    let aabb = e.dimensions_box(*e.position);
+    let (min, max) = (
+        BlockPos::containing(aabb.min),
+        BlockPos::containing(aabb.max),
+    );
+    let is_air = |x, y, z| {
+        let state = world.chunks.get_block_state(x, y, z);
+        world.block_state_table.block_state_data(state).is_air()
+    };
+    !(min.x..=max.x)
+        .flat_map(|x| (min.y..=max.y).flat_map(move |y| (min.z..=max.z).map(move |z| (x, y, z))))
+        .any(|(x, y, z)| is_air(x, y, z))
+}
+
+/// `EvokerFangs.tick` on the client: once the bite started, its life counts
+/// down, throwing crits on the way.
+fn tick_evoker_fangs(e: &mut NonLivingEntity, particles: &mut Vec<EntityParticle>) {
+    if !e.fangs_attacking {
+        return;
+    }
+    e.fangs_life_ticks -= 1;
+    if e.fangs_life_ticks != FANGS_ATTACK_TRIGGER_TICKS {
+        return;
+    }
+    let half_width = f64::from(EntityDimensions::of(e.kind).width) * 0.5;
+    let spread = |by: f64| (fastrand::f64() * 2.0 - 1.0) * by;
+    for _ in 0..FANGS_CRITS {
+        particles.push(EntityParticle {
+            kind: ServerParticleKind::Crit,
+            pos: *e.position
+                + DVec3::new(
+                    spread(half_width),
+                    1.05 + fastrand::f64(),
+                    spread(half_width),
+                ),
+            velocity: DVec3::new(spread(0.3), 0.3 + fastrand::f64() * 0.3, spread(0.3)),
+        });
+    }
 }
 
 /// `ShulkerBullet.tick` on the client: it drifts along its velocity, turns
 /// halfway towards it and leaves an `END_ROD` where it was; homing and hits
 /// are server-side.
-fn tick_shulker_bullet(e: &mut NonLivingEntity, end_rod: &mut Vec<DVec3>) {
+fn tick_shulker_bullet(e: &mut NonLivingEntity, particles: &mut Vec<EntityParticle>) {
     let movement = e.velocity;
     e.position += movement;
     rotate_towards_movement(e, 0.5);
-    end_rod.push(*e.position - movement + DVec3::Y * 0.15);
+    particles.push(EntityParticle::above(
+        ServerParticleKind::EndRod,
+        *e.position - movement,
+        0.15,
+    ));
 }
 
 /// `ProjectileUtil.rotateTowardsMovement`.
@@ -1632,8 +1893,12 @@ fn tick_firework(e: &mut NonLivingEntity, world: &TickWorld<'_>) {
     let (x_collision, z_collision) = horizontal_collisions(movement, delta);
     e.horizontal_collision = x_collision || z_collision;
     e.velocity = movement;
-    // `Projectile.updateRotation`.
-    let (x_rot, y_rot) = movement_angles(movement);
+    update_rotation(e);
+}
+
+/// `Projectile.updateRotation`.
+fn update_rotation(e: &mut NonLivingEntity) {
+    let (x_rot, y_rot) = movement_angles(e.velocity);
     e.x_rot = lerp_rotation(e.prev_x_rot, x_rot);
     e.y_rot = lerp_rotation(e.prev_y_rot, y_rot);
 }
@@ -1732,8 +1997,12 @@ fn tick_falling_block(e: &mut NonLivingEntity, world: &TickWorld<'_>) -> bool {
 
 /// `PrimedTnt.tick` as the client runs it; false once the fuse is spent,
 /// when the client discards it. A TNT that lives on asks for a `SMOKE`
-/// particle half a block above it, pushed to `smoke`.
-fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec3>) -> bool {
+/// particle half a block above it, pushed to `particles`.
+fn tick_tnt(
+    e: &mut NonLivingEntity,
+    world: &TickWorld<'_>,
+    particles: &mut Vec<EntityParticle>,
+) -> bool {
     fall(e, world);
     if e.on_ground {
         e.velocity *= DVec3::new(0.7, -0.5, 0.7);
@@ -1743,8 +2012,18 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec
         return false;
     }
     update_in_water(e, world, true);
-    smoke.push(DVec3::new(e.position.x, e.position.y + 0.5, e.position.z));
+    particles.push(EntityParticle::above(
+        ServerParticleKind::Smoke,
+        *e.position,
+        0.5,
+    ));
     true
+}
+
+/// `LeashFenceKnotEntity.recalculateBoundingBox`'s position for a knot on
+/// `block`: the middle of it, `KNOT_OFFSET_Y` up.
+fn knot_position(block: BlockPos) -> DVec3 {
+    block.corner() + DVec3::new(0.5, KNOT_OFFSET_Y, 0.5)
 }
 
 /// `AbstractMinecart.tick` and its subclasses' as the client runs it: the
@@ -1753,8 +2032,7 @@ fn tick_tnt(e: &mut NonLivingEntity, world: &TickWorld<'_>, smoke: &mut Vec<DVec
 fn tick_minecart(
     e: &mut NonLivingEntity,
     world: &TickWorld<'_>,
-    smoke: &mut Vec<DVec3>,
-    large_smoke: &mut Vec<DVec3>,
+    particles: &mut Vec<EntityParticle>,
 ) {
     e.minecart.hurt.tick();
     if let Some(lerp) = e.minecart.lerp.as_mut() {
@@ -1771,17 +2049,55 @@ fn tick_minecart(
         e.x_rot %= 360.0;
         e.y_rot %= 360.0;
     }
-    let at = |y: f64| DVec3::new(e.position.x, e.position.y + y, e.position.z);
     match e.kind {
         EntityKind::FurnaceMinecart if e.minecart.has_fuel && fastrand::i32(0..4) == 0 => {
-            large_smoke.push(at(FURNACE_SMOKE_HEIGHT));
+            particles.push(EntityParticle::above(
+                ServerParticleKind::LargeSmoke,
+                *e.position,
+                FURNACE_SMOKE_HEIGHT,
+            ));
         }
         EntityKind::TntMinecart if e.fuse > 0 => {
             e.fuse -= 1;
-            smoke.push(at(TNT_SMOKE_HEIGHT));
+            particles.push(EntityParticle::above(
+                ServerParticleKind::Smoke,
+                *e.position,
+                TNT_SMOKE_HEIGHT,
+            ));
         }
         _ => {}
     }
+}
+
+/// `LightningBolt.tick` as the client runs it. False once its last flash has
+/// faded.
+fn tick_lightning(
+    id: i32,
+    e: &mut NonLivingEntity,
+    strikes: &mut Vec<(i32, Position)>,
+    sky_flash: &mut bool,
+) -> bool {
+    let Some(bolt) = &mut e.lightning else {
+        return true;
+    };
+    if bolt.life == LIGHTNING_START_LIFE {
+        strikes.push((id, e.position));
+    }
+    bolt.life -= 1;
+    if bolt.life < 0 {
+        if bolt.flashes == 0 {
+            return false;
+        }
+        if bolt.life < -fastrand::i32(0..10) {
+            bolt.flashes -= 1;
+            bolt.life = 1;
+            bolt.seed = fastrand::i64(..);
+        }
+    }
+    if bolt.life >= 0 {
+        *sky_flash = true;
+    }
+    true
 }
 
 /// `ExperienceOrb.tick` as the client runs it: merging, unsticking and
@@ -1851,6 +2167,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn lightning_thunders_once_flashes_the_sky_and_fades() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::LightningBolt, DVec3::new(0.5, 64.0, 0.5), 0);
+        assert!(store.tick(&world).is_empty());
+        let strikes = store.take_strikes();
+        assert_eq!(strikes.iter().map(|&(id, _)| id).collect::<Vec<_>>(), [1]);
+        assert!(store.take_sky_flash());
+        assert!(store.tick(&world).is_empty());
+        assert!(store.take_strikes().is_empty());
+        assert!(store.take_sky_flash());
+        let mut ticks = 2;
+        while store.contains(1) {
+            store.tick(&world);
+            ticks += 1;
+            assert!(ticks < 200, "the bolt never faded");
+        }
+    }
+
+    #[test]
+    fn a_leash_knot_sits_on_its_block_at_its_offset() {
+        let mut store = spawn(EntityKind::LeashKnot, DVec3::new(3.0, 64.0, -2.0), 0);
+        let knot = store.get(1).unwrap();
+        assert_eq!(*knot.position, DVec3::new(3.5, 64.375, -1.5));
+        let aabb = knot.bounding_box().unwrap();
+        assert_eq!(aabb.min, DVec3::new(3.5 - 0.1875, 64.375, -1.5 - 0.1875));
+        assert_eq!(aabb.max, DVec3::new(3.5 + 0.1875, 64.875, -1.5 + 0.1875));
+        assert!(knot.is_pickable());
+        let pick = knot.pick_box().unwrap();
+        assert_eq!((pick.min, pick.max), (aabb.min, aabb.max));
+        store.teleport(1, Position::from(DVec3::new(5.0, 70.0, 5.0)), None);
+        assert_eq!(
+            *store.get(1).unwrap().position,
+            DVec3::new(5.5, 70.375, 5.5)
+        );
+    }
+
+    #[test]
     fn lit_tnt_falls_with_drag_and_settles_on_the_ground() {
         let chunks = stone_at(0, 63, 0);
         let world = quiet_world(&chunks);
@@ -1918,10 +2272,94 @@ mod tests {
         for _ in 0..2 {
             store.tick(&world);
             let at = store.get(1).unwrap().position;
-            assert_eq!(store.take_smoke(), [DVec3::new(at.x, at.y + 0.5, at.z)]);
+            assert_eq!(
+                store.take_particles(),
+                [EntityParticle::above(ServerParticleKind::Smoke, *at, 0.5)]
+            );
         }
         assert_eq!(store.tick(&world), [1]);
-        assert!(store.take_smoke().is_empty());
+        assert!(store.take_particles().is_empty());
+    }
+
+    /// `createParticleTrail`: a fireball's smoke and a dragon fireball's breath
+    /// half a block above where it flew to, and a wind charge's none.
+    #[test]
+    fn hurting_projectiles_trail_their_particle_and_a_wind_charge_none() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        for (kind, trail) in [
+            (EntityKind::Fireball, ServerParticleKind::Smoke),
+            (
+                EntityKind::DragonFireball,
+                ServerParticleKind::DragonBreath(1.0),
+            ),
+        ] {
+            let mut store = spawn(kind, DVec3::new(0.5, 70.0, 0.5), 0);
+            store.tick(&world);
+            let at = store.get(1).unwrap().position;
+            assert_eq!(
+                store.take_particles(),
+                [EntityParticle::above(trail, *at, 0.5)]
+            );
+        }
+        let mut store = spawn(EntityKind::WindCharge, DVec3::new(0.5, 70.0, 0.5), 0);
+        store.tick(&world);
+        assert!(store.take_particles().is_empty());
+    }
+
+    /// `AbstractHurtingProjectile.tick`: a fireball burns from its first tick
+    /// without the server's flag; a dragon fireball never does.
+    #[test]
+    fn a_fireball_lights_itself_and_a_dragon_fireball_does_not() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        for (kind, burns) in [
+            (EntityKind::SmallFireball, true),
+            (EntityKind::DragonFireball, false),
+        ] {
+            let mut store = spawn(kind, DVec3::new(0.5, 70.0, 0.5), 0);
+            assert!(!store.get(1).unwrap().is_on_fire());
+            store.tick(&world);
+            assert_eq!(store.get(1).unwrap().is_on_fire(), burns);
+        }
+    }
+
+    /// `applyInertia`: four bubbles a tick from the second one in water,
+    /// trailing the flight.
+    #[test]
+    fn a_projectile_in_water_trails_four_bubbles() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let table = BlockStateTable::native();
+        let water = table.find_state("water", &[]);
+        chunks.set_block_state(0, 70, 0, water, table);
+        let world = quiet_world(&chunks);
+        let mut store = spawn(EntityKind::WindCharge, DVec3::new(0.5, 70.2, 0.5), 0);
+        store.tick(&world);
+        assert!(store.take_particles().is_empty());
+        store.tick(&world);
+        let bubbles = store.take_particles();
+        assert_eq!(bubbles.len(), BUBBLES_IN_WATER);
+        assert!(bubbles.iter().all(|p| p.kind == ServerParticleKind::Bubble));
+    }
+
+    /// `hitTargetsOrDeflectSelf`: an arrow that meets a breeze is deflected
+    /// (by the server): it neither hits nor stops.
+    #[test]
+    fn an_arrow_a_breeze_deflects_neither_hits_nor_stops() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let frame = [HitTarget {
+            takes_arrow: true,
+            deflects_arrows: true,
+            ..pig_at(3, 2.0)
+        }];
+        let world = TickWorld {
+            targets: &frame,
+            ..quiet_world(&chunks)
+        };
+        let mut store = flying(EntityKind::Arrow, 1);
+        assert!(store.tick(&world).is_empty());
+        assert!(store.contains(1));
+        assert!(!store.get(1).unwrap().in_ground);
     }
 
     /// `AbstractMinecart.animateHurt` flips the direction and starts the
@@ -1951,13 +2389,16 @@ mod tests {
         let mut store = spawn(EntityKind::TntMinecart, DVec3::new(0.5, 64.0, 0.5), 0);
         store.tick(&world);
         assert_eq!(store.get(1).unwrap().fuse, -1);
-        assert!(store.take_smoke().is_empty());
+        assert!(store.take_particles().is_empty());
         store.handle_event(1, PRIME_FUSE_EVENT);
         assert_eq!(store.get(1).unwrap().fuse, PRIMED_FUSE);
         store.tick(&world);
         let at = store.get(1).unwrap().position;
         assert_eq!(store.get(1).unwrap().fuse, PRIMED_FUSE - 1);
-        assert_eq!(store.take_smoke(), [DVec3::new(at.x, at.y + 0.5, at.z)]);
+        assert_eq!(
+            store.take_particles(),
+            [EntityParticle::above(ServerParticleKind::Smoke, *at, 0.5)]
+        );
     }
 
     /// `MinecartFurnace.tick`: a lit one puffs `LARGE_SMOKE` 0.8 above
@@ -1970,19 +2411,16 @@ mod tests {
         for _ in 0..200 {
             store.tick(&world);
         }
-        assert!(store.take_large_smoke().is_empty());
+        assert!(store.take_particles().is_empty());
         store.apply_entity_data(1, 13, MetaValue::Bool(true));
         for _ in 0..200 {
             store.tick(&world);
         }
-        let puffs = store.take_large_smoke();
+        let puffs = store.take_particles();
         assert!(!puffs.is_empty() && puffs.len() < 200);
         let at = store.get(1).unwrap().position;
-        assert!(
-            puffs
-                .iter()
-                .all(|p| *p == DVec3::new(at.x, at.y + 0.8, at.z))
-        );
+        let puff = EntityParticle::above(ServerParticleKind::LargeSmoke, *at, 0.8);
+        assert!(puffs.iter().all(|p| *p == puff));
     }
 
     /// A move turns a minecart over three ticks, the way it moves.
@@ -2028,6 +2466,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn llama_spit_moves_then_slows_and_falls() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let start = DVec3::new(5.5, 70.0, 5.5);
+        let motion = DVec3::new(0.3, 0.2, 0.0);
+        let mut store = spawn(EntityKind::LlamaSpit, start, 0);
+        store.set_motion(1, motion);
+        assert!(store.tick(&quiet_world(&chunks)).is_empty());
+        let spit = store.get(1).unwrap();
+        assert_eq!(*spit.position, start + motion);
+        let drag = f64::from(0.99f32);
+        assert_eq!(spit.velocity, motion * drag - DVec3::Y * 0.06);
+        assert!((spit.y_rot - 90.0 / 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn llama_spit_is_discarded_in_water_or_out_of_air() {
+        let ticks_on = |chunks: &ChunkStore, x| {
+            let mut store = spawn(EntityKind::LlamaSpit, DVec3::new(x, 64.3, 5.5), 0);
+            store.tick(&quiet_world(chunks)).is_empty()
+        };
+        let (inside, half_in_air) = (5.5, 5.0);
+        let stone = stone_at(5, 64, 5);
+        assert!(!ticks_on(&stone, inside));
+        assert!(ticks_on(&stone, half_in_air));
+        assert!(!ticks_on(&block_at("water", 5, 64, 5), half_in_air));
+    }
+
     /// `ShulkerBullet.tick`: it moves by its velocity, turns halfway towards
     /// it, and asks for an `END_ROD` where it was, a little above.
     #[test]
@@ -2043,7 +2509,14 @@ mod tests {
         // Yaw 180 is a half turn from 0, so the previous one wraps to 360.
         assert_eq!(e.y_rot, 270.0);
         assert!(e.x_rot.abs() < 1e-4);
-        assert_eq!(store.take_end_rod(), [start + DVec3::Y * 0.15]);
+        assert_eq!(
+            store.take_particles(),
+            [EntityParticle::above(
+                ServerParticleKind::EndRod,
+                start,
+                0.15
+            )]
+        );
     }
 
     /// `ShulkerBullet.hurtClient`: an arrow that hits a bullet is spent.
@@ -2076,12 +2549,16 @@ mod tests {
         }
     }
 
-    /// The origin chunk with one stone block.
-    fn stone_at(x: i32, y: i32, z: i32) -> ChunkStore {
+    /// The origin chunk with one block.
+    fn block_at(name: &str, x: i32, y: i32, z: i32) -> ChunkStore {
         let chunks = ChunkStore::with_origin_chunk();
-        let stone = BlockStateTable::native().find_state("stone", &[]);
-        chunks.set_block_state(x, y, z, stone, BlockStateTable::native());
+        let table = BlockStateTable::native();
+        chunks.set_block_state(x, y, z, table.find_state(name, &[]), table);
         chunks
+    }
+
+    fn stone_at(x: i32, y: i32, z: i32) -> ChunkStore {
+        block_at("stone", x, y, z)
     }
 
     /// A tick world on `chunks` with no players or owners.
@@ -2108,6 +2585,8 @@ mod tests {
             root: id,
             is_player: false,
             takes_arrow: false,
+            deflects_arrows: false,
+            wind_charges_pass: false,
         }
     }
 
@@ -2203,6 +2682,45 @@ mod tests {
             data,
         );
         store
+    }
+
+    /// `AbstractWindCharge.canHitEntity`: a wind charge flies on through
+    /// another charge or an end crystal, and stops at anything else.
+    #[test]
+    fn a_wind_charge_passes_other_charges() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let x_after = |wind_charges_pass| {
+            let frame = [HitTarget {
+                wind_charges_pass,
+                ..pig_at(3, 2.0)
+            }];
+            let world = TickWorld {
+                targets: &frame,
+                ..quiet_world(&chunks)
+            };
+            let mut store = flying(EntityKind::WindCharge, 1);
+            store.tick(&world);
+            store.get(1).unwrap().position.x
+        };
+        assert_eq!(x_after(true), 2.5);
+        assert!(x_after(false) < 2.0);
+    }
+
+    /// A wind charge is tracked, redirectable, and its box hangs 0.15 below
+    /// its position; the pick box grows by 1.
+    #[test]
+    fn a_wind_charge_is_picked_by_its_dropped_box() {
+        for kind in [EntityKind::WindCharge, EntityKind::BreezeWindCharge] {
+            assert!(is_non_living(kind));
+            let store = spawn(kind, DVec3::new(0.5, 64.0, 0.5), 0);
+            let charge = store.get(1).unwrap();
+            assert!(charge.is_pickable());
+            let aabb = charge.dimensions_box(*charge.position);
+            assert!((aabb.min.y - 63.85).abs() < 1e-6);
+            assert!((aabb.max.y - aabb.min.y - 0.3125).abs() < 1e-6);
+            let pick = charge.pick_box().unwrap();
+            assert!((pick.min.x - (0.5 - 0.15625 - 1.0)).abs() < 1e-6);
+        }
     }
 
     /// A crystal is picked by its own 2x2 box, takes its beam target and
@@ -2403,6 +2921,58 @@ mod tests {
         assert_eq!(display.interpolation, None);
         assert_eq!(*display.prev_position, DVec3::X);
         assert_eq!((display.prev_y_rot, display.prev_x_rot), (90.0, 10.0));
+    }
+
+    /// The bite stays at 0 until the event, then follows the life down, with
+    /// the crits thrown on one tick of it.
+    #[test]
+    fn fangs_bite_once_the_event_starts_them() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let world = quiet_world(&chunks);
+        let start = DVec3::new(0.5, 64.0, 0.5);
+        let mut store = spawn(EntityKind::EvokerFangs, start, 0);
+        store.tick(&world);
+        assert_eq!(store.get(1).unwrap().bite_progress(1.0), 0.0);
+        assert!(store.start_fangs_attack(1).is_some());
+        for tick in 1..=20 {
+            store.tick(&world);
+            let progress = store.get(1).unwrap().bite_progress(0.0);
+            assert!((progress - tick as f32 / 20.0).abs() < 1e-6, "{tick}");
+            let crits = store.take_particles();
+            assert_eq!(
+                crits.len(),
+                if tick == 8 { FANGS_CRITS } else { 0 },
+                "{tick}"
+            );
+            for crit in crits {
+                assert_eq!(crit.kind, ServerParticleKind::Crit);
+                let from = crit.pos - start;
+                assert!(from.x.abs() <= 0.25 && from.z.abs() <= 0.25);
+                assert!((1.05..2.05).contains(&from.y));
+                assert!(crit.velocity.x.abs() <= 0.3 && crit.velocity.z.abs() <= 0.3);
+                assert!((0.3..0.6).contains(&crit.velocity.y));
+            }
+        }
+    }
+
+    #[test]
+    fn only_fangs_take_the_bite_event() {
+        let mut store = spawn(EntityKind::Snowball, DVec3::ZERO, 0);
+        assert!(store.start_fangs_attack(1).is_none());
+    }
+
+    /// `WitherSkull.getInertia`; either turns a fifth of the way to its flight.
+    #[test]
+    fn a_dangerous_wither_skull_flies_slower() {
+        let chunks = ChunkStore::with_origin_chunk();
+        for (dangerous, inertia) in [(false, 0.95f32), (true, 0.73)] {
+            let mut store = flying(EntityKind::WitherSkull, 1);
+            store.apply_entity_data(1, 8, MetaValue::Bool(dangerous));
+            store.tick(&quiet_world(&chunks));
+            let skull = store.get(1).unwrap();
+            assert_eq!(skull.velocity.x, 2.1 * f64::from(inertia));
+            assert!((skull.y_rot - 18.0).abs() < 1e-3, "{}", skull.y_rot);
+        }
     }
 
     #[test]

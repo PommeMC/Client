@@ -220,8 +220,9 @@ impl PackResources for MappedPackResources {
                 namespace,
                 directory,
                 &mut |id, supplier| {
-                    // Only files reach this callback: a remapped directory name must
-                    // not prune its ordinary descendants. Derived sidecars shadow too.
+                    // Only files reach this callback: a remapped directory name
+                    // must not prune its ordinary descendants. Derived sidecars
+                    // shadow too.
                     if !self.mapping.remappings.contains_key(&id) {
                         output(id, supplier);
                     }

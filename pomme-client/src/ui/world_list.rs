@@ -133,6 +133,10 @@ pub struct WorldSummary {
     /// Kept exactly as typed; parsed when the world is created.
     pub seed: String,
     pub version: String,
+    /// Vanilla `!LevelSummary::isCompatible`, checked on load rather than
+    /// stored.
+    #[serde(skip)]
+    pub incompatible: bool,
     /// Fields other tools own, passed through untouched so a save from here
     /// doesn't strip them.
     #[serde(flatten)]
@@ -158,6 +162,7 @@ impl WorldList {
                 let mut summary: WorldSummary = serde_json::from_str(&json)
                     .inspect_err(|e| tracing::warn!("Skipping save {folder}: {e}"))
                     .ok()?;
+                summary.incompatible = !crate::singleplayer::can_open(&entry.path());
                 summary.folder = folder;
                 Some(summary)
             })
@@ -313,6 +318,7 @@ mod tests {
             difficulty: Difficulty::Normal,
             seed: String::new(),
             version: "26.2".to_owned(),
+            incompatible: false,
             extra: serde_json::Map::new(),
         }
     }

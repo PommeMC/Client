@@ -1,0 +1,77 @@
+# A save the integrated server would lose terrain from opening shows as
+# vanilla's incompatible world: a red info line, the error icon and its
+# tooltip, and Play and Edit greyed out once selected. The save is in steel's
+# own format, which vanilla can't read.
+pomme_only = true
+save = "incompatible"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+press = { action = "key.menu" }
+
+[[step]]
+expect = { menu = "pause" }
+
+[[step]]
+cursor_to_button = "Disconnect"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { screen = "server_list" }
+
+[[step]]
+cursor_to_button = "Back"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { screen = "title" }
+
+[[step]]
+cursor_to_button = "Singleplayer"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { screen = "world_list" }
+
+# On the row's icon, which shows the error sprite and its tooltip.
+[[step]]
+cursor = [96, 71]
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "icon_hovered"
+
+# On the row's text, which selects it.
+[[step]]
+cursor = [200, 71]
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "selected"

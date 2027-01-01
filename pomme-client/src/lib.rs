@@ -174,8 +174,8 @@ pub fn run(args: LaunchArgs, platform: Platform) {
     tracing::info!("Installation directory: {}", data_dirs.game_dir.display());
 
     // A single connection needs only a few async workers; the default runtime
-    // spawns one per core and floods them decoding the chunk-load burst, starving
-    // the render/mesh threads. Cap it so those cores stay free.
+    // spawns one per core and floods them decoding the chunk-load burst,
+    // starving the render/mesh threads. Cap it so those cores stay free.
     let rt = Arc::new(
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)

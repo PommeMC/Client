@@ -120,8 +120,8 @@ impl Api {
             let display = path.display().to_string();
             // SAFETY: Loading a shared library is inherently unsafe because its
             // initialization code is outside Rust's control. We only try
-            // packaged/system OpenAL library names and keep the returned Library
-            // alive for the lifetime of every copied symbol pointer.
+            // packaged/system OpenAL library names and keep the returned
+            // Library alive for the lifetime of every copied symbol pointer.
             let library = match unsafe { Library::new(&path) } {
                 Ok(library) => library,
                 Err(e) => {
@@ -143,9 +143,9 @@ impl Api {
     fn from_library(library: Library) -> Result<Self, String> {
         macro_rules! symbol {
             ($name:literal, $ty:ty) => {{
-                // SAFETY: The requested symbols and ABI signatures are defined by OpenAL 1.1.
-                // The owning Library is stored in Api, so copied function pointers cannot
-                // outlive it.
+                // SAFETY: The requested symbols and ABI signatures are defined by
+                // OpenAL 1.1. The owning Library is stored in Api, so copied function
+                // pointers cannot outlive it.
                 *unsafe { library.get::<$ty>(concat!($name, "\0").as_bytes()) }
                     .map_err(|e| format!(concat!($name, ": {}"), e))?
             }};
@@ -234,8 +234,8 @@ impl Api {
     }
 
     fn al_error(&self, operation: &str) -> Result<(), String> {
-        // SAFETY: alGetError has no pointer arguments and the current thread owns a
-        // live context.
+        // SAFETY: alGetError has no pointer arguments and the current thread
+        // owns a live context.
         let error = unsafe { (self.al_get_error)() };
         if error == AL_NO_ERROR {
             Ok(())
@@ -245,8 +245,8 @@ impl Api {
     }
 
     fn alc_error(&self, device: *mut AlcDevice, operation: &str) -> Result<(), String> {
-        // SAFETY: device is a live handle returned by alcOpenDevice and owned by
-        // ContextInner.
+        // SAFETY: device is a live handle returned by alcOpenDevice and owned
+        // by ContextInner.
         let error = unsafe { (self.alc_get_error)(device) };
         if error == 0 {
             Ok(())
@@ -286,14 +286,14 @@ struct ContextInner {
 
 impl Drop for ContextInner {
     fn drop(&mut self) {
-        // SAFETY: This thread exclusively owns the current context; null detaches it
-        // before destroy.
+        // SAFETY: This thread exclusively owns the current context; null
+        // detaches it before destroy.
         unsafe { (self.api.alc_make_context_current)(std::ptr::null_mut()) };
-        // SAFETY: context is a live handle created exactly once by alcCreateContext and
-        // is dropped once.
+        // SAFETY: context is a live handle created exactly once by
+        // alcCreateContext and is dropped once.
         unsafe { (self.api.alc_destroy_context)(self.context) };
-        // SAFETY: device is a live handle created exactly once by alcOpenDevice and is
-        // closed once, after its dependent context has been destroyed.
+        // SAFETY: device is a live handle created exactly once by alcOpenDevice
+        // and is closed once, after its dependent context has been destroyed.
         unsafe { (self.api.alc_close_device)(self.device) };
     }
 }
@@ -315,8 +315,8 @@ impl Context {
             return Err("alcOpenDevice returned null".to_string());
         }
         if let Err(e) = api.alc_error(device, "open device") {
-            // SAFETY: device was successfully opened above and no context depends on it
-            // yet.
+            // SAFETY: device was successfully opened above and no context
+            // depends on it yet.
             unsafe { (api.alc_close_device)(device) };
             return Err(e);
         }
@@ -327,8 +327,8 @@ impl Context {
     fn create_for_device(api: Api, device: *mut AlcDevice, use_hrtf: bool) -> Result<Self, String> {
         let mut major = 0;
         let mut minor = 0;
-        // SAFETY: device is live; both output pointers reference valid AlcInt storage
-        // for one element.
+        // SAFETY: device is live; both output pointers reference valid AlcInt
+        // storage for one element.
         unsafe { (api.alc_get_integerv)(device, ALC_MAJOR_VERSION, 1, &mut major) };
         // SAFETY: same invariant as the preceding version query.
         unsafe { (api.alc_get_integerv)(device, ALC_MINOR_VERSION, 1, &mut minor) };
@@ -344,14 +344,14 @@ impl Context {
         }
 
         let hrtf_extension = CString::new("ALC_SOFT_HRTF").expect("static string has no nul");
-        // SAFETY: device is live and the CString is NUL-terminated for the duration of
-        // the call.
+        // SAFETY: device is live and the CString is NUL-terminated for the
+        // duration of the call.
         let has_hrtf =
             unsafe { (api.alc_is_extension_present)(device, hrtf_extension.as_ptr()) } != ALC_FALSE;
         let limiter_extension =
             CString::new("ALC_SOFT_output_limiter").expect("static string has no nul");
-        // SAFETY: device is live and the CString is NUL-terminated for the duration of
-        // the call.
+        // SAFETY: device is live and the CString is NUL-terminated for the
+        // duration of the call.
         let has_output_limiter =
             unsafe { (api.alc_is_extension_present)(device, limiter_extension.as_ptr()) }
                 != ALC_FALSE;
@@ -359,7 +359,8 @@ impl Context {
         let mut attributes = Vec::with_capacity(7);
         if has_hrtf {
             let mut count = 0;
-            // SAFETY: device is live and count points to one valid AlcInt output element.
+            // SAFETY: device is live and count points to one valid AlcInt
+            // output element.
             unsafe { (api.alc_get_integerv)(device, ALC_NUM_HRTF_SPECIFIERS_SOFT, 1, &mut count) };
             if count > 0 {
                 attributes.extend_from_slice(&[
@@ -374,33 +375,35 @@ impl Context {
             attributes.extend_from_slice(&[ALC_OUTPUT_LIMITER_SOFT, 1]);
         }
         attributes.push(0);
-        // SAFETY: device is live and attributes is terminated by 0 as required by
-        // alcCreateContext.
+        // SAFETY: device is live and attributes is terminated by 0 as required
+        // by alcCreateContext.
         let context = unsafe { (api.alc_create_context)(device, attributes.as_ptr()) };
         if context.is_null() {
             let error = match api.alc_error(device, "create context") {
                 Ok(()) => "alcCreateContext returned null".to_string(),
                 Err(e) => e,
             };
-            // SAFETY: context creation failed, so device has no dependent context.
+            // SAFETY: context creation failed, so device has no dependent
+            // context.
             unsafe { (api.alc_close_device)(device) };
             return Err(error);
         }
         // SAFETY: context is live and owned exclusively by this thread.
         if unsafe { (api.alc_make_context_current)(context) } == ALC_FALSE {
-            // SAFETY: context and device were created above and are not owned elsewhere
-            // yet.
+            // SAFETY: context and device were created above and are not owned
+            // elsewhere yet.
             unsafe { (api.alc_destroy_context)(context) };
-            // SAFETY: context was destroyed immediately above, leaving no dependent object.
+            // SAFETY: context was destroyed immediately above, leaving no
+            // dependent object.
             unsafe { (api.alc_close_device)(device) };
             return Err("alcMakeContextCurrent failed".to_string());
         }
         if let Err(e) = api.alc_error(device, "make context current") {
-            // SAFETY: this thread just made the context current; detach it before
-            // destruction.
+            // SAFETY: this thread just made the context current; detach it
+            // before destruction.
             unsafe { (api.alc_make_context_current)(std::ptr::null_mut()) };
-            // SAFETY: this is still the sole owner of both handles on the initialization
-            // path.
+            // SAFETY: this is still the sole owner of both handles on the
+            // initialization path.
             unsafe { (api.alc_destroy_context)(context) };
             // SAFETY: dependent context was destroyed immediately above.
             unsafe { (api.alc_close_device)(device) };
@@ -411,15 +414,16 @@ impl Context {
             CString::new("AL_EXT_source_distance_model").expect("static string has no nul");
         let linear_distance =
             CString::new("AL_EXT_LINEAR_DISTANCE").expect("static string has no nul");
-        // SAFETY: a context is current and both extension-name CStrings are valid for
-        // the call.
+        // SAFETY: a context is current and both extension-name CStrings are
+        // valid for the call.
         let has_source_distance =
             unsafe { (api.al_is_extension_present)(source_distance_model.as_ptr()) } != 0;
         // SAFETY: same current-context and CString validity invariant as above.
         let has_linear_distance =
             unsafe { (api.al_is_extension_present)(linear_distance.as_ptr()) } != 0;
         if !has_source_distance || !has_linear_distance {
-            // SAFETY: initialization has exclusive ownership of context and device.
+            // SAFETY: initialization has exclusive ownership of context and
+            // device.
             unsafe { (api.alc_make_context_current)(std::ptr::null_mut()) };
             // SAFETY: context remains live and is destroyed exactly once here.
             unsafe { (api.alc_destroy_context)(context) };
@@ -427,11 +431,12 @@ impl Context {
             unsafe { (api.alc_close_device)(device) };
             return Err("required OpenAL distance-model extensions are unavailable".to_string());
         }
-        // SAFETY: a live context is current; Vanilla enables AL_SOURCE_DISTANCE_MODEL
-        // globally.
+        // SAFETY: a live context is current; Vanilla enables
+        // AL_SOURCE_DISTANCE_MODEL globally.
         unsafe { (api.al_enable)(AL_SOURCE_DISTANCE_MODEL) };
         if let Err(e) = api.al_error("enable per-source distance models") {
-            // SAFETY: initialization has exclusive ownership of context and device.
+            // SAFETY: initialization has exclusive ownership of context and
+            // device.
             unsafe { (api.alc_make_context_current)(std::ptr::null_mut()) };
             // SAFETY: context remains live and is destroyed exactly once here.
             unsafe { (api.alc_destroy_context)(context) };
@@ -456,14 +461,15 @@ impl Context {
     }
 
     pub fn version(&self) -> Option<String> {
-        // SAFETY: the context is current on its owning audio thread; AL_VERSION returns
-        // either null or a static NUL-terminated string owned by OpenAL.
+        // SAFETY: the context is current on its owning audio thread; AL_VERSION
+        // returns either null or a static NUL-terminated string owned by
+        // OpenAL.
         let ptr = unsafe { (self.inner.api.al_get_string)(AL_VERSION) };
         if ptr.is_null() {
             return None;
         }
-        // SAFETY: OpenAL guarantees a NUL-terminated string for non-null alGetString
-        // results.
+        // SAFETY: OpenAL guarantees a NUL-terminated string for non-null
+        // alGetString results.
         Some(
             unsafe { CStr::from_ptr(ptr) }
                 .to_string_lossy()
@@ -477,14 +483,14 @@ impl Context {
         forward: [f32; 3],
         up: [f32; 3],
     ) -> Result<(), String> {
-        // SAFETY: a live context is current and scalar listener coordinates need no
-        // borrowed storage.
+        // SAFETY: a live context is current and scalar listener coordinates
+        // need no borrowed storage.
         unsafe {
             (self.inner.api.al_listener3f)(AL_POSITION, position[0], position[1], position[2])
         };
         let orientation = [forward[0], forward[1], forward[2], up[0], up[1], up[2]];
-        // SAFETY: orientation points to six contiguous f32 values and remains valid for
-        // the call.
+        // SAFETY: orientation points to six contiguous f32 values and remains
+        // valid for the call.
         unsafe { (self.inner.api.al_listenerfv)(AL_ORIENTATION, orientation.as_ptr()) };
         self.inner.api.al_error("set listener transform")
     }
@@ -496,8 +502,9 @@ impl Context {
         unsafe { (self.inner.api.al_gen_sources)(1, &mut id) };
         if let Err(error) = self.inner.api.al_error("allocate source") {
             if id != 0 {
-                // SAFETY: alGenSources wrote this id during the failed allocation call;
-                // deleting a non-zero returned id prevents a partial-initialization leak.
+                // SAFETY: alGenSources wrote this id during the failed
+                // allocation call; deleting a non-zero returned id prevents a
+                // partial-initialization leak.
                 unsafe { (self.inner.api.al_delete_sources)(1, &id) };
                 let _ = self.inner.api.al_error("clean up failed source allocation");
             }
@@ -531,8 +538,9 @@ impl Context {
         unsafe { (self.inner.api.al_gen_buffers)(1, &mut id) };
         if let Err(error) = self.inner.api.al_error("allocate buffer") {
             if id != 0 {
-                // SAFETY: alGenBuffers wrote this id during the failed allocation call;
-                // deleting a non-zero returned id prevents a partial-initialization leak.
+                // SAFETY: alGenBuffers wrote this id during the failed
+                // allocation call; deleting a non-zero returned id prevents a
+                // partial-initialization leak.
                 unsafe { (self.inner.api.al_delete_buffers)(1, &id) };
                 let _ = self.inner.api.al_error("clean up failed buffer allocation");
             }
@@ -541,9 +549,9 @@ impl Context {
         if id == 0 {
             return Err("alGenBuffers returned buffer 0".to_string());
         }
-        // SAFETY: samples points to byte_len initialized bytes. OpenAL copies buffer
-        // data before alBufferData returns, so the borrowed slice need not
-        // outlive this call.
+        // SAFETY: samples points to byte_len initialized bytes. OpenAL copies
+        // buffer data before alBufferData returns, so the borrowed slice need
+        // not outlive this call.
         unsafe {
             (self.inner.api.al_buffer_data)(
                 id,
@@ -554,7 +562,8 @@ impl Context {
             )
         };
         if let Err(e) = self.inner.api.al_error("upload PCM buffer") {
-            // SAFETY: id was generated above and has not been transferred elsewhere.
+            // SAFETY: id was generated above and has not been transferred
+            // elsewhere.
             unsafe { (self.inner.api.al_delete_buffers)(1, &id) };
             return Err(e);
         }
@@ -567,7 +576,8 @@ impl Context {
 
 fn query_source_count(api: &Api, device: *mut AlcDevice) -> Option<usize> {
     let mut size = 0;
-    // SAFETY: device is live and size points to one valid AlcInt output element.
+    // SAFETY: device is live and size points to one valid AlcInt output
+    // element.
     unsafe { (api.alc_get_integerv)(device, ALC_ATTRIBUTES_SIZE, 1, &mut size) };
     if api
         .alc_error(device, "query context attribute size")
@@ -600,8 +610,8 @@ pub(super) struct Buffer {
 
 impl Drop for Buffer {
     fn drop(&mut self) {
-        // SAFETY: id is owned by this Buffer, context is kept live by Rc, and Drop runs
-        // once.
+        // SAFETY: id is owned by this Buffer, context is kept live by Rc, and
+        // Drop runs once.
         unsafe { (self.context.api.al_delete_buffers)(1, &self.id) };
         if let Err(e) = self.context.api.al_error("delete buffer") {
             tracing::warn!("{e}");
@@ -698,8 +708,8 @@ impl Source {
         if !Rc::ptr_eq(&self.context, &buffer.context) {
             return Err("source and buffer belong to different OpenAL contexts".to_string());
         }
-        // SAFETY: both ids are live in the same current context; one buffer id is
-        // readable here.
+        // SAFETY: both ids are live in the same current context; one buffer id
+        // is readable here.
         unsafe { (self.context.api.al_source_queue_buffers)(self.id, 1, &buffer.id) };
         self.context.api.al_error("queue stream buffer")
     }
@@ -710,8 +720,8 @@ impl Source {
             usize::try_from(processed).map_err(|_| "invalid processed count".to_string())?;
         for _ in 0..processed {
             let mut id = 0;
-            // SAFETY: OpenAL reports this source has a processed buffer available to
-            // unqueue.
+            // SAFETY: OpenAL reports this source has a processed buffer
+            // available to unqueue.
             unsafe { (self.context.api.al_source_unqueue_buffers)(self.id, 1, &mut id) };
             self.context.api.al_error("unqueue stream buffer")?;
             let expected = queued
@@ -734,7 +744,8 @@ impl Source {
         let count = usize::try_from(count).map_err(|_| "invalid queued count".to_string())?;
         for _ in 0..count {
             let mut id = 0;
-            // SAFETY: after stopping a source, its queued buffers are available to unqueue.
+            // SAFETY: after stopping a source, its queued buffers are available
+            // to unqueue.
             unsafe { (self.context.api.al_source_unqueue_buffers)(self.id, 1, &mut id) };
             self.context.api.al_error("clear stream buffer")?;
             let expected = queued
@@ -752,13 +763,15 @@ impl Source {
     }
 
     pub fn play(&self) -> Result<(), String> {
-        // SAFETY: id is a live source owned by this Source and its context is current.
+        // SAFETY: id is a live source owned by this Source and its context is
+        // current.
         unsafe { (self.context.api.al_source_play)(self.id) };
         self.context.api.al_error("play source")
     }
 
     pub fn stop(&self) -> Result<(), String> {
-        // SAFETY: id is a live source owned by this Source and its context is current.
+        // SAFETY: id is a live source owned by this Source and its context is
+        // current.
         unsafe { (self.context.api.al_source_stop)(self.id) };
         self.context.api.al_error("stop source")
     }
@@ -774,15 +787,15 @@ impl Source {
     }
 
     fn sourcef(&self, param: AlEnum, value: f32) -> Result<(), String> {
-        // SAFETY: id is live, param is an OpenAL source float property, and context is
-        // current.
+        // SAFETY: id is live, param is an OpenAL source float property, and
+        // context is current.
         unsafe { (self.context.api.al_sourcef)(self.id, param, value) };
         self.context.api.al_error("set source float")
     }
 
     fn sourcei(&self, param: AlEnum, value: AlInt) -> Result<(), String> {
-        // SAFETY: id is live, param is an OpenAL source integer property, and context
-        // is current.
+        // SAFETY: id is live, param is an OpenAL source integer property, and
+        // context is current.
         unsafe { (self.context.api.al_sourcei)(self.id, param, value) };
         self.context.api.al_error(&format!(
             "set source integer parameter 0x{param:04x} to 0x{value:x}"
@@ -791,7 +804,8 @@ impl Source {
 
     fn get_sourcei(&self, param: AlEnum) -> Result<AlInt, String> {
         let mut value = 0;
-        // SAFETY: id is live and value points to one writable AlInt output slot.
+        // SAFETY: id is live and value points to one writable AlInt output
+        // slot.
         unsafe { (self.context.api.al_get_sourcei)(self.id, param, &mut value) };
         self.context.api.al_error("query source integer")?;
         Ok(value)
@@ -800,10 +814,11 @@ impl Source {
 
 impl Drop for Source {
     fn drop(&mut self) {
-        // SAFETY: id is owned by this Source, context remains live via Rc, and Drop
-        // runs once.
+        // SAFETY: id is owned by this Source, context remains live via Rc, and
+        // Drop runs once.
         unsafe { (self.context.api.al_source_stop)(self.id) };
-        // SAFETY: same ownership invariant; delete occurs exactly once after stopping.
+        // SAFETY: same ownership invariant; delete occurs exactly once after
+        // stopping.
         unsafe { (self.context.api.al_delete_sources)(1, &self.id) };
         if let Err(e) = self.context.api.al_error("delete source") {
             tracing::warn!("{e}");

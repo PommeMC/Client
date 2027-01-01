@@ -1,0 +1,35 @@
+# A dragon fireball flying across the view, leaving dragon breath behind it.
+# Particles are random and the harness draws none while deterministic, so this
+# script turns that off.
+
+deterministic = false
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 0.5 -60 8.5 180 0"
+
+[[step]]
+expect = { player = { position = [0.5, -60.0, 8.5] } }
+
+[[step]]
+chat = "/summon minecraft:dragon_fireball -7.5 -59 0.5 {Motion:[0.1,0.0,0.0]}"
+
+[[step]]
+expect = { entity = "dragon_fireball" }
+
+[[step]]
+wait_ticks = 10
+
+[[step]]
+screenshot = "trail"
+
+[[step]]
+chat = "/kill @e[type=!player]"
+
+[[step]]
+expect = { gone = "dragon_fireball" }

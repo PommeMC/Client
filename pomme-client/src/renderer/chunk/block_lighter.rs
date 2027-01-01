@@ -43,6 +43,12 @@ impl LightSource for WorldLight<'_> {
 /// and the GUI.
 pub(crate) const UNLIT_LANE: f32 = -1.0;
 
+/// Added to a light lane: lit by the lightmap but without the per-face
+/// shading, as vanilla's `NO_CARDINAL_LIGHTING` pipelines (`BREEZE_WIND`).
+/// Above every real lane; `lightmap.glsl` and the shader-pack prelude
+/// hold the same value.
+pub(crate) const NO_CARDINAL_LIGHTING: f32 = 65536.0;
+
 /// A block's sky and block light levels, packed `sky << 4 | block`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LightLevels(pub u8);
