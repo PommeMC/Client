@@ -104,6 +104,35 @@ pub fn bake_banner_models() -> [BakedEntityModel; 2] {
     [model(true), model(false)]
 }
 
+/// `BellModel.createBodyLayer`: the body and the lip that hangs with it.
+pub fn bake_bell_model() -> BakedEntityModel {
+    let part = |name: &str, offset, cube, parent| EntityPart {
+        name: name.into(),
+        offset,
+        default_rotation: Vec3::ZERO,
+        cubes: vec![cube],
+        parent,
+    };
+    bake_model_y_up(
+        vec![
+            part(
+                "bell_body",
+                Vec3::new(8.0, 12.0, 8.0),
+                cube([-3.0, -6.0, -3.0], [6.0, 7.0, 6.0], (0, 0)),
+                None,
+            ),
+            part(
+                "bell_base",
+                Vec3::new(-8.0, -12.0, -8.0),
+                cube([4.0, 4.0, 4.0], [8.0, 2.0, 8.0], (0, 13)),
+                Some(0),
+            ),
+        ],
+        32,
+        32,
+    )
+}
+
 /// `ConduitRenderer`'s shell, cage, wind and eye layers.
 pub fn bake_conduit_models() -> [BakedEntityModel; 4] {
     let part = |name, origin, size, deformation, tex: (u32, u32)| {
@@ -594,6 +623,22 @@ mod tests {
             assert!(model.part_ranges[0].1 > 0);
         }
         assert_eq!(shell.part_ranges[0].1, wind.part_ranges[0].1);
+    }
+
+    #[test]
+    fn the_bell_s_lip_swings_with_its_body() {
+        let model = bake_bell_model();
+        assert_eq!(model.parts[1].parent, Some(0));
+        let still = model.compute_part_transforms(&PartAnim::default());
+        assert_eq!(still[1], glam::Mat4::IDENTITY);
+        let swung = model.compute_part_transforms(&PartAnim {
+            rotation: vec![(0, Vec3::new(0.5, 0.0, 0.0))],
+            ..Default::default()
+        });
+        assert_eq!(
+            swung[1],
+            swung[0] * glam::Mat4::from_translation(-model.parts[0].offset / 16.0)
+        );
     }
 
     #[test]

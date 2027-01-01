@@ -6097,6 +6097,7 @@ pub fn update_game(
                             .and(be.skull)
                             .map(|animation| animation.value(partial_tick)),
                         head_skin,
+                        bell_rotation: be.bell.map(|bell| bell.rotation(partial_tick)),
                     },
                 ))
             })
