@@ -181,6 +181,32 @@ id_enum!(
     }
 );
 
+impl DyeColor {
+    /// `getTextureDiffuseColor`, as red, green and blue.
+    pub const fn texture_color(self) -> [u8; 3] {
+        let rgb: u32 = match self {
+            Self::White => 0xF9FFFE,
+            Self::Orange => 0xF9801D,
+            Self::Magenta => 0xC74EBD,
+            Self::LightBlue => 0x3AB3DA,
+            Self::Yellow => 0xFED83D,
+            Self::Lime => 0x80C71F,
+            Self::Pink => 0xF38BAA,
+            Self::Gray => 0x474F52,
+            Self::LightGray => 0x9D9D97,
+            Self::Cyan => 0x169C9C,
+            Self::Purple => 0x8932B8,
+            Self::Blue => 0x3C44AA,
+            Self::Brown => 0x835432,
+            Self::Green => 0x5E7C16,
+            Self::Red => 0xB02E26,
+            Self::Black => 0x1D1D21,
+        };
+        let [_, red, green, blue] = rgb.to_be_bytes();
+        [red, green, blue]
+    }
+}
+
 /// Vanilla `DataComponents.DYE`: the colour an item dyes with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Dye {

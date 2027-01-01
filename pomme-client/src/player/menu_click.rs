@@ -2037,6 +2037,44 @@ mod quick_move_tests {
         assert!(shift_click(kind, &slots, result).is_empty());
     }
 
+    #[test]
+    fn the_beacon_takes_one_payment_item() {
+        let recipes = RecipeBookState::default();
+        let kind = ContainerKind::Beacon(Some(&recipes));
+        assert!(kind.may_place(0, &ItemStackData::new(ItemKind::IronIngot, 1)));
+        assert!(!kind.may_place(0, &ItemStackData::new(ItemKind::Dirt, 1)));
+
+        let mut slots = vec![ItemStack::Empty; kind.slot_count()];
+        let mut cursor = ItemStack::new(ItemKind::IronIngot, 5);
+        let one = ItemStack::new(ItemKind::IronIngot, 1);
+        assert_eq!(
+            left_click(kind, &slots, &mut cursor, 0),
+            vec![(0, one.clone())]
+        );
+        assert_eq!(cursor.count(), 4);
+
+        let hotbar = kind.hotbar_menu_slot(0);
+        let shift_from_hotbar = |slots: &mut Vec<ItemStack>, count, to| {
+            let stack = ItemStack::new(ItemKind::IronIngot, count);
+            slots[usize::from(hotbar)] = stack.clone();
+            assert_eq!(
+                shift_click(kind, slots, hotbar),
+                vec![(to, stack), (hotbar, ItemStack::Empty)]
+            );
+        };
+        shift_from_hotbar(&mut slots, 1, 0);
+        shift_from_hotbar(&mut slots, 2, 1);
+        slots[0] = one.clone();
+        shift_from_hotbar(&mut slots, 1, 1);
+
+        slots[usize::from(hotbar)] = ItemStack::Empty;
+        let last = kind.slot_count() as u16 - 1;
+        assert_eq!(
+            shift_click(kind, &slots, 0),
+            vec![(0, ItemStack::Empty), (last, one)]
+        );
+    }
+
     /// A stonecutter that cuts stone into stone bricks.
     fn stonecutter_recipes() -> RecipeBookState {
         let mut recipes = RecipeBookState::default();

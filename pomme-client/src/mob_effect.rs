@@ -76,6 +76,14 @@ pub fn info(effect_id: u32) -> Option<&'static MobEffectInfo> {
     MOB_EFFECTS.get(effect_id as usize)
 }
 
+/// Vanilla `MobEffect.getDisplayName`, empty for an unknown effect.
+pub fn display_name(effect_id: u32) -> String {
+    info(effect_id).map_or_else(String::new, |info| {
+        let key = format!("effect.minecraft.{}", info.name);
+        crate::lang::translate_or(&key, &key)
+    })
+}
+
 /// Vanilla `MobEffectInstance.INFINITE_DURATION`.
 pub const INFINITE_DURATION: i32 = -1;
 

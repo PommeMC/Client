@@ -2230,29 +2230,38 @@ fn merchant_offers_keep_their_indices_past_a_missing_item() {
     assert_eq!(kept, [0, 2]);
 }
 
+/// An `update_mob_effect` as versions before 1.20.5 send it.
+fn old_update_mob_effect(protocol: i32, effect: u32, amplifier: u8) -> Vec<u8> {
+    let mut old = Vec::new();
+    wire::write_varint(
+        &mut old,
+        old_id(protocol, Direction::Clientbound, "update_mob_effect"),
+    );
+    wire::write_varint(&mut old, 7); // entity id
+    wire::write_varint(&mut old, effect);
+    old.push(amplifier);
+    wire::write_varint(&mut old, 600); // duration
+    old.push(0); // flags
+    old.push(0); // factor data: absent
+    old
+}
+
 /// 1.20.5 widened `update_mob_effect`'s amplifier from a byte to a varint
 /// and dropped the trailing factor-data NBT.
 #[test]
 fn translate_update_mob_effect_765() {
-    let mut old = Vec::new();
-    wire::write_varint(
-        &mut old,
-        old_id(765, Direction::Clientbound, "update_mob_effect"),
-    );
-    wire::write_varint(&mut old, 7); // entity id
-    wire::write_varint(&mut old, 1); // effect
-    old.push(2); // amplifier
-    wire::write_varint(&mut old, 600); // duration
-    old.push(0); // flags
-    old.push(0); // factor data: absent
-
     let PlayerPacket::UpdateEffect {
         entity,
         amplifier,
         duration,
         flags,
         ..
-    } = translate_and_read(765, old, "update_mob_effect", player::read)
+    } = translate_and_read(
+        765,
+        old_update_mob_effect(765, 1, 2),
+        "update_mob_effect",
+        player::read,
+    )
     else {
         panic!("wrong packet");
     };
@@ -2261,21 +2270,14 @@ fn translate_update_mob_effect_765() {
 
 #[test]
 fn mob_effect_ids_start_at_one_on_763() {
-    let mut update = Vec::new();
-    wire::write_varint(
-        &mut update,
-        old_id(763, Direction::Clientbound, "update_mob_effect"),
-    );
-    wire::write_varint(&mut update, 7); // entity id
-    wire::write_varint(&mut update, 1); // speed
-    update.push(1); // amplifier
-    wire::write_varint(&mut update, 600); // duration
-    update.push(0); // flags
-    update.push(0); // factor data: absent
-
     let PlayerPacket::UpdateEffect {
         effect, amplifier, ..
-    } = translate_and_read(763, update, "update_mob_effect", player::read)
+    } = translate_and_read(
+        763,
+        old_update_mob_effect(763, 1, 1),
+        "update_mob_effect",
+        player::read,
+    )
     else {
         panic!("wrong packet");
     };
@@ -2741,7 +2743,6 @@ fn translate_login_hello_765() {
     assert_eq!(&translated[..], old);
 }
 
-/// 1.20.1 numbers mob effects from 1, so `set_beacon` shifts each power.
 #[test]
 fn set_beacon_effect_ids_start_at_one_on_763() {
     let sent = |protocol: i32| {

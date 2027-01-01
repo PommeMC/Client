@@ -502,25 +502,6 @@ pub(super) fn play_entity_sound(
     )
 }
 
-/// `LocalPlayer.playSound`: played locally, since the server sends it only to
-/// other players.
-pub(crate) fn play_player_sound(
-    audio: &crate::audio::AudioEngine,
-    player: &LocalPlayer,
-    event: &str,
-    volume: f32,
-    pitch: f32,
-) {
-    audio.play_world_sound(
-        &crate::audio::SoundRef::event(event),
-        crate::audio::CATEGORY_PLAYERS,
-        player.position,
-        volume,
-        pitch,
-        fastrand::u64(..),
-    );
-}
-
 /// Plays the sounds the player's moves queued this tick, its own and the
 /// pistons' pushes alike.
 pub(crate) fn play_movement_sounds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
@@ -529,10 +510,9 @@ pub(crate) fn play_movement_sounds(audio: &crate::audio::AudioEngine, game: &mut
         if queued.unless_silent && silent {
             continue;
         }
-        play_player_sound(
-            audio,
-            &game.player,
+        audio.play_player_sound(
             queued.event,
+            game.player.position,
             queued.volume,
             queued.pitch,
         );
@@ -670,7 +650,12 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
 
 /// `LivingEntity.handleDamageEvent` and `handleEntityEvent(3)`'s sound.
 fn play_own_damage_sound(audio: &crate::audio::AudioEngine, player: &LocalPlayer, event: &str) {
-    play_player_sound(audio, player, event, 1.0, crate::entity::voice_pitch(false));
+    audio.play_player_sound(
+        event,
+        player.position,
+        1.0,
+        crate::entity::voice_pitch(false),
+    );
 }
 
 /// Starts an entity's hurt animation, with a direction for the packets that
@@ -2501,7 +2486,7 @@ impl AppCore {
             if prompt.required {
                 // The connection closes before the requests could answer.
                 let key = "multiplayer.requiredTexturePrompt.disconnect";
-                return Some(crate::lang::translate(key).unwrap_or(key).to_owned());
+                return Some(crate::lang::translate_or(key, key));
             }
             ServerPackStatus::Disabled
         };
@@ -4742,7 +4727,7 @@ impl AppCore {
         interaction: &crate::player::interaction::InteractionState,
         effect_scale: f32,
     ) {
-        let scoping = renderer.is_first_person() && interaction.is_scoping();
+        let scoping = interaction.is_scoping_view(renderer);
         renderer.update_fov_mod(compute_fov_modifier(
             player,
             interaction.bow_draw_ticks(),
@@ -5713,14 +5698,18 @@ mod tests {
         assert_eq!(super::compute_fov_modifier(&player, None, false, 1.0), 1.0);
     }
 
+    #[test]
+    fn a_spyglass_zooms_whatever_the_effect_scale() {
+        assert_eq!(
+            super::compute_fov_modifier(&LocalPlayer::new(), None, true, 0.0),
+            super::SPYGLASS_FOV_MODIFIER
+        );
+    }
+
     /// A drawn bow narrows the FOV by up to 15% over its first second.
     #[test]
     fn drawing_a_bow_narrows_the_fov() {
         let player = LocalPlayer::new();
-        assert_eq!(
-            super::compute_fov_modifier(&player, None, true, 0.0),
-            super::SPYGLASS_FOV_MODIFIER
-        );
         let fov = |ticks| super::compute_fov_modifier(&player, Some(ticks), false, 1.0);
         assert!((fov(10) - (1.0 - 0.25 * 0.15)).abs() < 1.0e-6);
         assert!((fov(40) - 0.85).abs() < 1.0e-6);

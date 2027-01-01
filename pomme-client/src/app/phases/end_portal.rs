@@ -5,9 +5,10 @@
 use std::f32::consts::PI;
 
 use glam::{Vec3, vec3};
+use pomme_item::components::DyeColor;
 use pomme_registry::builtin::BlockEntityKind;
 
-use super::beacon_beam::BeaconBeam;
+use super::beacon_beam::{BeaconBeam, animation_time};
 use crate::physics::movement::mth_sin;
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
@@ -15,9 +16,8 @@ use crate::renderer::pipelines::custom_geometry::{
 use crate::world::block::model::Direction;
 use crate::world::block_entity::GatewayBeam;
 
-/// `DyeColor.MAGENTA` and `PURPLE`'s `getTextureDiffuseColor`.
-const MAGENTA: [u8; 3] = [0xC7, 0x4E, 0xBD];
-const PURPLE: [u8; 3] = [0x89, 0x32, 0xB8];
+const MAGENTA: [u8; 3] = DyeColor::Magenta.texture_color();
+const PURPLE: [u8; 3] = DyeColor::Purple.texture_color();
 
 /// `BlockEntityRenderer.getViewDistance` for the portals: the gateway's 256,
 /// the default 64 for the end portal. `None` for any other kind.
@@ -145,7 +145,7 @@ pub fn push_gateway_beam(
     BeaconBeam {
         texture: CustomTexture::EndGatewayBeam,
         scale,
-        animation_time: (game_time % 40) as f32 + partial_tick,
+        animation_time: animation_time(game_time, partial_tick),
         start: -height,
         height: height * 2,
         color,

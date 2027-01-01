@@ -13,6 +13,7 @@ use super::container::{
 };
 use super::menu::helpers::step_ring;
 use super::text::argb32;
+use crate::lang::translate_or;
 use crate::mob_effect::{self, HASTE, JUMP_BOOST, REGENERATION, RESISTANCE, SPEED, STRENGTH};
 use crate::player::inventory::item_resource_name;
 use crate::player::menu_click::ContainerKind;
@@ -41,7 +42,7 @@ const EFFECTS: [&[u32]; MAX_LEVELS as usize] = [
 ];
 const SECONDARY_TIER: usize = 3;
 
-/// The payment items shown beside the slot.
+/// Each payment item's icon and its x.
 const PAYMENTS: [(ItemKind, f32); 5] = [
     (ItemKind::NetheriteIngot, 20.0),
     (ItemKind::Emerald, 41.0),
@@ -50,7 +51,6 @@ const PAYMENTS: [(ItemKind, f32); 5] = [
     (ItemKind::IronIngot, 108.0),
 ];
 
-/// The powers picked so far, and the keyboard's place among the buttons.
 #[derive(Default)]
 pub struct BeaconScreenState {
     /// The menu data the picks were last taken from.
@@ -101,6 +101,14 @@ struct Button {
     active: bool,
 }
 
+impl Button {
+    /// `[x, y, w, h]` in the panel, in GUI units.
+    fn rect(&self) -> [f32; 4] {
+        let [x, y] = self.at.map(|v| v as f32);
+        [x, y, BUTTON_SIZE as f32, BUTTON_SIZE as f32]
+    }
+}
+
 /// The buttons in the order the screen adds them, as their state stands.
 fn buttons(state: &BeaconScreenState, has_payment: bool) -> Vec<Button> {
     let mut buttons = Vec::new();
@@ -112,7 +120,6 @@ fn buttons(state: &BeaconScreenState, has_payment: bool) -> Vec<Button> {
             active: visible && (tier as i32) < state.levels(),
         });
     };
-    // Where `count` buttons centred on `centre` put their `i`th.
     let spread = |centre: i32, count: usize, i: usize| {
         let count = count as i32;
         let width = count * BUTTON_SIZE + (count - 1) * (BUTTON_STRIDE - BUTTON_SIZE);
@@ -276,21 +283,12 @@ fn navigate(buttons: &[Button], focused: Option<usize>, keys: WidgetKeys) -> Opt
     }
 }
 
-fn translated(key: &str, fallback: &str) -> String {
-    crate::lang::translate(key).unwrap_or(fallback).to_owned()
-}
-
 fn tooltip(action: Action) -> String {
-    let effect_name = |effect| {
-        mob_effect::info(effect).map_or_else(String::new, |info| {
-            translated(&format!("effect.minecraft.{}", info.name), info.name)
-        })
-    };
     match action {
-        Action::Power { effect, .. } => effect_name(effect),
-        Action::Upgrade(effect) => format!("{} II", effect_name(effect)),
-        Action::Confirm => translated("gui.done", "Done"),
-        Action::Cancel => translated("gui.cancel", "Cancel"),
+        Action::Power { effect, .. } => mob_effect::display_name(effect),
+        Action::Upgrade(effect) => format!("{} II", mob_effect::display_name(effect)),
+        Action::Confirm => translate_or("gui.done", "Done"),
+        Action::Cancel => translate_or("gui.cancel", "Cancel"),
     }
 }
 
@@ -301,8 +299,7 @@ fn draw_button(
     selected: bool,
     highlighted: bool,
 ) {
-    let [x, y] = button.at.map(|v| v as f32);
-    let size = BUTTON_SIZE as f32;
+    let [x, y, w, h] = button.rect();
     let background = if !button.active {
         SpriteId::BeaconButtonDisabled
     } else if selected {
@@ -312,7 +309,7 @@ fn draw_button(
     } else {
         SpriteId::BeaconButton
     };
-    panel.image(elements, background, x, y, size, size);
+    panel.image(elements, background, x, y, w, h);
     let icon = match button.action {
         Action::Power { effect, .. } | Action::Upgrade(effect) => SpriteId::MobEffect(effect as u8),
         Action::Confirm => SpriteId::BeaconConfirm,
@@ -321,14 +318,10 @@ fn draw_button(
     panel.image(elements, icon, x + 2.0, y + 2.0, ICON_SIZE, ICON_SIZE);
 }
 
-/// The screen's frame: the container interactions, and what its buttons did.
 pub struct BeaconFrame {
     pub container: ContainerResult,
-    /// The cursor is over an inactive button.
     pub not_allowed: bool,
-    /// A button was pressed, which clicks.
     pub pressed: bool,
-    /// The powers confirmed, to tell the server.
     pub confirmed: Option<(Option<u32>, Option<u32>)>,
 }
 
@@ -372,11 +365,7 @@ pub fn build_beacon(
 
     let has_payment = slots.first().is_some_and(ItemStack::is_present);
     let shown = buttons(state, has_payment);
-    let over = |button: &Button| {
-        let [x, y] = button.at.map(|v| v as f32);
-        let size = BUTTON_SIZE as f32;
-        button.visible && panel.holds(cursor, [x, y, size, size])
-    };
+    let over = |button: &Button| button.visible && panel.holds(cursor, button.rect());
     let hovered_button = shown.iter().position(over);
     state.focused = navigate(&shown, state.focused, keys);
     if keys.tab || keys.up || keys.down || keys.left || keys.right {
@@ -385,16 +374,11 @@ pub fn build_beacon(
         state.keyboard = false;
     }
 
-    // `mouseClicked` (the left button) and `keyPressed` on the focused button.
     let clicked = hovered_button.filter(|&i| input.left_pressed && shown[i].active);
     if clicked.is_some() {
         state.focused = clicked;
     }
-    let pressed = clicked.or_else(|| {
-        state
-            .focused
-            .filter(|&i| keys.select && shown[i].visible && shown[i].active)
-    });
+    let pressed = clicked.or_else(|| state.focused.filter(|&i| keys.select && shown[i].active));
     let mut closes = false;
     let mut confirmed = None;
     if let Some(i) = pressed {
@@ -417,7 +401,7 @@ pub fn build_beacon(
         ("block.minecraft.beacon.primary", "Primary Power", 62.0),
         ("block.minecraft.beacon.secondary", "Secondary Power", 169.0),
     ] {
-        let text = translated(key, fallback);
+        let text = translate_or(key, fallback);
         let width = text_width(&text, FONT_SIZE);
         let [x, y, _, _] = panel.rect([x - (width / 2.0).floor(), 10.0, 0.0, 0.0]);
         elements.push(MenuElement::Text {
@@ -443,9 +427,7 @@ pub fn build_beacon(
         .filter(|&i| state.keyboard && shown[i].visible);
     if let Some(i) = keyboard_focused.or(hovered_button) {
         let button = &shown[i];
-        let [x, y] = button.at.map(|v| v as f32);
-        let size = BUTTON_SIZE as f32;
-        let rect = panel.rect([x, y, size, size]);
+        let rect = panel.rect(button.rect());
         let text = tooltip(button.action);
         if hovered_button == Some(i) {
             let widget = (rect[1], rect[3]);
@@ -458,10 +440,7 @@ pub fn build_beacon(
     let mut container = if clicked.is_some() || closes {
         ContainerResult {
             clicked_outside: closes,
-            ops: Vec::new(),
-            button: None,
-            hovered,
-            pointer: false,
+            ..ContainerResult::without_gesture(hovered)
         }
     } else {
         gesture_result(

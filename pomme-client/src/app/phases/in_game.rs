@@ -15,9 +15,9 @@ use winit::window::CursorIcon;
 use crate::app::core::{AppCore, PlayerInputState, credits_key_mask};
 use crate::app::input::{Action, InputKey, InputState, KeyBindings};
 use crate::app::level_load::LevelLoadTracker;
-use crate::app::phases::{Gfx, spawner};
+use crate::app::phases::{Gfx, beacon_beam, spawner};
 use crate::app::{TICK_RATE, input};
-use crate::audio::{CATEGORY_AMBIENT, CATEGORY_PLAYERS, CATEGORY_WEATHER, SoundRef};
+use crate::audio::{CATEGORY_AMBIENT, CATEGORY_WEATHER, SoundRef};
 use crate::benchmark::{
     BenchMode, Benchmark, BenchmarkResult, ChunkLoadBench, ChunkLoadResult, ChunkLoadStep,
     UploadHandle, UploadStatus, upload_result,
@@ -296,7 +296,6 @@ pub struct GameState {
     pub inv_drag: Option<(crate::player::click::QuickCraftKind, Vec<u16>)>,
     /// Last survival left click (slot, time) for double-click detection.
     pub inv_last_click: Option<(u16, Instant)>,
-    /// The container screen's hand cursor is up.
     pub screen_cursor: CursorIcon,
     /// The selected entry of a bundle in (menu id, slot). Vanilla keeps it on
     /// the stack but never sends it, so a server update of the slot drops it.
@@ -2729,8 +2728,6 @@ fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
         .is_some_and(crate::ui::bundle::is_bundle)
 }
 
-/// `AbstractContainerScreen.mouseScrolled`: a hovered bundle with items to
-/// show takes the wheel before the screen does.
 fn widget_keys(input: &InputState) -> WidgetKeys {
     use winit::keyboard::KeyCode as Key;
     WidgetKeys {
@@ -2746,6 +2743,8 @@ fn widget_keys(input: &InputState) -> WidgetKeys {
     }
 }
 
+/// `AbstractContainerScreen.mouseScrolled`: a hovered bundle with items to
+/// show takes the wheel before the screen does.
 fn bundle_takes_scroll(game: &GameState) -> bool {
     game.bundle_hovered
         .is_some_and(|(_, slot, _)| shown_bundle_items(game, slot) > 0)
@@ -3061,10 +3060,9 @@ fn crafter_slot_clicked(
             container_id: c.id,
             new_state: enable,
         });
-    crate::app::core::play_player_sound(
-        audio,
-        &game.player,
+    audio.play_player_sound(
         "ui.button.click",
+        game.player.position,
         0.4,
         if enable { 1.0 } else { 0.75 },
     );
@@ -3306,7 +3304,6 @@ fn render_death_time(death_time: u32, partial_tick: f32) -> f32 {
     }
 }
 
-/// `SkullBlock.getTicker`: the dragon and piglin heads animate while powered.
 /// The beacons' beams, which show from the whole render distance whether or
 /// not the beacon itself is in view (`BeaconRenderer.shouldRender`).
 fn push_beacon_beams(
@@ -3318,27 +3315,27 @@ fn push_beacon_beams(
     partial_tick: f32,
 ) {
     let view_distance = f64::from(render_distance * 16);
-    let animation_time = (game.sky_state.game_time % 40) as f32 + partial_tick;
+    let animation_time = beacon_beam::animation_time(game.sky_state.game_time, partial_tick);
     for (pos, be) in game.chunk_store.block_entities.near(camera, view_distance) {
         let Some(beacon) = &be.beacon else {
             continue;
         };
-        let centre = pos.center();
-        if (camera - centre).xz().length() >= view_distance {
+        let distance = (camera - pos.center()).xz().length();
+        if distance >= view_distance {
             continue;
         }
-        super::beacon_beam::push_beacon(
+        beacon_beam::push_beacon(
             quads,
             beacon.beam(),
             (pos.corner() - anchor).as_vec3(),
-            centre,
-            camera,
+            distance as f32,
             animation_time,
             game.interaction.is_scoping(),
         );
     }
 }
 
+/// `SkullBlock.getTicker`: the dragon and piglin heads animate while powered.
 fn tick_skulls(game: &mut GameState) {
     let store = &mut game.chunk_store;
     for pos in store.block_entities.positions(BlockEntityKind::Skull) {
@@ -3696,13 +3693,14 @@ pub fn update_game(
     }
 
     if game.input_live() && game.chunk_load_bench.is_none() {
+        let scoping = game.interaction.is_scoping_view(&gfx.renderer);
         gfx.renderer.update_camera(
             &mut core.input,
             dt,
             core.menu.sensitivity,
             core.menu.invert_mouse_x,
             core.menu.invert_mouse_y,
-            game.interaction.is_scoping(),
+            scoping,
         );
         // `Entity.turn` tells the vehicle (`onPassengerTurned`): a boat holds
         // its rider's yaw within reach of its own.
@@ -4053,16 +4051,15 @@ pub fn update_game(
         let border_warning = game
             .world_border
             .warning_strength(game.player.position.x, game.player.position.z);
-        let scoping = gfx.renderer.is_first_person() && game.interaction.is_scoping();
-        if scoping {
-            // Two ticks reach the full size, which deterministic shots want.
-            let ticks = if game.deterministic {
-                2.0
-            } else {
-                (raw_dt / TICK_RATE).min(2.0)
-            };
-            game.scope_scale = hud::advance_scope_scale(game.scope_scale, ticks);
-        } else if gfx.renderer.is_first_person() {
+        let scoping = game.interaction.is_scoping_view(&gfx.renderer);
+        // Two ticks reach the full size, which deterministic shots want.
+        let ticks = if game.deterministic {
+            2.0
+        } else {
+            (raw_dt / TICK_RATE).min(2.0)
+        };
+        game.scope_scale = hud::advance_scope_scale(game.scope_scale, ticks);
+        if gfx.renderer.is_first_person() && !scoping {
             game.scope_scale = hud::SCOPE_SCALE_START;
         }
         hud::build_camera_overlays(
@@ -4087,13 +4084,11 @@ pub fn update_game(
             {
                 let volume = 0.5 + 0.1 * (bubbles.empty - 3 + 1).max(0) as f32;
                 let pitch = 1.0 + 0.1 * (bubbles.empty - 5 + 1).max(0) as f32;
-                core.audio.play_world_sound(
-                    &SoundRef::event("ui.hud.bubble_pop"),
-                    CATEGORY_PLAYERS,
+                core.audio.play_player_sound(
+                    "ui.hud.bubble_pop",
                     game.player.position,
                     volume,
                     pitch,
-                    fastrand::u64(..),
                 );
                 game.last_bubble_pop_sound_played = bubbles.popping_pos;
             }
@@ -6010,7 +6005,7 @@ pub fn update_game(
         Vec::new()
     } else {
         let camera = gfx.renderer.camera_render_position();
-        let scoping_first_person = gfx.renderer.is_first_person() && game.interaction.is_scoping();
+        let scoping = game.interaction.is_scoping_view(&gfx.renderer);
         let viewer = game
             .spectated()
             .map_or(*game.player.position, |entity| *entity.position);
@@ -6025,8 +6020,7 @@ pub fn update_game(
                 }
                 let block = game.sign_block_at(pos)?;
                 // `AbstractSignRenderer.isOutlineVisible`.
-                let outline_visible =
-                    scoping_first_person || center.distance_squared(viewer) < 16.0 * 16.0;
+                let outline_visible = scoping || center.distance_squared(viewer) < 16.0 * 16.0;
                 Some(SignRenderInfo {
                     pos,
                     block,

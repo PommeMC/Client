@@ -268,7 +268,6 @@ impl Camera {
 
         if input.is_cursor_captured() {
             let (dx, dy) = input.consume_mouse_delta();
-            let scoping = scoping && self.mode == CameraMode::FirstPerson;
             let mouse_sensitivity = mouse_sensitivity_multiplier(sensitivity, scoping);
             self.turn(
                 dx as f32 * mouse_sensitivity * invert_sign(invert_x),

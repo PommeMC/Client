@@ -293,13 +293,7 @@ pub fn build_stonecutter(
     }
 
     let mut result = if button.is_some() {
-        ContainerResult {
-            clicked_outside: false,
-            ops: Vec::new(),
-            button: None,
-            hovered,
-            pointer: false,
-        }
+        ContainerResult::without_gesture(hovered)
     } else {
         gesture_result(
             input,

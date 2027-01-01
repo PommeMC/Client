@@ -17,6 +17,7 @@ use super::common::{
 use super::text::strip_formatting;
 use super::text_edit::{SystemClipboard, TextFieldState, TextInputEvent};
 use crate::chat_component::ComponentText;
+use crate::lang::translate_or;
 use crate::net::sender::PacketSender;
 use crate::recipe::{
     Ingredient, ItemTags, RecipeBookEntry, RecipeBookState, RecipeBookType, RecipeDisplay,
@@ -24,7 +25,6 @@ use crate::recipe::{
 };
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::world::block::item_model::ItemHolder;
-use crate::world::block_entity::dye_texture_rgb;
 
 const BOOK_W: f32 = 147.0;
 const BOOK_H: f32 = 166.0;
@@ -1048,7 +1048,7 @@ pub fn render(
             let mut lines = stack_tooltip_lines(item);
             if multiple {
                 lines.push(TooltipLine::new(
-                    lang_or("gui.recipebook.moreRecipes", "Right Click for More"),
+                    translate_or("gui.recipebook.moreRecipes", "Right Click for More"),
                     WHITE,
                 ));
             }
@@ -1061,7 +1061,7 @@ pub fn render(
         elements.push(MenuElement::Text {
             x: layout.x + 73.0 * scale,
             y: layout.y + 141.0 * scale,
-            text: lang_or("gui.recipebook.page", "%s/%s")
+            text: translate_or("gui.recipebook.page", "%s/%s")
                 .replacen("%s", &(state.page + 1).to_string(), 1)
                 .replacen("%s", &pages.to_string(), 1),
             scale: FONT_SIZE * scale,
@@ -1104,7 +1104,7 @@ pub fn render(
                     screen_w,
                     screen_h,
                     scale,
-                    &lang_or(key, fallback),
+                    &translate_or(key, fallback),
                 );
             }
         }
@@ -1134,11 +1134,6 @@ fn render_toggle(
         },
         tint: WHITE,
     });
-}
-
-/// A vanilla lang string, or `fallback` when the key is missing.
-fn lang_or(key: &str, fallback: &str) -> String {
-    crate::lang::translate(key).unwrap_or(fallback).to_owned()
 }
 
 pub fn click_hits_book(
@@ -1491,7 +1486,7 @@ fn apply_dye(mut target: ResolvedSlotStack, dye: DyeColor) -> ResolvedSlotStack 
         color_count += 1;
     }
 
-    let (red, green, blue) = rgb_channels(dye_texture_rgb(dye));
+    let [red, green, blue] = dye.texture_color().map(i32::from);
     intensity_total += red.max(green).max(blue);
     red_total += red;
     green_total += green;
@@ -2300,7 +2295,7 @@ fn render_search(
     let shown = &state.search.value()[info.display_start..info.display_end];
     if shown.is_empty() && !state.search_focused {
         let mut hint = crate::ui::text::TextSpan::new(
-            lang_or("gui.recipebook.search_hint", "Search..."),
+            translate_or("gui.recipebook.search_hint", "Search..."),
             [170.0 / 255.0, 170.0 / 255.0, 170.0 / 255.0, 1.0],
         );
         hint.italic = true;
@@ -2377,7 +2372,7 @@ fn render_filter(
             screen_w,
             screen_h,
             layout.scale,
-            &lang_or(key, fallback),
+            &translate_or(key, fallback),
         );
     }
 }

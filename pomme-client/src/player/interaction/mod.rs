@@ -214,14 +214,7 @@ fn spyglass_use(hand: InteractionHand, stack: &ItemStackData) -> Option<ActiveUs
 
 /// `SpyglassItem`'s sounds, which the player's own client plays.
 fn play_spyglass_sound(audio: &AudioEngine, event: &str, player_pos: DVec3) {
-    audio.play_world_sound(
-        &SoundRef::event(event),
-        CATEGORY_PLAYERS,
-        Position::new(player_pos.x, player_pos.y, player_pos.z),
-        1.0,
-        1.0,
-        fastrand::u64(..),
-    );
+    audio.play_player_sound(event, player_pos.into(), 1.0, 1.0);
 }
 
 /// Vanilla `BowItem.use`: drawn until released, given ammo or infinite
@@ -1620,6 +1613,10 @@ impl InteractionState {
             .is_some_and(|active| active.kind == ItemKind::Spyglass)
     }
 
+    pub fn is_scoping_view(&self, renderer: &crate::renderer::Renderer) -> bool {
+        renderer.is_first_person() && self.is_scoping()
+    }
+
     /// Client `LivingEntity.completeUsingItem` (entity event 9) →
     /// `Consumable.onConsume`: the final 16-crumb burst plus one more consume
     /// sound. Food, saturation, the burp, and the shrunk stack all arrive as
@@ -1632,7 +1629,6 @@ impl InteractionState {
         eye_pos: DVec3,
         look: LookDirection,
     ) {
-        // A `Consumable` and a spyglass play something on finishing.
         if self.is_scoping() {
             play_spyglass_sound(audio, SPYGLASS_STOP_SOUND, player_pos);
         }

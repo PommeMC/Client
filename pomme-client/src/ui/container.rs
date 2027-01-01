@@ -39,6 +39,19 @@ pub struct ContainerResult {
     pub pointer: bool,
 }
 
+impl ContainerResult {
+    /// A frame whose click went to one of the screen's own widgets.
+    pub fn without_gesture(hovered: Option<u16>) -> Self {
+        Self {
+            clicked_outside: false,
+            ops: Vec::new(),
+            button: None,
+            hovered,
+            pointer: false,
+        }
+    }
+}
+
 /// Input for a container screen this frame.
 pub struct ContainerInput {
     pub left_pressed: bool,

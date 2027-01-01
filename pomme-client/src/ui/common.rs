@@ -169,7 +169,6 @@ pub fn push_widget_tooltip(
     push_tooltip_for(elements, cursor, screen_w, screen_h, gs, text, Some(widget));
 }
 
-/// The tooltip of the widget at `rect` that has the keyboard's focus.
 pub fn push_focused_widget_tooltip(
     elements: &mut Vec<MenuElement>,
     rect: [f32; 4],

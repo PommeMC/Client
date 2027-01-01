@@ -605,13 +605,11 @@ pub fn build_underwater_overlay(
 pub const SCOPE_SCALE_START: f32 = 0.5;
 const SCOPE_SCALE_END: f32 = 1.125;
 
-/// The spyglass's scale a frame later, `ticks` game ticks on.
 pub fn advance_scope_scale(scale: f32, ticks: f32) -> f32 {
     scale.lerp(SCOPE_SCALE_END, 0.5 * ticks)
 }
 
-/// Vanilla `Hud.extractSpyglassOverlay`: the scope in the middle of the
-/// screen, black all around it.
+/// Vanilla `Hud.extractSpyglassOverlay`.
 fn build_spyglass_overlay(
     elements: &mut Vec<MenuElement>,
     screen_w: f32,
@@ -619,7 +617,7 @@ fn build_spyglass_overlay(
     gs: f32,
     scale: f32,
 ) {
-    let (gui_w, gui_h) = ((screen_w / gs).ceil() as i32, (screen_h / gs).ceil() as i32);
+    let [gui_w, gui_h] = [screen_w, screen_h].map(|px| common::gui_size(px, gs) as i32);
     let size = (gui_w.min(gui_h) as f32 * scale).floor() as i32;
     let (left, top) = ((gui_w - size) / 2, (gui_h - size) / 2);
     let (right, bottom) = (left + size, top + size);

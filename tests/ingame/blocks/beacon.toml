@@ -105,6 +105,9 @@ screenshot = "beam_widened"
 mouse_down = "right"
 
 [[step]]
+expect = { player = { using_item = true } }
+
+[[step]]
 wait_ms = 1500
 
 [[step]]
@@ -112,6 +115,9 @@ screenshot = "beam_scoped"
 
 [[step]]
 mouse_up = "right"
+
+[[step]]
+expect = { player = { using_item = false } }
 
 [[step]]
 wait_ms = 500

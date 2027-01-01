@@ -1,7 +1,7 @@
 //! Vanilla `BeaconRenderer`, whose `submitBeaconBeam` the end gateway draws
 //! its beam with too.
 
-use glam::{DVec3, Quat, Vec3, Vec3Swizzles};
+use glam::{Quat, Vec3};
 
 use crate::renderer::pipelines::custom_geometry::{
     CustomQuad, CustomRender, CustomTexture, CustomVertex,
@@ -10,23 +10,24 @@ use crate::world::beacon::BeamSection;
 
 const SOLID_RADIUS: f32 = 0.2;
 const GLOW_RADIUS: f32 = 0.25;
-/// How far the camera gets before the beam starts to widen.
 const WIDENING_DISTANCE: f32 = 96.0;
 const LAST_SECTION_HEIGHT: i32 = 2048;
 
-/// A beacon's beam, seen from `camera`: each section on top of the last, the
-/// last one into the sky.
+/// The beam texture's scroll, which repeats every 40 ticks.
+pub fn animation_time(game_time: u64, partial_tick: f32) -> f32 {
+    (game_time % 40) as f32 + partial_tick
+}
+
+/// `distance` is the camera's from the beacon, on X and Z.
 pub fn push_beacon(
     quads: &mut Vec<CustomQuad>,
     sections: &[BeamSection],
     origin: Vec3,
-    centre: DVec3,
-    camera: DVec3,
+    distance: f32,
     animation_time: f32,
     scoping: bool,
 ) {
     // A spyglass sees the beam at its own size, however far.
-    let distance = (camera - centre).xz().length() as f32;
     let widening = if scoping {
         1.0
     } else {
@@ -163,39 +164,22 @@ mod tests {
         assert_eq!(glow.corners[0].uv[1] - glow.corners[1].uv[1], 20.0);
     }
 
-    /// Sections stack, the last one reaching into the sky, and the beam widens
-    /// past 96 blocks.
     #[test]
     fn beacon_sections_stack_and_widen_with_distance() {
         let sections = [3, 1].map(|height| BeamSection {
             color: [255; 3],
             height,
         });
-        let mut quads = Vec::new();
-        push_beacon(
-            &mut quads,
-            &sections,
-            Vec3::ZERO,
-            DVec3::ZERO,
-            DVec3::new(192.0, 50.0, 0.0),
-            0.0,
-            false,
-        );
+        let beam = |scoping| {
+            let mut quads = Vec::new();
+            push_beacon(&mut quads, &sections, Vec3::ZERO, 192.0, 0.0, scoping);
+            quads
+        };
+        let quads = beam(false);
         assert_eq!(quads.len(), 16);
         assert_eq!(quads[0].corners[0].position[1], 3.0);
         assert_eq!(quads[8].corners[0].position[1], 3.0 + 2048.0);
         assert_eq!(quads[4].corners[0].position[0], 0.5 - 0.5);
-
-        quads.clear();
-        push_beacon(
-            &mut quads,
-            &sections,
-            Vec3::ZERO,
-            DVec3::ZERO,
-            DVec3::new(192.0, 50.0, 0.0),
-            0.0,
-            true,
-        );
-        assert_eq!(quads[4].corners[0].position[0], 0.5 - GLOW_RADIUS);
+        assert_eq!(beam(true)[4].corners[0].position[0], 0.5 - GLOW_RADIUS);
     }
 }

@@ -423,13 +423,7 @@ pub fn build_merchant(
     }
 
     let mut container = if select_trade.is_some() {
-        ContainerResult {
-            clicked_outside: false,
-            ops: Vec::new(),
-            button: None,
-            hovered,
-            pointer: false,
-        }
+        ContainerResult::without_gesture(hovered)
     } else {
         gesture_result(
             input,
