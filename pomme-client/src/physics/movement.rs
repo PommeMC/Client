@@ -79,6 +79,7 @@ pub fn tick(
     slow_due_to_using_item: bool,
     vehicle: Option<Vehicle>,
 ) {
+    clear_spectator_ground(player);
     let is_passenger = vehicle.is_some();
     // `Entity.rideTick` clears a passenger's motion before its tick; its
     // vehicle then seats it.
@@ -424,6 +425,15 @@ pub(crate) fn view_vector(x_rot_deg: f32, y_rot_deg: f32) -> DVec3 {
     )
 }
 
+/// `Player.tick`'s `setOnGround(false)` for spectators, before travel reads it.
+fn clear_spectator_ground(player: &mut LocalPlayer) {
+    if is_spectator(player.game_mode) {
+        player.on_ground = false;
+        player.on_ground_no_blocks = false;
+        player.main_supporting_block_pos = None;
+    }
+}
+
 /// Touching down cancels flight, even in creative.
 fn stop_flying_on_ground(player: &mut LocalPlayer) {
     if player.on_ground && player.flying && player.game_mode != 3 {
@@ -441,6 +451,7 @@ pub fn tick_dead(
     tags: &BlockTags,
     is_passenger: bool,
 ) {
+    clear_spectator_ground(player);
     movement_sound::advance_tick(&mut player.movement_sounds);
     player.no_jump_delay = 0;
 
@@ -494,7 +505,6 @@ fn update_fly_state(
     let mut toggled = false;
     if player.may_fly {
         if player.game_mode == 3 {
-            // Spectator flight is forced on. TODO: spectator noclip
             if !player.flying {
                 player.flying = true;
                 player.abilities_dirty = true;
@@ -876,6 +886,12 @@ fn apply_collision(
     sin_y_rot: f32,
     cos_y_rot: f32,
 ) {
+    if is_spectator(player.game_mode) {
+        player.position += *player.velocity;
+        player.horizontal_collision = false;
+        player.minor_horizontal_collision = false;
+        return;
+    }
     let aabb = player.bounding_box();
     let shift_down = input.performing_action(input::Action::Sneak);
     let ctx = collision_context(player, shift_down);
@@ -3032,6 +3048,46 @@ mod tests {
         player.auto_jump_time == 1
     }
 
+    fn flying_scene(game_mode: u8) -> (ChunkStore, LocalPlayer, InputState) {
+        let (chunks, mut player, input) = auto_jump_scene();
+        player.game_mode = game_mode;
+        player.may_fly = true;
+        player.flying = true;
+        (chunks, player, input)
+    }
+
+    #[test]
+    fn only_spectators_fly_through_a_wall_and_floor() {
+        for mode in [1, 3] {
+            let (chunks, mut player, _) = flying_scene(mode);
+            place(&chunks, "stone", (8, 64, 9));
+            place(&chunks, "stone", (8, 65, 9));
+            player.velocity = Velocity::new(0.0, -0.5, 1.0);
+            tick_in(&mut player, &chunks, &BlockTags::default(), false);
+            if mode == 3 {
+                assert_eq!(*player.position, dvec3(8.5, 63.5, 9.5));
+                assert!(!player.on_ground && !player.horizontal_collision);
+                assert!(player.main_supporting_block_pos.is_none());
+            } else {
+                assert_eq!(player.position.y, 64.0);
+                assert!(player.position.z < 9.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_spectator_leaving_the_ground_moves_at_flight_speed_at_once() {
+        let after_tick = |on_ground| {
+            let (chunks, mut player, input) = flying_scene(crate::player::SPECTATOR);
+            player.on_ground = on_ground;
+            tick_with(&mut player, &chunks, &BlockTags::default(), &input);
+            (*player.position, *player.velocity)
+        };
+        let (position, velocity) = after_tick(true);
+        assert!(position.z > 8.5);
+        assert_eq!((position, velocity), after_tick(false));
+    }
+
     #[test]
     fn walking_into_a_block_high_step_starts_an_auto_jump() {
         let (chunks, mut player, input) = auto_jump_scene();
@@ -3608,9 +3664,18 @@ mod tests {
     fn tick_in(player: &mut LocalPlayer, chunks: &ChunkStore, tags: &BlockTags, jump: bool) {
         let mut input = InputState::released();
         input.set_key_pressed_for_test(KeyCode::Space, jump);
+        tick_with(player, chunks, tags, &input);
+    }
+
+    fn tick_with(
+        player: &mut LocalPlayer,
+        chunks: &ChunkStore,
+        tags: &BlockTags,
+        input: &InputState,
+    ) {
         tick(
             player,
-            &input,
+            input,
             test_world(chunks, &BlockEntityAnimStore::default()),
             tags,
             1.0,
