@@ -7,7 +7,10 @@ use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::{MAX_MIP_LEVEL, MippedSprite, SpritePlayback};
 use crate::renderer::chunk::block_lighter::LightLevels;
-use crate::renderer::entity_model::{BakedEntityModel, EntityVertex, ModelConvention, PartAnim};
+use crate::renderer::entity_model::{
+    BakedEntityModel, EntityVertex, ModelConvention, PartAnim, STATUE_POSES,
+    bake_copper_golem_statue_model,
+};
 use crate::renderer::pipelines::block_overlay;
 use crate::renderer::pipelines::entity_renderer::{
     BlendMode, ENTITY_ALPHA_CUTOFF, ModelInput, WHITE_TINT, create_pipeline, fallback_texture,
@@ -154,6 +157,10 @@ pub fn crumbling(
     } else if let (Some(_), Some((kind, placement))) = (info.skull_animation, info.placement) {
         let model = block_entity_model::bake_skull_model(SkullKind::ALL[kind as usize]);
         push_posed_model(&mut vertices, info, &model, placement, origin);
+    } else if info.kind == BlockEntityKind::CopperGolemStatue {
+        let model = bake_copper_golem_statue_model(info.variant as usize % STATUE_POSES.len());
+        let matrix = model_matrix(info, &model, info.pos.corner());
+        push_posed_model(&mut vertices, info, &model, matrix, origin);
     }
     vertices
 }
@@ -377,6 +384,36 @@ const TRAPPED_CHEST_TEXTURES: &[&[ResourceId]] = chest_textures!("trapped");
 const ENDER_CHEST_TEXTURES: &[&[ResourceId]] =
     &[&[resource_id!("minecraft:textures/entity/chest/ender.png")]];
 
+/// `CopperGolemOxidationLevels`' textures in [`weathering_stage`] order, the
+/// second name the one assets from before 26.1 have. Each repeats per
+/// [`STATUE_POSES`] entry, as a variant picks both its texture and its model.
+const STATUE_TEXTURES: [&[ResourceId]; 4 * STATUE_POSES.len()] = {
+    const STAGES: [&[ResourceId]; 4] = [
+        &[resource_id!(
+            "minecraft:textures/entity/copper_golem/copper_golem.png"
+        )],
+        &[
+            resource_id!("minecraft:textures/entity/copper_golem/copper_golem_exposed.png"),
+            resource_id!("minecraft:textures/entity/copper_golem/exposed_copper_golem.png"),
+        ],
+        &[
+            resource_id!("minecraft:textures/entity/copper_golem/copper_golem_weathered.png"),
+            resource_id!("minecraft:textures/entity/copper_golem/weathered_copper_golem.png"),
+        ],
+        &[
+            resource_id!("minecraft:textures/entity/copper_golem/copper_golem_oxidized.png"),
+            resource_id!("minecraft:textures/entity/copper_golem/oxidized_copper_golem.png"),
+        ],
+    ];
+    let mut textures = [STAGES[0]; 4 * STATUE_POSES.len()];
+    let mut variant = 0;
+    while variant < textures.len() {
+        textures[variant] = STAGES[variant / STATUE_POSES.len()];
+        variant += 1;
+    }
+    textures
+};
+
 /// By dye id, then undyed.
 pub(super) const SHULKER_TEXTURES: &[&[ResourceId]] = &[
     &[resource_id!(
@@ -556,6 +593,15 @@ fn lid_anim(kind: BlockEntityKind, openness: f32) -> PartAnim {
     }
 }
 
+/// A copper block's `WeatheringCopper.WeatherState`; waxing keeps the stage.
+fn weathering_stage(name: &str) -> u32 {
+    let name = name.strip_prefix("waxed_").unwrap_or(name);
+    ["exposed_", "weathered_", "oxidized_"]
+        .iter()
+        .position(|stage| name.starts_with(stage))
+        .map_or(0, |i| i as u32 + 1)
+}
+
 pub fn variant_for_block(
     kind: BlockEntityKind,
     name: &str,
@@ -569,16 +615,19 @@ pub fn variant_for_block(
                 Some("right") => 2,
                 _ => 0,
             };
-            // Copper weathering stage selects the material row (waxing keeps
-            // the stage's texture); trapped chests have no copper form.
-            let material = match name.strip_prefix("waxed_").unwrap_or(name) {
-                "copper_chest" => 1,
-                "exposed_copper_chest" => 2,
-                "weathered_copper_chest" => 3,
-                "oxidized_copper_chest" => 4,
-                _ => 0,
+            let material = if name.ends_with("copper_chest") {
+                1 + weathering_stage(name)
+            } else {
+                0
             };
             material * 3 + ty
+        }
+        BlockEntityKind::CopperGolemStatue => {
+            let pose = props
+                .get("copper_golem_pose")
+                .and_then(|pose| name_index(&STATUE_POSES, pose))
+                .unwrap_or(0);
+            weathering_stage(name) * STATUE_POSES.len() as u32 + pose
         }
         BlockEntityKind::ShulkerBox => name
             .strip_suffix("_shulker_box")
@@ -618,6 +667,7 @@ pub fn yaw_for_block(kind: BlockEntityKind, props: &crate::world::block::PropMap
         BlockEntityKind::Chest
         | BlockEntityKind::TrappedChest
         | BlockEntityKind::EnderChest
+        | BlockEntityKind::CopperGolemStatue
         | BlockEntityKind::ShulkerBox => match props.get("facing") {
             Some("south") => 0.0,
             Some("west") => 90.0,
@@ -664,6 +714,14 @@ fn base_kind_definitions() -> Vec<KindDef> {
     // Ender chests have no double form; only the single model applies.
     let ender_models = vec![chest_models[0].clone()];
     vec![
+        KindDef {
+            kind: BlockEntityKind::CopperGolemStatue,
+            models: (0..STATUE_POSES.len())
+                .map(bake_copper_golem_statue_model)
+                .collect(),
+            tex_variants: &STATUE_TEXTURES,
+            tex_size: 64,
+        },
         KindDef {
             kind: BlockEntityKind::Chest,
             models: chest_models.clone(),
@@ -1328,4 +1386,37 @@ fn upload_texture_slot(
     let set = util::create_texture_group(device, texture_layout, texture.handle(), sampler);
 
     TextureSlot { texture, set }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::block::PropMap;
+
+    #[test]
+    fn a_statue_picks_its_pose_model_and_its_stage_texture() {
+        let props = PropMap::from_pairs(vec![("copper_golem_pose", "running"), ("facing", "east")]);
+        let kind = BlockEntityKind::CopperGolemStatue;
+        let variant = variant_for_block(kind, "waxed_weathered_copper_golem_statue", &props);
+        assert_eq!(variant as usize % STATUE_POSES.len(), 2);
+        assert_eq!(
+            STATUE_TEXTURES[variant as usize],
+            &[
+                resource_id!("minecraft:textures/entity/copper_golem/copper_golem_weathered.png"),
+                resource_id!("minecraft:textures/entity/copper_golem/weathered_copper_golem.png"),
+            ]
+        );
+        assert_eq!(yaw_for_block(kind, &props), 270.0);
+    }
+
+    #[test]
+    fn a_copper_chest_picks_its_stage_s_row() {
+        let props = PropMap::from_pairs(vec![("type", "right")]);
+        let variant = |name| variant_for_block(BlockEntityKind::Chest, name, &props);
+        assert_eq!(variant("chest"), 2);
+        assert_eq!(variant("copper_chest"), 5);
+        assert_eq!(variant("waxed_copper_chest"), 5);
+        assert_eq!(variant("exposed_copper_chest"), 8);
+        assert_eq!(variant("waxed_oxidized_copper_chest"), 14);
+    }
 }

@@ -390,12 +390,16 @@ mod tests {
     use crate::renderer::chunk::block_lighter::LightLevels;
     use crate::renderer::pipelines::block_entity::{BlockEntityRenderInfo, crumbling};
 
-    #[test]
-    fn the_bell_s_cracks_stay_on_the_bell() {
+    /// The crack vertices of a block entity, from its block's corner.
+    fn block_local_cracks(
+        kind: BlockEntityKind,
+        yaw: f32,
+        bell_rotation: Option<Vec3>,
+    ) -> Vec<Vec3> {
         let info = BlockEntityRenderInfo {
             pos: BlockPos::new(10, 4, -3),
-            kind: BlockEntityKind::Bell,
-            yaw: 0.0,
+            kind,
+            yaw,
             variant: 0,
             lid_open: 0.0,
             light: LightLevels::FULL_BRIGHT,
@@ -405,15 +409,21 @@ mod tests {
             head_skin: None,
             conduit: None,
             pot: None,
-            bell_rotation: Some(Vec3::ZERO),
+            bell_rotation,
         };
         let anchor = glam::DVec3::new(8.0, 0.0, 0.0);
-        let verts = crumbling(&info, anchor);
         let corner = (info.pos.corner() - anchor).as_vec3();
+        crumbling(&info, anchor)
+            .iter()
+            .map(|vertex| Vec3::from_array(vertex.position) - corner)
+            .collect()
+    }
 
-        assert!(!verts.is_empty());
-        for vertex in verts {
-            let local = Vec3::from_array(vertex.position) - corner;
+    #[test]
+    fn the_bell_s_cracks_stay_on_the_bell() {
+        let cracks = block_local_cracks(BlockEntityKind::Bell, 0.0, Some(Vec3::ZERO));
+        assert!(!cracks.is_empty());
+        for local in cracks {
             assert!(
                 local.min_element() >= 0.0 && local.max_element() <= 1.0,
                 "{local}"
@@ -443,6 +453,18 @@ mod tests {
         assert_eq!(verts.len(), shell.vertices.len());
         let first = Vec3::from_array(shell.vertices[0].position) + Vec3::new(1.0, 2.0, 3.0);
         assert_eq!(verts[0].position, first.to_array());
+    }
+
+    #[test]
+    fn a_statue_cracks_on_its_posed_model() {
+        let local = block_local_cracks(BlockEntityKind::CopperGolemStatue, 180.0, None);
+        let min = local.iter().copied().reduce(Vec3::min).unwrap();
+        let max = local.iter().copied().reduce(Vec3::max).unwrap();
+        // Arm to arm, feet to antenna, and the nose to the north.
+        let expected_min = Vec3::new(1.0, 0.0, 2.0) / 16.0;
+        let expected_max = Vec3::new(15.0, 24.0, 13.0) / 16.0;
+        assert!(min.abs_diff_eq(expected_min, 0.002), "{min}");
+        assert!(max.abs_diff_eq(expected_max, 0.002), "{max}");
     }
 
     /// Each axis-aligned cube face must project to exactly one crack tile: its
