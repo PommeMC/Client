@@ -1,8 +1,9 @@
 # The server leaves the player out of its own hurt sound, so the client plays
 # the one its damage type's effects name.
 
+# Past the 60 ticks a player can't be hurt for after joining, before 1.21.4.
 [[step]]
-wait_ms = 2000
+wait_ms = 4000
 
 [[step]]
 chat = "/gamemode survival"

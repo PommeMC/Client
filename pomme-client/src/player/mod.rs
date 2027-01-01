@@ -1004,12 +1004,15 @@ impl LocalPlayer {
     }
 }
 
-/// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`.
-pub fn hurt_sound(registries: &RegistryHolder, damage_type: u32) -> &'static str {
+/// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`, as
+/// the client of `protocol` has them.
+pub fn hurt_sound(registries: &RegistryHolder, damage_type: u32, protocol: i32) -> &'static str {
     let effects = registries
         .entry(&DAMAGE_TYPE_REGISTRY.into(), damage_type)
         .and_then(|(_, nbt)| nbt.string("effects").map(|s| s.to_str()));
     match effects.as_deref() {
+        // From 1.21.5 the server sends the thorns sound itself.
+        Some("thorns") if protocol < 770 => "enchant.thorns.hit",
         Some("drowning") => "entity.player.hurt_drown",
         Some("burning") => "entity.player.hurt_on_fire",
         Some("poking") => "entity.player.hurt_sweet_berry_bush",
@@ -1557,7 +1560,7 @@ mod tests {
             Some("poking"),
             Some("freezing"),
         ]);
-        let sounds: Vec<_> = (0..8).map(|i| hurt_sound(&holder, i)).collect();
+        let sounds: Vec<_> = (0..8).map(|i| hurt_sound(&holder, i, 770)).collect();
         assert_eq!(
             sounds,
             [
@@ -1571,5 +1574,6 @@ mod tests {
                 "entity.player.hurt",
             ]
         );
+        assert_eq!(hurt_sound(&holder, 2, 769), "enchant.thorns.hit");
     }
 }

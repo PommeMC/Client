@@ -4064,15 +4064,16 @@ impl AppCore {
                 NetworkEvent::EntityDamaged { id, damage_type } => {
                     hurt_entity(game, id, None);
                     if id == game.player.entity_id {
-                        let sound = crate::player::hurt_sound(&game.registries, damage_type);
+                        let sound = crate::player::hurt_sound(
+                            &game.registries,
+                            damage_type,
+                            crate::version::session_protocol(),
+                        );
                         play_own_damage_sound(&self.audio, game, sound);
                     }
                 }
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
                 NetworkEvent::EntityDied { id } => {
-                    // TODO: vanilla's event 3 plays every living entity's
-                    // getDeathSound client-side; pomme has no per-kind death
-                    // sound table yet, so only the player's is played here.
                     if id == game.player.entity_id {
                         play_own_damage_sound(&self.audio, game, "entity.player.death");
                     }
