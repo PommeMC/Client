@@ -10,10 +10,31 @@ macro_rules! namespace {
     };
 }
 
+/// Large string matches are slow to compile. Only index paths when every
+/// entry is in the default namespace.
+macro_rules! lookup {
+    ($ty:ty, $ident:ident, indexed { $($variant:ident => $path:literal,)* }) => {{
+        static BY_PATH: phf::Map<&str, $ty> = phf::phf_map! {
+            $($path => <$ty>::$variant,)*
+        };
+        if $ident.namespace() == $crate::identifier::DEFAULT_NAMESPACE {
+            BY_PATH.get($ident.path()).cloned()
+        } else {
+            None
+        }
+    }};
+    ($ty:ty, $ident:ident, { $($variant:ident => $path:literal $(in $namespace:literal)?,)* }) => {
+        match ($ident.namespace(), $ident.path()) {
+            $((namespace!($($namespace)?), $path) => Some(Self::$variant),)*
+            _ => None,
+        }
+    };
+}
+
 /// A builtin registry: an enum whose variants are its entries in protocol-id
 /// order, each with its path and, outside the default one, its namespace.
 macro_rules! registry {
-    ($name:ident { $($variant:ident => $path:literal $(in $namespace:literal)?,)* }) => {
+    ($name:ident $($lookup:ident)? { $($variant:ident => $path:literal $(in $namespace:literal)?,)* }) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[repr(u32)]
         pub enum $name {
@@ -60,10 +81,9 @@ macro_rules! registry {
             type Error = ();
 
             fn try_from(ident: &$crate::Identifier) -> Result<Self, ()> {
-                match (ident.namespace(), ident.path()) {
-                    $((namespace!($($namespace)?), $path) => Ok(Self::$variant),)*
-                    _ => Err(()),
-                }
+                lookup!($name, ident, $($lookup)? {
+                    $($variant => $path $(in $namespace)?,)*
+                }).ok_or(())
             }
         }
 
@@ -87,7 +107,7 @@ macro_rules! registry {
 /// A data registry: an opaque id, and a key enum of the entries the game's
 /// data pack has, with `Other` for any a server adds.
 macro_rules! data_registry {
-    ($registry:ident, $name:literal, $key:ident { $($variant:ident => $path:literal,)* }) => {
+    ($registry:ident, $name:literal, $key:ident $($lookup:ident)? { $($variant:ident => $path:literal,)* }) => {
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         pub struct $registry {
             id: u32,
@@ -119,13 +139,10 @@ macro_rules! data_registry {
 
         impl<'a> From<&'a $crate::Identifier> for $key<&'a $crate::Identifier> {
             fn from(ident: &'a $crate::Identifier) -> Self {
-                if ident.namespace() != $crate::identifier::DEFAULT_NAMESPACE {
-                    return Self::Other(ident);
-                }
-                match ident.path() {
-                    $($path => Self::$variant,)*
-                    _ => Self::Other(ident),
-                }
+                let entry: Option<Self> = lookup!($key<&'static $crate::Identifier>, ident, $($lookup)? {
+                    $($variant => $path,)*
+                });
+                entry.unwrap_or(Self::Other(ident))
             }
         }
 

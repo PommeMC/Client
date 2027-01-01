@@ -116,8 +116,8 @@ impl<R: PartialEq, Key: From<R> + PartialEq> HolderSet<R, Key> {
 
 #[cfg(test)]
 mod tests {
-    use super::builtin::{EntityKind, ItemKind};
-    use super::data::{Biome, BiomeKey};
+    use super::builtin::{BlockKind, EntityKind, ItemKind, SoundEvent};
+    use super::data::{Biome, BiomeKey, RecipeKey};
     use super::*;
 
     #[test]
@@ -143,13 +143,36 @@ mod tests {
 
     #[test]
     fn every_id_round_trips_and_the_one_past_the_end_is_none() {
-        for (id, &kind) in EntityKind::ALL.iter().enumerate() {
-            assert_eq!(kind.to_u32(), id as u32);
-            assert_eq!(EntityKind::from_u32(id as u32), Some(kind));
-            assert_eq!(kind.to_str().parse(), Ok(kind));
+        fn check<R>(entries: &[R])
+        where
+            R: Registry + std::fmt::Debug + std::fmt::Display + std::str::FromStr<Err = ()>,
+        {
+            for (id, &kind) in entries.iter().enumerate() {
+                assert_eq!(kind.to_u32(), id as u32);
+                assert_eq!(R::from_u32(id as u32), Some(kind));
+                assert_eq!(kind.to_string().parse(), Ok(kind));
+            }
+            assert_eq!(R::from_u32(entries.len() as u32), None);
         }
-        assert_eq!(EntityKind::from_u32(EntityKind::ALL.len() as u32), None);
+
+        check(EntityKind::ALL);
+        check(BlockKind::ALL);
+        check(ItemKind::ALL);
+        check(SoundEvent::ALL);
         assert_eq!(EntityKind::try_from(u32::MAX), Err(()));
+    }
+
+    #[test]
+    fn recipe_names_round_trip_and_unknown_names_are_preserved() {
+        for key in RecipeKey::ALL {
+            let ident = Identifier::from(key.clone());
+            assert_eq!(&RecipeKey::from(ident), key);
+        }
+        for name in ["mod:acacia_boat", "minecraft:unknown_recipe"] {
+            let ident = Identifier::new(name);
+            assert_eq!(RecipeKey::from(&ident), RecipeKey::Other(&ident));
+            assert_eq!(RecipeKey::from(ident.clone()), RecipeKey::Other(ident));
+        }
     }
 
     #[test]

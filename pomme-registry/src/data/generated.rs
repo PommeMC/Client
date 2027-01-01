@@ -356,7 +356,7 @@ data_registry!(PigVariant, "pig_variant", PigVariantKey {
     Warm => "warm",
 });
 
-data_registry!(Recipe, "recipe", RecipeKey {
+data_registry!(Recipe, "recipe", RecipeKey indexed {
     AcaciaBoat => "acacia_boat",
     AcaciaButton => "acacia_button",
     AcaciaChestBoat => "acacia_chest_boat",

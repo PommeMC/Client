@@ -90,7 +90,7 @@ registry!(AttributeKind {
     MobSpawnSettings => "mob_spawn_settings",
 });
 
-registry!(BlockKind {
+registry!(BlockKind indexed {
     Air => "air",
     Stone => "stone",
     Granite => "granite",
@@ -2493,7 +2493,7 @@ registry!(IntProviderKind {
     Trapezoid => "trapezoid",
 });
 
-registry!(ItemKind {
+registry!(ItemKind indexed {
     Air => "air",
     Stone => "stone",
     Granite => "granite",
@@ -4861,7 +4861,7 @@ registry!(SlotSourceKind {
     Empty => "empty",
 });
 
-registry!(SoundEvent {
+registry!(SoundEvent indexed {
     EntityAllayAmbientWithItem => "entity.allay.ambient_with_item",
     EntityAllayAmbientWithoutItem => "entity.allay.ambient_without_item",
     EntityAllayDeath => "entity.allay.death",
