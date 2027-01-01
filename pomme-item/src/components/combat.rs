@@ -8,10 +8,10 @@ use simdnbt::owned::NbtTag;
 
 use super::Component;
 use super::codec::{
-    Sound, data_entry_value, entries_value, float_range, holder_set, holder_set_value, nbt_bool,
-    nbt_compounds, nbt_count_or, nbt_data_holder_set, nbt_flag, nbt_float, nbt_float_or,
-    nbt_holder_set, nbt_int, nbt_optional, nbt_sound, non_negative, positive, sound, sound_value,
-    write_bool, write_f32, write_holder_set, write_list, write_optional, write_sound,
+    Sound, data_entry_value, entries_value, float_range, holder_set, holder_set_value, id_enum,
+    nbt_bool, nbt_compounds, nbt_count_or, nbt_data_holder_set, nbt_flag, nbt_float, nbt_float_or,
+    nbt_holder_set, nbt_int, nbt_optional, nbt_or, nbt_sound, non_negative, positive, sound,
+    sound_value, write_bool, write_f32, write_holder_set, write_list, write_optional, write_sound,
     write_var_i32,
 };
 use crate::hash::{Names, Record, Value};
@@ -140,6 +140,156 @@ impl Component for MinimumAttackCharge {
 
     fn value(&self, _: &dyn Names) -> Option<Value> {
         Some(Value::Float(self.value))
+    }
+}
+
+id_enum!(
+    /// Vanilla `SwingAnimationType`.
+    SwingAnimationType {
+        None = 0, "none";
+        Whack = 1, "whack";
+        Stab = 2, "stab";
+    }
+);
+
+/// Vanilla `SwingAnimation`: how an arm swings with an item, and for how
+/// many ticks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SwingAnimation {
+    pub kind: SwingAnimationType,
+    pub duration: i32,
+}
+
+impl Default for SwingAnimation {
+    fn default() -> Self {
+        Self {
+            kind: SwingAnimationType::Whack,
+            duration: 6,
+        }
+    }
+}
+
+impl SwingAnimation {
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        Ok(Self {
+            kind: SwingAnimationType::read_id(r)?,
+            duration: r.var_i32()?,
+        })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        self.kind.write_id(buf);
+        write_var_i32(buf, self.duration);
+    }
+
+    fn from_nbt(tag: &NbtTag) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        let default = Self::default();
+        Some(Self {
+            kind: nbt_or(compound, "type", default.kind, |tag| {
+                SwingAnimationType::from_name(&tag.string()?.to_str())
+            })?,
+            duration: nbt_count_or(compound, "duration", default.duration)?,
+        })
+    }
+
+    fn value(&self) -> Value {
+        let default = Self::default();
+        Record::new()
+            .unless("type", self.kind == default.kind, || self.kind.name_value())
+            .int("duration", self.duration, default.duration)
+            .build()
+    }
+}
+
+macro_rules! swing_animation_component {
+    ($(#[$meta:meta])* $name:ident) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        pub struct $name(pub SwingAnimation);
+
+        impl Component for $name {
+            const KIND: DataComponentKind = DataComponentKind::$name;
+
+            fn read(r: &mut Reader) -> DecodeResult<Self> {
+                SwingAnimation::read(r).map(Self)
+            }
+
+            fn write(&self, buf: &mut Vec<u8>) {
+                self.0.write(buf);
+            }
+
+            fn value(&self, _: &dyn Names) -> Option<Value> {
+                Some(self.0.value())
+            }
+
+            fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+                SwingAnimation::from_nbt(tag).map(Self)
+            }
+        }
+    };
+}
+
+swing_animation_component!(
+    /// The swing an attack or a mined block shows.
+    AttackAnimation
+);
+swing_animation_component!(
+    /// The swing a use of the item shows.
+    InteractAnimation
+);
+
+/// Vanilla `PiercingWeapon`: a stab that hits everything along the look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PiercingWeapon {
+    pub deals_knockback: bool,
+    pub dismounts: bool,
+    pub sound: Option<Sound>,
+    pub hit_sound: Option<Sound>,
+}
+
+impl Component for PiercingWeapon {
+    const KIND: DataComponentKind = DataComponentKind::PiercingWeapon;
+
+    fn read(r: &mut Reader) -> DecodeResult<Self> {
+        Ok(Self {
+            deals_knockback: r.bool()?,
+            dismounts: r.bool()?,
+            sound: r.optional(sound)?,
+            hit_sound: r.optional(sound)?,
+        })
+    }
+
+    fn from_nbt(tag: &NbtTag, _: &dyn Names) -> Option<Self> {
+        let NbtTag::Compound(compound) = tag else {
+            return None;
+        };
+        Some(Self {
+            deals_knockback: nbt_flag(compound, "deals_knockback", true)?,
+            dismounts: nbt_flag(compound, "dismounts", false)?,
+            sound: nbt_optional(compound, "sound", nbt_sound)?,
+            hit_sound: nbt_optional(compound, "hit_sound", nbt_sound)?,
+        })
+    }
+
+    fn write(&self, buf: &mut Vec<u8>) {
+        write_bool(buf, self.deals_knockback);
+        write_bool(buf, self.dismounts);
+        write_optional(buf, &self.sound, write_sound);
+        write_optional(buf, &self.hit_sound, write_sound);
+    }
+
+    fn value(&self, _: &dyn Names) -> Option<Value> {
+        Some(
+            Record::new()
+                .flag("deals_knockback", self.deals_knockback, true)
+                .flag("dismounts", self.dismounts, false)
+                .optional("sound", self.sound.as_ref().map(sound_value))
+                .optional("hit_sound", self.hit_sound.as_ref().map(sound_value))
+                .build(),
+        )
     }
 }
 

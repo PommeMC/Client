@@ -4,7 +4,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::{FloatExt, dvec3};
+use glam::{DVec3, FloatExt, dvec3};
+use pomme_item::ItemStack;
+use pomme_item::components::{
+    AttackAnimation, Consumable, EquipmentSlot, KineticWeapon, Sound, SwingAnimation,
+};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
@@ -20,6 +24,7 @@ use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
 use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
+use crate::audio::{AudioEngine, CATEGORY_PLAYERS, SoundRef};
 use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
@@ -28,14 +33,17 @@ use crate::entity::minecart::is_minecart;
 use crate::entity::{living_entity_aabb, ravager};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
-use crate::particle::{ServerParticleKind, next_gaussian};
+use crate::particle::{
+    ServerParticleKind, beyond_particle_range, item_particle_texture, next_gaussian,
+};
 use crate::physics::movement;
-use crate::player::LocalPlayer;
 use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
+use crate::player::{LocalPlayer, inventory, item_use};
 use crate::renderer::Renderer;
 use crate::renderer::chunk::mesh_source::MeshSource;
 use crate::renderer::chunk::occlusion_graph::Update as VisUpdate;
+use crate::renderer::pipelines::weather::is_in_rain;
 use crate::resources::ResourceManager;
 use crate::resources::managers::ReloadableResourceManager;
 use crate::resources::pack_resources::{FileResourcesSupplier, PackType};
@@ -359,7 +367,7 @@ fn mouth_item_texture(e: &crate::entity::LivingEntity) -> Option<String> {
 /// An egg without an item draws none; a snowball without one draws
 /// `ITEM_SNOWBALL`.
 fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
-    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak, item_particle_texture};
+    use crate::particle::{EGG_BREAK_SPREAD, ItemBreak};
 
     let Some(e) = game.non_living_store.get(id) else {
         return;
@@ -377,6 +385,42 @@ fn thrown_item_break(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
         kind,
         camera_pos,
     );
+}
+
+/// The crumbs of others' `Consumable.emitParticlesAndSounds`; their sounds are
+/// the server's broadcast.
+fn others_consume_particles(game: &mut GameState, camera_pos: glam::DVec3) {
+    for e in game.entity_store.living.values() {
+        // The entity tick has already counted this one.
+        let Some(used) = e.use_item_ticks.and_then(|ticks| ticks.checked_sub(1)) else {
+            continue;
+        };
+        let slot = if e.use_off_hand {
+            EquipmentSlot::Offhand
+        } else {
+            EquipmentSlot::Mainhand
+        };
+        let Some(ItemStack::Present(held)) = e.equipment(slot) else {
+            continue;
+        };
+        let Some(consumable) = held.component::<Consumable>() else {
+            continue;
+        };
+        let duration = (consumable.consume_seconds * 20.0) as i32;
+        let eye = glam::DVec3::from(e.eye_position(1.0));
+        if consumable.has_consume_particles
+            && item_use::emits_consume_effects(duration, duration - used as i32)
+            && !beyond_particle_range(camera_pos, eye)
+        {
+            game.particle_store.add_item_use_particles(
+                5,
+                &item_particle_texture(held.kind),
+                eye,
+                e.look_dir.x_rot_deg(),
+                e.look_dir.y_rot_deg(),
+            );
+        }
+    }
 }
 
 /// The client half of `Panda.addEatingParticles`, flagged by the entity tick
@@ -588,6 +632,17 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
             game.block_registry.tags(),
         ))
     .then(|| game.player.bounding_box())
+}
+
+fn play_player_sound(audio: &AudioEngine, sound: &Sound, position: DVec3) {
+    audio.play_world_sound(
+        &SoundRef::of_item(sound),
+        CATEGORY_PLAYERS,
+        Position::new(position.x, position.y, position.z),
+        1.0,
+        1.0,
+        fastrand::u64(..),
+    );
 }
 
 /// Starts an entity's hurt animation, with a direction for the packets that
@@ -4013,9 +4068,8 @@ impl AppCore {
                     game.entity_store.start_sheep_eat(id);
                 }
                 NetworkEvent::FinishUseItem { id } => {
-                    // Vanilla sends event 9 only to the eater; remote players'
-                    // eating effects come from each client simulating their use
-                    // ticks off entity flags (TODO, with third-person items).
+                    // Vanilla sends event 9 only to the eater; others' crumbs
+                    // come from `others_consume_particles`.
                     if id == game.player.entity_id {
                         game.interaction.complete_using(
                             &self.audio,
@@ -4117,11 +4171,52 @@ impl AppCore {
                 NetworkEvent::EntityCustomName { id, name, spans } => {
                     game.entity_store.set_custom_name(id, name, spans);
                 }
-                NetworkEvent::EntitySwing { id, hand } => {
+                NetworkEvent::EntitySwing {
+                    id,
+                    hand,
+                    animation,
+                } => {
                     if id == game.player.entity_id {
-                        game.interaction.start_swing(hand);
+                        let animation = animation.unwrap_or_else(|| {
+                            let stack = match hand {
+                                InteractionHand::MainHand => game
+                                    .player
+                                    .inventory
+                                    .held_stack(self.input.selected_slot())
+                                    .cloned(),
+                                InteractionHand::OffHand => {
+                                    inventory::held_stack(game.player.inventory.offhand())
+                                }
+                            };
+                            stack
+                                .and_then(|stack| stack.component::<AttackAnimation>())
+                                .unwrap_or_default()
+                                .0
+                        });
+                        game.interaction
+                            .start_swing(hand, animation, &game.player.effects);
                     } else {
-                        game.entity_store.start_swing(id);
+                        game.entity_store.start_swing(id, hand, animation);
+                    }
+                }
+                NetworkEvent::KineticHit { id } => {
+                    let landed = if id == game.player.entity_id {
+                        game.interaction
+                            .on_kinetic_hit()
+                            .then(|| {
+                                let inventory = &game.player.inventory;
+                                let stack = inventory.held_stack(self.input.selected_slot())?;
+                                stack.component::<KineticWeapon>()
+                            })
+                            .flatten()
+                            .map(|weapon| (weapon, game.player.position.into()))
+                    } else {
+                        game.entity_store.on_kinetic_hit(id)
+                    };
+                    if let Some((weapon, position)) = landed
+                        && let Some(sound) = &weapon.hit_sound
+                    {
+                        play_player_sound(&self.audio, sound, position);
                     }
                 }
                 NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
@@ -4553,6 +4648,7 @@ impl AppCore {
         super::breeze::tick(&mut self.audio, game, renderer.camera_render_position());
         super::copper_golem::tick(&self.audio, game);
         panda_eating_particles(game, renderer.camera_render_position());
+        others_consume_particles(game, renderer.camera_render_position());
     }
 
     /// `EvokerFangs.handleEntityEvent`'s event 4: the bite and its sound, a
@@ -4713,6 +4809,7 @@ impl AppCore {
                 game.player.position.into(),
                 game.player.eye_pos().into(),
                 game.player.look_dir,
+                &game.player.effects,
                 &mut crate::player::interaction::BreakEffects {
                     particles: &mut game.particle_store,
                     registry: game.block_registry.render_view(),
@@ -4801,6 +4898,11 @@ impl AppCore {
                         crate::player::interaction::send_use_swing(
                             &connection.packet_tx,
                             crate::player::interaction::InteractionHand::MainHand,
+                        );
+                        game.interaction.start_swing(
+                            InteractionHand::MainHand,
+                            SwingAnimation::default(),
+                            &game.player.effects,
                         );
                     }
                 }
@@ -4936,8 +5038,14 @@ impl AppCore {
                 .player
                 .inventory
                 .has_arrows(game.recipe_book.item_tags());
-        let hands = hand_stacks.map(|stack| crate::player::interaction::HandItem {
+        let instruments = hand_stacks
+            .map(|stack| stack.and_then(|s| item_use::instrument_use(s, &game.registries)));
+        let hands = [0, 1].map(|hand| (hand_stacks[hand], instruments[hand].as_ref()));
+        let hands = hands.map(|(stack, instrument)| crate::player::interaction::HandItem {
             stack,
+            instrument,
+            spin_attack_strength: stack
+                .map_or(0.0, |s| item_use::spin_attack_strength(s, &game.registries)),
             projectile: arrows,
             place_block: stack.and_then(|s| {
                 game.block_registry
@@ -4958,6 +5066,15 @@ impl AppCore {
             biome_climate: &game.biome_climate,
         };
         game.interaction.world_border = game.world_border;
+        game.interaction.is_passenger = game.riding_vehicle_id.is_some();
+        game.interaction.main_hand_right = self.menu.main_hand_right();
+        game.interaction.in_water_or_rain = game.player.in_water
+            || is_in_rain(
+                &game.chunk_store,
+                &game.biome_climate,
+                game.sky_state.rain_level,
+                &player_aabb,
+            );
         let dirty = game.interaction.tick_actions(
             &game.block_registry,
             input,
@@ -5013,6 +5130,7 @@ impl AppCore {
             game.player.position.into(),
             game.player.eye_pos().into(),
             game.player.look_dir,
+            &game.player.effects,
             &mut effects,
         );
 
@@ -5024,6 +5142,17 @@ impl AppCore {
         let vehicle = game.riding_vehicle_id.map(|_| movement::Vehicle {
             jumpable: game.riding_jumpable_vehicle(),
         });
+        if let Some(strength) = game.interaction.take_riptide() {
+            movement::start_riptide(
+                &mut game.player,
+                crate::physics::collision::CollisionWorld::with_block_entities(
+                    &game.chunk_store,
+                    game.block_registry.block_state_table(),
+                    &game.block_entity_anim,
+                ),
+                strength,
+            );
+        }
         let extra_boxes = game.collidable_player_boxes();
         movement::tick(
             &mut game.player,
@@ -5039,6 +5168,10 @@ impl AppCore {
             game.interaction.slow_due_to_using_item(),
             vehicle,
         );
+        if game.player.auto_spin_ticks > 0 && game.spin_attack_hit() {
+            game.player.auto_spin_ticks = 0;
+            game.player.velocity = Velocity::from(*game.player.velocity * -0.2);
+        }
         let dx = game.player.position.x - game.player.prev_position.x;
         let dz = game.player.position.z - game.player.prev_position.z;
         crate::entity::update_walk_animation(

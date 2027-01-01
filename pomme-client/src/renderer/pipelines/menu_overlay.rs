@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::assets::load_resource_image;
 use crate::player::default_skin;
+use crate::renderer::pipelines::glint::Foil;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, packing, rhi, shader, util};
 use crate::resources::pack_resources::{POMME_ICON, POMME_ICONS_FONT, POMME_UI_FONT};
 use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
@@ -761,11 +762,13 @@ impl MenuGeometry {
                     w,
                     h,
                     item_name,
+                    item_stack,
                     item_tints,
                     tint,
                     ..
                 } => {
-                    let atlas_key = item_icon_atlas_key(item_name, item_tints);
+                    let foil = item_stack.as_ref().map_or(Foil::None, Foil::of);
+                    let atlas_key = item_icon_atlas_key(item_name, item_tints, foil);
                     if let Some(uv) = item_atlas_uvs.get(&atlas_key) {
                         push_quad(
                             &mut vertices,
@@ -1530,9 +1533,9 @@ impl MenuGeometry {
         scale: f32,
         px: f32,
     ) {
-        if let Some(uv) =
-            icon.and_then(|(model, tints)| item_atlas_uvs.get(&item_icon_atlas_key(model, tints)))
-        {
+        if let Some(uv) = icon.and_then(|(model, tints)| {
+            item_atlas_uvs.get(&item_icon_atlas_key(model, tints, Foil::of(data)))
+        }) {
             push_quad(
                 vertices,
                 x,
@@ -2355,10 +2358,10 @@ impl TooltipLine {
 /// An item's model key and tint palette, which together pick its GUI icon.
 pub type ItemIcon = (String, Vec<u32>);
 
-pub fn item_icon_atlas_key(item_name: &str, item_tints: &[u32]) -> String {
+pub fn item_icon_atlas_key(item_name: &str, item_tints: &[u32], foil: Foil) -> String {
     use std::fmt::Write as _;
 
-    let mut key = format!("{item_name}#");
+    let mut key = format!("{item_name}#{foil:?}#");
     for color in item_tints {
         let _ = write!(key, "{color:06x}-");
     }

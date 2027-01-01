@@ -48,6 +48,9 @@ pub enum SoundCategory {
     Ui = 10,
 }
 
+/// `SoundSource::RECORDS` index, for goat horns.
+pub const CATEGORY_RECORDS: u8 = SoundCategory::Records as u8;
+
 /// `SoundSource::WEATHER` index, for lightning.
 pub const CATEGORY_WEATHER: u8 = SoundCategory::Weather as u8;
 
@@ -89,7 +92,7 @@ impl SoundCategory {
 }
 
 /// A sound-event identifier resolved through `sounds.json`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct SoundRef(String);
 
 impl SoundRef {

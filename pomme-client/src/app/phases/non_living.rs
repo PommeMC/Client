@@ -32,6 +32,7 @@ use crate::renderer::pipelines::entity_renderer::{
     EntityRenderInfo, MAX_OVERLAYS, NO_OVERLAY, white_overlay,
 };
 use crate::renderer::pipelines::entity_shadow::ShadowCaster;
+use crate::renderer::pipelines::glint::Foil;
 use crate::renderer::pipelines::item_entity::ItemRenderInfo;
 use crate::world::block::item_model::DisplayContext;
 use crate::world::block::render_assets::BlockRenderView;
@@ -447,6 +448,7 @@ fn arrow(
         body_y_rot_deg: 270.0 - y_rot,
         body_transform: Some(Mat4::from_rotation_z(x_rot.to_radians())),
         arrow_shake: e.shake_time as f32 - partial,
+        foil: e.trident_foil,
         // `TippableArrowRenderer`: a colour above 0 is tipped.
         variant_index: u32::from(e.kind == EntityKind::Arrow && e.arrow_color > 0),
         outline_color,
@@ -539,6 +541,7 @@ fn push_ground_item(
         model_matrix: pose * ground,
         light,
         overlay: NO_OVERLAY,
+        foil: Foil::of(stack),
     });
 }
 
@@ -808,6 +811,7 @@ fn item_frame(
             light
         },
         overlay: NO_OVERLAY,
+        foil: Foil::of(stack),
     });
 }
 

@@ -96,6 +96,7 @@ pub struct PandaAnims {
     pub sneeze_time: i32,
     pub is_eating: bool,
     pub is_scared: bool,
+    pub is_sitting: bool,
     pub sit_amount: f32,
     pub lie_on_back_amount: f32,
     /// Always 0 for babies (`extractRenderState`).

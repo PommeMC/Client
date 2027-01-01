@@ -17,6 +17,7 @@ pub mod minecart_lerp;
 pub mod non_living;
 pub mod ravager;
 pub mod shadow;
+pub mod swing;
 pub mod vehicle;
 pub mod villager;
 pub mod warden;
@@ -27,14 +28,20 @@ use std::collections::HashMap;
 use dimensions::EntityDimensions;
 use glam::DVec3;
 use pomme_item::ItemStack;
-use pomme_item::components::{EquipmentSlot, nbt_int};
+use pomme_item::components::{
+    AttackAnimation, EquipmentSlot, KineticWeapon, SwingAnimation, nbt_int,
+};
 use pomme_item::hash::Names;
+use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::Identifier;
 use pomme_registry::builtin::{EntityKind, ItemKind};
 use simdnbt::owned::NbtCompound;
 
 use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
+use crate::entity::swing::{
+    KINETIC_HIT_FEEDBACK_GAP, NO_KINETIC_HIT, SwingState, next_swim_amount,
+};
 use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::net::handler::named_variant_index;
 use crate::net::item_codec::SessionNames;
@@ -728,6 +735,8 @@ pub fn is_ageable_mob(kind: EntityKind) -> bool {
 
 /// `Pose.CROUCHING`'s id.
 pub const POSE_CROUCHING: u32 = 5;
+const POSE_FALL_FLYING: u32 = 1;
+const POSE_SWIMMING: u32 = 3;
 
 /// `LivingEntity.getVoicePitch`: a baby's voice an octave-ish higher.
 pub fn voice_pitch(is_baby: bool) -> f32 {
@@ -814,10 +823,6 @@ fn normalize_player_index_at(kind: EntityKind, index: u8, protocol: i32) -> u8 {
 const INTERPOLATION_STEPS: i32 = 3;
 /// Vanilla `LivingEntity.hurtDuration`, never assigned anything but 10.
 pub const HURT_DURATION: u8 = 10;
-/// Vanilla default arm-swing duration in ticks
-/// (`LivingEntity.getCurrentSwingDuration`).
-const SWING_DURATION: u8 = 6;
-
 fn tick_death_time(health: f32, should_tick: bool, death_time: &mut u32) {
     if health <= 0.0 && should_tick {
         *death_time = death_time.wrapping_add(1);
@@ -1071,10 +1076,14 @@ pub struct LivingEntity {
     /// Creeper charged/powered flag — shows the blue aura overlay.
     pub powered: bool,
     pub creeper: CreeperSwell,
-    /// Arm-swing animation timer, counts down from `SWING_DURATION` to 0
-    /// (driven by the server `Animate` packet). Drives the zombie attack
-    /// swing.
-    pub swing_time: u8,
+    pub swing: SwingState,
+    pub kinetic_hit_ticks: u32,
+    /// `getUsedItemHand`.
+    pub use_off_hand: bool,
+    pub auto_spin_attack: bool,
+    pub swimming_pose: bool,
+    pub fall_flying_pose: bool,
+    swim_amount: [f32; 2],
     /// Chicken `flapping` decay factor.
     flapping: f32,
     target_squish: f32,
@@ -1563,7 +1572,13 @@ impl LivingEntity {
             left_handed: false,
             powered: false,
             creeper: CreeperSwell::default(),
-            swing_time: 0,
+            swing: SwingState::default(),
+            kinetic_hit_ticks: NO_KINETIC_HIT,
+            use_off_hand: false,
+            auto_spin_attack: false,
+            swimming_pose: false,
+            fall_flying_pose: false,
+            swim_amount: [0.0; 2],
             flapping: 1.0,
             target_squish: 0.0,
             // Vanilla `AbstractCubeMob.wasOnGround` starts false; with the
@@ -1618,6 +1633,31 @@ impl LivingEntity {
             .into_iter()
             .filter_map(|slot| self.equipment(slot)?.as_present())
             .any(|held| held.kind == kind)
+    }
+
+    fn held_attack_animation(&self, hand: InteractionHand) -> SwingAnimation {
+        let slot = match hand {
+            InteractionHand::MainHand => EquipmentSlot::Mainhand,
+            InteractionHand::OffHand => EquipmentSlot::Offhand,
+        };
+        self.equipment(slot)
+            .and_then(|stack| stack.component::<AttackAnimation>())
+            .unwrap_or_default()
+            .0
+    }
+
+    /// Vanilla `updateSwimAmount`.
+    fn tick_swim_amount(&mut self) {
+        let [_, amount] = self.swim_amount;
+        self.swim_amount = [
+            amount,
+            next_swim_amount(amount, self.is_visually_swimming()),
+        ];
+    }
+
+    /// `LivingEntity.isVisuallySwimming`.
+    pub fn is_visually_swimming(&self) -> bool {
+        self.swimming_pose || (!self.is_fall_flying && self.fall_flying_pose)
     }
 
     pub fn item_held_by_arm(&self, right_arm: bool) -> Option<&ItemStack> {
@@ -1723,13 +1763,9 @@ impl LivingEntity {
             .tick(self.is_fall_flying, self.is_crouching, self.velocity);
     }
 
-    /// Arm-swing progress 0..1 for the current frame. `swing_time` counts down,
-    /// so progress rises 0→1 over the swing; idle clamps to 1 (where the
-    /// attack pose contribution is zero, like vanilla's attackTime
-    /// endpoints).
-    pub fn swing_progress(&self, partial: f32) -> f32 {
-        ((SWING_DURATION as f32 - self.swing_time as f32 + partial) / SWING_DURATION as f32)
-            .clamp(0.0, 1.0)
+    pub fn swim_amount(&self, partial: f32) -> f32 {
+        let [old, amount] = self.swim_amount;
+        old + (amount - old) * partial
     }
 
     /// A player's `getEyeHeight` for its pose.
@@ -2222,8 +2258,13 @@ impl LivingEntity {
     pub fn tick_body_rotation(&mut self, dx: f64, dz: f64) {
         let y_rot = self.look_dir.y_rot_deg();
         if self.entity_type == EntityKind::Player {
-            self.body_y_rot_deg =
-                turn_body(self.body_y_rot_deg, y_rot, dx, dz, self.swing_time > 0);
+            self.body_y_rot_deg = turn_body(
+                self.body_y_rot_deg,
+                y_rot,
+                dx,
+                dz,
+                self.swing.is_animating(),
+            );
             return;
         }
         // `ArmorStand.tickHeadTurn`: the body follows the yaw.
@@ -2758,12 +2799,16 @@ impl EntityStore {
             // using an item.
             (_, 8, Byte(f)) => {
                 entity.use_item_ticks = (f & 0x01 != 0).then(|| entity.use_item_ticks.unwrap_or(0));
+                entity.use_off_hand = f & 0x02 != 0;
+                entity.auto_spin_attack = f & 0x04 != 0;
             }
             (_, 9, Float(h)) => entity.health = h,
             (EntityKind::Player, 16, Byte(parts)) => entity.skin_parts = parts,
+            // Avatar's main hand, `HumanoidArm` (left, right): a byte on
+            // 1.21.9-1.21.10.
+            (EntityKind::Player, 15, Byte(arm)) => entity.left_handed = arm == 0,
+            (EntityKind::Player, 15, Int(arm)) => entity.left_handed = arm == 0,
             // Mob flags byte: 0x01 no AI, 0x02 left-handed, 0x04 aggressive.
-            // Players aren't mobs; their 15 is Avatar's main hand (a byte on
-            // 1.21.9-1.21.10).
             (k, 15, Byte(f)) if k != EntityKind::Player => {
                 entity.no_ai = f & 0x01 != 0;
                 entity.left_handed = f & 0x02 != 0;
@@ -2939,6 +2984,8 @@ impl EntityStore {
     pub fn set_pose(&mut self, id: i32, pose: u32) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.is_crouching = pose == POSE_CROUCHING;
+            entity.swimming_pose = pose == POSE_SWIMMING;
+            entity.fall_flying_pose = pose == POSE_FALL_FLYING;
             match entity.entity_type {
                 EntityKind::Warden => entity.warden.set_pose(pose as i32, entity.age_in_ticks),
                 EntityKind::Breeze => entity.breeze.set_pose(pose, entity.age_in_ticks),
@@ -3196,15 +3243,33 @@ impl EntityStore {
         }
     }
 
-    /// Begins an arm swing (server `Animate` packet). Restarts when idle or
-    /// past the halfway point (vanilla `LivingEntity.swing`); `swing_time`
-    /// counts down, so that is `swing_time <= SWING_DURATION / 2`.
-    pub fn start_swing(&mut self, id: i32) {
-        if let Some(entity) = self.living.get_mut(&id)
-            && entity.swing_time <= SWING_DURATION / 2
-        {
-            entity.swing_time = SWING_DURATION;
+    /// Begins an arm swing the server sent; `None` swings with the held
+    /// item's own animation, which servers before 26.3 leave to the client.
+    pub fn start_swing(
+        &mut self,
+        id: i32,
+        hand: InteractionHand,
+        animation: Option<SwingAnimation>,
+    ) {
+        if let Some(entity) = self.living.get_mut(&id) {
+            let animation = animation.unwrap_or_else(|| entity.held_attack_animation(hand));
+            // Other entities' haste and fatigue are not synced.
+            entity.swing.start(hand, animation, animation.duration);
         }
+    }
+
+    /// Vanilla `onKineticHit`: the held weapon whose hit sound to play, and
+    /// where, unless one just played.
+    pub fn on_kinetic_hit(&mut self, id: i32) -> Option<(KineticWeapon, DVec3)> {
+        let entity = self.living.get_mut(&id)?;
+        if entity.kinetic_hit_ticks <= KINETIC_HIT_FEEDBACK_GAP {
+            return None;
+        }
+        entity.kinetic_hit_ticks = 0;
+        let weapon = entity
+            .equipment(EquipmentSlot::Mainhand)?
+            .component::<KineticWeapon>()?;
+        Some((weapon, entity.position.into()))
     }
 
     /// Rotation half of any movement packet: rotation plus onGround. Extends
@@ -3363,9 +3428,9 @@ impl EntityStore {
                     &mut entity.death_time,
                 );
             }
-            if entity.swing_time > 0 {
-                entity.swing_time -= 1;
-            }
+            entity.swing.tick();
+            entity.kinetic_hit_ticks = entity.kinetic_hit_ticks.saturating_add(1);
+            entity.tick_swim_amount();
             // `updatingUsingItem` counts `useItemRemaining` down.
             if let Some(ticks) = &mut entity.use_item_ticks {
                 *ticks += 1;

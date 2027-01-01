@@ -3,7 +3,10 @@
 //! vertex (`sample_lightmap` in `lightmap.glsl`).
 
 use crate::renderer::pipelines::post;
+use crate::renderer::rhi::backend::BindingResource;
+use crate::renderer::util::{load_asset_texture, texture_binding};
 use crate::renderer::{rhi, shader};
+use crate::resources::{ResourceId, ResourceManager, resource_id};
 
 const EXTENT: rhi::Extent = rhi::Extent {
     width: 16,
@@ -28,10 +31,17 @@ pub struct LightmapInfo {
     pub _pad: [f32; 2],
 }
 
-/// The lightmap's texture and sampler, for the stages that sample it.
+const GLINT_ITEM: ResourceId = resource_id!("minecraft:textures/misc/enchanted_glint_item.png");
+const GLINT_ARMOR: ResourceId = resource_id!("minecraft:textures/misc/enchanted_glint_armor.png");
+
+/// The lightmap's texture and sampler, for the stages that sample it, then
+/// the glint sheets and theirs, which every item and entity draw shares too.
 pub const SAMPLED_LAYOUT: &[rhi::BindGroupLayoutEntry] = &[
     rhi::BindGroupLayoutEntry::texture(rhi::ShaderStages::VERTEX),
     rhi::BindGroupLayoutEntry::sampler(rhi::ShaderStages::VERTEX),
+    rhi::BindGroupLayoutEntry::texture(rhi::ShaderStages::FRAGMENT),
+    rhi::BindGroupLayoutEntry::texture(rhi::ShaderStages::FRAGMENT),
+    rhi::BindGroupLayoutEntry::sampler(rhi::ShaderStages::FRAGMENT),
 ];
 
 pub struct Lightmap {
@@ -43,6 +53,8 @@ pub struct Lightmap {
     pub layout: rhi::backend::BindGroupLayout,
     pub group: rhi::backend::BindGroup,
     info: LightmapInfo,
+    glint_textures: [rhi::backend::Texture; 2],
+    glint_sampler: rhi::backend::Sampler,
     /// A tick ran since the last redraw; vanilla's `needsUpdate`.
     needs_update: bool,
 }
@@ -53,7 +65,7 @@ impl Lightmap {
         (self.texture.handle(), self.sampler)
     }
 
-    pub fn new(device: &rhi::backend::Device) -> Self {
+    pub fn new(device: &rhi::backend::Device, resources: &dyn ResourceManager) -> Self {
         let texture = post::create_target(device, EXTENT, "lightmap");
         // Vanilla `getClampToEdge(FilterMode.LINEAR)`.
         let sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::LINEAR);
@@ -75,9 +87,20 @@ impl Lightmap {
             None,
         );
         let layout = rhi::backend::create_bind_group_layout(device, SAMPLED_LAYOUT);
+        let glint_textures =
+            [GLINT_ITEM, GLINT_ARMOR].map(|key| load_asset_texture(device, resources, &key));
+        // Both sheets' `mcmeta` asks for blur.
+        let glint_sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::LINEAR_REPEAT);
+        let [(_, map), (_, map_sampler)] = texture_binding(texture.handle(), sampler);
         let group = device.create_bind_group(
             layout,
-            &crate::renderer::util::texture_binding(texture.handle(), sampler),
+            &[
+                (0, map),
+                (1, map_sampler),
+                (2, BindingResource::Texture(glint_textures[0].handle())),
+                (3, BindingResource::Texture(glint_textures[1].handle())),
+                (4, BindingResource::Sampler(glint_sampler)),
+            ],
         );
         Self {
             texture,
@@ -92,6 +115,8 @@ impl Lightmap {
                 ..bytemuck::Zeroable::zeroed()
             },
             needs_update: true,
+            glint_textures,
+            glint_sampler,
         }
     }
 
@@ -135,5 +160,9 @@ impl Lightmap {
         self.pipeline.destroy(device);
         self.pipeline_layout.destroy(device);
         self.sampler.destroy(device);
+        for texture in &mut self.glint_textures {
+            std::mem::take(texture).destroy(device);
+        }
+        self.glint_sampler.destroy(device);
     }
 }

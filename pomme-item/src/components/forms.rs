@@ -215,24 +215,6 @@ fn read(kind: DataComponentKind, r: &mut Reader, names: &dyn Names) -> DecodeRes
                 })
                 .build()
         }
-        Kind::PiercingWeapon => Record::new()
-            .flag("deals_knockback", r.bool()?, true)
-            .flag("dismounts", r.bool()?, false)
-            .optional("sound", r.optional(sound)?.as_ref().map(sound_value))
-            .optional("hit_sound", r.optional(sound)?.as_ref().map(sound_value))
-            .build(),
-        Kind::AttackAnimation | Kind::InteractAnimation => {
-            // `SwingAnimationType`, and `SwingAnimation.DEFAULT`'s whack.
-            let kind = match r.varint()? {
-                1 => "whack",
-                2 => "stab",
-                _ => "none",
-            };
-            Record::new()
-                .unless("type", kind == "whack", || Value::string(kind))
-                .int("duration", r.var_i32()?, 6)
-                .build()
-        }
         Kind::SuspiciousStewEffects => Value::list(r.list(usize::MAX, |r| {
             Ok(Record::new()
                 .field("id", entry_value(&registry::<MobEffect>(r)?))

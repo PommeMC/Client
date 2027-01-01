@@ -65,6 +65,10 @@ struct Settings {
     fov_effect_scale: f32,
     #[serde(default = "default_damage_tilt_strength")]
     damage_tilt_strength: f32,
+    #[serde(default = "default_glint_speed")]
+    glint_speed: f32,
+    #[serde(default = "default_glint_strength")]
+    glint_strength: f32,
     #[serde(default = "default_brightness")]
     brightness: f32,
     #[serde(default = "default_sensitivity")]
@@ -246,6 +250,14 @@ fn default_fov_effect_scale() -> f32 {
     1.0
 }
 
+fn default_glint_speed() -> f32 {
+    0.5
+}
+
+fn default_glint_strength() -> f32 {
+    0.75
+}
+
 fn default_damage_tilt_strength() -> f32 {
     1.0
 }
@@ -332,6 +344,8 @@ impl Default for Settings {
             fov: 70,
             fov_effect_scale: 1.0,
             damage_tilt_strength: 1.0,
+            glint_speed: default_glint_speed(),
+            glint_strength: default_glint_strength(),
             brightness: default_brightness(),
             sensitivity: 0.5,
             invert_mouse_x: false,
@@ -981,6 +995,8 @@ pub struct MainMenu {
     /// FOV Effects slider fraction (0..1); squared by `fov_effect()`.
     pub fov_effect_scale: f32,
     pub damage_tilt_strength: f32,
+    pub glint_speed: f32,
+    pub glint_strength: f32,
     /// The Brightness option (vanilla `gamma`), 0..1.
     pub brightness: f32,
     pub sensitivity: f32,
@@ -1163,6 +1179,8 @@ impl MainMenu {
             fov: settings.fov,
             fov_effect_scale: settings.fov_effect_scale,
             damage_tilt_strength: unit_range(settings.damage_tilt_strength),
+            glint_speed: unit_range(settings.glint_speed),
+            glint_strength: unit_range(settings.glint_strength),
             brightness: unit_range(settings.brightness),
             // Cubed by the look curve, so an out-of-range value reaches
             // infinity and leaves the look direction NaN for good.
@@ -1432,6 +1450,8 @@ impl MainMenu {
                 fov: self.fov,
                 fov_effect_scale: self.fov_effect_scale,
                 damage_tilt_strength: self.damage_tilt_strength,
+                glint_speed: self.glint_speed,
+                glint_strength: self.glint_strength,
                 brightness: self.brightness,
                 sensitivity: self.sensitivity,
                 invert_mouse_x: self.invert_mouse_x,

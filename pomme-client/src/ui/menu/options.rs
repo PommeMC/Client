@@ -276,6 +276,15 @@ fn chunks_label(prefix: &str, chunks: u32, off: bool) -> String {
     }
 }
 
+/// Vanilla `Options::percentValueOrOffLabel`.
+fn percent_or_off_label(prefix: &str, value: f32) -> String {
+    if value <= 0.0 {
+        format!("{prefix} OFF")
+    } else {
+        percent_label(prefix, value.into())
+    }
+}
+
 /// Vanilla `Options.percentValueLabel`, which truncates.
 fn percent_label(prefix: &str, value: f64) -> String {
     format!("{prefix} {}%", (value * 100.0) as i32)
@@ -1258,6 +1267,8 @@ impl MainMenu {
                 (self.damage_tilt_strength * 100.0).round()
             )
         };
+        let glint_speed_label = percent_or_off_label("Glint Speed:", self.glint_speed);
+        let glint_strength_label = percent_or_off_label("Glint Strength:", self.glint_strength);
         let o = self.chat_options;
         let bg_opacity = percent_label(TEXT_BACKGROUND_OPACITY, o.text_background_opacity.into());
         let chat_opacity = chat_opacity_label(o.opacity);
@@ -1273,8 +1284,8 @@ impl MainMenu {
             OptRow::Pair(&delay, "Notification Time: 10.0s"),
             OptRow::Pair(self.view_bobbing_label(), "Distortion Effects: 100%"),
             OptRow::Pair(&fov_effect_label, "Darkness Pulsing: 100%"),
-            OptRow::Pair(&damage_tilt_label, "Glint Speed: 100%"),
-            OptRow::Pair("Glint Strength: 100%", &hide_flashes),
+            OptRow::Pair(&damage_tilt_label, &glint_speed_label),
+            OptRow::Pair(&glint_strength_label, &hide_flashes),
             OptRow::Pair("Dark Loading Screen: OFF", "Panorama Scroll Speed: 100%"),
             OptRow::Pair("Hide Splash Texts: OFF", "Narrator Hotkey: ON"),
             OptRow::Pair("Rotate with Minecart: OFF", "High Contrast Outlines: OFF"),
@@ -1287,6 +1298,8 @@ impl MainMenu {
             (CHAT_DELAY, chat_delay_slider(o.delay_secs)),
             ("FOV Effects:", self.fov_effect_scale),
             ("Damage Tilt:", self.damage_tilt_strength),
+            ("Glint Speed:", self.glint_speed),
+            ("Glint Strength:", self.glint_strength),
             (MENU_BACKGROUND_BLUR, blur_frac),
         ];
         let disabled = &[
@@ -1296,8 +1309,6 @@ impl MainMenu {
             "Notification Time:",
             "Distortion Effects:",
             "Darkness Pulsing:",
-            "Glint Speed:",
-            "Glint Strength:",
             "Dark Loading Screen:",
             "Panorama Scroll Speed:",
             "Hide Splash Texts:",
@@ -1997,6 +2008,8 @@ impl MainMenu {
                 SPRINT_WINDOW => self.controls.sprint_window = (v * span).round() as u8,
                 "FOV Effects:" => self.fov_effect_scale = v,
                 "Damage Tilt:" => self.damage_tilt_strength = v,
+                "Glint Speed:" => self.glint_speed = v,
+                "Glint Strength:" => self.glint_strength = v,
                 BRIGHTNESS => self.brightness = v,
                 "Sensitivity:" => self.sensitivity = v,
                 "Master Volume:" => self.master_volume = v,

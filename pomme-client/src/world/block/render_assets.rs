@@ -13,7 +13,9 @@ use pomme_registry::Registry;
 use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
 use serde::{Deserialize, Serialize};
 
-use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
+use super::item_model::{
+    ItemContext, ItemModelTree, ResolvedItem, SwapAnimation, special_mesh_key,
+};
 
 const BLOCK_CACHE_FILE: &str = "block_cache_v4.json";
 
@@ -308,6 +310,14 @@ impl BlockRenderAssets {
         model::pot_item_variant(plain, name).map(Cow::Owned)
     }
 
+    /// Vanilla `ItemModelResolver`'s `shouldPlaySwapAnimation` and
+    /// `swapAnimationScale`.
+    pub fn swap_animation(&self, stack: &ItemStackData) -> SwapAnimation {
+        item_definition(stack)
+            .and_then(|definition| self.item_trees.get(&definition))
+            .map_or_else(SwapAnimation::default, |tree| tree.swap)
+    }
+
     /// The mesh and display model `stack` draws with in `context`: its item
     /// definition's tree evaluated for it (vanilla
     /// `ItemModelResolver.appendItemLayers`), the missing model for a
@@ -325,8 +335,13 @@ impl BlockRenderAssets {
         let mut resolved = tree.resolve(stack, context)?;
         // A special renderer Pomme draws as its flat sprite is placed as one,
         // not by a `base` posed for the renderer's model.
-        if resolved.special && !self.item_models.contains_key(&resolved.model) {
-            resolved.display = None;
+        if resolved.special {
+            let own = special_mesh_key(&resolved.model);
+            if self.item_models.contains_key(&own) {
+                resolved.model = own;
+            } else if !self.item_models.contains_key(&resolved.model) {
+                resolved.display = None;
+            }
         }
         if stack.kind == ItemKind::DecoratedPot
             && resolved.model == model::pot_item_base(&resolved.model)
@@ -992,6 +1007,18 @@ mod tint_tests {
         };
         assert_eq!(display(ItemKind::Trident), None);
         assert_eq!(display(ItemKind::Shield).as_deref(), Some("item/shield"));
+
+        assets.item_models.insert(
+            special_mesh_key("trident"),
+            BakedModel {
+                quads: Vec::new(),
+                is_full_cube: false,
+            },
+        );
+        let stack = ItemStackData::new(ItemKind::Trident, 1);
+        let resolved = assets.resolve_item(&stack, &context).unwrap();
+        assert_eq!(resolved.model, special_mesh_key("trident"));
+        assert_eq!(resolved.display.as_deref(), Some("item/trident_in_hand"));
     }
 
     #[test]

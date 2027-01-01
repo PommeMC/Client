@@ -6,18 +6,17 @@ use glam::{Mat3, Mat4, Vec3};
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::TextureAtlas;
 use crate::renderer::chunk::block_lighter::UNLIT_LANE;
+use crate::renderer::pipelines::glint::Foil;
 use crate::renderer::pipelines::item_entity::{
     self, ItemEntityPipeline, ItemMarks, ItemPipelineShared,
 };
 use crate::renderer::pipelines::lightmap::Lightmap;
-use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, util};
+use crate::renderer::{rhi, util};
 use crate::world::block::model::DisplayTransform;
 
 pub struct GuiItemPipeline {
     pipeline: rhi::backend::RenderPipeline,
     shared: ItemPipelineShared,
-    /// The atlas size each frame's camera buffer was last written for.
-    camera_px: [Option<u32>; MAX_FRAMES_IN_FLIGHT],
     atlas_px: u32,
     /// Player heads' skins by head key, bound in the atlas's place while
     /// their head bakes, as vanilla draws a profiled head's skull with the
@@ -29,6 +28,9 @@ struct HeadSkin {
     texture: rhi::backend::Texture,
     group: rhi::backend::BindGroup,
 }
+
+/// `computeFoilDecalPose`'s scale in a GUI.
+const GUI_FOIL_DECAL: f32 = 0.5;
 
 /// The player head mesh that samples a bound skin rather than the atlas.
 pub const PLAYER_HEAD_SKIN_MESH: &str = "player_head#skin";
@@ -51,7 +53,6 @@ impl GuiItemPipeline {
         Self {
             pipeline,
             shared,
-            camera_px: [None; MAX_FRAMES_IN_FLIGHT],
             atlas_px,
             head_skins: HashMap::new(),
         }
@@ -75,19 +76,17 @@ impl GuiItemPipeline {
         );
     }
 
-    /// Brings `frame`'s camera buffer up to the current atlas size.
-    fn write_atlas_ortho(&mut self, frame: usize) {
-        if self.camera_px[frame] == Some(self.atlas_px) {
-            return;
-        }
-        self.camera_px[frame] = Some(self.atlas_px);
+    /// `frame`'s camera over the atlas, with the frame's glint.
+    fn write_atlas_ortho(&mut self, frame: usize, glint: [f32; 4]) {
         let atlas_px = self.atlas_px as f32;
         // Bottom/top swapped to Y-invert the projection (matches vanilla's
         // `invertY=true`).
         let view_proj =
             proj::directx::orthographic(0.0, atlas_px, atlas_px, 0.0, -10000.0, 10000.0);
-        self.shared
-            .update_camera(frame, &CameraUniform::with_view_proj(view_proj));
+        self.shared.update_camera(
+            frame,
+            &CameraUniform::with_view_proj(view_proj).with_glint(glint),
+        );
     }
 
     pub fn rebind_atlas(&mut self, device: &rhi::backend::Device, atlas: &TextureAtlas) {
@@ -102,9 +101,10 @@ impl GuiItemPipeline {
         frame: usize,
         items: usize,
         colors: usize,
+        glint: [f32; 4],
     ) {
         self.shared.begin_frame(device, frame, items, colors);
-        self.write_atlas_ortho(frame);
+        self.write_atlas_ortho(frame, glint);
         self.shared.bind(pass, frame, self.pipeline);
     }
 
@@ -121,8 +121,9 @@ impl GuiItemPipeline {
         item_name: &str,
         display: DisplayTransform,
         item_tints: &[u32],
+        foil: Foil,
     ) {
-        let Some((buffer, vertex_count)) = item_entity.mesh_handle(item_name) else {
+        let Some(mesh) = item_entity.mesh_handle(item_name) else {
             return;
         };
 
@@ -140,10 +141,13 @@ impl GuiItemPipeline {
             Mat3::IDENTITY,
             UNLIT_LANE,
             item_tints,
-            ItemMarks::default(),
+            ItemMarks {
+                glint: foil.instance(mesh.glint, GUI_FOIL_DECAL),
+                ..ItemMarks::default()
+            },
         );
-        pass.set_vertex_buffer(0, buffer);
-        pass.draw(vertex_count, 1, 0, instance);
+        pass.set_vertex_buffer(0, mesh.buffer);
+        pass.draw(mesh.vertex_count, 1, 0, instance);
     }
 
     pub fn has_head_skin(&self, key: &str) -> bool {
@@ -200,6 +204,7 @@ impl GuiItemPipeline {
             PLAYER_HEAD_SKIN_MESH,
             display,
             &[],
+            Foil::None,
         );
         self.shared.bind_texture(pass, None);
     }

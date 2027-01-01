@@ -42,8 +42,11 @@ use pipelines::book_preview::BookPreviewPipeline;
 use pipelines::chunk::ChunkPipeline;
 use pipelines::clouds::CloudPipeline;
 use pipelines::entity_outline::EntityOutline;
-use pipelines::entity_renderer::{ArmorRenderInfo, DrawTarget, EntityRenderInfo, EntityRenderer};
+use pipelines::entity_renderer::{
+    ArmorRenderInfo, DrawTarget, EntityRenderInfo, EntityRenderer, PackShadow,
+};
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
+use pipelines::glint::Foil;
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
 use pipelines::menu_overlay::{
@@ -59,6 +62,7 @@ pub use pipelines::sky::{SkyPipeline, SkyState};
 pub use pipelines::weather::{WeatherColumn, WeatherPipeline};
 use pipelines::world_text::{WorldTextPipeline, WorldTextVertices};
 use pomme_block::BlockState;
+use pomme_registry::builtin::ItemKind;
 use thiserror::Error;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
@@ -70,13 +74,17 @@ use crate::player::PlayerModelPart;
 use crate::player::skin::{SkinData, fetch_skin_texture};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::chunk::block_lighter::LightLevels;
-use crate::renderer::entity_model::HumanoidArmPose;
+use crate::renderer::entity_model::ArmPose;
 use crate::renderer::pipelines::chunk_borders::ChunkBorderPipeline;
-use crate::renderer::pipelines::held_item::{HandRenderSelection, HeldHand, PreviewHand, UseAnim};
+use crate::renderer::pipelines::held_item::{
+    HandMotion, HandRenderSelection, HeldHand, PreviewHand, UseAnim,
+};
 use crate::renderer::pipelines::item_entity::ItemEntityPipeline;
 use crate::resources::ResourceManager;
 use crate::ui::font::{FontOptions, FontSources};
-use crate::world::block::item_model::{DisplayContext, ItemContext, ItemHolder, ItemUse};
+use crate::world::block::item_model::{
+    DisplayContext, ItemContext, ItemHolder, ItemUse, SwapAnimation,
+};
 use crate::world::block::render_assets::{
     BlockRenderAssets, BlockRenderView, LoadProgress, LoadStage,
 };
@@ -277,8 +285,7 @@ enum RenderMode<'a> {
         block_render: BlockRenderView<'a>,
         overlay: Vec<MenuElement>,
         /// The main hand's then the offhand's, as for `held_items`.
-        swing_progress: [f32; 2],
-        use_anim: [Option<UseAnim>; 2],
+        hand_motions: [HandMotion; 2],
         /// The main hand's then the offhand's item.
         held_items: [Option<pipelines::held_item::HeldItemInfo>; 2],
         /// The same items as the inventory's player preview holds them.
@@ -367,6 +374,11 @@ pub struct Renderer {
 
     chunk_pipeline: ChunkPipeline,
     lightmap: Lightmap,
+    /// The Glint Speed and Glint Strength options.
+    glint_options: (f32, f32),
+    glint_started: std::time::Instant,
+    /// This frame's glint, as `CameraUniform` carries it.
+    glint: [f32; 4],
     hand_pipeline: HandPipeline,
     /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
     skin_parts: u8,
@@ -608,7 +620,7 @@ impl Renderer {
 
         splash(&mut menu_pipeline, 0.5, "Creating pipelines...");
 
-        let lightmap = Lightmap::new(&ctx.device);
+        let lightmap = Lightmap::new(&ctx.device, resources);
         let chunk_pipeline =
             ChunkPipeline::new(&ctx.device, swapchain_state.targets(), &atlas, &lightmap);
 
@@ -746,6 +758,9 @@ impl Renderer {
             atlas,
             chunk_pipeline,
             lightmap,
+            glint_options: (0.5, 0.75),
+            glint_started: std::time::Instant::now(),
+            glint: [0.0; 4],
             hand_pipeline,
             skin_parts: 0,
             block_overlay_pipeline,
@@ -1414,6 +1429,10 @@ impl Renderer {
         self.camera.set_view_bob(walk_dist, bob, enabled);
     }
 
+    pub fn set_glint(&mut self, speed: f32, strength: f32) {
+        self.glint_options = (speed, strength);
+    }
+
     pub fn set_hurt(&mut self, hurt_time: u8, hurt_dir: f32, damage_tilt_strength: f32) {
         self.camera
             .set_hurt(hurt_time, hurt_dir, damage_tilt_strength);
@@ -1864,8 +1883,7 @@ impl Renderer {
         window: &Window,
         hide_cursor: bool,
         overlay: Vec<MenuElement>,
-        swing_progress: [f32; 2],
-        use_anim: [Option<UseAnim>; 2],
+        hand_motions: [HandMotion; 2],
         held_items: [Option<pomme_item::ItemStackData>; 2],
         item_uses: [Option<ItemUse>; 2],
         main_hand_right: bool,
@@ -1925,8 +1943,7 @@ impl Renderer {
             RenderMode::World {
                 block_render,
                 overlay,
-                swing_progress,
-                use_anim,
+                hand_motions,
                 held_items,
                 preview_items,
                 hands_held,
@@ -2313,6 +2330,10 @@ impl Renderer {
         self.menu_pipeline.geometry.text_width(text, scale)
     }
 
+    pub fn swap_animation(&self, stack: &pomme_item::ItemStackData) -> SwapAnimation {
+        self.render_assets.swap_animation(stack)
+    }
+
     /// The local player's main and offhand stacks, drawn in first or third
     /// person.
     fn player_hand_items(
@@ -2352,8 +2373,11 @@ impl Renderer {
             model,
             item_tints,
             has_3d_model,
+            crossbow: stack.kind == ItemKind::Crossbow,
             charged_crossbow: crate::player::interaction::is_charged_crossbow(stack),
+            swap_scale: self.swap_animation(stack).scale,
             shield: stack.kind == pomme_registry::builtin::ItemKind::Shield,
+            foil: Foil::of(stack),
         })
     }
 
@@ -2382,31 +2406,44 @@ impl Renderer {
                     .push(block.submit(pose, info.light, overlay, info.outline_color));
             }
         }
-        let holders = entities
-            .iter()
-            .filter(|info| info.held_items.iter().any(Option::is_some));
+        // The first-person player only casts shadows, and its items share one
+        // list with the camera's.
+        // TODO: draw them into the shader-pack shadow pass.
+        let holders = entities.iter().filter(|info| {
+            info.pack_shadow != PackShadow::FirstPersonPlayer
+                && info.held_items.iter().any(Option::is_some)
+        });
         for info in holders {
-            let Some(hands) = self.entity_renderer.hand_poses(info, anchor) else {
-                continue;
-            };
+            let placements = self.entity_renderer.held_item_placements(info, anchor);
             for (arm, held) in info.held_items.iter().enumerate() {
-                let Some(stack) = held else {
+                let (Some(stack), Some((context, pose))) = (held, placements[arm]) else {
                     continue;
                 };
-                let Some(item) = self.held_item(stack, &third_person_context(arm == 0), None)
-                else {
+                let using = info
+                    .avatar
+                    .using
+                    .filter(|using| using.right_arm == (arm == 0))
+                    .map(|using| ItemUse {
+                        duration: using.duration,
+                        remaining: using.duration - using.ticks as i32,
+                    });
+                let holder = ItemHolder {
+                    using,
+                    ..ItemHolder::RIGHT_HANDED
+                };
+                let context_of_stack = ItemContext::new(context, Some(holder));
+                let Some(item) = self.held_item(stack, &context_of_stack, None) else {
                     continue;
                 };
-                let display = self
-                    .held_item_pipeline
-                    .third_person_display(&item, arm == 0);
+                let display = self.held_item_pipeline.context_display(&item, context);
                 items.to_mut().push(pipelines::item_entity::ItemRenderInfo {
                     item_name: item.model.into(),
                     outline_color: info.outline_color,
                     tints: item.item_tints.into(),
-                    model_matrix: hands[arm] * display.to_matrix(),
+                    model_matrix: pose * display.to_matrix(),
                     light: info.light,
                     overlay: pipelines::entity_renderer::NO_OVERLAY,
+                    foil: item.foil,
                 });
             }
         }
@@ -2594,6 +2631,12 @@ impl Renderer {
         }
 
         let frame = self.frames.index();
+        let (speed, strength) = self.glint_options;
+        self.glint = pipelines::glint::frame_uniform(
+            self.glint_started.elapsed().as_millis() as u64,
+            speed,
+            strength,
+        );
 
         let t_fence = std::time::Instant::now();
         self.frames.wait(&self.ctx.device)?;
@@ -2635,7 +2678,8 @@ impl Renderer {
         {
             let (fog_distance, haze_scale) = self.distant_fog(render_distance, distant_terrain);
             let uniform =
-                CameraUniform::new(&self.camera, sky, fog_distance, eyes_in_water, haze_scale);
+                CameraUniform::new(&self.camera, sky, fog_distance, eyes_in_water, haze_scale)
+                    .with_glint(self.glint);
             if let Some(distant) = &mut self.distant {
                 distant.pipeline.update_camera(frame, &uniform);
             }
@@ -2700,11 +2744,13 @@ impl Renderer {
             RenderMode::World { overlay, .. } => overlay.as_mut_slice(),
             RenderMode::MainMenu { elements, .. } => elements.as_mut_slice(),
         };
-        let mut unique_items: HashMap<String, pipelines::menu_overlay::ItemIcon> = HashMap::new();
-        let mut add_item = |name: &str, tints: &[u32]| {
+        let mut unique_items: HashMap<String, (String, Vec<u32>, Foil)> = HashMap::new();
+        let mut add_item = |name: &str, tints: &[u32], foil: Foil| {
             unique_items
-                .entry(pipelines::menu_overlay::item_icon_atlas_key(name, tints))
-                .or_insert_with(|| (name.to_owned(), tints.to_vec()));
+                .entry(pipelines::menu_overlay::item_icon_atlas_key(
+                    name, tints, foil,
+                ))
+                .or_insert_with(|| (name.to_owned(), tints.to_vec(), foil));
         };
         for elem in menu_elements.iter_mut() {
             match elem {
@@ -2741,7 +2787,11 @@ impl Renderer {
                     {
                         *item_name = format!("{HEAD_SKIN_ITEM_PREFIX}{key}");
                     }
-                    add_item(item_name, item_tints);
+                    add_item(
+                        item_name,
+                        item_tints,
+                        item_stack.as_ref().map_or(Foil::None, Foil::of),
+                    );
                 }
                 // Vanilla `ClientBundleTooltip` draws its contents with the
                 // player as owner.
@@ -2768,7 +2818,7 @@ impl Renderer {
                                 Some(data),
                                 player_team_color,
                             );
-                            add_item(&model, &tints);
+                            add_item(&model, &tints, Foil::of(data));
                             (model, tints)
                         })
                         .collect();
@@ -2810,12 +2860,14 @@ impl Renderer {
             slot: pipelines::gui_item_atlas::Slot,
             name: String,
             item_tints: Vec<u32>,
+            foil: Foil,
             display: crate::world::block::model::DisplayTransform,
             needs_clear: bool,
         }
         let mut bake_list: Vec<BakeJob> = Vec::new();
-        for (key, (name, item_tints)) in &unique_items {
-            let discard = pipelines::gui_item_atlas::is_animated_item(name);
+        for (key, (name, item_tints, foil)) in &unique_items {
+            // A glint scrolls, so its icon redraws every frame.
+            let discard = pipelines::gui_item_atlas::is_animated_item(name) || *foil != Foil::None;
             if let Some((slot, state)) = self.gui_item_atlas.get_or_allocate(key, discard) {
                 item_atlas_uvs.insert(key.clone(), self.gui_item_atlas.slot_uv(&slot));
                 if !matches!(state, pipelines::gui_item_atlas::SlotState::Ready) {
@@ -2826,6 +2878,7 @@ impl Renderer {
                         slot,
                         name: name.clone(),
                         item_tints: item_tints.clone(),
+                        foil: *foil,
                         display: self.render_assets.get_item_gui_transform(
                             if name.starts_with(HEAD_SKIN_ITEM_PREFIX) {
                                 "player_head"
@@ -2849,6 +2902,7 @@ impl Renderer {
                 frame,
                 bake_list.len(),
                 required_tint_colors,
+                self.glint,
             );
             for job in &bake_list {
                 if job.needs_clear {
@@ -2878,6 +2932,7 @@ impl Renderer {
                         &job.name,
                         job.display,
                         &job.item_tints,
+                        job.foil,
                     );
                 }
             }
@@ -2965,8 +3020,7 @@ impl Renderer {
             RenderMode::World {
                 block_render,
                 overlay: _,
-                swing_progress,
-                use_anim,
+                hand_motions,
                 held_items,
                 preview_items,
                 hands_held,
@@ -3235,16 +3289,15 @@ impl Renderer {
                     // empty main hand; held items render alone, and an empty
                     // offhand draws nothing. The main arm is the options' one,
                     // which the server echoes back as `getMainArm`.
-                    // TODO: map (`renderOneHandedMap`/`renderTwoHandedMap`)
-                    // and the crossbow loading pose, once crossbow use is
-                    // tracked.
+                    // TODO: map (`renderOneHandedMap`/`renderTwoHandedMap`).
                     if shown_hands.main && !hands_held[0] {
                         self.hand_pipeline.update_and_draw(
                             &mut pass,
                             frame,
                             aspect,
                             hud_fov,
-                            swing_progress[0],
+                            hand_motions[0].swing_progress,
+                            hand_motions[0].lowered,
                             *main_hand_right,
                             // `FirstPersonHandsAndItemsRenderer`: the sleeve of
                             // the arm drawn.
@@ -3268,8 +3321,7 @@ impl Renderer {
                                 item: held_items[i].as_ref()?,
                                 main_hand: i == 0,
                                 right_arm: *main_hand_right == (i == 0),
-                                swing_progress: swing_progress[i],
-                                use_anim: use_anim[i],
+                                motion: hand_motions[i],
                             })
                         })
                         .collect();
@@ -3286,6 +3338,7 @@ impl Renderer {
                             hand_pose,
                             *hand_light,
                             sky.cardinal_light,
+                            self.glint,
                         );
                     }
                 }
@@ -3345,9 +3398,9 @@ impl Renderer {
                     let arm_hand = |arm: usize| usize::from(*main_hand_right != (arm == 0));
                     let arm_poses = [0, 1].map(|arm| {
                         let hand = arm_hand(arm);
-                        HumanoidArmPose::for_hand(
+                        ArmPose::for_hand(
                             hands_held[hand],
-                            matches!(use_anim[hand], Some(UseAnim::Block)),
+                            matches!(hand_motions[hand].use_anim, Some(UseAnim::Block)),
                         )
                     });
                     let preview = self.skin_preview.draw_in_box(
@@ -3378,6 +3431,7 @@ impl Renderer {
                             preview.normal_basis,
                             &hands,
                             &self.item_entity_pipeline,
+                            self.glint,
                         );
                     }
                     pass.set_scissor_rect(scissor);
@@ -3403,6 +3457,7 @@ impl Renderer {
                         frame,
                         &draw.preview.info,
                         view_proj,
+                        self.glint,
                     );
                     let hands: Vec<_> = draw
                         .hands
@@ -3424,6 +3479,7 @@ impl Renderer {
                             glam::Mat3::IDENTITY,
                             &hands,
                             &self.item_entity_pipeline,
+                            self.glint,
                         );
                     }
                     pass.set_scissor_rect(scissor);

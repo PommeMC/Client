@@ -1,9 +1,12 @@
+pub mod arm_pose;
 pub mod click;
 pub mod default_skin;
 pub mod entity_interact;
+pub mod equip;
 pub mod interaction;
 pub mod inventory;
 pub mod item_cooldowns;
+pub mod item_use;
 pub mod menu_click;
 pub mod skin;
 pub mod tab_list;
@@ -14,7 +17,9 @@ use inventory::Inventory;
 use crate::attribute::{AttributeKind, AttributeMap};
 use crate::entity::HURT_DURATION;
 use crate::entity::components::{LookDirection, Position, Velocity};
+use crate::entity::swing::next_swim_amount;
 use crate::physics::aabb::Aabb;
+use crate::renderer::entity_model::lerp;
 use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateTable, BlockTags, Fluid, FluidKind, fluid_flow};
 
@@ -321,6 +326,10 @@ pub struct LocalPlayer {
     pub invisible: bool,
     /// The physical SWIMMING pose, chosen by `Player.updatePlayerPose`.
     pub swimming_pose: bool,
+    /// Ticks left of a riptide spin attack.
+    pub auto_spin_ticks: u32,
+    /// The last two ticks' `swimAmount`.
+    swim_amount: [f32; 2],
     /// The shared fall-flying flag: gliding on an elytra.
     pub fall_flying: bool,
     /// `LivingEntity.fallFlyTicks`.
@@ -482,6 +491,8 @@ impl LocalPlayer {
             on_fire: false,
             invisible: false,
             swimming_pose: false,
+            auto_spin_ticks: 0,
+            swim_amount: [0.0; 2],
             fall_flying: false,
             fall_fly_ticks: 0,
             elytra: Default::default(),
@@ -580,6 +591,7 @@ impl LocalPlayer {
         self.under_water = false;
         self.swimming = false;
         self.swimming_pose = false;
+        self.auto_spin_ticks = 0;
         self.fall_flying = false;
         self.fall_fly_ticks = 0;
         self.elytra = Default::default();
@@ -678,6 +690,19 @@ impl LocalPlayer {
         self.hurt_dir = yaw;
     }
 
+    /// Vanilla `LivingEntity.updateSwimAmount`.
+    pub fn tick_swim_amount(&mut self) {
+        let amount = self.swim_amount[1];
+        self.swim_amount = [
+            amount,
+            next_swim_amount(amount, self.is_visually_swimming()),
+        ];
+    }
+
+    pub fn swim_amount(&self, partial_tick: f32) -> f32 {
+        lerp(partial_tick, self.swim_amount[0], self.swim_amount[1])
+    }
+
     pub fn tick_hurt(&mut self) {
         if self.hurt_time > 0 {
             self.hurt_time -= 1;
@@ -732,9 +757,9 @@ impl LocalPlayer {
         })
     }
 
-    /// FALL_FLYING is sized as SWIMMING is.
+    /// FALL_FLYING and SPIN_ATTACK are sized as SWIMMING is.
     fn swimming_sized_pose(&self) -> bool {
-        self.swimming_pose || self.fall_flying_pose
+        self.swimming_pose || self.fall_flying_pose || self.auto_spin_ticks > 0
     }
 
     /// `LivingEntity.isVisuallySwimming`: the SWIMMING pose, or FALL_FLYING

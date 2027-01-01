@@ -194,7 +194,7 @@ fn selected_index(selected: u8) -> usize {
 }
 
 /// The stack unless it's empty (vanilla `ItemStack.isEmpty`).
-fn non_empty(stack: &ItemStack) -> Option<&ItemStackData> {
+pub(crate) fn non_empty(stack: &ItemStack) -> Option<&ItemStackData> {
     stack.as_present().filter(|data| !data.is_empty())
 }
 

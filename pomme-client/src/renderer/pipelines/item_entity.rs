@@ -8,6 +8,7 @@ use crate::renderer::chunk::atlas::{AtlasRegion, AtlasUVMap, SpriteAlphaMask, Te
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::entity_model::pack_normal;
 use crate::renderer::pipelines::entity_renderer::NO_OVERLAY;
+use crate::renderer::pipelines::glint::{self, Foil};
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
 use crate::world::block::model::{
@@ -44,6 +45,7 @@ pub struct ItemRenderInfo {
     pub light: LightLevels,
     /// `OverlayTexture`'s colour, for a block an entity draws flashing.
     pub overlay: [f32; 4],
+    pub foil: Foil,
 }
 
 /// A block state's model as an entity draws it (`BlockModelRenderState`):
@@ -76,6 +78,7 @@ impl BlockModel {
             model_matrix: pose * self.transform * Mat4::from_translation(glam::Vec3::splat(0.5)),
             light: light.max(self.emitted),
             overlay,
+            foil: Foil::None,
         }
     }
 }
@@ -100,6 +103,16 @@ struct MeshEntry {
     translucent: bool,
     bounds_min: glam::Vec3,
     bounds_max: glam::Vec3,
+    /// What one atlas texel moves a standard glint by (`glint::per_texel`).
+    glint: [f32; 2],
+}
+
+/// What drawing one mesh takes.
+#[derive(Clone, Copy)]
+pub(super) struct MeshHandle {
+    pub buffer: rhi::backend::BufferHandle,
+    pub vertex_count: u32,
+    pub glint: [f32; 2],
 }
 
 /// The per-frame tint palette, `ItemPipelineShared::tints`.
@@ -119,8 +132,8 @@ struct ItemInstance {
     model: [f32; 16],
     /// The inverse transpose of the model's 3x3, for the baked normals.
     normal_matrix: [f32; 9],
-    /// The light lane (`LightLevels::lane`).
-    light: f32,
+    /// The light lane (`LightLevels::lane`), then `ItemMarks::glint`.
+    light_glint: [f32; 3],
     /// The copy's slice of the tint palette: base, count.
     tints: [u32; 2],
     /// The glowing outline's `0xRRGGBB`, read only by the outline pass.
@@ -129,11 +142,13 @@ struct ItemInstance {
 }
 
 /// What a copy adds over its mesh beyond light and tints: the glowing
-/// outline's `0xRRGGBB`, 0 for none, and its overlay colour.
+/// outline's `0xRRGGBB`, 0 for none, its overlay colour and its glint
+/// (`Foil::instance`).
 #[derive(Clone, Copy)]
 pub(super) struct ItemMarks {
     pub outline_color: u32,
     pub overlay: [f32; 4],
+    pub glint: [f32; 2],
 }
 
 impl Default for ItemMarks {
@@ -141,6 +156,7 @@ impl Default for ItemMarks {
         Self {
             outline_color: 0,
             overlay: NO_OVERLAY,
+            glint: [0.0, 0.0],
         }
     }
 }
@@ -159,7 +175,7 @@ impl ItemInstance {
                 rhi::VertexFormat::Float32x3,
                 rhi::VertexFormat::Float32x3,
                 rhi::VertexFormat::Float32x3,
-                rhi::VertexFormat::Float32,
+                rhi::VertexFormat::Float32x3,
                 rhi::VertexFormat::Uint32x2,
                 rhi::VertexFormat::Uint32,
                 rhi::VertexFormat::Float32x4,
@@ -179,7 +195,7 @@ impl ItemInstance {
             model: model.to_cols_array(),
             normal_matrix: (normal_basis * Mat3::from_mat4(*model).inverse().transpose())
                 .to_cols_array(),
-            light,
+            light_glint: [light, marks.glint[0], marks.glint[1]],
             tints,
             outline_color: marks.outline_color,
             overlay: marks.overlay,
@@ -550,6 +566,7 @@ impl ItemEntityPipeline {
         vertices: &[ItemVertex],
         is_3d_model: bool,
         translucent: bool,
+        glint: [f32; 2],
     ) {
         let bytes = bytemuck::cast_slice(vertices);
         let buffer = rhi::backend::Buffer::with_data(
@@ -568,6 +585,7 @@ impl ItemEntityPipeline {
                 translucent,
                 bounds_min,
                 bounds_max,
+                glint,
             },
         );
     }
@@ -581,10 +599,12 @@ impl ItemEntityPipeline {
         })
     }
 
-    pub fn mesh_handle(&self, name: &str) -> Option<(rhi::backend::BufferHandle, u32)> {
-        self.meshes
-            .get(name)
-            .map(|m| (m.buffer.handle(), m.vertex_count))
+    pub(super) fn mesh_handle(&self, name: &str) -> Option<MeshHandle> {
+        self.meshes.get(name).map(|m| MeshHandle {
+            buffer: m.buffer.handle(),
+            vertex_count: m.vertex_count,
+            glint: m.glint,
+        })
     }
 
     pub fn ensure_mesh(
@@ -610,8 +630,12 @@ impl ItemEntityPipeline {
         }
         let vertices = build_item_mesh(quads.clone(), |texture| uv_map.region(texture));
         if !vertices.is_empty() {
+            let glint = quads
+                .clone()
+                .next()
+                .map_or([0.0; 2], |quad| glint::per_texel(quad.texture.name()));
             let translucent = quads.any(|quad| uv_map.region(quad.texture).translucent);
-            self.insert_mesh(device, name, &vertices, true, translucent);
+            self.insert_mesh(device, name, &vertices, true, translucent, glint);
         }
     }
 
@@ -628,7 +652,7 @@ impl ItemEntityPipeline {
         }
         let vertices = build_item_mesh(model.quads.iter(), |_| AtlasRegion::UNIT);
         if !vertices.is_empty() {
-            self.insert_mesh(device, name, &vertices, true, false);
+            self.insert_mesh(device, name, &vertices, true, false, [0.0; 2]);
         }
     }
 
@@ -645,6 +669,7 @@ impl ItemEntityPipeline {
 
         let mut vertices = Vec::new();
         let mut translucent = false;
+        let mut glint = [0.0; 2];
         for (layer, texture_key) in layers.iter().enumerate() {
             let Some(texture_key) = texture_key.as_deref() else {
                 continue;
@@ -654,6 +679,7 @@ impl ItemEntityPipeline {
             }
             let region = uv_map.get_region(texture_key);
             translucent |= region.translucent;
+            glint = glint::per_texel(texture_key);
             // layerN is tintindex N; the shader leaves ones past the palette
             // untinted.
             let tint_index = Some(layer as u32);
@@ -664,7 +690,7 @@ impl ItemEntityPipeline {
             vertices.append(&mut layer_vertices);
         }
         if !vertices.is_empty() {
-            self.insert_mesh(device, name, &vertices, false, translucent);
+            self.insert_mesh(device, name, &vertices, false, translucent, glint);
         }
     }
 
@@ -688,6 +714,7 @@ impl ItemEntityPipeline {
         let colors = items.iter().map(|item| item.tints.len()).sum();
         self.shared.begin_frame(device, frame, items.len(), colors);
         for item in items {
+            let mesh_glint = self.meshes.get(&*item.item_name).map(|mesh| mesh.glint);
             self.shared.push_item(
                 frame,
                 &item.model_matrix,
@@ -697,6 +724,7 @@ impl ItemEntityPipeline {
                 ItemMarks {
                     outline_color: item.outline_color.unwrap_or(0),
                     overlay: item.overlay,
+                    glint: item.foil.instance(mesh_glint.unwrap_or_default(), 1.0),
                 },
             );
         }
@@ -1195,7 +1223,7 @@ mod tests {
         let (normal, tangent) = (glam::Vec3::Y, glam::Vec3::new(1.0, 0.0, 1.0));
         let surface = glam::Mat3::from_mat4(model) * tangent;
         assert!((normal_matrix * normal).dot(surface).abs() < 1e-5);
-        assert_eq!(instance.light, 0.8);
+        assert_eq!(instance.light_glint, [0.8, 0.0, 0.0]);
         assert_eq!(instance.tints, [3, 2]);
     }
 

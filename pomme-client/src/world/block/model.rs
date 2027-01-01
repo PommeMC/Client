@@ -9,6 +9,7 @@ use pomme_registry::DataRegistryKey;
 use pomme_registry::data::DecoratedPotPatternKey;
 use serde::Deserialize;
 
+use super::item_model::special_mesh_key;
 use super::json_bundle::JsonBundle;
 use super::render_assets::{FaceTextures, LoadProgress, Tint};
 use crate::assets::AssetId;
@@ -17,9 +18,11 @@ use crate::renderer::block_entity_model::{
     bake_skull_model,
 };
 use crate::renderer::chunk::mesher::Colormap;
-use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
+use crate::renderer::entity_model::{
+    PartAnim, bake_trident_model, cube_face_positions, cube_face_uvs,
+};
 use crate::resources::managers::ResourceManager;
-use crate::resources::{ResourceContent, ResourceId};
+use crate::resources::{ResourceContent, ResourceId, resource_id};
 use crate::world::block_entity::pottery_pattern;
 
 /// Source-pinned selections prepared before the model worker starts. Only
@@ -29,6 +32,7 @@ pub(crate) struct ModelInputs {
     pub(crate) models: BTreeMap<ResourceId, ResourceContent>,
     pub(crate) items: BTreeMap<ResourceId, ResourceContent>,
     grass_colormap: Option<ResourceContent>,
+    trident_texture: &'static str,
 }
 
 impl ModelInputs {
@@ -59,15 +63,20 @@ impl ModelInputs {
             .map(|(id, resource)| (id, resource.content().clone()))
             .collect();
         let grass_colormap = resources
-            .get_resource(&crate::resources::resource_id!(
-                "minecraft:textures/colormap/grass.png"
-            ))?
+            .get_resource(&resource_id!("minecraft:textures/colormap/grass.png"))?
             .map(|resource| resource.content().clone());
+        // Before 26.2 the trident's texture isn't in a folder of its own.
+        let trident_texture = resources
+            .get_resource(&resource_id!(
+                "minecraft:textures/entity/trident/trident.png"
+            ))?
+            .map_or("entity/trident", |_| "entity/trident/trident");
         Ok(Self {
             blockstates,
             models,
             items,
             grass_colormap,
+            trident_texture,
         })
     }
 }
@@ -1075,8 +1084,7 @@ pub fn bake_item_models(
 
         // `ClientItemInfoLoader` drops a definition that doesn't decode, which
         // then draws the missing model.
-        // TODO: its `ClientItem.Properties` (`hand_animation_on_swap`,
-        // `swap_animation_scale`, `oversized_in_gui`).
+        // TODO: its `ClientItem.Properties.oversized_in_gui`.
         let tree = super::item_model::ItemModelTree::parse(item_name, &json).and_then(|tree| {
             tree.parts()
                 .iter()
@@ -1166,8 +1174,7 @@ pub fn bake_item_models(
 
     // `ShieldSpecialRenderer` with its default transformation, scale
     // (1, -1, -1).
-    // TODO: banner patterns (`Sheets.SHIELD_BASE` under the pattern layers)
-    // and the enchantment glint.
+    // TODO: banner patterns (`Sheets.SHIELD_BASE` under the pattern layers).
     let shield = resolve_model("item/shield", inputs, &mut model_cache);
     let model = bake_entity_item_model(
         &bake_shield_model(),
@@ -1178,6 +1185,18 @@ pub fn bake_item_models(
         shield.gui_light,
     );
     register_special("shield", &shield, model);
+
+    // `TridentSpecialRenderer`; the GUI, ground and frames draw the sprite.
+    let trident = resolve_model("item/trident_in_hand", inputs, &mut model_cache);
+    let model = bake_entity_item_model(
+        &bake_trident_model(),
+        Mat4::from_scale(Vec3::new(1.0, -1.0, -1.0)),
+        inputs.trident_texture,
+        (32, 32),
+        trident.gui_transform,
+        trident.gui_light,
+    );
+    register_special(&special_mesh_key("trident"), &trident, model);
 
     // `ConduitSpecialRenderer`, under the item's own translation.
     let conduit = resolve_model("item/conduit", inputs, &mut model_cache);

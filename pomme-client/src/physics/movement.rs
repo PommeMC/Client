@@ -26,6 +26,9 @@ use crate::world::piston::{self, MovingPiston};
 // the exact point where vanilla widens them into Vec3/AABB doubles; an
 // attribute is a double that its reader casts.
 const VERTICAL_DRAG: f32 = 0.98;
+/// Riptide's spin, and how far it lifts a player off the ground.
+const AUTO_SPIN_TICKS: u32 = 20;
+const RIPTIDE_LIFT: f64 = 1.199_999_9;
 const HORIZONTAL_DRAG: f32 = 0.91;
 const GROUND_ACCEL_FACTOR: f32 = 0.216_000_02;
 const INPUT_DAMPING: f32 = 0.98;
@@ -222,6 +225,14 @@ pub fn tick(
     );
 
     stop_flying_on_ground(player);
+
+    // `LivingEntity.checkAutoSpinAttack`.
+    if player.auto_spin_ticks > 0 {
+        player.auto_spin_ticks -= 1;
+        if player.horizontal_collision {
+            player.auto_spin_ticks = 0;
+        }
+    }
 
     // `Player.updatePlayerPose` runs after movement, so the new pose applies
     // from next tick.
@@ -864,6 +875,27 @@ fn contains_any_liquid(world: CollisionWorld<'_>, aabb: &Aabb) -> bool {
     false
 }
 
+/// Vanilla `TridentItem.releaseUsing`'s launch and `startAutoSpinAttack`.
+pub fn start_riptide(player: &mut LocalPlayer, world: CollisionWorld<'_>, strength: f32) {
+    let look = view_vector(player.look_dir.x_rot_deg(), player.look_dir.y_rot_deg());
+    let push = look * (f64::from(strength) / look.length());
+    player.velocity = Velocity::from(*player.velocity + push);
+    player.auto_spin_ticks = AUTO_SPIN_TICKS;
+    if player.on_ground {
+        let ctx = collision_context(player, false);
+        let (resolved, _) = resolve_collision(
+            world,
+            player.bounding_box(),
+            DVec3::new(0.0, RIPTIDE_LIFT, 0.0).into(),
+            f64::from(step_height(player)),
+            player.on_ground,
+            &ctx,
+        );
+        player.position += resolved;
+        player.on_ground = false;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_collision(
     player: &mut LocalPlayer,
@@ -1305,6 +1337,8 @@ fn update_player_pose(
         (true, false, false)
     } else if player.fall_flying {
         (false, true, false)
+    } else if player.auto_spin_ticks > 0 {
+        (false, false, false)
     } else if is_passenger
         || player.game_mode == 3
         || can_fit_with_height(world, player, desired_height, descending)

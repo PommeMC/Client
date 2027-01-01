@@ -48,7 +48,7 @@ use std::sync::Arc;
 use glam::DVec3;
 use pomme_block::BlockState;
 use pomme_item::ItemStack;
-use pomme_item::components::EquipmentSlot;
+use pomme_item::components::{EquipmentSlot, SwingAnimation};
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::builtin::{BlockEntityKind, EntityKind};
@@ -741,6 +741,12 @@ pub enum NetworkEvent {
     EntitySwing {
         id: i32,
         hand: InteractionHand,
+        /// `None` swings with the held item's own animation.
+        animation: Option<SwingAnimation>,
+    },
+    /// Entity event 2: a kinetic weapon's charge landed.
+    KineticHit {
+        id: i32,
     },
     EntityDamaged {
         id: i32,

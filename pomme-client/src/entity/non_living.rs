@@ -217,6 +217,8 @@ pub struct NonLivingEntity {
     /// `Arrow.ID_EFFECT_COLOR`.
     pub arrow_color: i32,
     pub trident_loyalty: u8,
+    /// `ThrownTrident.ID_FOIL`.
+    pub trident_foil: bool,
     /// `EvokerFangs.clientSideAttackStarted`.
     fangs_attacking: bool,
     /// `EvokerFangs.lifeTicks`.
@@ -332,6 +334,7 @@ impl NonLivingEntity {
             pierced: Vec::new(),
             arrow_color: -1,
             trident_loyalty: 0,
+            trident_foil: false,
             fangs_attacking: false,
             fangs_life_ticks: FANGS_LIFE_TICKS,
             dangerous: false,
@@ -1114,6 +1117,7 @@ impl NonLivingStore {
             (11, MetaValue::Byte(loyalty)) if e.kind == EntityKind::Trident => {
                 e.trident_loyalty = loyalty;
             }
+            (12, MetaValue::Bool(foil)) if e.kind == EntityKind::Trident => e.trident_foil = foil,
             (8, MetaValue::Bool(dangerous)) if e.kind == EntityKind::WitherSkull => {
                 e.dangerous = dangerous;
             }

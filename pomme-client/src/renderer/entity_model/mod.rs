@@ -1,6 +1,4 @@
-use std::f32::consts::FRAC_PI_6;
-
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec3};
 
 use crate::player::PlayerModelPart;
 use crate::renderer::chunk::mesher::pack_uv;
@@ -10,6 +8,7 @@ use crate::util::clamped_lerp;
 mod animation_utils;
 mod armadillo;
 mod armor_stand;
+mod avatar;
 mod axolotl;
 mod bee;
 mod blaze;
@@ -44,6 +43,7 @@ mod ravager;
 mod shulker_bullet;
 mod silverfish;
 mod sniffer_anim;
+mod spear;
 mod strider;
 mod tadpole;
 mod turtle;
@@ -55,6 +55,7 @@ mod wither;
 pub use animation_utils::ArmedAnims;
 pub use armadillo::*;
 pub use armor_stand::*;
+pub use avatar::*;
 pub use axolotl::*;
 pub use bee::*;
 pub use blaze::*;
@@ -85,6 +86,10 @@ pub use projectile::*;
 pub use ravager::*;
 pub use shulker_bullet::*;
 pub use silverfish::*;
+pub use spear::{
+    SpearTiming, first_person_attack, first_person_use, third_person_attack_item,
+    third_person_use_item,
+};
 pub use strider::*;
 pub use tadpole::*;
 pub use turtle::*;
@@ -4346,102 +4351,6 @@ pub fn bake_witch_model() -> BakedEntityModel {
 }
 
 /// Vanilla `HumanoidModel.ArmPose`, for the poses Pomme draws.
-// TODO: the two-handed and use poses (bow, crossbow, trident, spyglass,
-// horn, brush, spear).
-#[derive(Clone, Copy)]
-pub enum HumanoidArmPose {
-    Empty,
-    Item,
-    Block,
-}
-
-impl HumanoidArmPose {
-    /// Vanilla `AvatarRenderer.getArmPose` for a hand holding an item or
-    /// not, `blocking` while it's used with the `BLOCK` animation.
-    pub fn for_hand(holding: bool, blocking: bool) -> Self {
-        match (holding, blocking) {
-            (false, _) => Self::Empty,
-            (true, true) => Self::Block,
-            (true, false) => Self::Item,
-        }
-    }
-
-    /// Vanilla `poseRightArm`/`poseLeftArm`: `arm` is the arm's
-    /// `(xRot, yRot, zRot)` so far, `head` the head's `(xRot, yRot)`.
-    pub fn pose(self, arm: Vec3, right_arm: bool, head: Vec2) -> Vec3 {
-        match self {
-            Self::Empty => arm,
-            Self::Item => Vec3::new(arm.x * 0.5 - 0.31415927, 0.0, arm.z),
-            Self::Block => Vec3::new(
-                arm.x * 0.5 - 0.9424779 + head.x.clamp(-1.3962634, 0.43633232),
-                if right_arm { -30.0f32 } else { 30.0 }.to_radians()
-                    + head.y.clamp(-FRAC_PI_6, FRAC_PI_6),
-                arm.z,
-            ),
-        }
-    }
-}
-
-pub fn compute_humanoid_anim(
-    model: &BakedEntityModel,
-    head_x_rot_deg: f32,
-    local_head_y_rot_deg: f32,
-    walk_pos: f32,
-    walk_speed: f32,
-    is_crouching: bool,
-    is_passenger: bool,
-) -> PartAnim {
-    let mut anim = PartAnim::default();
-    let crouch_arm_rot = if is_crouching { 0.4 } else { 0.0 };
-    // `HumanoidModel.setupAnim`: a passenger's arms reach forward and its
-    // legs sit out to the sides.
-    let riding_arm_rot = if is_passenger { -0.628_318_55 } else { 0.0 };
-
-    for (i, part) in model.parts.iter().enumerate() {
-        let rot = match part.name.as_str() {
-            "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
-            "body" if is_crouching => Vec3::new(0.5, 0.0, 0.0),
-            "right_arm" => Vec3::new(
-                (walk_pos * 0.6662 + std::f32::consts::PI).cos() * 2.0 * walk_speed * 0.5
-                    + crouch_arm_rot
-                    + riding_arm_rot,
-                0.0,
-                0.0,
-            ),
-            "left_arm" => Vec3::new(
-                (walk_pos * 0.6662).cos() * 2.0 * walk_speed * 0.5
-                    + crouch_arm_rot
-                    + riding_arm_rot,
-                0.0,
-                0.0,
-            ),
-            "right_leg" if is_passenger => Vec3::new(-1.413_716_7, 0.314_159_27, 0.078_539_82),
-            "left_leg" if is_passenger => Vec3::new(-1.413_716_7, -0.314_159_27, -0.078_539_82),
-            "right_leg" => Vec3::new((walk_pos * 0.6662).cos() * 1.4 * walk_speed, 0.0, 0.0),
-            "left_leg" => Vec3::new(
-                (walk_pos * 0.6662 + std::f32::consts::PI).cos() * 1.4 * walk_speed,
-                0.0,
-                0.0,
-            ),
-            _ => continue,
-        };
-        if is_crouching {
-            let translation = match part.name.as_str() {
-                "head" => Vec3::new(0.0, 4.2, 0.0),
-                "body" | "right_arm" | "left_arm" => Vec3::new(0.0, 3.2, 0.0),
-                "right_leg" | "left_leg" => Vec3::new(0.0, 0.0, 4.0),
-                _ => Vec3::ZERO,
-            };
-            if translation != Vec3::ZERO {
-                anim.translation.push((i, translation));
-            }
-        }
-        anim.rotation.push((i, rot));
-    }
-
-    anim
-}
-
 pub fn compute_quadruped_anim(
     model: &BakedEntityModel,
     head_x_rot_deg: f32,
@@ -4676,6 +4585,12 @@ pub struct AllayAnims {
     pub holding_progress: f32,
 }
 
+/// `AllayModel.setupAnim`'s arm pitch, which its `translateToHand` reuses.
+pub fn allay_arm_x_rot(walk_speed: f32, holding: f32) -> f32 {
+    let flying = (walk_speed / 0.3).min(1.0);
+    holding * lerp(flying, -std::f32::consts::FRAC_PI_3, -1.134464)
+}
+
 /// Vanilla `AllayModel.setupAnim`.
 pub fn compute_allay_anim(
     model: &BakedEntityModel,
@@ -4686,7 +4601,7 @@ pub fn compute_allay_anim(
     age_in_ticks: f32,
     a: &AllayAnims,
 ) -> PartAnim {
-    use std::f32::consts::{FRAC_PI_3, FRAC_PI_4, PI};
+    use std::f32::consts::{FRAC_PI_4, PI};
     let flap = age_in_ticks * 20.0f32.to_radians() + walk_pos;
     let flap_amount = flap.cos() * PI * 0.15 + walk_speed;
     let idle_bob = age_in_ticks * 9.0f32.to_radians();
@@ -4711,7 +4626,7 @@ pub fn compute_allay_anim(
         head_rotation(head_x_rot_deg, local_head_y_rot_deg)
     };
     let wing_x = 0.43633232 * idle;
-    let arm_x = holding * lerp(flying, -FRAC_PI_3, -1.134464);
+    let arm_x = allay_arm_x_rot(walk_speed, holding);
     let arm_bob = 0.43633232 - (idle_bob + 4.712389).cos() * PI * 0.075 * idle * (1.0 - holding);
     let mut anim = PartAnim::default();
     for (i, part) in model.parts.iter().enumerate() {
@@ -4772,6 +4687,8 @@ pub fn compute_snow_golem_anim(
 #[derive(Clone, Copy, Default, Debug, PartialEq)]
 pub struct CopperGolemAnims {
     pub holding_item: bool,
+    /// `CopperGolemState.IDLE`, which holds the item at arm's length.
+    pub is_idle: bool,
     pub idle: Option<f32>,
     pub get_item: Option<f32>,
     pub get_no_item: Option<f32>,
@@ -4828,8 +4745,7 @@ pub fn compute_copper_golem_anim(
 /// aggressive skeleton with a bow takes `HumanoidModel`'s `BOW_AND_ARROW` aim
 /// pose tracking the head; with anything else it holds both arms out and
 /// swings them with `attack_time`.
-// TODO: the aim pose is hardcoded right-handed; vanilla keys it off the main
-// arm. `HumanoidModel.setupAttackAnimation`'s swing (body twist, shoulder
+// TODO: `HumanoidModel.setupAttackAnimation`'s swing (body twist, shoulder
 // shift) is missing.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_skeleton_anim(
@@ -4840,6 +4756,7 @@ pub fn compute_skeleton_anim(
     walk_speed: f32,
     aggressive: bool,
     holding_bow: bool,
+    left_handed: bool,
     age_in_ticks: f32,
     attack_time: f32,
 ) -> PartAnim {
@@ -4862,15 +4779,22 @@ pub fn compute_skeleton_anim(
     for (i, part) in model.parts.iter().enumerate() {
         let rot = match part.name.as_str() {
             "head" => head_rotation(head_x_rot_deg, local_head_y_rot_deg),
-            // `poseRightArm` BOW_AND_ARROW (right-handed): both arms point
+            // `poseRightArm` / `poseLeftArm` BOW_AND_ARROW: both arms point
             // where the head looks, the off hand swung slightly inward.
             "right_arm" if aggressive && holding_bow => {
-                bobbed(Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y, 0.0), 1.0)
+                let off_hand = if left_handed { -0.4 } else { 0.0 };
+                bobbed(
+                    Vec3::new(-FRAC_PI_2 + head_x, -0.1 + head_y + off_hand, 0.0),
+                    1.0,
+                )
             }
-            "left_arm" if aggressive && holding_bow => bobbed(
-                Vec3::new(-FRAC_PI_2 + head_x, 0.1 + head_y + 0.4, 0.0),
-                -1.0,
-            ),
+            "left_arm" if aggressive && holding_bow => {
+                let off_hand = if left_handed { 0.0 } else { 0.4 };
+                bobbed(
+                    Vec3::new(-FRAC_PI_2 + head_x, 0.1 + head_y + off_hand, 0.0),
+                    -1.0,
+                )
+            }
             "right_arm" if aggressive => bobbed(Vec3::new(melee_x, -melee_y, 0.0), 1.0),
             "left_arm" if aggressive => bobbed(Vec3::new(melee_x, melee_y, 0.0), -1.0),
             "right_arm" => bobbed(
@@ -6784,13 +6708,20 @@ mod tests {
     fn an_aggressive_skeleton_aims_only_a_bow() {
         use std::f32::consts::FRAC_PI_2;
         let model = bake_wither_skeleton_model();
-        let anim = |bow| compute_skeleton_anim(&model, 0.0, 0.0, 0.0, 0.0, true, bow, 0.0, 0.0);
-        let bow = anim(true);
+        let anim = |bow, left| {
+            compute_skeleton_anim(&model, 0.0, 0.0, 0.0, 0.0, true, bow, left, 0.0, 0.0)
+        };
+        let left_bow = anim(true, true);
+        assert_eq!(
+            left_bow.rotation_of(&model, "right_arm"),
+            Vec3::new(-FRAC_PI_2, -0.1 - 0.4, 0.1)
+        );
+        let bow = anim(true, false);
         assert_eq!(
             bow.rotation_of(&model, "right_arm"),
             Vec3::new(-FRAC_PI_2, -0.1, 0.1)
         );
-        let sword = anim(false);
+        let sword = anim(false, false);
         assert_eq!(
             sword.rotation_of(&model, "right_arm"),
             Vec3::new(-FRAC_PI_2, -0.1, 0.1)

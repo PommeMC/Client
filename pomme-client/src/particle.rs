@@ -1112,11 +1112,12 @@ impl ParticleStore {
     }
 
     /// Vanilla `ClientLevel.addParticle` of a `minecraft:block` particle
-    /// (`TerrainParticle.Provider`) with zero speed, tinted at the block
-    /// containing `pos`.
+    /// (`TerrainParticle.Provider`), tinted at the block containing `pos`.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_block_particle(
         &mut self,
         pos: DVec3,
+        velocity: DVec3,
         state: BlockState,
         registry: BlockRenderView<'_>,
         chunks: &ChunkStore,
@@ -1135,7 +1136,7 @@ impl ParticleStore {
             chunks,
             biome_climate,
         ) {
-            self.push(Particle::terrain(pos, DVec3::ZERO, region, color));
+            self.push(Particle::terrain(pos, velocity, region, color));
         }
     }
 
@@ -1583,7 +1584,7 @@ impl ParticleStore {
 /// `java.util.Random.nextGaussian` (Marsaglia polar method), minus the
 /// second-sample cache.
 /// `LevelRenderer.addParticleInternal`'s 32-block camera cull.
-fn beyond_particle_range(camera_pos: DVec3, pos: DVec3) -> bool {
+pub(crate) fn beyond_particle_range(camera_pos: DVec3, pos: DVec3) -> bool {
     camera_pos.distance_squared(pos) > 1024.0
 }
 
