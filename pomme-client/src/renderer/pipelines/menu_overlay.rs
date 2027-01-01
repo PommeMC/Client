@@ -2627,6 +2627,9 @@ pub enum MenuElement {
     /// Vanilla `WinScreen.extractBackground` under the poem: the end portal
     /// over the whole screen. Only as the first element.
     EndPortalBackground,
+    /// Drawn by [`super::fire_overlay::FireOverlayPipeline`]. Only ahead of
+    /// every other element but `UnderwaterOverlay`.
+    FireOverlay,
     /// Full-screen vignette, multiplying the framebuffer down by `brightness`.
     Vignette {
         w: f32,

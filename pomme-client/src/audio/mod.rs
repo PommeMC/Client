@@ -48,6 +48,9 @@ pub enum SoundCategory {
     Ui = 10,
 }
 
+/// `SoundSource::WEATHER` index, for lightning.
+pub const CATEGORY_WEATHER: u8 = SoundCategory::Weather as u8;
+
 /// `SoundSource::BLOCKS` index, for emitting block sounds (e.g. mining)
 /// directly.
 pub const CATEGORY_BLOCKS: u8 = SoundCategory::Blocks as u8;

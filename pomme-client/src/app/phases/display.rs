@@ -129,7 +129,8 @@ fn should_render(
     }
     let half = f64::from(display.width) / 2.0;
     super::non_living::in_frustum(
-        frame,
+        frame.camera,
+        &frame.frustum,
         *position - DVec3::new(half, 0.0, half),
         *position + DVec3::new(half, f64::from(display.height), half),
     )

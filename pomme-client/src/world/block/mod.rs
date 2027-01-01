@@ -29,6 +29,7 @@ pub(crate) use block_state_table::BlockStateTable;
 pub(crate) use flow::fluid_flow;
 use glam::{DVec3, dvec3};
 use pomme_block::BlockState;
+use pomme_protocol::registries::native_block_name;
 pub(crate) use render_props::{FaceCover, MeshKind, RenderProps};
 
 use crate::physics::block_shape::LocalBox;
@@ -877,7 +878,7 @@ fn build_table(data: &EmbeddedBlocks) -> Vec<BlockStateData> {
             "state data out of order at '{}'",
             block.name
         );
-        let name = intern(&block.name);
+        let name = intern(native_block_name(&block.name));
         if !load_behaviors().contains_key(&block.name) {
             tracing::warn!("no behavior entry for block '{}', using defaults", name);
         }
@@ -2135,6 +2136,16 @@ mod tests {
                 large,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn older_tables_name_blocks_as_the_native_assets_do() {
+        for data in BLOCK_DATA {
+            let table = build_table(data);
+            let has = |name| table.iter().any(|state| state.id() == name);
+            assert!(!has("grass") && !has("chain"), "{}", data.protocol);
+            assert!(has("short_grass"), "{}", data.protocol);
         }
     }
 

@@ -5,6 +5,7 @@ use std::sync::{Arc, LazyLock, RwLock};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
 use pomme_item::components::PotDecorations;
+use pomme_protocol::registries::native_block_name;
 use pomme_registry::DataRegistryKey;
 use pomme_registry::data::DecoratedPotPatternKey;
 use serde::Deserialize;
@@ -13,7 +14,8 @@ use super::json_bundle::JsonBundle;
 use super::render_assets::{FaceTextures, LoadProgress, Tint};
 use crate::assets::AssetId;
 use crate::renderer::block_entity_model::{
-    POT_BASE_PARTS, SkullKind, bake_decorated_pot_model, bake_shield_model, bake_skull_model,
+    POT_BASE_PARTS, SkullKind, bake_conduit_models, bake_decorated_pot_model, bake_shield_model,
+    bake_skull_model,
 };
 use crate::renderer::chunk::mesher::Colormap;
 use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
@@ -332,6 +334,18 @@ impl Direction {
             Direction::South => [0, 0, 1],
             Direction::West => [-1, 0, 0],
             Direction::East => [1, 0, 0],
+        }
+    }
+
+    /// Vanilla `Direction.getRotation`: turns up onto this direction.
+    pub fn rotation(self) -> Quat {
+        match self {
+            Direction::Down => Quat::from_rotation_x(PI),
+            Direction::Up => Quat::IDENTITY,
+            Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
+            Direction::South => Quat::from_rotation_x(FRAC_PI_2),
+            Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
+            Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
         }
     }
 
@@ -1135,7 +1149,13 @@ pub fn bake_item_models(
     );
 
     for kind in SkullKind::ALL {
-        let (name, texture) = kind.item_and_texture();
+        let name = kind.item_name();
+        let texture = kind.texture();
+        let texture = texture
+            .path()
+            .strip_prefix("textures/")
+            .and_then(|path| path.strip_suffix(".png"))
+            .unwrap_or_default();
         // The item's `base` in `items/<name>.json`.
         let base = if kind == SkullKind::Dragon {
             "item/dragon_head"
@@ -1171,6 +1191,19 @@ pub fn bake_item_models(
         shield.gui_light,
     );
     register_special("shield", &shield, model);
+
+    // `ConduitSpecialRenderer`, under the item's own translation.
+    let conduit = resolve_model("item/conduit", inputs, &mut model_cache);
+    let [shell, ..] = bake_conduit_models();
+    let model = bake_entity_item_model(
+        &shell,
+        Mat4::from_translation(Vec3::splat(0.5)),
+        "entity/conduit/base",
+        (32, 16),
+        conduit.gui_transform,
+        conduit.gui_light,
+    );
+    register_special("conduit", &conduit, model);
 
     // `DecoratedPotSpecialRenderer` with the blank sides; `pot_item_variant`
     // gives the stacks with sherds theirs.
@@ -1755,11 +1788,21 @@ fn for_each_blockstate(
 ) {
     // Vanilla BlockStateModelLoader instantiates each definition low-to-high,
     // replacing only states supplied by that layer. No native directory bypass.
-    for (name, contents) in bundle.blockstates() {
+    for (name, contents) in native_blockstates(bundle.blockstates()) {
         if let Ok(blockstate) = serde_json::from_str::<BlockstateFile>(contents) {
             callback(name, &blockstate);
         }
     }
+}
+
+/// An older version's assets name a renamed block as it did, so its file is
+/// keyed by the native name, unless that has one of its own.
+fn native_blockstates(files: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    files.iter().filter_map(|(name, contents)| {
+        let native = native_block_name(name);
+        let shadowed = native != name && files.iter().any(|(other, _)| other == native);
+        (!shadowed).then_some((native, contents.as_str()))
+    })
 }
 
 fn extract_default_model_ref(blockstate: &BlockstateFile) -> Option<&ModelRef> {
@@ -3360,6 +3403,32 @@ mod tests {
         assert!(baked.trees.contains_key("pack:good"));
         assert!(baked.trees.contains_key("pack:nothing"));
         assert!(!baked.trees.contains_key("pack:bad_tint"));
+    }
+
+    #[test]
+    fn old_blockstate_files_take_the_native_name_unless_it_has_its_own() {
+        let files = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|&name| (name.to_owned(), name.to_owned()))
+                .collect()
+        };
+        let keyed = |files: &[(String, String)]| -> Vec<(String, String)> {
+            native_blockstates(files)
+                .map(|(name, file)| (name.to_owned(), file.to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            keyed(&files(&["chain", "grass"])),
+            [
+                ("iron_chain".to_owned(), "chain".to_owned()),
+                ("short_grass".to_owned(), "grass".to_owned())
+            ]
+        );
+        assert_eq!(
+            keyed(&files(&["grass", "short_grass"])),
+            [("short_grass".to_owned(), "short_grass".to_owned())]
+        );
     }
 
     /// The missing model bakes as a full cube.

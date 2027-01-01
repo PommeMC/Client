@@ -8,7 +8,7 @@ use glam::{FloatExt, dvec3};
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
-use pomme_registry::builtin::{BlockEntityKind, EntityKind, ItemKind};
+use pomme_registry::builtin::{EntityKind, ItemKind};
 use winit::keyboard::KeyCode;
 use winit::monitor::MonitorHandle;
 use winit::window::{CursorGrabMode, Fullscreen, Window};
@@ -20,15 +20,19 @@ use crate::app::phases::{ConnectionPhase, Gfx};
 use crate::app::{POSITION_SEND_INTERVAL, POSITION_THRESHOLD_SQ};
 use crate::attribute::{AttributeInstance, AttributeKind, AttributeMap};
 use crate::audio::minecart::{MinecartSound, RidingMinecartSound};
+use crate::audio::{CATEGORY_BLOCKS, CATEGORY_HOSTILE};
 use crate::chat_component::ComponentText;
 use crate::dirs::DataDirs;
 use crate::discord::DiscordPresence;
 use crate::entity::components::{LookDirection, Position, Velocity};
 use crate::entity::minecart::is_minecart;
+use crate::entity::{living_entity_aabb, ravager};
 use crate::net::connection::ConnectionHandle;
 use crate::net::{DimensionInfo, NetworkEvent};
+use crate::particle::{ServerParticleKind, next_gaussian};
 use crate::physics::movement;
 use crate::player::LocalPlayer;
+use crate::player::interaction::play_sound_at_block;
 use crate::player::skin::{self, SkinData};
 use crate::player::tab_list::{PlayerChatValidation, TabList};
 use crate::renderer::Renderer;
@@ -52,7 +56,6 @@ use crate::ui::server_list::{JoinedServer, ServerPackStatus};
 use crate::ui::text::InlineObject;
 use crate::user::UserData;
 use crate::world::block::block_registry::BlockDefinitions;
-use crate::world::block_entity::PotWobble;
 use crate::world::chunk::ChunkStore;
 use crate::world::environment::EnvironmentProbe;
 
@@ -336,6 +339,39 @@ pub(crate) fn tick_moving_pistons(game: &mut GameState) {
     enqueue_edits(game, &remesh);
 }
 
+fn push_by_shulkers(game: &mut GameState) {
+    // A passenger moves with its vehicle.
+    if !game.position_set || game.riding_vehicle_id.is_some() {
+        return;
+    }
+    let pushes: Vec<_> = game
+        .entity_store
+        .living
+        .values()
+        .filter(|e| e.entity_type == EntityKind::Shulker)
+        .filter_map(|e| e.shulker.lid_push(crate::entity::standing_box(e)))
+        .collect();
+    if pushes.is_empty() {
+        return;
+    }
+    let extra_boxes = game.collidable_player_boxes();
+    let world = crate::physics::collision::CollisionWorld::with_block_entities(
+        &game.chunk_store,
+        game.block_registry.block_state_table(),
+        &game.block_entity_anim,
+    )
+    .with_extra_boxes(&extra_boxes);
+    for (area, delta) in pushes {
+        movement::push_by_shulker(
+            &mut game.player,
+            world,
+            game.block_registry.tags(),
+            &area,
+            delta,
+        );
+    }
+}
+
 /// Marks edited sections for remeshing as recompiles, ungated by visibility.
 fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i32)]) {
     for &(col, si) in sections {
@@ -399,6 +435,44 @@ fn panda_eating_particles(game: &mut GameState, camera_pos: glam::DVec3) {
     }
 }
 
+/// `Ravager.handleEntityEvent(69)`: the roar's poof cloud at the ravager's
+/// centre and `applyRoarKnockbackClient` on the local player, the one entity
+/// the client is authoritative for.
+// TODO: a boat or mount the local player rides is authoritative too
+// (`LivingEntity.isLocalInstanceAuthoritative`).
+fn ravager_roar(game: &mut GameState, id: i32, camera_pos: glam::DVec3) {
+    let Some(ravager) = game.entity_store.living.get(&id) else {
+        return;
+    };
+    let pos = glam::DVec3::from(ravager.position);
+    let hull = living_entity_aabb(ravager);
+    let center = hull.center();
+    for _ in 0..ravager::ROAR_PARTICLES {
+        let vel = dvec3(
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+            next_gaussian() * ravager::ROAR_PARTICLE_SPREAD,
+        );
+        game.particle_store.add_server_particle(
+            ServerParticleKind::Poof,
+            false,
+            center,
+            vel,
+            camera_pos,
+        );
+    }
+    if game.player.health > 0.0
+        && let Some(kick) = ravager::roar_knockback(
+            pos,
+            hull,
+            game.player.position.into(),
+            &game.player.bounding_box(),
+        )
+    {
+        *game.player.velocity += kick;
+    }
+}
+
 /// A sound following an entity, skipped while it's silent (vanilla
 /// `EntityBoundSoundInstance.canPlaySound`); the playing instance's id.
 #[allow(clippy::too_many_arguments)]
@@ -428,23 +502,39 @@ pub(super) fn play_entity_sound(
     )
 }
 
+/// `LocalPlayer.playSound`: played locally, since the server sends it only to
+/// other players.
+pub(crate) fn play_player_sound(
+    audio: &crate::audio::AudioEngine,
+    player: &LocalPlayer,
+    event: &str,
+    volume: f32,
+    pitch: f32,
+) {
+    audio.play_world_sound(
+        &crate::audio::SoundRef::event(event),
+        crate::audio::CATEGORY_PLAYERS,
+        player.position,
+        volume,
+        pitch,
+        fastrand::u64(..),
+    );
+}
+
 /// Plays the sounds the player's moves queued this tick, its own and the
-/// pistons' pushes alike, where it stands: vanilla `LocalPlayer.playSound`,
-/// which plays them locally while the server sends them only to other
-/// players.
+/// pistons' pushes alike.
 pub(crate) fn play_movement_sounds(audio: &crate::audio::AudioEngine, game: &mut GameState) {
     let silent = game.silent_entities.contains(&game.player.entity_id);
     for queued in std::mem::take(&mut game.player.movement_sounds.pending) {
         if queued.unless_silent && silent {
             continue;
         }
-        audio.play_world_sound(
-            &crate::audio::SoundRef::event(queued.event),
-            crate::audio::CATEGORY_PLAYERS,
-            game.player.position,
+        play_player_sound(
+            audio,
+            &game.player,
+            queued.event,
             queued.volume,
             queued.pitch,
-            fastrand::u64(..),
         );
     }
 }
@@ -504,9 +594,39 @@ pub(crate) fn tick_minecart_sounds(audio: &crate::audio::AudioEngine, game: &mut
     });
 }
 
+/// `LevelEvent.SOUND_EXTINGUISH_FIRE`.
+const EXTINGUISH_FIRE_EVENT: u32 = 1009;
 /// `LevelEventHandler` case 2004, a spawner's spawn.
 const MOB_SPAWN_PARTICLES_EVENT: u32 = 2004;
 const MOB_SPAWN_PARTICLE_PAIRS: usize = 20;
+/// `LevelEvent.PARTICLES_TRIAL_SPAWNER_SPAWN_ITEM`.
+const TRIAL_SPAWN_ITEM_EVENT: u32 = 3021;
+
+/// `LevelEventHandler`'s sounds for a blaze's shot or dispensed fire charge
+/// (1018) and a dispensed wind charge (1051).
+// TODO: 3021's sound, which comes with the trial spawner's other events.
+fn play_dispense_sound(
+    audio: &crate::audio::AudioEngine,
+    event_type: u32,
+    pos: crate::position::BlockPos,
+) {
+    let (event, category, volume, pitch) = match event_type {
+        1018 => (
+            "entity.blaze.shoot",
+            CATEGORY_HOSTILE,
+            2.0,
+            crate::entity::voice_pitch(false),
+        ),
+        1051 => (
+            "entity.wind_charge.throw",
+            CATEGORY_BLOCKS,
+            0.5,
+            0.4 / (fastrand::f32() * 0.4 + 0.8),
+        ),
+        _ => return,
+    };
+    play_sound_at_block(audio, event, category, pos, volume, pitch);
+}
 
 /// Vanilla `LevelEventHandler` case 2001: a broken block's sound and
 /// particles.
@@ -546,6 +666,11 @@ fn local_push_box(game: &GameState) -> Option<crate::physics::aabb::Aabb> {
             game.block_registry.tags(),
         ))
     .then(|| game.player.bounding_box())
+}
+
+/// `LivingEntity.handleDamageEvent` and `handleEntityEvent(3)`'s sound.
+fn play_own_damage_sound(audio: &crate::audio::AudioEngine, player: &LocalPlayer, event: &str) {
+    play_player_sound(audio, player, event, 1.0, crate::entity::voice_pitch(false));
 }
 
 /// Starts an entity's hurt animation, with a direction for the packets that
@@ -651,7 +776,21 @@ impl GameState {
         self.entity_positions.clear();
         self.entity_kinds.clear();
         self.vehicle_passengers.clear();
+        self.leash_holders.clear();
         self.silent_entities.clear();
+    }
+
+    fn reset_environment_probe(&mut self) {
+        self.environment_probe = EnvironmentProbe::new(self.resolve_environment());
+    }
+
+    /// Resets what a respawn in the same dimension keeps. Runs after
+    /// `enter_dimension`, whose probe saw the old weather.
+    fn start_new_level(&mut self) {
+        self.clear_entities();
+        self.sky_state.rain_level = 0.0;
+        self.sky_state.thunder_level = 0.0;
+        self.reset_environment_probe();
     }
 
     /// Resets the level for a new dimension, with a mesh dispatcher for its
@@ -670,6 +809,7 @@ impl GameState {
             cardinal_light,
             ambient_light,
             default_clock,
+            fixed_time,
             flat,
             environment,
         } = dim;
@@ -679,12 +819,14 @@ impl GameState {
         self.cardinal_light = cardinal_light;
         self.ambient_light = ambient_light;
         self.default_clock = default_clock;
+        self.fixed_time = fixed_time;
         self.flat = flat;
         self.environment = *environment;
         // Vanilla `EnvironmentAttributeProbe.reset`: no biomes until the
         // next tick samples the new level's.
         self.biome_weights = Default::default();
-        self.environment_probe = EnvironmentProbe::new(self.resolve_environment());
+        self.sky_flash_time = 0;
+        self.reset_environment_probe();
         // The old level's columns stay as its distant terrain; the name
         // still names it until `DimensionName`.
         self.keep_edited_columns();
@@ -1702,6 +1844,14 @@ impl AppCore {
         }
     }
 
+    /// Whether to present with vsync: the setting, but never in a test
+    /// window. Compositors throttle the frame callbacks of a window nobody
+    /// sees (niri to about one a second), and FIFO presentation would pace
+    /// the script to them, missing states that last a few ticks.
+    pub fn vsync(&self) -> bool {
+        self.menu.vsync && !self.test_window
+    }
+
     fn lock_os_cursor(&self, window: &Window) {
         if !self.test_window {
             let _ = window
@@ -2075,15 +2225,15 @@ impl AppCore {
                     },
                     &game.tab_list,
                 );
-                self.request_head(profile.clone());
+                self.request_head(&profile);
                 InlineObjectContent::Head { profile, hat: *hat }
             }
         }
     }
 
     /// Starts the one fetch a profile needs; its hat and base glyphs share it.
-    pub(crate) fn request_head(&mut self, profile: HeadProfile) {
-        if let Some(entry) = self.player_heads.get_mut(&profile) {
+    pub(crate) fn request_head(&mut self, profile: &HeadProfile) {
+        if let Some(entry) = self.player_heads.get_mut(profile) {
             entry.last_used = Instant::now();
             return;
         }
@@ -2103,7 +2253,7 @@ impl AppCore {
         };
         let Some(source) = source else {
             self.player_heads.insert(
-                profile,
+                profile.clone(),
                 HeadEntry {
                     state: HeadState::Fallback,
                     last_used: Instant::now(),
@@ -2118,10 +2268,10 @@ impl AppCore {
                 last_used: Instant::now(),
             },
         );
-        let id = profile.id;
+        let profile = profile.clone();
         let tx = self.head_tx.clone();
         self.tokio_rt.spawn(async move {
-            let result = fetch_skin(&source, id).await;
+            let result = fetch_skin(&source, profile.id).await;
             let _ = tx.send(HeadResult { profile, result });
         });
     }
@@ -2190,6 +2340,7 @@ impl AppCore {
         }
         for id in ids {
             game.vehicle_passengers.remove(id);
+            game.leash_holders.remove(id);
         }
         for (vehicle, passengers) in &mut game.vehicle_passengers {
             passengers.retain(|p| !ids.contains(p));
@@ -2651,7 +2802,7 @@ impl AppCore {
                 }
                 NetworkEvent::DimensionName { name, login } => {
                     if starts_new_level(login, &game.dimension, &name) {
-                        game.clear_entities();
+                        game.start_new_level();
                     }
                     // A respawn carries the old level's maps over.
                     if login {
@@ -2809,6 +2960,15 @@ impl AppCore {
                         e.is_vehicle = !passengers.is_empty();
                     }
                     game.vehicle_passengers.insert(vehicle, passengers);
+                }
+                NetworkEvent::EntityLeashed { source, holder } => {
+                    if game.entity_store.living.contains_key(&source) {
+                        if holder == 0 {
+                            game.leash_holders.remove(&source);
+                        } else {
+                            game.leash_holders.insert(source, holder);
+                        }
+                    }
                 }
                 NetworkEvent::EntityEquipment { entity_id, slots } => {
                     if let Some(e) = game.entity_store.living.get_mut(&entity_id) {
@@ -3406,33 +3566,19 @@ impl AppCore {
                         for (pos, state) in std::mem::take(&mut level.destroyed) {
                             block_break_effect(&self.audio, game, pos, state);
                         }
-                    } else if let Some(gateway) = game
+                    } else if !game
                         .chunk_store
                         .block_entities
                         .get_mut(&pos)
-                        .and_then(|entity| entity.gateway.as_mut())
+                        .is_some_and(|entity| {
+                            entity.trigger_event(
+                                action_id,
+                                action_parameter,
+                                game.sky_state.game_time as i64,
+                            )
+                        })
+                        && action_id == 1
                     {
-                        gateway.trigger_event(action_id);
-                    } else if let Some(spawner) = game
-                        .chunk_store
-                        .block_entities
-                        .get_mut(&pos)
-                        .and_then(|entity| entity.spawner.as_mut())
-                    {
-                        spawner.trigger_event(action_id);
-                    } else if let Some(entity) = game
-                        .chunk_store
-                        .block_entities
-                        .get_mut(&pos)
-                        .filter(|entity| entity.kind == BlockEntityKind::DecoratedPot)
-                    {
-                        entity.pot_wobble = PotWobble::from_event(
-                            action_id,
-                            action_parameter,
-                            game.sky_state.game_time as i64,
-                        )
-                        .or(entity.pot_wobble);
-                    } else if action_id == 1 {
                         // Chest/shulker: the open-viewer count.
                         game.block_entity_anim.set_open_count(pos, action_parameter);
                     }
@@ -3810,13 +3956,32 @@ impl AppCore {
                         game.entity_store
                             .set_record_playing_nearby(pos, event_type == 1010);
                     }
-                    if event_type == MOB_SPAWN_PARTICLES_EVENT {
+                    if event_type == MOB_SPAWN_PARTICLES_EVENT
+                        || event_type == TRIAL_SPAWN_ITEM_EVENT
+                    {
+                        // `TrialSpawner.FlameParticle.decode`.
+                        let flame = if event_type == TRIAL_SPAWN_ITEM_EVENT && data == 1 {
+                            ServerParticleKind::SoulFireFlame
+                        } else {
+                            ServerParticleKind::Flame
+                        };
                         for _ in 0..MOB_SPAWN_PARTICLE_PAIRS {
                             let offset = || (fastrand::f64() - 0.5) * 2.0;
                             let at = pos.center() + dvec3(offset(), offset(), offset());
-                            game.particle_store
-                                .add_spawner_particles(at, renderer.camera_render_position());
+                            game.particle_store.add_smoke_and(
+                                flame,
+                                at,
+                                renderer.camera_render_position(),
+                            );
                         }
+                    }
+                    play_dispense_sound(&self.audio, event_type, pos);
+                    if event_type == EXTINGUISH_FIRE_EVENT {
+                        crate::player::interaction::play_fire_extinguish_sound(
+                            &self.audio,
+                            pos,
+                            data,
+                        );
                     }
                     if event_type == 2001
                         && let Some(state) = game.block_registry.block_state_table().try_state(data)
@@ -4033,8 +4198,12 @@ impl AppCore {
                 NetworkEvent::GolemPunch { id } => {
                     game.entity_store.golem_punch(id);
                     self.mob_event(game, id, 4);
+                    self.start_fangs_attack(game, id);
                 }
                 NetworkEvent::MobEvent { id, event } => self.mob_event(game, id, event),
+                NetworkEvent::RavagerRoar { id } => {
+                    ravager_roar(game, id, renderer.camera_render_position());
+                }
                 NetworkEvent::GolemOfferFlower { id, offering } => {
                     game.entity_store.set_golem_offering_flower(id, offering);
                 }
@@ -4057,22 +4226,21 @@ impl AppCore {
                         game.entity_store.start_swing(id);
                     }
                 }
-                NetworkEvent::EntityDamaged { id } => hurt_entity(game, id, None),
+                NetworkEvent::EntityDamaged { id, damage_type } => {
+                    hurt_entity(game, id, None);
+                    if id == game.player.entity_id {
+                        let sound = crate::player::hurt_sound(
+                            &game.registries,
+                            damage_type,
+                            crate::version::session_protocol(),
+                        );
+                        play_own_damage_sound(&self.audio, &game.player, sound);
+                    }
+                }
                 NetworkEvent::HurtAnimation { id, yaw } => hurt_entity(game, id, Some(yaw)),
                 NetworkEvent::EntityDied { id } => {
-                    // TODO: vanilla's event 3 plays every living entity's
-                    // getDeathSound client-side; pomme has no per-kind death
-                    // sound table yet, so only the player's is played here.
                     if id == game.player.entity_id {
-                        let pitch = (fastrand::f32() - fastrand::f32()) * 0.2 + 1.0;
-                        self.audio.play_world_sound(
-                            &crate::audio::SoundRef::event("entity.player.death"),
-                            crate::audio::CATEGORY_PLAYERS,
-                            game.player.position,
-                            1.0,
-                            pitch,
-                            fastrand::u64(..),
-                        );
+                        play_own_damage_sound(&self.audio, &game.player, "entity.player.death");
                     }
                     game.entity_store.mark_dead(id);
                     thrown_item_break(game, id, renderer.camera_render_position());
@@ -4488,6 +4656,24 @@ impl AppCore {
         panda_eating_particles(game, renderer.camera_render_position());
     }
 
+    /// `EvokerFangs.handleEntityEvent`'s event 4: the bite and its sound, a
+    /// local one at the fangs unless they're silent.
+    fn start_fangs_attack(&self, game: &mut GameState, id: i32) {
+        let Some(pos) = game.non_living_store.start_fangs_attack(id) else {
+            return;
+        };
+        if !game.silent_entities.contains(&id) {
+            self.audio.play_world_sound(
+                &crate::audio::SoundRef::event("entity.evoker_fangs.attack"),
+                crate::audio::CATEGORY_NEUTRAL,
+                pos,
+                1.0,
+                fastrand::f32() * 0.2 + 0.85,
+                fastrand::u64(..),
+            );
+        }
+    }
+
     /// The creaking's and warden's entity `event`, and the sound the creaking
     /// then makes (`Creaking.makeSound`).
     fn mob_event(&self, game: &mut GameState, id: i32, event: i8) {
@@ -4496,7 +4682,7 @@ impl AppCore {
         if let Some((sound, pos)) = game.entity_store.mob_event(id, event, silent) {
             self.audio.play_world_sound(
                 &crate::audio::SoundRef::event(sound),
-                crate::audio::CATEGORY_HOSTILE,
+                CATEGORY_HOSTILE,
                 pos,
                 1.0,
                 crate::entity::voice_pitch(false),
@@ -4549,6 +4735,7 @@ impl AppCore {
                 crate::entity::dimensions::EntityDimensions::eye_height(*kinds.get(&id)?);
             Some(**positions.get(&id)? + glam::DVec3::Y * f64::from(eye_height))
         });
+        push_by_shulkers(game);
     }
 
     /// Vanilla `GameRenderer.tickFov`'s target.
@@ -4899,11 +5086,18 @@ impl AppCore {
                 entities: &game.entity_store,
                 non_living: &game.non_living_store,
                 passengers: &game.vehicle_passengers,
+                leash_holders: &game.leash_holders,
+                player_id: game.player.entity_id,
                 item_tags: game.recipe_book.item_tags(),
                 is_spectator: &|e| game.tab_list.is_spectator(e),
             },
             &mut effects,
         );
+        // `Entity.dropAllLeashConnections`, which the client runs too.
+        for cut in game.interaction.take_leads_cut() {
+            game.leash_holders
+                .retain(|&leashed, &mut holder| leashed != cut && holder != cut);
+        }
         for click in game.interaction.take_fuel_clicks() {
             game.non_living_store.add_fuel(click.entity_id);
             if !creative {
@@ -5395,7 +5589,7 @@ const DEFAULT_PAINTING: pomme_protocol::entity_data::PaintingVariant =
 /// block, facing and contents set.
 fn sync_hanging_position(game: &mut GameState, id: i32) {
     if let Some(e) = game.non_living_store.get(id)
-        && e.is_hanging()
+        && e.is_block_anchored()
     {
         game.entity_positions.insert(id, e.position);
     }

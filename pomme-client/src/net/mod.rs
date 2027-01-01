@@ -132,6 +132,8 @@ pub struct DimensionInfo {
     pub ambient_light: f32,
     /// The `world_clock` driving this dimension's day time.
     pub default_clock: Option<String>,
+    /// The day time of a pre-1.21.11 dimension type that stops it.
+    pub fixed_time: Option<u64>,
     /// The level is superflat (`ClientLevelData.isFlat`), which drops its
     /// horizon and void darkness to the world's floor.
     pub flat: bool,
@@ -142,6 +144,7 @@ pub struct DimensionInfo {
 /// The painting variants' registry, which also names its tags.
 pub(crate) const PAINTING_VARIANT_REGISTRY: &str = "minecraft:painting_variant";
 pub(crate) const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+pub(crate) const DAMAGE_TYPE_REGISTRY: &str = "minecraft:damage_type";
 
 pub enum NetworkEvent {
     /// Ordered before login/configuration events on both transports.
@@ -228,6 +231,11 @@ pub enum NetworkEvent {
     SetPassengers {
         vehicle: i32,
         passengers: Vec<i32>,
+    },
+    /// `handleEntityLinkPacket`; `holder` is 0 when `source` is let go.
+    EntityLeashed {
+        source: i32,
+        holder: i32,
     },
     EntityEquipment {
         entity_id: i32,
@@ -710,8 +718,12 @@ pub enum NetworkEvent {
     GolemPunch {
         id: i32,
     },
-    /// Entity events 61 and 62 (the warden's tendrils and sonic boom) and 66
-    /// (the creaking's shudder).
+    /// Entity event 69: a ravager's roar.
+    RavagerRoar {
+        id: i32,
+    },
+    /// Entity events 61 and 62 (the warden's tendrils and sonic boom), 66
+    /// (the creaking's shudder) and 39 (a ravager's stun).
     MobEvent {
         id: i32,
         event: i8,
@@ -738,6 +750,8 @@ pub enum NetworkEvent {
     },
     EntityDamaged {
         id: i32,
+        /// Its protocol id in the synced `damage_type` registry.
+        damage_type: u32,
     },
     EntityDied {
         id: i32,

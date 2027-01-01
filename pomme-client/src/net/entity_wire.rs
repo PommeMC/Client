@@ -11,6 +11,7 @@ use pomme_registry::builtin::EntityKind;
 
 use super::NetworkEvent;
 use super::handler::send_ordered;
+use crate::entity::ravager;
 
 /// `ClientboundAnimatePacket.WAKE_UP`.
 const WAKE_UP: u8 = 0;
@@ -146,7 +147,9 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
         },
         EntityPacket::Event { id, event } => entity_event(id, event)?,
         EntityPacket::HurtAnimation { id, yaw } => NetworkEvent::HurtAnimation { id, yaw },
-        EntityPacket::Damage { id, .. } => NetworkEvent::EntityDamaged { id },
+        EntityPacket::Damage {
+            id, damage_type, ..
+        } => NetworkEvent::EntityDamaged { id, damage_type },
         EntityPacket::TakeItem {
             item,
             collector,
@@ -163,6 +166,7 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             vehicle,
             passengers,
         },
+        EntityPacket::Link { source, holder } => NetworkEvent::EntityLeashed { source, holder },
     })
 }
 
@@ -199,7 +203,8 @@ fn entity_event(id: i32, event: i8) -> Option<NetworkEvent> {
         },
         63 => NetworkEvent::SnifferDigging { id },
         64 => NetworkEvent::ArmadilloPeek { id },
-        61 | 62 | 66 | 70 => NetworkEvent::MobEvent { id, event },
+        61 | 62 | 66 | 70 | ravager::EVENT_STUNNED => NetworkEvent::MobEvent { id, event },
+        ravager::EVENT_ROAR => NetworkEvent::RavagerRoar { id },
         _ => return None,
     })
 }

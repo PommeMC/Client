@@ -16,6 +16,7 @@ mod blaze;
 mod breeze;
 mod breeze_anim;
 mod copper_golem_anim;
+mod copper_golem_statue;
 mod creaking;
 mod creaking_anim;
 mod cushion;
@@ -30,6 +31,7 @@ mod goat;
 mod guardian;
 mod hoglin;
 mod illager;
+mod leash_knot;
 mod llama;
 mod magma_cube;
 mod minecart;
@@ -39,11 +41,15 @@ mod phantom;
 mod piglin;
 mod polar_bear;
 mod projectile;
+mod ravager;
+mod shulker;
 mod shulker_bullet;
 mod silverfish;
 mod sniffer_anim;
 mod strider;
+mod tadpole;
 mod turtle;
+mod vex;
 mod warden;
 mod warden_anim;
 mod wind_charge;
@@ -55,6 +61,7 @@ pub use axolotl::*;
 pub use bee::*;
 pub use blaze::*;
 pub use breeze::*;
+pub use copper_golem_statue::*;
 pub use creaking::*;
 pub use cushion::*;
 pub use dolphin::*;
@@ -68,6 +75,7 @@ pub use goat::*;
 pub use guardian::*;
 pub use hoglin::*;
 pub use illager::*;
+pub use leash_knot::*;
 pub use llama::*;
 pub use magma_cube::*;
 pub use minecart::*;
@@ -77,10 +85,14 @@ pub use phantom::*;
 pub use piglin::*;
 pub use polar_bear::*;
 pub use projectile::*;
+pub use ravager::*;
+pub use shulker::*;
 pub use shulker_bullet::*;
 pub use silverfish::*;
 pub use strider::*;
+pub use tadpole::*;
 pub use turtle::*;
+pub use vex::*;
 pub use warden::*;
 pub use wind_charge::*;
 pub use wither::*;
@@ -3132,6 +3144,69 @@ fn skeleton_parts() -> Vec<EntityPart> {
 
 pub fn bake_skeleton_model() -> BakedEntityModel {
     bake_model(skeleton_parts(), 64, 32)
+}
+
+/// Vanilla `SkeletonModel.createSingleModelDualBodyLayer`.
+pub fn bake_parched_model() -> BakedEntityModel {
+    let part = |name, offset: (f32, f32, f32), cubes| vpart(name, None, offset.into(), cubes);
+    let head = |uv| vbox(uv, (-4.0, -8.0, -4.0), (8.0, 8.0, 8.0));
+    let body = |uv| vbox(uv, (-4.0, 0.0, -2.0), (8.0, 12.0, 4.0));
+    let arm = (-1.0, -2.0, -1.0);
+    let leg = (-1.0, 0.0, -1.0);
+    let bone = (2.0, 12.0, 2.0);
+    let wrap = (3.0, 12.0, 3.0);
+    bake_model(
+        vec![
+            part(
+                "head",
+                (0.0, 0.0, 0.0),
+                vec![head((0, 0)), deformed(head((0, 32)), 0.2)],
+            ),
+            part(
+                "body",
+                (0.0, 0.0, 0.0),
+                vec![
+                    body((16, 16)),
+                    vbox((28, 0), (-4.0, 10.0, -2.0), (8.0, 1.0, 4.0)),
+                    deformed(body((16, 48)), 0.025),
+                ],
+            ),
+            part(
+                "right_arm",
+                (-5.5, 2.0, 0.0),
+                vec![
+                    vbox((40, 16), arm, bone),
+                    vbox((42, 33), (-1.55, -2.025, -1.5), wrap),
+                ],
+            ),
+            part(
+                "left_arm",
+                (5.5, 2.0, 0.0),
+                vec![
+                    vbox((56, 16), arm, bone),
+                    vbox((40, 48), (-1.45, -2.025, -1.5), wrap),
+                ],
+            ),
+            part(
+                "right_leg",
+                (-2.0, 12.0, 0.0),
+                vec![
+                    vbox((0, 16), leg, bone),
+                    vbox((0, 49), (-1.5, 0.0, -1.5), wrap),
+                ],
+            ),
+            part(
+                "left_leg",
+                (2.0, 12.0, 0.0),
+                vec![
+                    vbox((0, 16), leg, bone),
+                    vbox((4, 49), (-1.5, 0.0, -1.5), wrap),
+                ],
+            ),
+        ],
+        64,
+        64,
+    )
 }
 
 /// Vanilla `ModelLayers.WITHER_SKELETON`: the skeleton under

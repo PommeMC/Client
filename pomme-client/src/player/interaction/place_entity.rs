@@ -17,7 +17,7 @@ use super::{
 };
 use crate::entity::dimensions::EntityDimensions;
 use crate::entity::minecart::{adjusted_to_rails, rail_shape_at};
-use crate::entity::{EntityStore, LivingEntity, boat, is_boat, is_pushable, living_entity_aabb};
+use crate::entity::{EntityStore, LivingEntity, boat_collider, living_entity_aabb};
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::{self, CollisionContext, LocalBox};
 use crate::physics::collision::{self, CollisionWorld};
@@ -258,17 +258,11 @@ fn pickable_boxes<'a>(world: &'a PlaceWorld) -> impl Iterator<Item = Aabb> + 'a 
 /// boats, shulkers (`canBeCollidedWith`), pushable mobs, minecarts and the
 /// player.
 fn boat_colliders<'a>(world: &'a PlaceWorld) -> impl Iterator<Item = Aabb> + 'a {
-    let entities = world.entities.living.values().filter_map(|entity| {
-        if is_boat(entity.entity_type) {
-            Some(boat::boat_aabb(entity))
-        } else if entity.entity_type == EntityKind::Shulker {
-            (entity.health > 0.0).then(|| living_entity_aabb(entity))
-        } else {
-            is_pushable(entity, (world.is_spectator)(entity)).then(|| {
-                EntityDimensions::of(entity.entity_type).make_bounding_box(*entity.position)
-            })
-        }
-    });
+    let entities = world
+        .entities
+        .living
+        .values()
+        .filter_map(|entity| boat_collider(entity, (world.is_spectator)(entity)));
     let player = (!world.spectator).then_some(world.player_aabb);
     entities
         .chain(world.non_living.minecart_boxes())

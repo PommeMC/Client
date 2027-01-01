@@ -306,12 +306,16 @@ pub struct EntityRenderInfo {
     pub turtle: entity_model::TurtleAnims,
     pub piglin: entity_model::PiglinAnims,
     pub illager: entity_model::IllagerAnims,
+    pub ravager: entity_model::RavagerAnims,
     pub guardian: entity_model::GuardianAnims,
     pub creaking: entity_model::CreakingAnims,
     pub warden: entity_model::WardenAnims,
     pub breeze: entity_model::BreezeAnims,
+    pub shulker: entity_model::ShulkerAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
+    /// `EvokerFangsRenderState.biteProgress`.
+    pub bite_progress: f32,
     /// `EndCrystalRenderState.showsBottom`.
     pub crystal_shows_bottom: bool,
     /// The end crystal beam it draws
@@ -447,11 +451,14 @@ impl Default for EntityRenderInfo {
             turtle: entity_model::TurtleAnims::default(),
             piglin: entity_model::PiglinAnims::default(),
             illager: entity_model::IllagerAnims::default(),
+            ravager: entity_model::RavagerAnims::default(),
             guardian: entity_model::GuardianAnims::default(),
             creaking: entity_model::CreakingAnims::default(),
             warden: entity_model::WardenAnims::default(),
             breeze: entity_model::BreezeAnims::default(),
+            shulker: entity_model::ShulkerAnims::default(),
             arrow_shake: 0.0,
+            bite_progress: 0.0,
             crystal_shows_bottom: true,
             crystal_beam: None,
             armor_stand: Default::default(),
@@ -1037,8 +1044,8 @@ fn destroy_armor_assets(device: &rhi::backend::Device, assets: &mut HashMap<Stri
 }
 
 impl ArmorMeshes {
-    // TODO: the other vanilla `HumanoidArmorLayer` wearers once pomme renders
-    // them: parched, giant.
+    // TODO: the giant, the other vanilla `HumanoidArmorLayer` wearer, once
+    // pomme renders its armor.
     fn for_entity(&self, kind: EntityKind, is_baby: bool, slot: usize) -> Option<&ArmorMesh> {
         if slot >= 4 {
             return None;
@@ -1063,7 +1070,8 @@ impl ArmorMeshes {
             | EntityKind::Drowned
             | EntityKind::Skeleton
             | EntityKind::Stray
-            | EntityKind::Bogged => Some(&self.humanoid[slot]),
+            | EntityKind::Bogged
+            | EntityKind::Parched => Some(&self.humanoid[slot]),
             _ => None,
         }
     }
@@ -1151,6 +1159,8 @@ enum AnimationType {
     Spider,
     Silverfish,
     Endermite,
+    Tadpole,
+    Vex,
     EndCrystal,
     Villager,
     Illager,
@@ -1159,6 +1169,7 @@ enum AnimationType {
     Creaking,
     Warden,
     Breeze,
+    Shulker,
     WindCharge,
     Witch,
     Wolf,
@@ -1181,6 +1192,7 @@ enum AnimationType {
     Goat,
     /// Hoglin and zoglin.
     Hoglin,
+    Ravager,
     EnderDragon,
     Wither,
     /// Ghast and happy ghast tentacles, plus the happy ghast's harness poses.
@@ -1202,6 +1214,8 @@ enum AnimationType {
     Boat,
     /// The landing quiver (`ArrowModel.setupAnim`).
     Arrow,
+    /// The jaws, rise and shrink (`EvokerFangsModel.setupAnim`).
+    EvokerFangs,
     /// The synced poses (`ArmorStandModel.setupAnim`).
     ArmorStand,
     /// Slices spread by the squish (`MagmaCubeModel.setupAnim`).
@@ -1541,6 +1555,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const STRAY_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "stray_overlay");
     const BOGGED_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged");
     const BOGGED_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged_overlay");
+    const PARCHED_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "parched");
     const CREEPER_TEX: &[&[ResourceId]] = tex_table!("creeper" => "creeper");
     const CREEPER_ARMOR_TEX: &[&[ResourceId]] = tex_table!("creeper" => "creeper_armor");
     // Indexed by whether the invulnerable texture shows.
@@ -1550,7 +1565,11 @@ fn mob_definitions() -> Vec<MobDef> {
     const SPIDER_EYES_TEX: &[&[ResourceId]] = tex_table!("spider" => "spider_eyes");
     const CAVE_SPIDER_TEX: &[&[ResourceId]] = tex_table!("spider" => "cave_spider");
     const SILVERFISH_TEX: &[&[ResourceId]] = tex_table!("silverfish" => "silverfish");
+    const RAVAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "ravager");
     const ENDERMITE_TEX: &[&[ResourceId]] = tex_table!("endermite" => "endermite");
+    const TADPOLE_TEX: &[&[ResourceId]] = tex_table!("tadpole" => "tadpole");
+    // Indexed by `VexRenderState.isCharging`.
+    const VEX_TEX: &[&[ResourceId]] = tex_table!("illager" => "vex", "vex_charging");
     const DRAGON_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon");
     const DRAGON_EYES_TEX: &[&[ResourceId]] = tex_table!("enderdragon" => "dragon_eyes");
     const ENDERMAN_TEX: &[&[ResourceId]] = tex_table!("enderman" => "enderman");
@@ -2180,6 +2199,14 @@ fn mob_definitions() -> Vec<MobDef> {
             baby_overlays: vec![],
         },
         MobDef {
+            kind: EntityKind::Parched,
+            anim: AnimationType::Skeleton,
+            adult: vec![opaque(entity_model::bake_parched_model(), PARCHED_TEX, 64)],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        MobDef {
             kind: EntityKind::Creeper,
             anim: AnimationType::Quadruped,
             adult: vec![opaque(entity_model::bake_creeper_model(), CREEPER_TEX, 64)],
@@ -2267,6 +2294,15 @@ fn mob_definitions() -> Vec<MobDef> {
             adult_overlays: vec![],
             baby_overlays: vec![],
         },
+        // Vanilla `RavagerRenderer`: no layers.
+        MobDef {
+            kind: EntityKind::Ravager,
+            anim: AnimationType::Ravager,
+            adult: vec![opaque(entity_model::bake_ravager_model(), RAVAGER_TEX, 128)],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
         // Vanilla `EndermiteRenderer`: no layers.
         MobDef {
             kind: EntityKind::Endermite,
@@ -2276,6 +2312,23 @@ fn mob_definitions() -> Vec<MobDef> {
                 ENDERMITE_TEX,
                 64,
             )],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        // Vanilla `TadpoleRenderer`: no layers.
+        MobDef {
+            kind: EntityKind::Tadpole,
+            anim: AnimationType::Tadpole,
+            adult: vec![opaque(entity_model::bake_tadpole_model(), TADPOLE_TEX, 16)],
+            baby: None,
+            adult_overlays: vec![],
+            baby_overlays: vec![],
+        },
+        MobDef {
+            kind: EntityKind::Vex,
+            anim: AnimationType::Vex,
+            adult: vec![translucent(entity_model::bake_vex_model(), VEX_TEX, 32)],
             baby: None,
             adult_overlays: vec![],
             baby_overlays: vec![],
@@ -2734,7 +2787,13 @@ fn mob_definitions() -> Vec<MobDef> {
         resource_id!("minecraft:textures/entity/projectiles/spectral_arrow.png"),
     ]];
     const END_CRYSTAL_TEX: &[&[ResourceId]] = tex_table!("end_crystal" => "end_crystal");
+    // The texture was `spit.png` on 1.21.11 and older.
+    const LLAMA_SPIT_TEX: &[&[ResourceId]] = &[&[
+        resource_id!("minecraft:textures/entity/llama/llama_spit.png"),
+        resource_id!("minecraft:textures/entity/llama/spit.png"),
+    ]];
     const MINECART_TEX: &[&[ResourceId]] = tex_table!("minecart" => "minecart");
+    const EVOKER_FANGS_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker_fangs");
     const SHULKER_BULLET_TEX: &[&[ResourceId]] = tex_table!("shulker" => "spark");
     // `CushionRenderer.TEXTURES_BY_COLOR`, in `DyeColor` id order.
     const CUSHION_TEX: &[&[ResourceId]] = tex_table!("cushion" => "white_cushion",
@@ -2742,6 +2801,10 @@ fn mob_definitions() -> Vec<MobDef> {
         "lime_cushion", "pink_cushion", "gray_cushion", "light_gray_cushion", "cyan_cushion",
         "purple_cushion", "blue_cushion", "brown_cushion", "green_cushion", "red_cushion",
         "black_cushion");
+    const LEASH_KNOT_TEX: &[&[ResourceId]] = &[&[
+        resource_id!("minecraft:textures/entity/lead_knot/lead_knot.png"),
+        resource_id!("minecraft:textures/entity/lead_knot.png"),
+    ]];
     const PILLAGER_TEX: &[&[ResourceId]] = tex_table!("illager" => "pillager");
     const VINDICATOR_TEX: &[&[ResourceId]] = tex_table!("illager" => "vindicator");
     const EVOKER_TEX: &[&[ResourceId]] = tex_table!("illager" => "evoker");
@@ -2894,6 +2957,15 @@ fn mob_definitions() -> Vec<MobDef> {
                 translucent(entity_model::bake_breeze_model(), BREEZE_TEX, 32),
             )
         },
+        single(
+            EntityKind::Shulker,
+            AnimationType::Shulker,
+            opaque(
+                entity_model::bake_shulker_model(),
+                super::block_entity::SHULKER_TEXTURES,
+                64,
+            ),
+        ),
         // `WindChargeRenderer`, for the player's charge and the breeze's.
         single(
             EntityKind::WindCharge,
@@ -2925,6 +2997,25 @@ fn mob_definitions() -> Vec<MobDef> {
             AnimationType::Static,
             opaque(entity_model::bake_cushion_model(), CUSHION_TEX, 64),
         ),
+        single(
+            EntityKind::LeashKnot,
+            AnimationType::Static,
+            opaque(entity_model::bake_leash_knot_model(), LEASH_KNOT_TEX, 32),
+        ),
+        single(
+            EntityKind::LlamaSpit,
+            AnimationType::Static,
+            opaque(entity_model::bake_llama_spit_model(), LLAMA_SPIT_TEX, 64),
+        ),
+        single(
+            EntityKind::EvokerFangs,
+            AnimationType::EvokerFangs,
+            opaque(
+                entity_model::bake_evoker_fangs_model(),
+                EVOKER_FANGS_TEX,
+                64,
+            ),
+        ),
         // `ShulkerBulletRenderer`: the core, and the glow `entityTranslucent`
         // over it.
         MobDef {
@@ -2943,6 +3034,12 @@ fn mob_definitions() -> Vec<MobDef> {
             )],
             baby_overlays: vec![],
         },
+        // `SkullModelBase`: `entityTranslucent`.
+        single(
+            EntityKind::WitherSkull,
+            AnimationType::Static,
+            translucent(entity_model::bake_wither_skull_model(), WITHER_TEX, 64),
+        ),
         // `EndCrystalRenderer`.
         single(
             EntityKind::EndCrystal,
@@ -3552,6 +3649,20 @@ impl EntityRenderer {
             AnimationType::Endermite => {
                 entity_model::compute_endermite_anim(model, info.age_in_ticks)
             }
+            AnimationType::Tadpole => {
+                entity_model::compute_tadpole_anim(model, info.age_in_ticks, info.is_in_water)
+            }
+            AnimationType::Vex => entity_model::compute_vex_anim(
+                model,
+                &entity_model::VexState {
+                    head_x_rot_deg: info.head_x_rot_deg,
+                    local_head_y_rot_deg: local_head_y,
+                    age_in_ticks: info.age_in_ticks,
+                    is_charging: info.variant_index != 0,
+                    item_in_right_hand: info.held_items[0].is_some(),
+                    item_in_left_hand: info.held_items[1].is_some(),
+                },
+            ),
             AnimationType::Silverfish => {
                 entity_model::compute_silverfish_anim(model, info.age_in_ticks)
             }
@@ -3657,6 +3768,14 @@ impl EntityRenderer {
                 info.is_baby,
                 info.golem_attack_ticks as i32,
             ),
+            AnimationType::Ravager => entity_model::compute_ravager_anim(
+                model,
+                info.head_x_rot_deg,
+                local_head_y,
+                info.walk_anim_pos,
+                info.walk_anim_speed,
+                &info.ravager,
+            ),
             AnimationType::Goat => entity_model::compute_goat_anim(
                 model,
                 info.head_x_rot_deg,
@@ -3714,6 +3833,12 @@ impl EntityRenderer {
                 &info.warden,
             ),
             AnimationType::Breeze => entity_model::compute_breeze_anim(model, &info.breeze),
+            AnimationType::Shulker => entity_model::compute_shulker_anim(
+                model,
+                &info.shulker,
+                info.head_x_rot_deg,
+                info.age_in_ticks,
+            ),
             AnimationType::WindCharge => {
                 entity_model::compute_wind_charge_anim(model, info.age_in_ticks)
             }
@@ -3877,6 +4002,9 @@ impl EntityRenderer {
                 info.rowing_time_right,
             ),
             AnimationType::Arrow => entity_model::compute_arrow_anim(model, info.arrow_shake),
+            AnimationType::EvokerFangs => {
+                entity_model::compute_evoker_fangs_anim(model, info.bite_progress)
+            }
             AnimationType::ArmorStand => {
                 entity_model::compute_armor_stand_anim(model, &info.armor_stand)
             }
@@ -3987,6 +4115,7 @@ impl EntityRenderer {
                 | EntityKind::Skeleton
                 | EntityKind::Stray
                 | EntityKind::Bogged
+                | EntityKind::Parched
                 | EntityKind::WitherSkeleton
                 | EntityKind::Piglin
                 | EntityKind::PiglinBrute
@@ -3997,15 +4126,23 @@ impl EntityRenderer {
                 | EntityKind::Evoker
                 | EntityKind::Illusioner
                 | EntityKind::ArmorStand
+                | EntityKind::Vex
         ) {
             return None;
         }
         let [right, left] = self.part_frames(info, anchor, ["right_arm", "left_arm"])?;
         // `ItemInHandLayer.useBabyOffset`: never for an armor stand.
         let baby_offset = info.is_baby && info.entity_kind != EntityKind::ArmorStand;
+        let to_hand = |right_arm: bool| {
+            if info.entity_kind == EntityKind::Vex {
+                entity_model::vex_hand_transform(right_arm)
+            } else {
+                glam::Mat4::IDENTITY
+            }
+        };
         Some([
-            right * held_item::arm_to_item(true, baby_offset),
-            left * held_item::arm_to_item(false, baby_offset),
+            right * to_hand(true) * held_item::arm_to_item(true, baby_offset),
+            left * to_hand(false) * held_item::arm_to_item(false, baby_offset),
         ])
     }
 
@@ -4169,7 +4306,13 @@ impl EntityRenderer {
                     continue;
                 }
                 let variant = entry.base_variant(info.is_baby, self.effective_variant_index(info));
-                let entity_mat = Self::entity_matrix(info, anchor);
+                let mut entity_mat = Self::entity_matrix(info, anchor);
+                // `ShulkerModel`'s `entityCutoutZOffset`.
+                // TODO: the mob heads' (`SkullBlockRenderer`) and shulker
+                // boxes', in the block entity pipeline.
+                if info.entity_kind == EntityKind::Shulker {
+                    entity_mat = view_offset_z_layering((eye - anchor).as_vec3()) * entity_mat;
+                }
                 let anim = self.compute_anim(entry.anim, &variant.model, info);
                 // Shared with every overlay that isn't `own_pivots`.
                 let part_transforms = variant.model.compute_part_transforms(&anim);
@@ -4967,6 +5110,14 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
     }
 }
 
+/// Vanilla `VIEW_OFFSET_Z_LAYERING`: a scale toward the `eye`, so a face wins
+/// the depth test against a block's it lies on.
+fn view_offset_z_layering(eye: glam::Vec3) -> glam::Mat4 {
+    glam::Mat4::from_translation(eye)
+        * glam::Mat4::from_scale(glam::Vec3::splat(1.0 - 1.0 / 4096.0))
+        * glam::Mat4::from_translation(-eye)
+}
+
 /// Bounding-sphere frustum + distance cull. The frustum planes operate on
 /// camera-relative coords (like chunk cull), so the entity position is
 /// rebased against the eye in f64 first.
@@ -4986,6 +5137,7 @@ fn entity_visible(
     // well past its hitbox).
     let inflate = match info.entity_kind {
         EntityKind::Sniffer => 0.6,
+        EntityKind::Shulker => crate::entity::shulker::physical_peek(info.shulker.peek),
         _ => 0.0,
     };
     // `HappyGhastRenderer.getBoundingBoxForCulling` drops the box's floor by

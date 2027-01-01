@@ -1,11 +1,12 @@
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use pomme_block::BlockState;
 
 use crate::position::BlockPos;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::mesher::{CUBE_FACE_DIRS, cube_face_geometry};
+use crate::renderer::entity_model::EntityVertex;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
 use crate::resources::{ResourceId, ResourceManager, resource_id};
 use crate::world::block::BlockStateData;
@@ -19,7 +20,7 @@ const MAX_OVERLAY_VERTS: usize = 1536;
 
 #[repr(C)]
 #[derive(Copy, Clone, bytemuck::Pod, bytemuck::Zeroable)]
-struct OverlayVertex {
+pub(crate) struct OverlayVertex {
     position: [f32; 3],
     uv: [f32; 2],
 }
@@ -126,8 +127,22 @@ impl BlockOverlayPipeline {
         block_pos: &BlockPos,
         anchor: glam::DVec3,
         stage: u32,
+        block_entity_vertices: Vec<OverlayVertex>,
+        with_block_model: bool,
     ) {
-        let vertices = build_overlay_vertices(registry, state, block_pos, anchor);
+        let mut vertices = if with_block_model || block_entity_vertices.is_empty() {
+            build_overlay_vertices(registry, state, block_pos, anchor)
+        } else {
+            Vec::new()
+        };
+        vertices.extend(block_entity_vertices);
+        if vertices.len() > MAX_OVERLAY_VERTS {
+            tracing::warn!(
+                "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
+                vertices.len()
+            );
+            vertices.truncate(MAX_OVERLAY_VERTS);
+        }
         if vertices.is_empty() {
             return;
         }
@@ -217,14 +232,31 @@ fn build_overlay_vertices(
         }
     }
 
-    if verts.len() > MAX_OVERLAY_VERTS {
-        tracing::warn!(
-            "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
-            verts.len()
-        );
-        verts.truncate(MAX_OVERLAY_VERTS);
-    }
     verts
+}
+
+/// A block entity's model triangles, `matrix` placing them in the block, as
+/// `ModelFeatureRenderer` hands them to `SheetedDecalTextureGenerator`: the
+/// crack projects from the block-local position, on the face the placed
+/// normal is nearest to.
+pub(crate) fn push_model_triangles(
+    verts: &mut Vec<OverlayVertex>,
+    model: &[EntityVertex],
+    matrix: Mat4,
+    origin: [f32; 3],
+) {
+    for triangle in model.as_chunks::<3>().0 {
+        let [x, y, z, _] = triangle[0].normal;
+        let normal = Vec3::new(f32::from(x), f32::from(y), f32::from(z)) / 127.0;
+        let dir = Direction::approximate_nearest(matrix.transform_vector3(normal).as_dvec3());
+        for vertex in triangle {
+            let local = matrix.transform_point3(Vec3::from_array(vertex.position));
+            verts.push(OverlayVertex {
+                position: (Vec3::from_array(origin) + local).to_array(),
+                uv: project_crack_uv(local, dir),
+            });
+        }
+    }
 }
 
 fn push_quad(verts: &mut Vec<OverlayVertex>, origin: [f32; 3], quad: &BakedQuad) {
@@ -266,20 +298,8 @@ fn push_face(
 fn project_crack_uv(world: Vec3, dir: Direction) -> [f32; 2] {
     let mut p = Quat::from_rotation_y(PI) * world;
     p = Quat::from_rotation_x(-FRAC_PI_2) * p;
-    p = face_rotation(dir) * p;
+    p = dir.rotation() * p;
     [-p.x, -p.y]
-}
-
-/// `Direction.getRotation()` (Direction.java:157).
-fn face_rotation(dir: Direction) -> Quat {
-    match dir {
-        Direction::Down => Quat::from_rotation_x(PI),
-        Direction::Up => Quat::IDENTITY,
-        Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
-        Direction::South => Quat::from_rotation_x(FRAC_PI_2),
-        Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
-        Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
-    }
 }
 
 fn load_destroy_atlas(
@@ -364,7 +384,52 @@ fn create_pipeline(
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::BlockEntityKind;
+
     use super::*;
+    use crate::renderer::chunk::block_lighter::LightLevels;
+    use crate::renderer::pipelines::block_entity::{BlockEntityRenderInfo, crumbling};
+
+    /// The crack vertices of a block entity, from its block's corner.
+    fn block_local_cracks(
+        kind: BlockEntityKind,
+        yaw: f32,
+        bell_rotation: Option<Vec3>,
+    ) -> Vec<Vec3> {
+        let info = BlockEntityRenderInfo {
+            pos: BlockPos::new(10, 4, -3),
+            kind,
+            yaw,
+            variant: 0,
+            lid_open: 0.0,
+            light: LightLevels::FULL_BRIGHT,
+            placement: None,
+            banner: None,
+            skull_animation: None,
+            head_skin: None,
+            conduit: None,
+            pot: None,
+            bell_rotation,
+        };
+        let anchor = glam::DVec3::new(8.0, 0.0, 0.0);
+        let corner = (info.pos.corner() - anchor).as_vec3();
+        crumbling(&info, anchor)
+            .iter()
+            .map(|vertex| Vec3::from_array(vertex.position) - corner)
+            .collect()
+    }
+
+    #[test]
+    fn the_bell_s_cracks_stay_on_the_bell() {
+        let cracks = block_local_cracks(BlockEntityKind::Bell, 0.0, Some(Vec3::ZERO));
+        assert!(!cracks.is_empty());
+        for local in cracks {
+            assert!(
+                local.min_element() >= 0.0 && local.max_element() <= 1.0,
+                "{local}"
+            );
+        }
+    }
 
     #[test]
     fn randomized_model_offset_moves_destroy_overlay_with_bamboo() {
@@ -378,6 +443,28 @@ mod tests {
         assert_ne!(offset, glam::DVec3::ZERO);
         let block = glam::DVec3::new(pos.x as f64, pos.y as f64, pos.z as f64);
         assert_eq!(origin, (block + offset).as_vec3().to_array());
+    }
+
+    #[test]
+    fn a_block_entity_model_cracks_where_its_triangles_are() {
+        let [shell, ..] = crate::renderer::block_entity_model::bake_conduit_models();
+        let mut verts = Vec::new();
+        push_model_triangles(&mut verts, &shell.vertices, Mat4::IDENTITY, [1.0, 2.0, 3.0]);
+        assert_eq!(verts.len(), shell.vertices.len());
+        let first = Vec3::from_array(shell.vertices[0].position) + Vec3::new(1.0, 2.0, 3.0);
+        assert_eq!(verts[0].position, first.to_array());
+    }
+
+    #[test]
+    fn a_statue_cracks_on_its_posed_model() {
+        let local = block_local_cracks(BlockEntityKind::CopperGolemStatue, 180.0, None);
+        let min = local.iter().copied().reduce(Vec3::min).unwrap();
+        let max = local.iter().copied().reduce(Vec3::max).unwrap();
+        // Arm to arm, feet to antenna, and the nose to the north.
+        let expected_min = Vec3::new(1.0, 0.0, 2.0) / 16.0;
+        let expected_max = Vec3::new(15.0, 24.0, 13.0) / 16.0;
+        assert!(min.abs_diff_eq(expected_min, 0.002), "{min}");
+        assert!(max.abs_diff_eq(expected_max, 0.002), "{max}");
     }
 
     /// Each axis-aligned cube face must project to exactly one crack tile: its
