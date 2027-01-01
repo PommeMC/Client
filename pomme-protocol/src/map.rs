@@ -45,209 +45,61 @@ pub struct DecorationType {
     pub show_on_item_frame: bool,
 }
 
+const fn decoration_type(
+    name: &'static str,
+    asset: &'static str,
+    show_on_item_frame: bool,
+) -> DecorationType {
+    DecorationType {
+        name,
+        asset,
+        show_on_item_frame,
+    }
+}
+
 /// `MapDecorationTypes` in registration order, which is registry id order.
 /// Every version only appended to it, so older servers send the same ids.
 pub const DECORATION_TYPES: [DecorationType; 40] = [
-    DecorationType {
-        name: "player",
-        asset: "player",
-        show_on_item_frame: false,
-    },
-    DecorationType {
-        name: "frame",
-        asset: "frame",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "red_marker",
-        asset: "red_marker",
-        show_on_item_frame: false,
-    },
-    DecorationType {
-        name: "blue_marker",
-        asset: "blue_marker",
-        show_on_item_frame: false,
-    },
-    DecorationType {
-        name: "target_x",
-        asset: "target_x",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "target_point",
-        asset: "target_point",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "player_off_map",
-        asset: "player_off_map",
-        show_on_item_frame: false,
-    },
-    DecorationType {
-        name: "player_off_limits",
-        asset: "player_off_limits",
-        show_on_item_frame: false,
-    },
-    DecorationType {
-        name: "mansion",
-        asset: "woodland_mansion",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "monument",
-        asset: "ocean_monument",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_white",
-        asset: "white_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_orange",
-        asset: "orange_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_magenta",
-        asset: "magenta_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_light_blue",
-        asset: "light_blue_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_yellow",
-        asset: "yellow_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_lime",
-        asset: "lime_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_pink",
-        asset: "pink_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_gray",
-        asset: "gray_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_light_gray",
-        asset: "light_gray_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_cyan",
-        asset: "cyan_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_purple",
-        asset: "purple_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_blue",
-        asset: "blue_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_brown",
-        asset: "brown_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_green",
-        asset: "green_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_red",
-        asset: "red_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "banner_black",
-        asset: "black_banner",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "red_x",
-        asset: "red_x",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "village_desert",
-        asset: "desert_village",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "village_plains",
-        asset: "plains_village",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "village_savanna",
-        asset: "savanna_village",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "village_snowy",
-        asset: "snowy_village",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "village_taiga",
-        asset: "taiga_village",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "jungle_temple",
-        asset: "jungle_temple",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "swamp_hut",
-        asset: "swamp_hut",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "trial_chambers",
-        asset: "trial_chambers",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "abandoned_camp",
-        asset: "abandoned_camp",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "ancient_city",
-        asset: "ancient_city",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "desert_pyramid",
-        asset: "desert_pyramid",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "mineshaft",
-        asset: "mineshaft",
-        show_on_item_frame: true,
-    },
-    DecorationType {
-        name: "ocean_ruin_warm",
-        asset: "warm_ocean_ruins",
-        show_on_item_frame: true,
-    },
+    decoration_type("player", "player", false),
+    decoration_type("frame", "frame", true),
+    decoration_type("red_marker", "red_marker", false),
+    decoration_type("blue_marker", "blue_marker", false),
+    decoration_type("target_x", "target_x", true),
+    decoration_type("target_point", "target_point", true),
+    decoration_type("player_off_map", "player_off_map", false),
+    decoration_type("player_off_limits", "player_off_limits", false),
+    decoration_type("mansion", "woodland_mansion", true),
+    decoration_type("monument", "ocean_monument", true),
+    decoration_type("banner_white", "white_banner", true),
+    decoration_type("banner_orange", "orange_banner", true),
+    decoration_type("banner_magenta", "magenta_banner", true),
+    decoration_type("banner_light_blue", "light_blue_banner", true),
+    decoration_type("banner_yellow", "yellow_banner", true),
+    decoration_type("banner_lime", "lime_banner", true),
+    decoration_type("banner_pink", "pink_banner", true),
+    decoration_type("banner_gray", "gray_banner", true),
+    decoration_type("banner_light_gray", "light_gray_banner", true),
+    decoration_type("banner_cyan", "cyan_banner", true),
+    decoration_type("banner_purple", "purple_banner", true),
+    decoration_type("banner_blue", "blue_banner", true),
+    decoration_type("banner_brown", "brown_banner", true),
+    decoration_type("banner_green", "green_banner", true),
+    decoration_type("banner_red", "red_banner", true),
+    decoration_type("banner_black", "black_banner", true),
+    decoration_type("red_x", "red_x", true),
+    decoration_type("village_desert", "desert_village", true),
+    decoration_type("village_plains", "plains_village", true),
+    decoration_type("village_savanna", "savanna_village", true),
+    decoration_type("village_snowy", "snowy_village", true),
+    decoration_type("village_taiga", "taiga_village", true),
+    decoration_type("jungle_temple", "jungle_temple", true),
+    decoration_type("swamp_hut", "swamp_hut", true),
+    decoration_type("trial_chambers", "trial_chambers", true),
+    decoration_type("abandoned_camp", "abandoned_camp", true),
+    decoration_type("ancient_city", "ancient_city", true),
+    decoration_type("desert_pyramid", "desert_pyramid", true),
+    decoration_type("mineshaft", "mineshaft", true),
+    decoration_type("ocean_ruin_warm", "warm_ocean_ruins", true),
 ];
 
 pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<MapItemData>> {

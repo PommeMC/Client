@@ -2837,7 +2837,6 @@ fn translate_map_item_data_764() {
     );
 }
 
-/// From 1.20.3 `map_item_data` is laid out as 26.3 lays it out.
 #[test]
 fn map_item_data_passes_through_from_765() {
     for protocol in [765, 767, 774, 776] {
@@ -2860,7 +2859,6 @@ fn map_item_data_passes_through_from_765() {
     }
 }
 
-/// The raw handler turns the packet into a map update.
 #[test]
 fn map_item_data_fixture_lands_as_an_event() {
     let crate::net::NetworkEvent::MapItemData(update) =
@@ -2873,12 +2871,7 @@ fn map_item_data_fixture_lands_as_an_event() {
         .name
         .clone()
         .expect("a name");
-    assert_eq!(
-        name.iter()
-            .map(|span| span.text.as_str())
-            .collect::<String>(),
-        "Home"
-    );
+    assert_eq!(crate::ui::text::span_text(&name), "Home");
 }
 
 /// `player_combat_kill`'s trailing component.

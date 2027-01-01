@@ -3,6 +3,9 @@
 # result its own way; taking an input out clears the result, and taking the
 # locked map uses one of each.
 
+# `map_post_processing` arrived with item components in 1.20.5.
+min_version = "1.20.5"
+
 [[step]]
 option = { gui_scale = 3 }
 
@@ -180,7 +183,7 @@ wait_ms = 300
 screenshot = "locking"
 
 [[step]]
-cursor = [385, 135]
+cursor = [278, 84]
 
 [[step]]
 wait_ms = 300

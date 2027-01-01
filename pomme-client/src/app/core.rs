@@ -2653,6 +2653,10 @@ impl AppCore {
                     if starts_new_level(login, &game.dimension, &name) {
                         game.clear_entities();
                     }
+                    // A respawn carries the old level's maps over.
+                    if login {
+                        game.maps.clear();
+                    }
                     game.dimension = name;
                 }
                 NetworkEvent::ChunkLoaded {

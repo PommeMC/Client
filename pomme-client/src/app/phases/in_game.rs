@@ -34,7 +34,7 @@ use crate::player::interaction::{
     HANDS, HitResult, InteractionHand, InteractionState, send_use_swing,
 };
 use crate::player::inventory::held_stack;
-use crate::player::menu_click::{BundleClick, ContainerKind};
+use crate::player::menu_click::{BundleClick, CARTOGRAPHY_RESULT_SLOT, ContainerKind};
 use crate::player::tab_list::TabList;
 use crate::player::{LocalPlayer, is_spectator};
 use crate::position::{BlockPos, ChunkPos};
@@ -1301,7 +1301,8 @@ impl GameState {
                 {
                     stonecutter.input_set(&mut c.slots, &mut c.data[0], &self.recipe_book);
                 }
-                if index < 3 && c.screen == ContainerScreen::CartographyTable {
+                if index <= CARTOGRAPHY_RESULT_SLOT && c.screen == ContainerScreen::CartographyTable
+                {
                     cartography_table::slots_changed(&mut c.slots);
                 }
                 if index < 2
@@ -4838,10 +4839,7 @@ pub fn update_game(
                             .stonecutter
                             .as_mut()
                             .expect("stonecutter screen has state"),
-                        TooltipContext {
-                            registries: &game.registries,
-                            maps: &game.maps,
-                        },
+                        TooltipContext::new(&game.registries, &game.maps),
                         core.menu.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
@@ -4905,10 +4903,7 @@ pub fn update_game(
                         &container.slots,
                         &container.title,
                         merchant,
-                        TooltipContext {
-                            registries: &game.registries,
-                            maps: &game.maps,
-                        },
+                        TooltipContext::new(&game.registries, &game.maps),
                         core.menu.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
@@ -5083,10 +5078,7 @@ pub fn update_game(
             crate::ui::common::push_stack_tooltip(
                 &mut elements,
                 stack,
-                TooltipContext {
-                    registries: &game.registries,
-                    maps: &game.maps,
-                },
+                TooltipContext::new(&game.registries, &game.maps),
                 core.menu.advanced_item_tooltips,
                 core.input.cursor_pos(),
                 sw,
@@ -5156,10 +5148,7 @@ pub fn update_game(
             drop,
             game.player.drop_spam.can_drop(),
             &game.player.inventory,
-            TooltipContext {
-                registries: &game.registries,
-                maps: &game.maps,
-            },
+            TooltipContext::new(&game.registries, &game.maps),
             gs,
             core.menu.advanced_item_tooltips,
             core.input.left_held(),

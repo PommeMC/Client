@@ -449,7 +449,6 @@ pub struct MenuGeometry {
     mc_glyph_map: Option<GlyphMap>,
     obfuscation_rng: ObfuscationRng,
     favicon_regions: std::collections::HashMap<String, [f32; 4]>,
-    /// Each map's place in the map atlas, by map id.
     map_regions: HashMap<i32, [f32; 4]>,
     /// Inline objects drawn since the app last drained them, so the next
     /// frame's atlas holds what the text actually asked for.
@@ -1803,39 +1802,18 @@ impl MenuOverlayPipeline {
         };
 
         let sprite = TextureResources {
-            texture: sprite_texture(device, &atlases.sprites),
+            texture: atlas_texture(device, "sprite_atlas", &atlases.sprites),
             sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
         };
 
-        let item_placeholder = TextureResources {
-            texture: util::create_sampled_texture(
-                device,
-                "item_atlas_placeholder",
-                &[0u8, 0, 0, 0],
-                1,
-                1,
-            ),
-            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
-        };
+        let item_placeholder = placeholder_texture(device, "item_atlas_placeholder", [0; 4]);
 
         let (mc_font, mc_font_color) =
             create_font_textures(device, geometry.mc_glyph_map.is_some())?;
 
-        let favicon = TextureResources {
-            texture: util::create_sampled_texture(
-                device,
-                "favicon_placeholder",
-                &[255u8, 255, 255, 255],
-                1,
-                1,
-            ),
-            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
-        };
+        let favicon = placeholder_texture(device, "favicon_placeholder", [255; 4]);
 
-        let map_atlas = TextureResources {
-            texture: util::create_sampled_texture(device, "map_placeholder", &[0; 4], 1, 1),
-            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
-        };
+        let map_atlas = placeholder_texture(device, "map_placeholder", [0; 4]);
 
         let overlay = TextureResources {
             texture: util::create_sampled_texture(
@@ -2199,6 +2177,23 @@ impl MenuOverlayPipeline {
         self.rebind_textures(device);
     }
 
+    /// Waits for the GPU, which may still be drawing with the old atlas.
+    fn replace_atlas(
+        &mut self,
+        device: &rhi::backend::Device,
+        slot: usize,
+        resources: fn(&mut Self) -> &mut TextureResources,
+        label: &str,
+        atlas: &AtlasImage,
+    ) {
+        device.wait_idle();
+        let resources = resources(self);
+        std::mem::replace(&mut resources.texture, atlas_texture(device, label, atlas))
+            .destroy(device);
+        let (texture, sampler) = resources.slot();
+        self.set_texture(device, slot, texture, sampler);
+    }
+
     fn rebind_textures(&mut self, device: &rhi::backend::Device) {
         self.tex_set.replace(
             device,
@@ -2280,12 +2275,8 @@ impl MenuOverlayPipeline {
         atlas: SpriteAtlas,
         sprites: AtlasImage,
     ) {
-        device.wait_idle();
-        std::mem::replace(&mut self.sprite.texture, sprite_texture(device, &sprites))
-            .destroy(device);
+        self.replace_atlas(device, 1, |p| &mut p.sprite, "sprite_atlas", &sprites);
         self.geometry.sprite_atlas = atlas;
-        let (texture, sampler) = self.sprite.slot();
-        self.set_texture(device, 1, texture, sampler);
     }
 
     pub fn update_favicon_atlas(
@@ -2297,87 +2288,24 @@ impl MenuOverlayPipeline {
             return;
         }
 
-        let icon_size = 64u32;
-        let cols = (favicons.len() as f32).sqrt().ceil() as u32;
-        let rows = (favicons.len() as u32).div_ceil(cols);
-        let atlas_w = cols * icon_size;
-        let atlas_h = rows * icon_size;
-        let mut pixels = vec![0u8; (atlas_w * atlas_h * 4) as usize];
-        let mut regions = std::collections::HashMap::new();
-
-        for (i, (addr, rgba, src_size)) in favicons.iter().enumerate() {
-            let col = i as u32 % cols;
-            let row = i as u32 / cols;
-            let dst_x = col * icon_size;
-            let dst_y = row * icon_size;
-
-            for py in 0..icon_size {
-                for px in 0..icon_size {
-                    let sx = (px * src_size / icon_size).min(src_size - 1);
-                    let sy = (py * src_size / icon_size).min(src_size - 1);
-                    let src_off = ((sy * src_size + sx) * 4) as usize;
-                    let dst_off = (((dst_y + py) * atlas_w + dst_x + px) * 4) as usize;
-                    if src_off + 3 < rgba.len() && dst_off + 3 < pixels.len() {
-                        pixels[dst_off..dst_off + 4].copy_from_slice(&rgba[src_off..src_off + 4]);
-                    }
-                }
-            }
-
-            let u0 = dst_x as f32 / atlas_w as f32;
-            let v0 = dst_y as f32 / atlas_h as f32;
-            let u1 = (dst_x + icon_size) as f32 / atlas_w as f32;
-            let v1 = (dst_y + icon_size) as f32 / atlas_h as f32;
-            regions.insert(addr.clone(), [u0, v0, u1, v1]);
-        }
-
-        device.wait_idle();
-
-        std::mem::replace(
-            &mut self.favicon.texture,
-            util::create_sampled_texture(device, "favicon_atlas", &pixels, atlas_w, atlas_h),
-        )
-        .destroy(device);
+        let (atlas, regions) = pack_cells(favicons, 64);
+        self.replace_atlas(device, 5, |p| &mut p.favicon, "favicon_atlas", &atlas);
         self.geometry.favicon_regions = regions;
-        self.favicon_atlas_size = atlas_w;
-
-        let (texture, sampler) = self.favicon.slot();
-        self.set_texture(device, 5, texture, sampler);
+        self.favicon_atlas_size = atlas.width;
     }
 
-    /// Packs `maps`, each its id and 128x128 RGBA colours, into the map
-    /// atlas (`MapTextureManager`'s textures).
-    pub fn update_map_atlas(&mut self, device: &rhi::backend::Device, maps: &[(i32, Vec<u8>)]) {
-        self.geometry.map_regions.clear();
+    pub fn update_map_atlas(
+        &mut self,
+        device: &rhi::backend::Device,
+        maps: &[(i32, Vec<u8>, u32)],
+    ) {
         if maps.is_empty() {
+            self.geometry.map_regions.clear();
             return;
         }
-        let size = MAP_SIZE as u32;
-        let cols = (maps.len() as f32).sqrt().ceil() as u32;
-        let rows = (maps.len() as u32).div_ceil(cols);
-        let (atlas_w, atlas_h) = (cols * size, rows * size);
-        let mut pixels = vec![0u8; (atlas_w * atlas_h * 4) as usize];
-        for (i, (id, rgba)) in maps.iter().enumerate() {
-            let (dx, dy) = (i as u32 % cols * size, i as u32 / cols * size);
-            blit_image(&mut pixels, atlas_w, rgba, size, dx, dy, size, size);
-            self.geometry.map_regions.insert(
-                *id,
-                [
-                    dx as f32 / atlas_w as f32,
-                    dy as f32 / atlas_h as f32,
-                    (dx + size) as f32 / atlas_w as f32,
-                    (dy + size) as f32 / atlas_h as f32,
-                ],
-            );
-        }
-
-        device.wait_idle();
-        std::mem::replace(
-            &mut self.map_atlas.texture,
-            util::create_sampled_texture(device, "map_atlas", &pixels, atlas_w, atlas_h),
-        )
-        .destroy(device);
-        let (texture, sampler) = self.map_atlas.slot();
-        self.set_texture(device, 9, texture, sampler);
+        let (atlas, regions) = pack_cells(maps, MAP_SIZE as u32);
+        self.replace_atlas(device, 9, |p| &mut p.map_atlas, "map_atlas", &atlas);
+        self.geometry.map_regions = regions;
     }
 
     pub fn recreate_pipeline(
@@ -2659,8 +2587,6 @@ pub enum MenuElement {
         size: f32,
         address: String,
     },
-    /// A player's 8x8 skin face, looked up in the shared face/favicon atlas by
-    /// UUID; falls back to `DefaultPlayerSkin.get(uuid)`'s face until it loads.
     /// A map's colours (`GuiGraphicsExtractor.map`), `size` pixels square.
     Map {
         x: f32,
@@ -2679,6 +2605,8 @@ pub enum MenuElement {
         pivot: (f32, f32),
         rotation: f32,
     },
+    /// A player's 8x8 skin face, looked up in the shared face/favicon atlas by
+    /// UUID; falls back to `DefaultPlayerSkin.get(uuid)`'s face until it loads.
     SkinFace {
         x: f32,
         y: f32,
@@ -3134,7 +3062,6 @@ const INV_TEX_H: u32 = 166;
 /// bakes the same symmetric one-texel pad at mip 0 (`Stitcher.registerSprite`).
 const SPRITE_PAD: u32 = 1;
 
-/// The shader mode sampling the map atlas.
 const MAP_MODE: f32 = 11.0;
 
 /// Spins already-built vertices about a screen-space pivot. Every quad the
@@ -5375,19 +5302,70 @@ impl TextureResources {
     }
 }
 
-fn sprite_texture(device: &rhi::backend::Device, sprites: &AtlasImage) -> rhi::backend::Texture {
-    util::create_sampled_texture(
-        device,
-        "sprite_atlas",
-        &sprites.pixels,
-        sprites.width,
-        sprites.height,
-    )
+fn placeholder_texture(
+    device: &rhi::backend::Device,
+    label: &str,
+    pixel: [u8; 4],
+) -> TextureResources {
+    TextureResources {
+        texture: util::create_sampled_texture(device, label, &pixel, 1, 1),
+        sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
+    }
+}
+
+fn atlas_texture(
+    device: &rhi::backend::Device,
+    label: &str,
+    atlas: &AtlasImage,
+) -> rhi::backend::Texture {
+    util::create_sampled_texture(device, label, &atlas.pixels, atlas.width, atlas.height)
 }
 
 fn destroy_texture_resources(device: &rhi::backend::Device, res: &mut TextureResources) {
     res.sampler.destroy(device);
     std::mem::take(&mut res.texture).destroy(device);
+}
+
+/// Packs square RGBA images, each with its key and size, into a grid of `cell`
+/// pixel cells, and returns where each key's image landed in it.
+fn pack_cells<K: Clone + Eq + std::hash::Hash>(
+    images: &[(K, Vec<u8>, u32)],
+    cell: u32,
+) -> (AtlasImage, HashMap<K, [f32; 4]>) {
+    let cols = (images.len() as f32).sqrt().ceil() as u32;
+    let rows = (images.len() as u32).div_ceil(cols);
+    let (width, height) = (cols * cell, rows * cell);
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let mut regions = HashMap::new();
+    for (i, (key, rgba, src_size)) in images.iter().enumerate() {
+        let (dx, dy) = (i as u32 % cols * cell, i as u32 / cols * cell);
+        for py in 0..cell {
+            for px in 0..cell {
+                let sx = (px * src_size / cell).min(src_size - 1);
+                let sy = (py * src_size / cell).min(src_size - 1);
+                let src = util::rgba_offset(sx, sy, *src_size);
+                let dst = util::rgba_offset(dx + px, dy + py, width);
+                if let Some(pixel) = rgba.get(src..src + 4) {
+                    pixels[dst..dst + 4].copy_from_slice(pixel);
+                }
+            }
+        }
+        regions.insert(
+            key.clone(),
+            [
+                dx as f32 / width as f32,
+                dy as f32 / height as f32,
+                (dx + cell) as f32 / width as f32,
+                (dy + cell) as f32 / height as f32,
+            ],
+        );
+    }
+    let atlas = AtlasImage {
+        pixels,
+        width,
+        height,
+    };
+    (atlas, regions)
 }
 
 #[allow(clippy::too_many_arguments)]

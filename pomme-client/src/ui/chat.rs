@@ -30,7 +30,7 @@ use crate::ui::text::{
 use crate::ui::text_edit::{
     SystemClipboard, TextFieldState, TextInputEvent, truncate_to_utf16, utf16_len,
 };
-use crate::world::map_data::MapStore;
+use crate::world::map_data::{MAX_SCALE, MapStore};
 
 const MAX_MESSAGES: usize = 100;
 const CHAT_X: f32 = 4.0;
@@ -2473,8 +2473,14 @@ pub(crate) fn stack_tooltip_lines(
 /// stack.
 #[derive(Clone, Copy)]
 pub struct TooltipContext<'a> {
-    pub registries: &'a RegistryHolder,
-    pub maps: &'a MapStore,
+    registries: &'a RegistryHolder,
+    maps: &'a MapStore,
+}
+
+impl<'a> TooltipContext<'a> {
+    pub fn new(registries: &'a RegistryHolder, maps: &'a MapStore) -> Self {
+        Self { registries, maps }
+    }
 }
 
 /// `MapId.addToTooltip`.
@@ -2516,7 +2522,7 @@ fn map_id_tooltip_lines(data: &ItemStackData, maps: &MapStore, advanced: bool) -
         lines.extend(gray("filled_map.locked", Vec::new(), "Locked".to_owned()));
     }
     if advanced {
-        let scale = (i32::from(map.scale) + i32::from(scaling == Some(true))).min(4);
+        let scale = (i32::from(map.scale) + i32::from(scaling == Some(true))).min(MAX_SCALE.into());
         let ratio = 1i32.wrapping_shl(scale as u32);
         lines.extend(gray(
             "filled_map.scale",
@@ -2525,8 +2531,8 @@ fn map_id_tooltip_lines(data: &ItemStackData, maps: &MapStore, advanced: bool) -
         ));
         lines.extend(gray(
             "filled_map.level",
-            vec![scale.to_string(), "4".to_owned()],
-            format!("(Level {scale}/4)"),
+            vec![scale.to_string(), MAX_SCALE.to_string()],
+            format!("(Level {scale}/{MAX_SCALE})"),
         ));
     }
     lines
@@ -5007,18 +5013,10 @@ mod tests {
 
     #[test]
     fn filled_map_lines_follow_its_data_and_post_processing() {
-        use crate::world::map_data::MapUpdate;
+        use crate::world::map_data::fixtures::{blank_update, filled_map};
 
         let mut maps = MapStore::default();
-        let map = |post: Option<u8>| {
-            let mut data = ItemStackData::new(ItemKind::FilledMap, 1);
-            data.component_patch.set(DataComponentKind::MapId, [3]);
-            if let Some(post) = post {
-                data.component_patch
-                    .set(DataComponentKind::MapPostProcessing, [post]);
-            }
-            data
-        };
+        let map = |post| filled_map(1, post);
         let lines = |data: &ItemStackData, maps: &MapStore, advanced| {
             map_id_tooltip_lines(data, maps, advanced)
                 .iter()
@@ -5027,13 +5025,7 @@ mod tests {
         };
         assert_eq!(lines(&map(None), &maps, false), ["Unknown Map"]);
 
-        maps.apply(MapUpdate {
-            map_id: 3,
-            scale: 1,
-            locked: false,
-            decorations: None,
-            color_patch: None,
-        });
+        maps.apply(blank_update(3, 1, false));
         assert_eq!(lines(&map(None), &maps, false), ["Id #3"]);
         assert_eq!(lines(&map(Some(0)), &maps, false), ["Locked"]);
         assert_eq!(

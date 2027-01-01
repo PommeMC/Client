@@ -15,27 +15,22 @@ use super::container::{
     ContainerInput, ContainerResult, DragState, Panel, SlotCtx, gesture_result, push_cursor_stack,
     push_panel,
 };
-use super::text::TextSpan;
-use crate::player::menu_click::ContainerKind;
+use super::text::{TextSpan, argb32};
+use crate::player::menu_click::{
+    CARTOGRAPHY_ADDITIONAL_SLOT, CARTOGRAPHY_MAP_SLOT, CARTOGRAPHY_RESULT_SLOT, ContainerKind,
+};
 use crate::recipe::ItemTags;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
-use crate::world::map_data::{MAP_SIZE, MapData, MapStore};
+use crate::world::map_data::{MAP_SIZE, MAX_SCALE, MapData, MapStore};
 
 /// `CartographyTableMenu`'s map, additional and result slots.
 const SLOTS: [(f32, f32); 3] = [(15.0, 15.0), (15.0, 52.0), (145.0, 39.0)];
-const MAP_SLOT: usize = 0;
-const ADDITIONAL_SLOT: usize = 1;
-const RESULT_SLOT: usize = 2;
-const SLOT_MAIN_BASE: u16 = 3;
-const SLOT_HOTBAR_BASE: u16 = 30;
 
 /// `CartographyTableMenu.slotsChanged` on the client, whose `access` runs
 /// nothing: a result with an input gone is cleared.
 pub fn slots_changed(slots: &mut [ItemStack]) {
-    if slots[RESULT_SLOT].is_present()
-        && (slots[MAP_SLOT].is_empty() || slots[ADDITIONAL_SLOT].is_empty())
-    {
-        slots[RESULT_SLOT] = ItemStack::Empty;
+    if slots[CARTOGRAPHY_MAP_SLOT].is_empty() || slots[CARTOGRAPHY_ADDITIONAL_SLOT].is_empty() {
+        slots[CARTOGRAPHY_RESULT_SLOT] = ItemStack::Empty;
     }
 }
 
@@ -129,7 +124,7 @@ fn map_state(
         && (!map
             .as_present()
             .is_some_and(|stack| item_tags.is_tagged("extendable_maps", stack.kind))
-            || data.scale >= 4);
+            || data.scale >= MAX_SCALE);
     if unscalable {
         errors += 1;
     }
@@ -174,11 +169,23 @@ fn push_map(
         if let Some(name) = &decoration.name {
             let width = spans_width(name, FONT_SIZE);
             let name_scale = (25.0 / width).clamp(0.0, 6.0 / 9.0);
+            let x = ox + (cx - width * name_scale / 2.0) * px;
+            let y = oy + (cy + 4.0) * px;
+            let text_px = name_scale * px;
+            // `PreparedTextBuilder.markBackground`.
+            elements.push(MenuElement::Rect {
+                x: x - text_px,
+                y: y - text_px,
+                w: (width + 1.0) * text_px,
+                h: 10.0 * text_px,
+                corner_radius: 0.0,
+                color: argb32(0x8000_0000),
+            });
             elements.push(MenuElement::McText {
-                x: ox + (cx - width * name_scale / 2.0) * px,
-                y: oy + (cy + 4.0) * px,
+                x,
+                y,
                 spans: name.clone(),
-                scale: FONT_SIZE * name_scale * px,
+                scale: FONT_SIZE * text_px,
                 centered: false,
                 shadow: false,
             });
@@ -216,8 +223,10 @@ pub fn build_cartography_table(
     panel.label(elements, 8.0, 4.0, title);
     panel.inventory_label(elements, 72.0);
 
-    let additional = slots[ADDITIONAL_SLOT].as_present().map(|stack| stack.kind);
-    let map = &slots[MAP_SLOT];
+    let additional = slots[CARTOGRAPHY_ADDITIONAL_SLOT]
+        .as_present()
+        .map(|stack| stack.kind);
+    let map = &slots[CARTOGRAPHY_MAP_SLOT];
     let shown = map
         .component::<MapId>()
         .and_then(|MapId { id }| Some((id, maps.get(id)?)));
@@ -247,7 +256,12 @@ pub fn build_cartography_table(
     for (num, &(x, y)) in SLOTS.iter().enumerate() {
         ctx.slot(x, y, &slots[num], None, num as u16);
     }
-    ctx.player_rows(slots, SLOT_MAIN_BASE, SLOT_HOTBAR_BASE, 84.0);
+    ctx.player_rows(
+        slots,
+        kind.inv_start() as u16,
+        kind.hotbar_menu_slot(0),
+        84.0,
+    );
     let (hovered, shown_cursor) = ctx.finish(cursor_item);
     push_cursor_stack(elements, cursor, panel.scale, &shown_cursor);
 
@@ -267,7 +281,7 @@ pub fn build_cartography_table(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::map_data::MapUpdate;
+    use crate::world::map_data::fixtures::blank_update;
 
     fn slots(map: bool, additional: bool, result: bool) -> Vec<ItemStack> {
         let stack = |present, kind| {
@@ -331,13 +345,7 @@ mod tests {
 
     fn stored_map(scale: i8, locked: bool) -> MapStore {
         let mut maps = MapStore::default();
-        maps.apply(MapUpdate {
-            map_id: 1,
-            scale,
-            locked,
-            decorations: None,
-            color_patch: None,
-        });
+        maps.apply(blank_update(1, scale, locked));
         maps
     }
 

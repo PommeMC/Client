@@ -4,9 +4,9 @@ use crossbeam_channel::Sender;
 use pomme_protocol::codec::DecodeResult;
 use pomme_protocol::map::{self, MapItemData};
 
-use super::NetworkEvent;
 use super::chat::component_spans;
 use super::handler::send_ordered;
+use super::{NetworkEvent, present};
 use crate::world::map_data::{MapDecoration, MapUpdate};
 
 /// Decodes a map packet; `None` for any other packet.
@@ -26,26 +26,20 @@ pub(super) fn handle_raw_map_packet(
 
 /// The update a packet makes; `None` when a decoration's name is unreadable.
 fn update(packet: MapItemData) -> Option<MapUpdate> {
-    let decorations = match packet.decorations {
-        Some(decorations) => Some(
-            decorations
-                .into_iter()
-                .map(|decoration| {
-                    Some(MapDecoration {
-                        kind: decoration.kind,
-                        x: decoration.x,
-                        y: decoration.y,
-                        rot: decoration.rot,
-                        name: match decoration.name {
-                            Some(name) => Some(component_spans(&name)?),
-                            None => None,
-                        },
-                    })
+    let decorations = present(packet.decorations, |decorations| {
+        decorations
+            .into_iter()
+            .map(|decoration| {
+                Some(MapDecoration {
+                    kind: decoration.kind,
+                    x: decoration.x,
+                    y: decoration.y,
+                    rot: decoration.rot,
+                    name: present(decoration.name, |name| component_spans(&name))?,
                 })
-                .collect::<Option<Vec<_>>>()?,
-        ),
-        None => None,
-    };
+            })
+            .collect()
+    })?;
     Some(MapUpdate {
         map_id: packet.map_id,
         scale: packet.scale,

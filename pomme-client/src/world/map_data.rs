@@ -1,6 +1,6 @@
 //! The maps the server sent (`ClientLevel.mapData`), as the client's
-//! `MapItemSavedData` keeps them: kept across respawns, cleared with the
-//! connection.
+//! `MapItemSavedData` keeps them: kept across respawns, cleared by a
+//! login.
 
 use std::collections::HashMap;
 
@@ -10,6 +10,8 @@ use crate::ui::text::TextSpan;
 
 /// `MapRenderer.WIDTH` and `HEIGHT`.
 pub const MAP_SIZE: usize = 128;
+/// `MapItemSavedData.MAX_SCALE`.
+pub const MAX_SCALE: i8 = 4;
 
 /// `MapColor`'s colours by id; ids past the last are `MapColor.NONE`.
 const MATERIAL_COLORS: [u32; 62] = [
@@ -38,7 +40,6 @@ pub fn packed_color(packed: u8) -> [u8; 4] {
     }
 }
 
-/// A `MapDecoration`, its name as text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapDecoration {
     /// An index into `pomme_protocol::map::DECORATION_TYPES`.
@@ -110,6 +111,12 @@ impl MapStore {
         self.maps.get(&id)
     }
 
+    /// `handleLogin`'s new `ClientLevel`. Revisions keep counting, so a texture
+    /// of an old map is never taken for a new one's.
+    pub fn clear(&mut self) {
+        self.maps.clear();
+    }
+
     /// `ClientPacketListener.handleMapItemData`: a map the client hasn't seen
     /// is made with the packet's scale and lock (`createForClient`), which
     /// later packets leave as they are.
@@ -136,16 +143,43 @@ impl MapStore {
 }
 
 #[cfg(test)]
+pub mod fixtures {
+    use pomme_item::ItemStackData;
+    use pomme_registry::builtin::{DataComponentKind, ItemKind};
+
+    use super::*;
+
+    pub fn blank_update(map_id: i32, scale: i8, locked: bool) -> MapUpdate {
+        MapUpdate {
+            map_id,
+            scale,
+            locked,
+            decorations: None,
+            color_patch: None,
+        }
+    }
+
+    /// A filled map with id 3, `post` its `MAP_POST_PROCESSING` value.
+    pub fn filled_map(count: i32, post: Option<u8>) -> ItemStackData {
+        let mut map = ItemStackData::new(ItemKind::FilledMap, count);
+        map.component_patch.set(DataComponentKind::MapId, [3]);
+        if let Some(post) = post {
+            map.component_patch
+                .set(DataComponentKind::MapPostProcessing, [post]);
+        }
+        map
+    }
+}
+
+#[cfg(test)]
 mod tests {
+    use super::fixtures::blank_update;
     use super::*;
 
     fn update(map_id: i32, color_patch: Option<MapPatch>) -> MapUpdate {
         MapUpdate {
-            map_id,
-            scale: 1,
-            locked: false,
-            decorations: None,
             color_patch,
+            ..blank_update(map_id, 1, false)
         }
     }
 
@@ -195,6 +229,19 @@ mod tests {
         });
         let map = maps.get(2).expect("the map");
         assert_eq!((map.scale, map.locked), (1, false));
+    }
+
+    #[test]
+    fn a_cleared_store_takes_a_known_id_anew() {
+        let mut maps = MapStore::default();
+        maps.apply(blank_update(0, 4, true));
+        let revision = maps.get(0).expect("the map").revision();
+        maps.clear();
+        assert!(maps.get(0).is_none());
+        maps.apply(blank_update(0, 0, false));
+        let map = maps.get(0).expect("the map");
+        assert_eq!((map.scale, map.locked), (0, false));
+        assert_ne!(map.revision(), revision);
     }
 
     #[test]

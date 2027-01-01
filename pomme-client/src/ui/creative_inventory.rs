@@ -2009,10 +2009,7 @@ mod tests {
             frame.drop,
             !frame.throttled,
             inventory,
-            TooltipContext {
-                registries: &Default::default(),
-                maps: &Default::default(),
-            },
+            TooltipContext::new(&Default::default(), &Default::default()),
             2.0,
             false,
             false,

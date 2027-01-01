@@ -80,7 +80,7 @@ use crate::world::block::item_model::{DisplayContext, ItemContext, ItemHolder, I
 use crate::world::block::render_assets::{
     BlockRenderAssets, BlockRenderView, LoadProgress, LoadStage,
 };
-use crate::world::map_data::MapStore;
+use crate::world::map_data::{MAP_SIZE, MapStore};
 
 /// CPU data prepared against a candidate view before it is published, so the
 /// GPU half of a reload has nothing left that can fail.
@@ -368,7 +368,7 @@ pub struct Renderer {
 
     chunk_pipeline: ChunkPipeline,
     lightmap: Lightmap,
-    /// The maps the map atlas holds, with the colour revision it holds.
+    /// The map atlas's map ids and colour revisions.
     map_atlas_keys: Vec<(i32, u64)>,
     hand_pipeline: HandPipeline,
     /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
@@ -2280,9 +2280,9 @@ impl Renderer {
         if drawn == self.map_atlas_keys {
             return;
         }
-        let images: Vec<(i32, Vec<u8>)> = drawn
+        let images: Vec<(i32, Vec<u8>, u32)> = drawn
             .iter()
-            .filter_map(|&(id, _)| Some((id, maps.get(id)?.rgba())))
+            .filter_map(|&(id, _)| Some((id, maps.get(id)?.rgba(), MAP_SIZE as u32)))
             .collect();
         self.menu_pipeline
             .update_map_atlas(&self.ctx.device, &images);
