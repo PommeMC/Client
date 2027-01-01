@@ -1133,6 +1133,11 @@ impl InteractionState {
             },
             sequence: self.seq as i32,
         });
+        // Vanilla `performUseItemOn`: a spectator's click is `CONSUME`, which
+        // ends it unswung.
+        if world.spectator {
+            return UseResult::Success { swing: false };
+        }
         let table = block_registry.block_state_table();
         let target = chunks.get_block_state(hit.block_pos.x, hit.block_pos.y, hit.block_pos.z);
         let data = block_registry.block_state_data(target);
@@ -1144,7 +1149,8 @@ impl InteractionState {
                 return result;
             }
             let main_hand = hand == InteractionHand::MainHand;
-            if main_hand && use_succeeds(id) {
+            let click_y = hit.hit_point.y - f64::from(hit.block_pos.y);
+            if main_hand && (use_succeeds(id) || bell_rings(data, hit.face, click_y)) {
                 return UseResult::Success { swing: true };
             }
             if main_hand
@@ -2197,6 +2203,24 @@ fn lectern_use(
     main_hand.then_some(UseResult::Success { swing: false })
 }
 
+/// Vanilla `BellBlock.isProperHit`: whether a hit rings the bell, which the
+/// use swings on; the ring itself is the server's.
+fn bell_rings(data: &BlockStateData, face: Direction, click_y: f64) -> bool {
+    if data.id() != "bell" || !face.is_horizontal() || click_y > f64::from(0.8124_f32) {
+        return false;
+    }
+    let props = data.properties();
+    let Some(facing) = props.get("facing").and_then(Direction::from_str) else {
+        return false;
+    };
+    match props.get("attachment") {
+        Some("floor") => facing.axis() == face.axis(),
+        Some("single_wall" | "double_wall") => facing.axis() != face.axis(),
+        Some("ceiling") => true,
+        _ => false,
+    }
+}
+
 /// The blocks with a `getMenuProvider` whatever their state: every one but
 /// the lectern.
 fn has_menu_provider(id: &str) -> bool {
@@ -2557,12 +2581,23 @@ fn emit_consume_effects(
 /// Plays a block sound event at the block centre in the BLOCKS category with a
 /// random variant. No-op for an empty event (a silent `SoundType` slot).
 fn play_block_sound(audio: &AudioEngine, event: &str, pos: BlockPos, volume: f32, pitch: f32) {
+    play_sound_at_block(audio, event, CATEGORY_BLOCKS, pos, volume, pitch);
+}
+
+pub(crate) fn play_sound_at_block(
+    audio: &AudioEngine,
+    event: &str,
+    category: u8,
+    pos: BlockPos,
+    volume: f32,
+    pitch: f32,
+) {
     if event.is_empty() {
         return;
     }
     audio.play_world_sound(
         &SoundRef::event(event),
-        CATEGORY_BLOCKS,
+        category,
         Position::new(pos.x as f64 + 0.5, pos.y as f64 + 0.5, pos.z as f64 + 0.5),
         volume,
         pitch,
@@ -3112,7 +3147,7 @@ mod tests {
         let mut state = InteractionState::new();
         state.item_cooldowns.set("minecraft:iron_hoe".into(), 20);
         let hoe = Some(ItemKind::IronHoe);
-        let result = use_on_state(state, "grass_block", &[], hoe, Direction::Up).0;
+        let result = use_on_state(state, "grass_block", &[], hoe, Direction::Up, false).0;
         assert_eq!(result, UseResult::Pass);
     }
 
@@ -3397,7 +3432,7 @@ mod tests {
         UseResult,
         tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
     ) {
-        use_on_state(InteractionState::new(), name, props, held, face)
+        use_on_state(InteractionState::new(), name, props, held, face, false)
     }
 
     /// As [`use_on_face`], by `state`.
@@ -3407,6 +3442,7 @@ mod tests {
         props: &[(&str, &str)],
         held: Option<ItemKind>,
         face: Direction,
+        spectator: bool,
     ) -> (
         UseResult,
         tokio::sync::mpsc::UnboundedReceiver<crate::net::sender::Outbound>,
@@ -3433,7 +3469,7 @@ mod tests {
             entities: &entities,
             non_living: &non_living,
             is_spectator: &|_| false,
-            spectator: false,
+            spectator,
             player_aabb,
         };
         let result = state.use_item_on(
@@ -3454,6 +3490,38 @@ mod tests {
             &mut Vec::new(),
         );
         (result, rx)
+    }
+
+    #[test]
+    fn a_bell_rings_only_from_its_swinging_sides() {
+        let swung = UseResult::Success { swing: true };
+        let on = |attachment, face| {
+            let props = [("attachment", attachment), ("facing", "north")];
+            use_on_face("bell", &props, None, face).0
+        };
+        assert_eq!(on("floor", Direction::South), swung);
+        assert_eq!(on("floor", Direction::East), UseResult::Pass);
+        assert_eq!(on("floor", Direction::Up), UseResult::Pass);
+        assert_eq!(on("single_wall", Direction::East), swung);
+        assert_eq!(on("double_wall", Direction::North), UseResult::Pass);
+        assert_eq!(on("ceiling", Direction::West), swung);
+
+        let table = BlockRegistry::native().block_state_table();
+        let bell = table.state_with("bell", &[("attachment", "ceiling")]);
+        let data = table.block_state_data(bell.expect("block state"));
+        assert!(!bell_rings(data, Direction::North, 0.82));
+    }
+
+    #[test]
+    fn a_spectator_s_click_ends_unswung() {
+        let bell: &[_] = &[("attachment", "ceiling"), ("facing", "north")];
+        for (name, props) in [("bell", bell), ("crafting_table", &[]), ("stone", &[])] {
+            let state = InteractionState::new();
+            let (result, mut rx) = use_on_state(state, name, props, None, Direction::North, true);
+            assert_eq!(result, UseResult::Success { swing: false }, "{name}");
+            assert!(rx.try_recv().is_ok(), "{name}");
+            assert!(rx.try_recv().is_err(), "{name}");
+        }
     }
 
     #[test]

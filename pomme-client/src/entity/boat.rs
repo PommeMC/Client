@@ -4,8 +4,8 @@
 
 use glam::{DVec3, dvec3};
 
-use crate::entity::LivingEntity;
 use crate::entity::dimensions::EntityDimensions;
+use crate::entity::{LivingEntity, standing_box};
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::{CollisionContext, collision_shape};
 use crate::physics::collision::{CollisionWorld, no_collision, resolve_collision};
@@ -139,10 +139,6 @@ pub fn max_passengers(kind: pomme_registry::builtin::EntityKind) -> usize {
     } else {
         2
     }
-}
-
-pub fn boat_aabb(boat: &LivingEntity) -> Aabb {
-    EntityDimensions::of(boat.entity_type).make_bounding_box(*boat.position)
 }
 
 /// The water at a block, through `FluidState.getHeight` (the same fluid
@@ -336,7 +332,7 @@ fn interpolate(boat: &mut LivingEntity) {
 
 /// The head of vanilla `tick`, before `super.tick()`.
 fn tick_status(boat: &mut LivingEntity, chunk_store: &ChunkStore, table: BlockStateTable) {
-    let hull = boat_aabb(boat);
+    let hull = standing_box(boat);
     let sim = &mut boat.boat_sim;
     sim.old_status = sim.status;
     sim.status = status(&hull, sim, chunk_store, table);
@@ -398,7 +394,7 @@ pub fn tick_controlled(
     tick_status(boat, chunk_store, table);
 
     // `Entity.updateFluidInteraction` from `super.tick()`.
-    let water = water_contact(chunk_store, table, tags, &boat_aabb(boat));
+    let water = water_contact(chunk_store, table, tags, &standing_box(boat));
     boat.velocity += water.current_impulse(boat.velocity, false);
 
     let world = CollisionWorld::new(chunk_store, table).with_extra_boxes(colliders);
@@ -413,7 +409,7 @@ pub fn tick_controlled(
 /// Vanilla `floatBoat`.
 fn float_boat(boat: &mut LivingEntity, world: CollisionWorld<'_>) {
     let height = EntityDimensions::of(boat.entity_type).height;
-    let hull = boat_aabb(boat);
+    let hull = standing_box(boat);
     let sim = &mut boat.boat_sim;
     let mut vspeed = if sim.no_gravity { 0.0 } else { -BOAT_GRAVITY };
     let mut buoyancy = 0.0f64;
@@ -507,7 +503,7 @@ fn move_boat(boat: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTag
     let ctx = CollisionContext::position(boat.position.y);
     let (movement, _) = resolve_collision(
         world,
-        boat_aabb(boat),
+        standing_box(boat),
         delta.into(),
         0.0,
         boat.on_ground,
@@ -520,7 +516,7 @@ fn move_boat(boat: &mut LivingEntity, world: CollisionWorld<'_>, tags: &BlockTag
     let [x_collision, vertical_collision, z_collision] = collided_axes(delta, movement);
     let below = vertical_collision && delta.y < 0.0;
     boat.on_ground = below;
-    let hull = boat_aabb(boat);
+    let hull = standing_box(boat);
     let sim = &mut boat.boat_sim;
     check_supporting_block(
         &mut sim.supporting_block,

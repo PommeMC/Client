@@ -41,6 +41,7 @@ pub struct BlockEntityRenderInfo {
     pub head_skin: Option<String>,
     pub conduit: Option<ConduitRender>,
     pub pot: Option<PotRender>,
+    pub bell_rotation: Option<glam::Vec3>,
 }
 
 /// `ConduitRenderState`, with the camera the eye faces.
@@ -57,7 +58,7 @@ pub struct ConduitRender {
 /// One draw of the conduit, its matrix block-local.
 struct ConduitPart {
     model: ConduitModel,
-    texture: ConduitTexture,
+    texture: AtlasSprite,
     matrix: glam::Mat4,
 }
 
@@ -77,7 +78,7 @@ fn conduit_parts(conduit: &ConduitRender) -> Vec<ConduitPart> {
         let turn = glam::Mat4::from_rotation_y(conduit.active_rotation.to_radians());
         return vec![part(
             ConduitModel::Shell,
-            ConduitTexture::Shell,
+            AtlasSprite::Shell,
             glam::Mat4::from_translation(center) * turn,
         )];
     }
@@ -87,22 +88,22 @@ fn conduit_parts(conduit: &ConduitRender) -> Vec<ConduitPart> {
     let axis = glam::Vec3::new(0.5, 1.0, 0.5).normalize();
     let (wind_texture, wind_turn) = match conduit.tick_count / 66 % 3 {
         1 => (
-            ConduitTexture::VerticalWind,
+            AtlasSprite::VerticalWind,
             glam::Mat4::from_rotation_x(FRAC_PI_2),
         ),
-        2 => (ConduitTexture::Wind, glam::Mat4::from_rotation_z(FRAC_PI_2)),
-        _ => (ConduitTexture::Wind, glam::Mat4::IDENTITY),
+        2 => (AtlasSprite::Wind, glam::Mat4::from_rotation_z(FRAC_PI_2)),
+        _ => (AtlasSprite::Wind, glam::Mat4::IDENTITY),
     };
     let wind = |matrix| part(ConduitModel::Wind, wind_texture, matrix);
     let eye_texture = if conduit.is_hunting {
-        ConduitTexture::OpenEye
+        AtlasSprite::OpenEye
     } else {
-        ConduitTexture::ClosedEye
+        AtlasSprite::ClosedEye
     };
     vec![
         part(
             ConduitModel::Cage,
-            ConduitTexture::Cage,
+            AtlasSprite::Cage,
             glam::Mat4::from_translation(float_center)
                 * glam::Mat4::from_axis_angle(axis, conduit.active_rotation),
         ),
@@ -147,26 +148,44 @@ pub fn crumbling(
                 block_overlay::push_model_triangles(&mut vertices, model, part.matrix, origin);
             }
         }
+    } else if info.bell_rotation.is_some() {
+        let model = block_entity_model::bake_bell_model();
+        push_posed_model(&mut vertices, info, &model, glam::Mat4::IDENTITY, origin);
     } else if let (Some(_), Some((kind, placement))) = (info.skull_animation, info.placement) {
         let model = block_entity_model::bake_skull_model(SkullKind::ALL[kind as usize]);
-        let transforms = model.compute_part_transforms(&part_anim(info, &model));
-        for (&(start, count), transform) in model.part_ranges.iter().zip(transforms) {
-            let part = &model.vertices[start as usize..(start + count) as usize];
-            block_overlay::push_model_triangles(&mut vertices, part, placement * transform, origin);
-        }
+        push_posed_model(&mut vertices, info, &model, placement, origin);
     }
     vertices
 }
 
-/// Indexes [`CONDUIT_TEXTURES`].
+pub fn cracks_block_model(info: &BlockEntityRenderInfo) -> bool {
+    info.bell_rotation.is_some()
+}
+
+fn push_posed_model(
+    vertices: &mut Vec<block_overlay::OverlayVertex>,
+    info: &BlockEntityRenderInfo,
+    model: &BakedEntityModel,
+    matrix: glam::Mat4,
+    origin: [f32; 3],
+) {
+    let transforms = model.compute_part_transforms(&part_anim(info, model));
+    for (&(start, count), transform) in model.part_ranges.iter().zip(transforms) {
+        let part = &model.vertices[start as usize..(start + count) as usize];
+        block_overlay::push_model_triangles(vertices, part, matrix * transform, origin);
+    }
+}
+
+/// Indexes [`ATLAS_SPRITES`].
 #[derive(Clone, Copy)]
-enum ConduitTexture {
+enum AtlasSprite {
     Shell,
     Cage,
     Wind,
     VerticalWind,
     ClosedEye,
     OpenEye,
+    BellBody,
 }
 
 /// Indexes `bake_conduit_models`.
@@ -270,14 +289,15 @@ macro_rules! sign_textures {
     };
 }
 
-/// `ConduitRenderer.MAPPER`'s sprites, in [`ConduitTexture`] order.
-const CONDUIT_TEXTURES: [ResourceId; 6] = [
+/// The block atlas's sprites drawn here, in [`AtlasSprite`] order.
+const ATLAS_SPRITES: [ResourceId; 7] = [
     resource_id!("minecraft:textures/entity/conduit/base.png"),
     resource_id!("minecraft:textures/entity/conduit/cage.png"),
     resource_id!("minecraft:textures/entity/conduit/wind.png"),
     resource_id!("minecraft:textures/entity/conduit/wind_vertical.png"),
     resource_id!("minecraft:textures/entity/conduit/closed_eye.png"),
     resource_id!("minecraft:textures/entity/conduit/open_eye.png"),
+    resource_id!("minecraft:textures/entity/bell/bell_body.png"),
 ];
 
 const SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("");
@@ -357,7 +377,8 @@ const TRAPPED_CHEST_TEXTURES: &[&[ResourceId]] = chest_textures!("trapped");
 const ENDER_CHEST_TEXTURES: &[&[ResourceId]] =
     &[&[resource_id!("minecraft:textures/entity/chest/ender.png")]];
 
-const SHULKER_TEXTURES: &[&[ResourceId]] = &[
+/// By dye id, then undyed.
+pub(super) const SHULKER_TEXTURES: &[&[ResourceId]] = &[
     &[resource_id!(
         "minecraft:textures/entity/shulker/shulker_white.png"
     )],
@@ -474,9 +495,15 @@ fn base_part_count(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> us
     }
 }
 
-/// The parts' pose: a chest's or shulker box's lid, a banner's flag, or a
-/// skull's jaw or ears.
+/// The parts' pose: a chest's or shulker box's lid, a banner's flag, a
+/// skull's jaw or ears, or a bell's swing.
 fn part_anim(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> PartAnim {
+    if let Some(rotation) = info.bell_rotation {
+        return PartAnim {
+            rotation: vec![(0, rotation)],
+            ..Default::default()
+        };
+    }
     match (&info.banner, info.skull_animation) {
         (Some(banner), _) => flag_anim(model, banner.phase),
         (None, Some(animation)) => block_entity_model::skull_pose(model, animation),
@@ -665,7 +692,7 @@ fn base_kind_definitions() -> Vec<KindDef> {
         },
         KindDef {
             kind: BlockEntityKind::ShulkerBox,
-            models: vec![block_entity_model::bake_shulker_box_model()],
+            models: vec![crate::renderer::entity_model::bake_shulker_box_model()],
             tex_variants: SHULKER_TEXTURES,
             tex_size: 64,
         },
@@ -680,9 +707,15 @@ fn base_kind_definitions() -> Vec<KindDef> {
         KindDef {
             kind: BlockEntityKind::Conduit,
             models: block_entity_model::bake_conduit_models().into(),
-            // Drawn from `conduit_sprites`.
+            // Drawn from `atlas_sprites`.
             tex_variants: &[],
             tex_size: 16,
+        },
+        KindDef {
+            kind: BlockEntityKind::Bell,
+            models: vec![block_entity_model::bake_bell_model()],
+            tex_variants: &[],
+            tex_size: 32,
         },
         KindDef {
             kind: BlockEntityKind::Banner,
@@ -714,11 +747,11 @@ pub struct BlockEntityPipeline {
     /// binds at set 3.
     pub pack_binding: Option<super::shaderpack::PackBinding>,
     texture_sampler: rhi::backend::Sampler,
-    /// The block atlas's sampler, for `conduit_sprites`.
+    /// The block atlas's sampler, for `atlas_sprites`.
     mipped_sampler: rhi::backend::Sampler,
     entries: HashMap<BlockEntityKind, KindEntry>,
-    /// By [`ConduitTexture`].
-    conduit_sprites: [SpriteSlots; 6],
+    /// By [`AtlasSprite`].
+    atlas_sprites: [SpriteSlots; 7],
     /// Banner pattern textures by `asset_id`.
     banner_patterns: HashMap<String, TextureSlot>,
     /// Player heads' skins by head key, drawn in place of the default skin.
@@ -800,7 +833,7 @@ impl BlockEntityPipeline {
         let banner_patterns = texture_set(BANNER_PATTERN_DIR);
         let pot_sides = texture_set(DECORATED_POT_DIR);
 
-        let conduit_sprites = CONDUIT_TEXTURES.map(|id| {
+        let atlas_sprites = ATLAS_SPRITES.map(|id| {
             build_sprite_slots(
                 device,
                 texture_layout,
@@ -829,7 +862,7 @@ impl BlockEntityPipeline {
             texture_sampler,
             mipped_sampler,
             entries,
-            conduit_sprites,
+            atlas_sprites,
             banner_patterns,
             head_skins: HashMap::new(),
             pot_sides,
@@ -868,13 +901,13 @@ impl BlockEntityPipeline {
 
     /// The block atlas's `cycleAnimationFrames`, for the sprites drawn here.
     pub fn tick_animations(&mut self) {
-        for sprite in &mut self.conduit_sprites {
+        for sprite in &mut self.atlas_sprites {
             sprite.playback.tick();
         }
     }
 
     pub fn hold_animations(&mut self) {
-        for sprite in &mut self.conduit_sprites {
+        for sprite in &mut self.atlas_sprites {
             sprite.playback.hold();
         }
     }
@@ -918,12 +951,16 @@ impl BlockEntityPipeline {
                 bound_set = rhi::backend::BindGroup::default();
                 continue;
             }
-            let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
-            let slot = info
-                .head_skin
-                .as_ref()
-                .and_then(|key| self.head_skins.get(key))
-                .unwrap_or(&entry.textures[variant_idx]);
+            let slot = if info.kind == BlockEntityKind::Bell {
+                self.atlas_sprites[AtlasSprite::BellBody as usize].shown()
+            } else {
+                let variant_idx =
+                    (info.variant as usize).min(entry.textures.len().saturating_sub(1));
+                info.head_skin
+                    .as_ref()
+                    .and_then(|key| self.head_skins.get(key))
+                    .unwrap_or_else(|| &entry.textures[variant_idx])
+            };
             if bound_set != slot.set {
                 self.bind_texture(pass, frame, slot.set);
                 bound_set = slot.set;
@@ -957,7 +994,7 @@ impl BlockEntityPipeline {
         let block = block_matrix(info, anchor);
         for part in conduit_parts(conduit) {
             let (start, count) = entry.models[part.model as usize].part_ranges[0];
-            let sprite = &self.conduit_sprites[part.texture as usize];
+            let sprite = &self.atlas_sprites[part.texture as usize];
             self.bind_texture(pass, frame, sprite.shown().set);
             push_part(pass, block * part.matrix, WHITE_TINT, info.light);
             pass.draw(count, 1, start, 0);
@@ -1086,7 +1123,7 @@ impl BlockEntityPipeline {
             .banner_patterns
             .values_mut()
             .chain(self.pot_sides.values_mut())
-            .chain(self.conduit_sprites.iter_mut().flat_map(|s| &mut s.frames))
+            .chain(self.atlas_sprites.iter_mut().flat_map(|s| &mut s.frames))
         {
             slot.destroy(device);
         }

@@ -149,7 +149,7 @@ pub fn update_menu(
 
     core.sync_display_mode(&gfx.window);
 
-    gfx.renderer.set_vsync(core.menu.vsync);
+    gfx.renderer.set_vsync(core.vsync());
     gfx.renderer
         .set_menu_blur_radius(core.menu.menu_background_blurriness);
     gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());

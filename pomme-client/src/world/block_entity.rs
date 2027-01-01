@@ -1,7 +1,8 @@
 use std::collections::HashMap;
+use std::f32::consts::PI;
 
 use glam::{Mat4, Vec3};
-use pomme_item::components::{DyeColor, ProvidesPotteryPattern};
+use pomme_item::components::ProvidesPotteryPattern;
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::{BlockEntityKind, ItemKind};
 use pomme_registry::data::DecoratedPotPatternKey;
@@ -16,6 +17,7 @@ use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::block_entity_model::SkullKind;
 use crate::ui::common::HeadProfile;
 use crate::world::beacon::{BeaconLevel, BeaconState};
+use crate::world::block::model::Direction;
 use crate::world::block::{BlockStateData, BlockStateTable, BlockTags, PropMap};
 use crate::world::chunk::ChunkStore;
 use crate::world::conduit::ConduitState;
@@ -42,7 +44,7 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
-    /// A beacon's beam and pyramid.
+    pub bell: Option<BellShake>,
     pub beacon: Option<Box<BeaconState>>,
 }
 
@@ -65,6 +67,7 @@ impl StoredBlockEntity {
         let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
+        let bell = (kind == BlockEntityKind::Bell).then(BellShake::default);
         Self {
             kind,
             nbt,
@@ -76,14 +79,32 @@ impl StoredBlockEntity {
             spawner,
             pot_wobble: None,
             vault,
+            bell,
             beacon: (kind == BlockEntityKind::Beacon).then(Box::default),
         }
     }
 
+    /// `BlockEntity.triggerEvent`; false for a kind that keeps no event state
+    /// here.
+    pub fn trigger_event(&mut self, id: u8, data: u8, game_time: i64) -> bool {
+        if let Some(gateway) = &mut self.gateway {
+            gateway.trigger_event(id);
+        } else if let Some(spawner) = &mut self.spawner {
+            spawner.trigger_event(id);
+        } else if let Some(bell) = &mut self.bell {
+            bell.trigger_event(id, data);
+        } else if self.kind == BlockEntityKind::DecoratedPot {
+            self.pot_wobble = PotWobble::from_event(id, data, game_time).or(self.pot_wobble);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// `BlockEntity.loadWithComponents` on the entity already at its
     /// position: a gateway keeps its cooldown, a skull its animation, a
-    /// spawner and a vault their spin, a pot its wobble and a beacon its beam,
-    /// which their data doesn't carry.
+    /// spawner and a vault their spin, a pot its wobble, a bell its swing and a
+    /// beacon its beam, which their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
@@ -102,6 +123,9 @@ impl StoredBlockEntity {
             spawner.keep_spin(old);
         }
         self.pot_wobble = old.and_then(|old| old.pot_wobble);
+        if let (Some(bell), Some(old)) = (&mut self.bell, old.and_then(|old| old.bell)) {
+            *bell = old;
+        }
         if let (Some(vault), Some(old)) = (&mut self.vault, old.and_then(|old| old.vault.as_ref()))
         {
             vault.spin = old.spin;
@@ -138,6 +162,56 @@ impl SkullAnimation {
             self.ticks as f32 + partial_tick
         } else {
             self.ticks as f32
+        }
+    }
+}
+
+/// `BellBlockEntity`'s `ticks`, and its `clickDirection` while `shaking`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BellShake {
+    ticks: u32,
+    direction: Option<Direction>,
+}
+
+impl BellShake {
+    const DURATION: u32 = 50;
+
+    /// `BellBlockEntity.triggerEvent`: block event 1, its data the 3D
+    /// direction the bell was hit from.
+    pub fn trigger_event(&mut self, id: u8, data: u8) {
+        if id == 1 {
+            *self = Self {
+                ticks: 0,
+                direction: Some(Direction::from_3d(data.into())),
+            };
+        }
+    }
+
+    /// `BellBlockEntity.clientTick`.
+    // `showBellParticles` is left out: its colours have no alpha, so vanilla's
+    // burst toward nearby raiders is invisible.
+    pub fn tick(&mut self) {
+        if self.direction.is_some() {
+            self.ticks += 1;
+        }
+        if self.ticks >= Self::DURATION {
+            *self = Self::default();
+        }
+    }
+
+    /// `BellModel.setupAnim`: the body's rotation.
+    pub fn rotation(self, partial_tick: f32) -> Vec3 {
+        let Some(direction) = self.direction else {
+            return Vec3::ZERO;
+        };
+        let ticks = self.ticks as f32 + partial_tick;
+        let swing = mth_sin(ticks / PI) / (4.0 + ticks / 3.0);
+        match direction {
+            Direction::North => Vec3::new(-swing, 0.0, 0.0),
+            Direction::South => Vec3::new(swing, 0.0, 0.0),
+            Direction::East => Vec3::new(0.0, 0.0, -swing),
+            Direction::West => Vec3::new(0.0, 0.0, swing),
+            Direction::Down | Direction::Up => Vec3::ZERO,
         }
     }
 }
@@ -304,11 +378,14 @@ pub fn drawn_by_pipeline(kind: BlockEntityKind, has_block_model: bool) -> bool {
 
 /// The block entity a block gets the moment it's placed, before (or without)
 /// any data from the server: [`rendered_kind`]'s, signs, whose editor opens
-/// on the empty sign the placement made, and beacons, whose beam the client
-/// works out for itself.
+/// on the empty sign the placement made, bells, whose body the pipeline draws
+/// inside their block model's frame, and beacons, whose beam the client works
+/// out for itself.
 fn synthesized_kind(name: &str) -> Option<BlockEntityKind> {
     rendered_kind(name).or_else(|| {
-        if name == "beacon" {
+        if name == "bell" {
+            Some(BlockEntityKind::Bell)
+        } else if name == "beacon" {
             Some(BlockEntityKind::Beacon)
         } else if name.ends_with("_hanging_sign") {
             Some(BlockEntityKind::HangingSign)
@@ -331,6 +408,7 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::Skull
             | BlockEntityKind::Conduit
             | BlockEntityKind::DecoratedPot
+            | BlockEntityKind::Bell
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
             | BlockEntityKind::Beacon
@@ -395,8 +473,7 @@ impl BlockEntities {
         self.columns.remove(&column);
     }
 
-    /// `Level.tickBlockEntities` for the end gateways and vaults, the only
-    /// ones the client ticks here.
+    /// `Level.tickBlockEntities` for the end gateways, vaults and bells.
     // TODO: `VaultBlockEntity.Client.tick` also emits the idle flame and
     // connection particles and plays the ambient sound.
     pub fn tick_client(&mut self) {
@@ -406,6 +483,9 @@ impl BlockEntities {
             }
             if let Some(vault) = &mut entity.vault {
                 vault.tick();
+            }
+            if let Some(bell) = &mut entity.bell {
+                bell.tick();
             }
         }
     }
@@ -473,13 +553,13 @@ impl BlockEntities {
         center: glam::DVec3,
         blocks: f64,
     ) -> impl Iterator<Item = (&BlockPos, &StoredBlockEntity)> {
-        let chunks = move |at: f64| {
-            ((at - blocks).floor() as i32 >> 4)..=((at + blocks).floor() as i32 >> 4)
-        };
-        chunks(center.x)
-            .flat_map(move |x| chunks(center.z).map(move |z| ChunkPos::new(x, z)))
-            .filter_map(|column| self.columns.get(&column))
-            .flatten()
+        let chunks =
+            |at: f64| ((at - blocks).floor() as i32 >> 4)..=((at + blocks).floor() as i32 >> 4);
+        let (xs, zs) = (chunks(center.x), chunks(center.z));
+        self.columns
+            .iter()
+            .filter(move |(column, _)| xs.contains(&column.x) && zs.contains(&column.z))
+            .flat_map(|(_, entities)| entities)
     }
 }
 
@@ -549,28 +629,6 @@ pub fn is_invisible_block(name: &str) -> bool {
             | "end_portal"
             | "end_gateway"
     )
-}
-
-/// `DyeColor.getTextureDiffuseColor`.
-pub fn dye_texture_rgb(color: DyeColor) -> i32 {
-    match color {
-        DyeColor::White => 0xF9FFFE,
-        DyeColor::Orange => 16_351_261,
-        DyeColor::Magenta => 13_061_821,
-        DyeColor::LightBlue => 3_847_130,
-        DyeColor::Yellow => 16_701_501,
-        DyeColor::Lime => 8_439_583,
-        DyeColor::Pink => 15_961_002,
-        DyeColor::Gray => 4_673_362,
-        DyeColor::LightGray => 0x9D9D97,
-        DyeColor::Cyan => 1_481_884,
-        DyeColor::Purple => 8_991_416,
-        DyeColor::Blue => 3_949_738,
-        DyeColor::Brown => 8_606_770,
-        DyeColor::Green => 6_192_150,
-        DyeColor::Red => 11_546_150,
-        DyeColor::Black => 0x1D1D21,
-    }
 }
 
 /// 16 dye colors in vanilla `DyeColor` ordinal order.
@@ -1225,6 +1283,28 @@ mod tests {
             Vec3::ZERO
         );
         assert!(decorated_pot_transformation(&props("up"), None).is_none());
+    }
+
+    #[test]
+    fn a_bell_swings_for_fifty_ticks_away_from_its_hit() {
+        let mut bell = BellShake::default();
+        bell.tick();
+        assert_eq!(bell.rotation(0.5), Vec3::ZERO);
+        bell.trigger_event(0, 2);
+        assert_eq!(bell, BellShake::default());
+        bell.trigger_event(1, 2);
+        bell.tick();
+        let north = bell.rotation(0.0);
+        assert!(north.x < 0.0 && north.z == 0.0);
+        bell.trigger_event(1, 4);
+        bell.tick();
+        assert_eq!(bell.rotation(0.0), Vec3::new(0.0, 0.0, -north.x));
+        for _ in 0..48 {
+            bell.tick();
+        }
+        assert_ne!(bell.rotation(0.0), Vec3::ZERO);
+        bell.tick();
+        assert_eq!(bell, BellShake::default());
     }
 
     #[test]
