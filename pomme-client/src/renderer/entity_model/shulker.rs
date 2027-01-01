@@ -5,7 +5,9 @@ use std::f32::consts::PI;
 
 use glam::{Mat4, Vec3};
 
-use super::{BakedEntityModel, ModelPose, PartAnim, bake_model, part_index, vbox, vpart};
+use super::{
+    BakedEntityModel, EntityPart, ModelPose, PartAnim, bake_model, part_index, vbox, vpart,
+};
 use crate::physics::movement::mth_sin;
 use crate::world::block::model::Direction;
 
@@ -18,32 +20,40 @@ pub struct ShulkerAnims {
     pub head_y_rot_deg: f32,
 }
 
-/// Vanilla `ShulkerModel.createBodyLayer`, 64x64.
+/// Vanilla `ShulkerModel.createShellMesh`.
+fn shell_parts() -> Vec<EntityPart> {
+    let pivot = Vec3::new(0.0, 24.0, 0.0);
+    vec![
+        vpart(
+            "lid",
+            None,
+            pivot,
+            vec![vbox((0, 0), (-8.0, -16.0, -8.0), (16.0, 12.0, 16.0))],
+        ),
+        vpart(
+            "base",
+            None,
+            pivot,
+            vec![vbox((0, 28), (-8.0, -8.0, -8.0), (16.0, 8.0, 16.0))],
+        ),
+    ]
+}
+
+/// Vanilla `ShulkerModel.createBoxLayer`, for the shulker box.
+pub fn bake_shulker_box_model() -> BakedEntityModel {
+    bake_model(shell_parts(), 64, 64)
+}
+
+/// Vanilla `ShulkerModel.createBodyLayer`.
 pub fn bake_shulker_model() -> BakedEntityModel {
-    bake_model(
-        vec![
-            vpart(
-                "lid",
-                None,
-                Vec3::new(0.0, 24.0, 0.0),
-                vec![vbox((0, 0), (-8.0, -16.0, -8.0), (16.0, 12.0, 16.0))],
-            ),
-            vpart(
-                "base",
-                None,
-                Vec3::new(0.0, 24.0, 0.0),
-                vec![vbox((0, 28), (-8.0, -8.0, -8.0), (16.0, 8.0, 16.0))],
-            ),
-            vpart(
-                "head",
-                None,
-                Vec3::new(0.0, 12.0, 0.0),
-                vec![vbox((0, 52), (-3.0, 0.0, -3.0), (6.0, 6.0, 6.0))],
-            ),
-        ],
-        64,
-        64,
-    )
+    let mut parts = shell_parts();
+    parts.push(vpart(
+        "head",
+        None,
+        Vec3::new(0.0, 12.0, 0.0),
+        vec![vbox((0, 52), (-3.0, 0.0, -3.0), (6.0, 6.0, 6.0))],
+    ));
+    bake_model(parts, 64, 64)
 }
 
 /// The rest of `ShulkerRenderer.setupRotations` after the body turn: the
@@ -90,7 +100,7 @@ mod tests {
 
     #[test]
     fn the_shell_turns_onto_its_attach_face() {
-        let base = Vec3::new(0.0, 0.0, 0.0);
+        let base = Vec3::ZERO;
         let on = |face| shulker_body_transform(face).transform_point3(base);
         assert!(on(Direction::Down).abs_diff_eq(base, 1e-6));
         assert!(on(Direction::Up).abs_diff_eq(Vec3::new(0.0, 1.0, 0.0), 1e-6));

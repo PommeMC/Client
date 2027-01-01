@@ -1877,16 +1877,26 @@ fn limit_piston_movement(player: &mut LocalPlayer, delta: DVec3, tick: u64) -> D
 
 /// Vanilla `Entity.move` with `MoverType.PISTON`: no edge back-off and no
 /// stuck-speed slowdown, but the usual collision.
-// TODO: `addMovementThisTick` for `applyEffectsFromBlocks`, which the
-// player's own move doesn't do yet either.
 fn move_by_piston(player: &mut LocalPlayer, mv: PistonMove<'_>, delta: DVec3) {
     let delta = limit_piston_movement(player, delta, mv.tick);
-    if delta == DVec3::ZERO {
-        return;
+    if delta != DVec3::ZERO {
+        displace(player, mv.world, mv.tags, mv.descending, delta);
     }
-    let ctx = collision_context(player, mv.descending);
+}
+
+/// Vanilla `Entity.move` for a player something else moves.
+// TODO: `addMovementThisTick` for `applyEffectsFromBlocks`, which the
+// player's own move doesn't do yet either.
+fn displace(
+    player: &mut LocalPlayer,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+    descending: bool,
+    delta: DVec3,
+) {
+    let ctx = collision_context(player, descending);
     let (resolved, on_ground) = resolve_collision(
-        mv.world,
+        world,
         player.bounding_box(),
         delta.into(),
         f64::from(step_height(player)),
@@ -1908,13 +1918,26 @@ fn move_by_piston(player: &mut LocalPlayer, mv: PistonMove<'_>, delta: DVec3) {
             cos_y_rot,
             resolved,
         );
-    let moved = settle_after_move(
-        player, mv.world, mv.tags, resolved, on_ground, collided, &ctx,
-    );
-    movement_sound::emit(player, mv.world, mv.tags, mv.descending, moved);
-    let speed_factor = f64::from(block_speed_factor(player, mv.world, mv.tags));
+    let moved = settle_after_move(player, world, tags, resolved, on_ground, collided, &ctx);
+    movement_sound::emit(player, world, tags, descending, moved);
+    let speed_factor = f64::from(block_speed_factor(player, world, tags));
     player.velocity.x *= speed_factor;
     player.velocity.z *= speed_factor;
+}
+
+/// `Shulker.onPeekAmountChange` for the local player: a lid that rose into
+/// `area` carries the player in it by `delta`.
+// TODO: a cobweb's `stuckSpeedMultiplier` slows this move too.
+pub fn push_by_shulker(
+    player: &mut LocalPlayer,
+    world: CollisionWorld<'_>,
+    tags: &BlockTags,
+    area: &Aabb,
+    delta: DVec3,
+) {
+    if !is_spectator(player.game_mode) && player.bounding_box().intersects(area) {
+        displace(player, world, tags, player.was_shift_pressed, delta);
+    }
 }
 
 /// Vanilla `PistonMovingBlockEntity.moveEntityByPiston`: `piston_direction`
@@ -1948,7 +1971,7 @@ fn piston_movement(outside: &Aabb, movement: Direction, aabb: &Aabb) -> f64 {
 
 /// Vanilla `PistonMath.getMovementArea`: the slab `aabb`'s leading face
 /// sweeps when it moves `amount` along `direction`.
-fn movement_area(aabb: &Aabb, direction: Direction, amount: f64) -> Aabb {
+pub(crate) fn movement_area(aabb: &Aabb, direction: Direction, amount: f64) -> Aabb {
     let step = direction.step();
     let axis = direction.axis();
     let delta = amount * step[axis];

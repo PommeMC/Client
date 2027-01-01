@@ -1,6 +1,7 @@
 # Shulkers: a row in four colours, shut, a third open and fully open; then
 # open ones clinging to the floor, a wall, a side block and a ceiling block;
-# then a shut one told to open, seen while its lid rises and once it's up.
+# then a shut one told to open, seen while its lid rises and once it's up. The
+# player then stands on its lid, goes down with it and is lifted again.
 
 [[step]]
 wait_ms = 2000
@@ -42,6 +43,9 @@ screenshot = "colours"
 chat = "/kill @e[type=shulker]"
 
 [[step]]
+expect = { gone = "shulker" }
+
+[[step]]
 chat = "/fill -4 -60 8 5 -56 8 minecraft:stone"
 
 [[step]]
@@ -78,6 +82,9 @@ screenshot = "faces"
 chat = "/kill @e[type=shulker]"
 
 [[step]]
+expect = { gone = "shulker" }
+
+[[step]]
 chat = "/fill -4 -60 6 5 -56 8 minecraft:air"
 
 [[step]]
@@ -109,6 +116,33 @@ wait_ticks = 30
 
 [[step]]
 screenshot = "open"
+
+[[step]]
+chat = "/tp @s 0.5 -57.5 4.5"
+
+[[step]]
+wait_ticks = 20
+
+[[step]]
+expect = { player = { position = [0.5, -58.0, 4.5] } }
+
+[[step]]
+chat = "/data merge entity @e[type=shulker,limit=1] {Peek:0b}"
+
+[[step]]
+wait_ticks = 40
+
+[[step]]
+expect = { player = { position = [0.5, -59.0, 4.5] } }
+
+[[step]]
+chat = "/data merge entity @e[type=shulker,limit=1] {Peek:100b}"
+
+[[step]]
+wait_ticks = 40
+
+[[step]]
+expect = { player = { position = [0.5, -58.0, 4.5] } }
 
 [[step]]
 chat = "/kill @e[type=shulker]"

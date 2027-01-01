@@ -338,6 +338,39 @@ pub(crate) fn tick_moving_pistons(game: &mut GameState) {
     enqueue_edits(game, &remesh);
 }
 
+fn push_by_shulkers(game: &mut GameState) {
+    // A passenger moves with its vehicle.
+    if !game.position_set || game.riding_vehicle_id.is_some() {
+        return;
+    }
+    let pushes: Vec<_> = game
+        .entity_store
+        .living
+        .values()
+        .filter(|e| e.entity_type == EntityKind::Shulker)
+        .filter_map(|e| e.shulker.lid_push(crate::entity::standing_box(e)))
+        .collect();
+    if pushes.is_empty() {
+        return;
+    }
+    let extra_boxes = game.collidable_player_boxes();
+    let world = crate::physics::collision::CollisionWorld::with_block_entities(
+        &game.chunk_store,
+        game.block_registry.block_state_table(),
+        &game.block_entity_anim,
+    )
+    .with_extra_boxes(&extra_boxes);
+    for (area, delta) in pushes {
+        movement::push_by_shulker(
+            &mut game.player,
+            world,
+            game.block_registry.tags(),
+            &area,
+            delta,
+        );
+    }
+}
+
 /// Marks edited sections for remeshing as recompiles, ungated by visibility.
 fn enqueue_edits(game: &mut GameState, sections: &[(crate::position::ChunkPos, i32)]) {
     for &(col, si) in sections {
@@ -4626,6 +4659,7 @@ impl AppCore {
                 crate::entity::dimensions::EntityDimensions::eye_height(*kinds.get(&id)?);
             Some(**positions.get(&id)? + glam::DVec3::Y * f64::from(eye_height))
         });
+        push_by_shulkers(game);
     }
 
     /// Vanilla `GameRenderer.tickFov`'s target.

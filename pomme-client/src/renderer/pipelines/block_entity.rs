@@ -357,7 +357,8 @@ const TRAPPED_CHEST_TEXTURES: &[&[ResourceId]] = chest_textures!("trapped");
 const ENDER_CHEST_TEXTURES: &[&[ResourceId]] =
     &[&[resource_id!("minecraft:textures/entity/chest/ender.png")]];
 
-const SHULKER_TEXTURES: &[&[ResourceId]] = &[
+/// By dye id, then undyed.
+pub(super) const SHULKER_TEXTURES: &[&[ResourceId]] = &[
     &[resource_id!(
         "minecraft:textures/entity/shulker/shulker_white.png"
     )],
@@ -665,7 +666,7 @@ fn base_kind_definitions() -> Vec<KindDef> {
         },
         KindDef {
             kind: BlockEntityKind::ShulkerBox,
-            models: vec![block_entity_model::bake_shulker_box_model()],
+            models: vec![crate::renderer::entity_model::bake_shulker_box_model()],
             tex_variants: SHULKER_TEXTURES,
             tex_size: 64,
         },
