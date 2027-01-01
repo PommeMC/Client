@@ -7,20 +7,20 @@ use std::sync::{Arc, OnceLock, PoisonError, RwLock, RwLockReadGuard};
 use pomme_block::BlockState;
 use pomme_item::ItemStackData;
 use pomme_item::components::{
-    BannerPatterns, CustomModelData, DyeColor, DyedColor, FireworkExplosion, ItemModel,
-    PotDecorations, PotionContents,
+    BannerPatterns, CustomModelData, DyedColor, FireworkExplosion, ItemModel, PotDecorations,
+    PotionContents,
 };
 use pomme_registry::builtin::{ItemKind, MobEffect, Potion};
 use pomme_registry::{Identifier, Registry};
 use serde::{Deserialize, Serialize};
 
-use super::item_model::{ItemContext, ItemModelTree, ResolvedItem};
+use super::item_model::{ItemContext, ItemModelTree, ResolvedItem, Special};
 
 const BLOCK_CACHE_FILE: &str = "block_cache_v5.json";
 
 use super::block_state_table::BlockStateTable;
 use super::json_bundle::JsonBundle;
-use super::model::{BakedModel, WeightedModels};
+use super::model::{BakedModel, TextureId, WeightedModels};
 use super::{BlockTags, model};
 use crate::net::registry_holder::RegistryHolder;
 use crate::world::block_entity::banner_pattern_assets;
@@ -114,7 +114,7 @@ pub struct BlockRenderAssets {
     item_trees: HashMap<String, ItemModelTree>,
     item_bundle_selections: std::collections::HashSet<String>,
     default_grass_color: u32,
-    banner_textures: Vec<String>,
+    banner_textures: Vec<TextureId>,
     /// The server's banner pattern `asset_id`s, by protocol id.
     banner_assets: RwLock<Vec<Identifier>>,
 }
@@ -220,12 +220,6 @@ impl LoadProgress {
 /// The item definition `stack` draws with (vanilla
 /// `ItemModelResolver.appendItemLayers`): its `item_model` component's id,
 /// and none, so nothing drawn, when the component is removed.
-/// The colour the `minecraft:banner` renderer of `stack`'s item definition
-/// names.
-pub fn banner_item_color(stack: &ItemStackData) -> Option<DyeColor> {
-    DyeColor::from_name(item_definition(stack)?.strip_suffix("_banner")?)
-}
-
 pub fn item_definition(stack: &ItemStackData) -> Option<String> {
     stack
         .component::<ItemModel>()
@@ -322,11 +316,6 @@ impl BlockRenderAssets {
         model::item_mesh_variant(plain, name).map(Cow::Owned)
     }
 
-    /// The mesh and display model `stack` draws with in `context`: its item
-    /// definition's tree evaluated for it (vanilla
-    /// `ItemModelResolver.appendItemLayers`), the missing model for a
-    /// definition no pack has (`ModelManager.getItemModel`), and none when it
-    /// draws nothing.
     pub fn set_banner_assets(&self, assets: Vec<Identifier>) {
         *self
             .banner_assets
@@ -340,6 +329,11 @@ impl BlockRenderAssets {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// The mesh and display model `stack` draws with in `context`: its item
+    /// definition's tree evaluated for it (vanilla
+    /// `ItemModelResolver.appendItemLayers`), the missing model for a
+    /// definition no pack has (`ModelManager.getItemModel`), and none when it
+    /// draws nothing.
     pub fn resolve_item(
         &self,
         stack: &ItemStackData,
@@ -351,16 +345,14 @@ impl BlockRenderAssets {
         };
         let mut resolved = tree.resolve(stack, context)?;
         // Every colour's banner draws the one banner mesh, in its layers.
-        if resolved.special
-            && let Some(base) = banner_item_color(stack)
-        {
+        if let Some(Special::Banner(base)) = resolved.special {
             let patterns = stack.component::<BannerPatterns>();
             let assets = self.banner_assets();
             resolved.model = model::banner_item_key(base, &patterns.unwrap_or_default(), &assets);
         }
         // A special renderer Pomme draws as its flat sprite is placed as one,
         // not by a `base` posed for the renderer's model.
-        if resolved.special && !self.has_item_mesh(&resolved.model) {
+        if resolved.special.is_some() && !self.has_item_mesh(&resolved.model) {
             resolved.display = None;
         }
         if stack.kind == ItemKind::DecoratedPot
@@ -574,7 +566,7 @@ impl BlockRenderAssets {
             models.flat_map(|model| model.quads.iter().map(|quad| quad.texture.name()));
         let pot_patterns = model::POT_PATTERN_TEXTURES.iter().map(String::as_str);
 
-        let banner_patterns = self.banner_textures.iter().map(String::as_str);
+        let banner_patterns = self.banner_textures.iter().map(|texture| texture.name());
 
         face_textures
             .chain(quad_textures)

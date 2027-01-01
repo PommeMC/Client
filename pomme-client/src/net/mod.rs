@@ -163,7 +163,7 @@ pub enum NetworkEvent {
     BlockTags {
         tags: Vec<(String, Vec<i32>)>,
     },
-    /// The `minecraft:banner_pattern` tags, by the registry's ids.
+    /// By the registry's ids.
     BannerPatternTags(HashMap<String, Vec<usize>>),
     BiomeColors {
         colors: std::collections::HashMap<u32, crate::renderer::chunk::mesher::BiomeClimate>,

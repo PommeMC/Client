@@ -15,7 +15,6 @@ use crate::app::input::KeyBindings;
 use crate::chat_component::{
     Argument, ClickEvent, Component, HoverEvent, ResolvedStyle, list_elements, normalize_identifier,
 };
-use crate::lang;
 use crate::net::commands::{
     CommandParse, CommandTokenKind, CommandTokenRange, CommandTree, SyntaxError,
     UnattendedCommandCheck, UsageLine,
@@ -31,7 +30,10 @@ use crate::ui::text::{
 use crate::ui::text_edit::{
     SystemClipboard, TextFieldState, TextInputEvent, truncate_to_utf16, utf16_len,
 };
-use crate::world::block_entity::BANNER_PATTERN_REGISTRY;
+use crate::world::block_entity::{
+    BANNER_PATTERN_REGISTRY, banner_layer_description, banner_pattern_entry_key,
+    banner_pattern_translation_key,
+};
 
 const MAX_MESSAGES: usize = 100;
 const CHAT_X: f32 = 4.0;
@@ -2722,7 +2724,6 @@ fn item_tooltip_lines_with_bindings(
     lines
 }
 
-/// `BannerPatternLayers.Layer.description`.
 // TODO: a hovered chat item's server pattern, read here off its id.
 fn banner_layer_tooltip_line(
     layer: &serde_json::Value,
@@ -2733,16 +2734,11 @@ fn banner_layer_tooltip_line(
         Some(id) => registries
             .and_then(|registries| registries.get(&BANNER_PATTERN_REGISTRY.into()))
             .and_then(|registry| registry.map.get(&Identifier::new(id)))
-            .and_then(|entry| entry.string("translation_key"))
-            .map(|key| key.to_string())
-            .unwrap_or_else(|| {
-                let (namespace, path) = id.split_once(':').unwrap_or(("minecraft", id));
-                format!("block.{namespace}.banner.{path}")
-            }),
+            .and_then(banner_pattern_entry_key)
+            .unwrap_or_else(|| banner_pattern_translation_key(&Identifier::new(id))),
         None => pattern.get("translation_key")?.as_str()?.to_owned(),
     };
-    let key = format!("{key}.{}", layer.get("color")?.as_str()?);
-    let text = lang::translate(&key).map_or_else(|| key.clone(), str::to_owned);
+    let text = banner_layer_description(&key, layer.get("color")?.as_str()?);
     Some(TooltipLine::new(text, common::rgb(0xAAAAAA)))
 }
 

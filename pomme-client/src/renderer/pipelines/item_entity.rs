@@ -11,7 +11,7 @@ use crate::renderer::pipelines::entity_renderer::NO_OVERLAY;
 use crate::renderer::pipelines::lightmap::Lightmap;
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, rhi, shader, util};
 use crate::world::block::model::{
-    BakedModel, BakedQuad, Direction, TextureId, direction_from_positions,
+    BakedModel, BakedQuad, Direction, TextureId, direction_from_positions, is_item_variant,
 };
 
 /// Item-only vertex format. Vanilla's ENTITY item format keeps UV0 as floats
@@ -506,6 +506,9 @@ impl ItemPipelineShared {
     }
 }
 
+/// The most item variants (`is_item_variant`) kept built between frames.
+const MAX_VARIANT_MESHES: usize = 1024;
+
 pub struct ItemEntityPipeline {
     /// Vanilla `ITEM_CUTOUT`: alpha-tested, no blending.
     cutout: rhi::backend::RenderPipeline,
@@ -515,6 +518,7 @@ pub struct ItemEntityPipeline {
     outline: rhi::backend::RenderPipeline,
     shared: ItemPipelineShared,
     meshes: HashMap<String, MeshEntry>,
+    variant_count: usize,
     /// The last `draw`'s glowing copies.
     outline_runs: Vec<Run>,
 }
@@ -535,6 +539,7 @@ impl ItemEntityPipeline {
             outline: create_outline_pipeline(device, shared.pipeline_layout),
             shared,
             meshes: HashMap::new(),
+            variant_count: 0,
             outline_runs: Vec::new(),
         }
     }
@@ -559,6 +564,7 @@ impl ItemEntityPipeline {
             rhi::BufferUsages::VERTEX,
         );
         let (bounds_min, bounds_max) = mesh_bounds(vertices);
+        self.variant_count += usize::from(is_item_variant(name));
         self.meshes.insert(
             name.to_string(),
             MeshEntry {
@@ -760,6 +766,21 @@ impl ItemEntityPipeline {
         for (_, entry) in self.meshes.drain() {
             entry.buffer.destroy(device);
         }
+        self.variant_count = 0;
+    }
+
+    /// Frees the item variants' meshes once there are too many: a server can
+    /// send any number of distinct banners. The ones still drawn are built
+    /// again next frame.
+    pub fn trim_variants(&mut self, device: &rhi::backend::Device) {
+        if self.variant_count <= MAX_VARIANT_MESHES {
+            return;
+        }
+        device.wait_idle();
+        for (_, entry) in self.meshes.extract_if(|name, _| is_item_variant(name)) {
+            entry.buffer.destroy(device);
+        }
+        self.variant_count = 0;
     }
 
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
@@ -1152,7 +1173,7 @@ fn create_pipeline_impl(
             // equality case matters where generated front/back planes meet
             // their per-pixel extrusion walls at the exact same depth.
             depth: Some(rhi::DepthState::WRITE),
-            blend: blend.then_some(rhi::BlendState::OVER_REPLACE_ALPHA),
+            blend: blend.then_some(rhi::BlendState::TRANSLUCENT),
             ..rhi::RenderPipelineDesc::new(
                 "item entity",
                 vertex_shader,

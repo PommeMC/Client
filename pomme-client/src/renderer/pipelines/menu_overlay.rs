@@ -2686,7 +2686,8 @@ pub enum SpriteId {
     LocatorDotDefault2,
     LocatorDotDefault3,
     LocatorDotBowtie,
-    LocatorDotMissing,
+    /// Stands in for a sprite the server names and no pack has.
+    Missing,
     LocatorArrowUp0,
     LocatorArrowUp1,
     LocatorArrowDown0,
@@ -2738,7 +2739,6 @@ pub enum SpriteId {
     LoomPatternSlot,
     /// `entity/banner/banner_base`, the flag under its patterns.
     BannerFlag,
-    /// A banner pattern's texture, by its `asset_id`.
     BannerPattern(TextureId),
     VillagerBackground,
     VillagerOutOfStock,
@@ -4658,14 +4658,7 @@ fn build_sprite_atlas(
         }
     }
 
-    // Placeholder for unknown waypoint styles (vanilla shows missingno).
-    images.push((
-        SpriteId::LocatorDotMissing,
-        vec![255, 0, 255, 255],
-        1,
-        1,
-        0.0,
-    ));
+    images.push((SpriteId::Missing, vec![255, 0, 255, 255], 1, 1, 0.0));
 
     // Container backgrounds live in a 256x256 atlas; crop out the used region
     // from texel `src` (vanilla's blit `u`, `v`).

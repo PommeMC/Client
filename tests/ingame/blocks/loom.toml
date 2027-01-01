@@ -70,7 +70,7 @@ screenshot = "empty"
 
 # The blue banner's tooltip.
 [[step]]
-cursor = [302, 238]
+cursor = [302, 242]
 
 [[step]]
 wait_ms = 500
@@ -96,7 +96,7 @@ expect = { slot = 1, item = "red_dye" }
 
 # The first pattern, at GUI scale 2.
 [[step]]
-cursor = [299, 108]
+cursor = [299, 112]
 
 [[step]]
 wait_ms = 500
@@ -105,7 +105,7 @@ wait_ms = 500
 screenshot = "hovered"
 
 [[step]]
-cursor = [299, 108]
+cursor = [299, 112]
 
 [[step]]
 mouse_down = "left"
@@ -192,7 +192,7 @@ click = { slot = 4, op = "pickup_left" }
 click = { slot = 0, op = "pickup_left" }
 
 [[step]]
-cursor = [299, 108]
+cursor = [299, 112]
 
 [[step]]
 scroll = -4

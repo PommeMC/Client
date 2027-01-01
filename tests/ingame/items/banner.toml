@@ -1,4 +1,5 @@
-# A patterned banner held in both hands and in an item frame.
+# A patterned banner in hand, a plain one in the offhand, one in an item frame
+# and one with a soft-edged pattern in the hotbar.
 min_version = "1.20.5"
 
 [[step]]
@@ -30,7 +31,16 @@ chat = "/item replace entity @s weapon.mainhand with minecraft:blue_banner[banne
 chat = "/item replace entity @s weapon.offhand with minecraft:white_banner"
 
 [[step]]
+chat = "/item replace entity @s hotbar.1 with minecraft:yellow_banner[banner_patterns=[{pattern:\"minecraft:gradient\",color:\"blue\"}]]"
+
+[[step]]
 expect = { slot = 45, item = "white_banner" }
+
+[[step]]
+expect = { slot = 37, item = "yellow_banner", components = ["banner_patterns"] }
+
+[[step]]
+expect = { entity = "item_frame", item = "blue_banner" }
 
 [[step]]
 wait_ms = 2000

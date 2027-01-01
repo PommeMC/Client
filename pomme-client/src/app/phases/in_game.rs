@@ -309,7 +309,7 @@ pub struct GameState {
     pub recipe_book: crate::recipe::RecipeBookState,
     /// The painting variants `#minecraft:placeable` lists, by registry id.
     pub placeable_paintings: Vec<i32>,
-    /// The `minecraft:banner_pattern` tags, by the registry's ids.
+    /// By the registry's ids.
     pub banner_pattern_tags: HashMap<String, Vec<usize>>,
     pub recipe_book_ui: crate::ui::recipe_book::RecipeBookUiState,
     pub chat: ChatState,

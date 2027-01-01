@@ -14,22 +14,26 @@ use pomme_registry::{DataRegistry, DataRegistryKey, Holder, HolderSet, Identifie
 
 use super::common::push_tooltip;
 use super::container::{
-    ContainerInput, ContainerResult, DragState, Panel, SlotCtx, gesture_result, push_cursor_stack,
-    push_panel,
+    ContainerInput, ContainerResult, DragState, GridScroll, Panel, ScrollGrid, SlotCtx,
+    gesture_result, push_cursor_stack, push_panel,
 };
-use crate::lang;
 use crate::net::registry_holder::RegistryHolder;
+use crate::player::inventory::item_resource_name;
 use crate::player::menu_click::{ContainerKind, LOOM_RESULT_SLOT};
+use crate::renderer::pipelines::block_entity::BANNER_PATTERN_BASE;
 use crate::renderer::pipelines::entity_renderer::dye_color_tint;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
 use crate::world::block::model::TextureId;
-use crate::world::block::render_assets::banner_item_color;
-use crate::world::block_entity::{BANNER_PATTERN_REGISTRY, banner_pattern_assets};
+use crate::world::block_entity::{
+    BANNER_PATTERN_REGISTRY, banner_layer_asset, banner_layer_description, banner_pattern_asset,
+    banner_pattern_assets, banner_pattern_entry_key, banner_pattern_translation_key,
+};
 
 const NO_ITEM_REQUIRED: &str = "minecraft:no_item_required";
-/// `data/minecraft/tags/banner_pattern/no_item_required.json`, for servers
-/// before 1.20.5, which sync no pattern registry to read their tags by.
-const NO_ITEM_REQUIRED_PATTERNS: [&str; 32] = [
+/// 1.20.1's `BannerPatternTags.NO_ITEM_REQUIRED`, for servers before 1.20.5,
+/// which sync no pattern registry to read their tags by. The server takes a
+/// pick by its place in this list, which later versions reordered.
+const NO_ITEM_REQUIRED_PATTERNS: [&str; 34] = [
     "square_bottom_left",
     "square_bottom_right",
     "square_top_left",
@@ -60,22 +64,20 @@ const NO_ITEM_REQUIRED_PATTERNS: [&str; 32] = [
     "half_vertical_right",
     "half_horizontal_bottom",
     "border",
+    "curly_border",
     "gradient",
     "gradient_up",
+    "bricks",
 ];
 /// `BannerPatternLayers` a banner takes from a loom.
 const MAX_PATTERNS: usize = 6;
-const COLUMNS: usize = 4;
-const ROWS: usize = 4;
-/// The top left of the pattern buttons.
-const PATTERNS_ORIGIN: (f32, f32) = (60.0, 13.0);
-const PATTERN_SIZE: f32 = 14.0;
-const SCROLLER: [f32; 4] = [119.0, 13.0, 12.0, 15.0];
-const SCROLLER_TRACK: [f32; 4] = [119.0, 13.0, 12.0, 56.0];
-/// Where `mouseClicked` takes hold of the scroller.
-const SCROLL_GRAB: [f32; 4] = [119.0, 9.0, 12.0, 56.0];
-const SCROLL_HEIGHT: f32 = 56.0;
-/// The banner preview, the flag's front face.
+const PATTERNS: ScrollGrid = ScrollGrid {
+    origin: (60.0, 13.0),
+    cell: (14.0, 14.0),
+    rows: 4,
+    scroller_y: 13.0,
+    track_height: 56.0,
+};
 const PREVIEW: [f32; 4] = [141.0, 8.0, 20.0, 40.0];
 /// The slots' positions (`LoomMenu`'s banner, dye, pattern and result).
 const SLOTS: [(f32, f32); 4] = [(13.0, 26.0), (33.0, 26.0), (23.0, 45.0), (143.0, 57.0)];
@@ -86,15 +88,12 @@ const EMPTY_SLOTS: [Option<SpriteId>; 4] = [
     None,
 ];
 
-/// What the server says about banner patterns.
 #[derive(Clone, Copy)]
 pub struct PatternSource<'a> {
     pub registries: &'a RegistryHolder,
-    /// The `minecraft:banner_pattern` tags, by the registry's ids.
     pub tags: &'a HashMap<String, Vec<usize>>,
 }
 
-/// A pattern the loom offers.
 #[derive(Clone, Debug, PartialEq)]
 struct LoomPattern {
     holder: Holder<BannerPatternKind, DirectBannerPattern>,
@@ -106,16 +105,17 @@ impl LoomPattern {
     /// The vanilla pattern `name`, for a server that syncs no registry.
     fn vanilla(name: &str) -> Option<Self> {
         let index = vanilla_index(name)?;
+        let asset = Identifier::new(name);
         Some(Self {
             holder: Holder::Reference(BannerPatternKind::new_raw(index as u32)),
-            asset: Identifier::new(name),
-            translation_key: format!("block.minecraft.banner.{name}"),
+            translation_key: banner_pattern_translation_key(&asset),
+            asset,
         })
     }
 }
 
 fn pattern_sprite(asset: &Identifier) -> SpriteId {
-    SpriteId::BannerPattern(TextureId::intern(&asset.to_string()))
+    TextureId::get(&asset.to_string()).map_or(SpriteId::Missing, SpriteId::BannerPattern)
 }
 
 fn vanilla_index(name: &str) -> Option<usize> {
@@ -124,20 +124,17 @@ fn vanilla_index(name: &str) -> Option<usize> {
         .position(|key| key.clone().into_ident().path() == name)
 }
 
-/// The patterns of the vanilla tag `key`.
 fn vanilla_tag(key: &Identifier) -> Vec<LoomPattern> {
-    let names: &[&str] = match key.path() {
-        "no_item_required" => &NO_ITEM_REQUIRED_PATTERNS,
-        "pattern_item/bordure_indented" => &["curly_border"],
-        "pattern_item/field_masoned" => &["bricks"],
-        path => match path.strip_prefix("pattern_item/") {
-            Some(name) => return LoomPattern::vanilla(name).into_iter().collect(),
-            None => &[],
-        },
-    };
-    names
-        .iter()
-        .filter_map(|name| LoomPattern::vanilla(name))
+    if key.path() == "no_item_required" {
+        return NO_ITEM_REQUIRED_PATTERNS
+            .into_iter()
+            .filter_map(LoomPattern::vanilla)
+            .collect();
+    }
+    let item_pattern = key.path().strip_prefix("pattern_item/");
+    item_pattern
+        .and_then(LoomPattern::vanilla)
+        .into_iter()
         .collect()
 }
 
@@ -182,15 +179,8 @@ fn selectable_patterns(pattern_item: &ItemStack, source: PatternSource) -> Vec<L
             let (_, nbt) = registry.map.get_index(id)?;
             Some(LoomPattern {
                 holder: Holder::Reference(BannerPatternKind::new_raw(id as u32)),
-                asset: Identifier::new(
-                    nbt.string("asset_id")
-                        .map(|asset| asset.to_string())
-                        .unwrap_or_default(),
-                ),
-                translation_key: nbt
-                    .string("translation_key")
-                    .map(|key| key.to_string())
-                    .unwrap_or_default(),
+                asset: banner_pattern_asset(nbt),
+                translation_key: banner_pattern_entry_key(nbt).unwrap_or_default(),
             })
         })
         .collect()
@@ -203,22 +193,29 @@ fn banner_layers(stack: &ItemStack) -> Vec<BannerPatternLayer> {
         .layers
 }
 
+fn is_full(banner: &ItemStack) -> bool {
+    banner_layers(banner).len() >= MAX_PATTERNS
+}
+
+/// `BannerItem.getColor`.
+fn banner_color(stack: &ItemStack) -> Option<DyeColor> {
+    let name = item_resource_name(stack.as_present()?.kind);
+    DyeColor::from_name(name.strip_suffix("_banner")?)
+}
+
 fn dye_of(stack: &ItemStack) -> DyeColor {
     stack
         .component::<Dye>()
         .map_or(DyeColor::White, |dye| dye.color)
 }
 
-/// What the screen and the menu keep between frames.
 #[derive(Default)]
 pub struct LoomState {
     /// `LoomMenu.selectablePatterns`.
     selectable: Vec<LoomPattern>,
     /// `LoomScreen.displayPatterns`.
     display: bool,
-    scroll_offs: f32,
-    start_row: usize,
-    scrolling: bool,
+    scroll: GridScroll,
     /// The banner, dye and pattern stacks the screen last saw.
     seen: [ItemStack; 3],
     /// Each pattern's `asset_id`, by protocol id, for the preview's layers.
@@ -226,14 +223,6 @@ pub struct LoomState {
 }
 
 impl LoomState {
-    fn total_rows(&self) -> usize {
-        self.selectable.len().div_ceil(COLUMNS)
-    }
-
-    fn offscreen_rows(&self) -> usize {
-        self.total_rows().saturating_sub(ROWS)
-    }
-
     /// Slot `index` just set, as its listeners run: `LoomMenu.slotsChanged`
     /// for an input, then `LoomScreen.containerChanged`.
     pub fn slot_set(
@@ -276,44 +265,13 @@ impl LoomState {
             Some(0)
         } else {
             kept.and_then(|kept| self.selectable.iter().position(|p| p == kept))
-        };
+        }
+        .filter(|_| !is_full(&slots[0]));
         *selected = chosen.map_or(-1, |index| index as i16);
         match chosen {
-            Some(index) if banner_layers(&slots[0]).len() < MAX_PATTERNS => {
-                self.set_up_result(index, slots);
-            }
-            Some(_) => {
-                *selected = -1;
-                slots[LOOM_RESULT_SLOT] = ItemStack::Empty;
-            }
+            Some(index) => set_up_result(&self.selectable[index], slots),
             None => slots[LOOM_RESULT_SLOT] = ItemStack::Empty,
         }
-    }
-
-    /// `LoomMenu.setupResultSlot`.
-    fn set_up_result(&self, pattern: usize, slots: &mut [ItemStack]) {
-        let (Some(banner), false) = (slots[0].as_present(), slots[1].is_empty()) else {
-            slots[LOOM_RESULT_SLOT] = ItemStack::Empty;
-            return;
-        };
-        let mut layers = banner_layers(&slots[0]);
-        layers.push(BannerPatternLayer {
-            pattern: self.selectable[pattern].holder.clone(),
-            color: dye_of(&slots[1]),
-        });
-        let mut one = banner.clone();
-        one.count = 1;
-        slots[LOOM_RESULT_SLOT] = ItemStack::Present(one.with(&BannerPatterns { layers }));
-    }
-
-    /// `LoomMenu.clickMenuButton`.
-    fn click_menu_button(&self, index: usize, slots: &mut [ItemStack], selected: &mut i16) -> bool {
-        if index >= self.selectable.len() {
-            return false;
-        }
-        *selected = index as i16;
-        self.set_up_result(index, slots);
-        true
     }
 
     fn container_changed(&mut self, slots: &[ItemStack]) {
@@ -321,31 +279,45 @@ impl LoomState {
         if inputs != self.seen.each_ref() {
             self.display = !inputs[0].is_empty()
                 && !inputs[1].is_empty()
-                && banner_layers(inputs[0]).len() < MAX_PATTERNS
+                && !is_full(inputs[0])
                 && !self.selectable.is_empty();
             self.seen = inputs.map(ItemStack::clone);
         }
-        if self.start_row >= self.total_rows() {
-            self.start_row = 0;
-            self.scroll_offs = 0.0;
+        if self.scroll.first() >= self.selectable.len() {
+            self.scroll.reset();
         }
-    }
-
-    fn scrolled_to(&mut self, scroll_offs: f32) {
-        self.scroll_offs = scroll_offs.clamp(0.0, 1.0);
-        self.start_row = (self.scroll_offs * self.offscreen_rows() as f32 + 0.5) as usize;
     }
 }
 
-/// The GUI-unit `[x, y, w, h]` of the pattern button `pos` places from the
-/// first shown.
-fn pattern_cell(pos: usize) -> [f32; 4] {
-    [
-        PATTERNS_ORIGIN.0 + (pos % COLUMNS) as f32 * PATTERN_SIZE,
-        PATTERNS_ORIGIN.1 + (pos / COLUMNS) as f32 * PATTERN_SIZE,
-        PATTERN_SIZE,
-        PATTERN_SIZE,
-    ]
+/// `LoomMenu.setupResultSlot`.
+fn set_up_result(pattern: &LoomPattern, slots: &mut [ItemStack]) {
+    let (Some(banner), false) = (slots[0].as_present(), slots[1].is_empty()) else {
+        slots[LOOM_RESULT_SLOT] = ItemStack::Empty;
+        return;
+    };
+    let mut layers = banner_layers(&slots[0]);
+    layers.push(BannerPatternLayer {
+        pattern: pattern.holder.clone(),
+        color: dye_of(&slots[1]),
+    });
+    let mut one = banner.clone();
+    one.count = 1;
+    slots[LOOM_RESULT_SLOT] = ItemStack::Present(one.with(&BannerPatterns { layers }));
+}
+
+/// `LoomMenu.clickMenuButton`.
+fn click_menu_button(
+    selectable: &[LoomPattern],
+    index: usize,
+    slots: &mut [ItemStack],
+    selected: &mut i16,
+) -> bool {
+    let Some(pattern) = selectable.get(index) else {
+        return false;
+    };
+    *selected = index as i16;
+    set_up_result(pattern, slots);
+    true
 }
 
 /// The part of a banner texture from `u` to 21 and 1 to 41 of 64, drawn over
@@ -353,12 +325,12 @@ fn pattern_cell(pos: usize) -> [f32; 4] {
 fn push_flag(
     elements: &mut Vec<MenuElement>,
     panel: &Panel,
-    [x, y, w, h]: [f32; 4],
+    rect: [f32; 4],
     sprite: SpriteId,
     u: f32,
     tint: [f32; 4],
 ) {
-    let [x, y, w, h] = panel.rect([x, y, w, h]);
+    let [x, y, w, h] = panel.rect(rect);
     elements.push(MenuElement::SubImage {
         x,
         y,
@@ -378,7 +350,7 @@ fn push_preview(
     result: &ItemStack,
     assets: &[Identifier],
 ) {
-    let Some(base) = result.as_present().and_then(banner_item_color) else {
+    let Some(base) = banner_color(result) else {
         return;
     };
     let tint = |color: DyeColor| dye_color_tint(color.id() as u8);
@@ -390,21 +362,19 @@ fn push_preview(
         1.0,
         [1.0; 4],
     );
-    let layers = banner_layers(result);
-    let layers =
-        std::iter::once((Identifier::new("base"), base)).chain(layers.iter().filter_map(|layer| {
-            let asset = match &layer.pattern {
-                Holder::Reference(entry) => assets.get(entry.protocol_id() as usize)?,
-                Holder::Direct(direct) => &direct.asset_id,
-            };
-            Some((asset.clone(), layer.color))
-        }));
+    let pattern_layers = banner_layers(result);
+    let base_asset = Identifier::new(BANNER_PATTERN_BASE);
+    let layers = std::iter::once((&base_asset, base)).chain(
+        pattern_layers
+            .iter()
+            .filter_map(|layer| Some((banner_layer_asset(&layer.pattern, assets)?, layer.color))),
+    );
     for (asset, color) in layers {
         push_flag(
             elements,
             panel,
             PREVIEW,
-            pattern_sprite(&asset),
+            pattern_sprite(asset),
             1.0,
             tint(color),
         );
@@ -440,45 +410,21 @@ pub fn build_loom(
     panel.label(elements, 8.0, 4.0, title);
     panel.inventory_label(elements, 72.0);
 
-    let active = state.display && state.offscreen_rows() > 0;
-
-    // `mouseDragged` and `mouseScrolled`.
-    if active {
-        if state.scrolling && input.cursor_moved {
-            let top = panel.oy + SCROLLER[1] * panel.scale;
-            let height = SCROLL_HEIGHT * panel.scale;
-            let grip = SCROLLER[3] * panel.scale;
-            state.scrolled_to((cursor.1 - top - grip / 2.0) / (height - grip));
-        }
-        if scroll != 0.0 {
-            let rows = state.offscreen_rows() as f32;
-            state.scrolled_to(state.scroll_offs - scroll / rows);
-        }
+    let count = if state.display {
+        state.selectable.len()
+    } else {
+        0
+    };
+    let button = state
+        .scroll
+        .update(&PATTERNS, &panel, cursor, input, scroll, count, |index| {
+            click_menu_button(&state.selectable, index, slots, &mut data[0])
+        });
+    if button.is_some() {
+        state.container_changed(slots);
     }
 
-    // `mouseClicked`, for any mouse button: a picked pattern consumes the
-    // click.
-    let mut button = None;
-    let first = state.start_row * COLUMNS;
-    if state.display && (input.left_pressed || input.right_pressed || input.mouse_pressed) {
-        button = (0..COLUMNS * ROWS)
-            .find(|&pos| {
-                panel.holds(cursor, pattern_cell(pos))
-                    && state.click_menu_button(first + pos, slots, &mut data[0])
-            })
-            .map(|pos| (first + pos) as u32);
-        if button.is_some() {
-            state.container_changed(slots);
-        } else if panel.holds(cursor, SCROLL_GRAB) {
-            state.scrolling = true;
-        }
-    }
-    if input.mouse_released {
-        state.scrolling = false;
-    }
-
-    let has_max = banner_layers(&slots[0]).len() >= MAX_PATTERNS;
-    if has_max {
+    if is_full(&slots[0]) {
         let (x, y) = SLOTS[LOOM_RESULT_SLOT];
         panel.image(elements, SpriteId::LoomError, x - 5.0, y - 5.0, 26.0, 26.0);
     } else {
@@ -486,35 +432,28 @@ pub fn build_loom(
     }
 
     // TODO: the resize and not-allowed cursors over the scroller.
-    let [scroller_x, scroller_y, scroller_w, scroller_h] = SCROLLER;
-    panel.image(
+    state.scroll.push_scroller(
         elements,
-        if active {
-            SpriteId::LoomScroller
-        } else {
-            SpriteId::LoomScrollerDisabled
-        },
-        scroller_x,
-        scroller_y + (41.0 * state.scroll_offs).trunc(),
-        scroller_w,
-        scroller_h,
+        &PATTERNS,
+        &panel,
+        count,
+        [SpriteId::LoomScroller, SpriteId::LoomScrollerDisabled],
     );
 
     let selected = usize::try_from(data[0]).ok();
     let mut tooltip = None;
     if state.display {
-        let first = state.start_row * COLUMNS;
+        let first = state.scroll.first();
         let shown = state.selectable.iter().enumerate().skip(first);
-        for (index, pattern) in shown.take(COLUMNS * ROWS) {
-            let cell = pattern_cell(index - first);
+        for (index, pattern) in shown.take(PATTERNS.shown()) {
+            let cell = PATTERNS.cell(index - first);
             let [x, y, w, h] = cell;
             let sprite = if selected == Some(index) {
                 SpriteId::LoomPatternSelected
             } else if panel.holds(cursor, cell) {
-                tooltip = Some(format!(
-                    "{}.{}",
-                    pattern.translation_key,
-                    dye_of(&slots[1]).name()
+                tooltip = Some(banner_layer_description(
+                    &pattern.translation_key,
+                    dye_of(&slots[1]).name(),
                 ));
                 SpriteId::LoomPatternHighlighted
             } else {
@@ -546,20 +485,14 @@ pub fn build_loom(
 
     push_cursor_stack(elements, cursor, panel.scale, &shown_cursor);
 
-    let pointer = tooltip.is_some() || (active && panel.holds(cursor, SCROLLER_TRACK));
-    if let Some(key) = tooltip {
-        let text = lang::translate(&key).unwrap_or(&key);
-        push_tooltip(elements, cursor, screen_w, screen_h, gs, text);
+    let pointer = tooltip.is_some()
+        || (PATTERNS.offscreen_rows(count) > 0 && PATTERNS.track_holds(&panel, cursor));
+    if let Some(text) = tooltip {
+        push_tooltip(elements, cursor, screen_w, screen_h, gs, &text);
     }
 
     let mut result = if button.is_some() {
-        ContainerResult {
-            clicked_outside: false,
-            ops: Vec::new(),
-            button: None,
-            hovered,
-            pointer: false,
-        }
+        ContainerResult::consumed(hovered)
     } else {
         gesture_result(
             input,
@@ -580,6 +513,7 @@ pub fn build_loom(
 
 #[cfg(test)]
 mod tests {
+    use pomme_item::components::ItemModel;
     use pomme_registry::builtin::ItemKind;
 
     use super::*;
@@ -617,12 +551,35 @@ mod tests {
     fn a_banner_and_dye_offer_the_patterns_needing_no_item() {
         let (state, slots, selected) = loom(ItemStack::Empty);
         assert_eq!(state.selectable.len(), NO_ITEM_REQUIRED_PATTERNS.len());
-        assert_eq!((state.display, state.offscreen_rows()), (true, 4));
+        assert!(state.display);
+        assert_eq!(PATTERNS.offscreen_rows(state.selectable.len()), 5);
         assert_eq!((selected, &slots[3]), (-1, &ItemStack::Empty));
+        // The server takes a pick by its place in the list.
+        let names: Vec<_> = state.selectable[29..]
+            .iter()
+            .map(|p| p.asset.path())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "border",
+                "curly_border",
+                "gradient",
+                "gradient_up",
+                "bricks"
+            ]
+        );
     }
 
-    /// The only pattern of a pattern item is picked, and its layer goes on a
-    /// single banner in the dye's colour.
+    #[test]
+    fn the_preview_takes_the_items_colour() {
+        let custom = stack(ItemKind::RedBanner, 1).with(&ItemModel {
+            id: Identifier::new("pack:flag"),
+        });
+        assert_eq!(banner_color(&custom), Some(DyeColor::Red));
+        assert_eq!(banner_color(&stack(ItemKind::RedDye, 1)), None);
+    }
+
     #[test]
     fn a_pattern_item_picks_its_one_pattern() {
         let (state, slots, selected) = loom(stack(ItemKind::CreeperBannerPattern, 1));
@@ -636,8 +593,10 @@ mod tests {
     #[test]
     fn picking_a_pattern_keeps_it_as_the_inputs_change() {
         let (mut state, mut slots, mut selected) = loom(ItemStack::Empty);
-        assert!(!state.click_menu_button(99, &mut slots, &mut selected));
-        assert!(state.click_menu_button(5, &mut slots, &mut selected));
+        let mut click =
+            |index| click_menu_button(&state.selectable, index, &mut slots, &mut selected);
+        assert!(!click(99));
+        assert!(click(5));
         assert_eq!(banner_layers(&slots[3]).len(), 1);
         slots[1] = stack(ItemKind::BlueDye, 1);
         set_all(&mut state, &mut slots, &mut selected);
@@ -652,7 +611,7 @@ mod tests {
     #[test]
     fn a_full_banner_takes_no_more_patterns() {
         let (mut state, mut slots, mut selected) = loom(ItemStack::Empty);
-        state.click_menu_button(0, &mut slots, &mut selected);
+        click_menu_button(&state.selectable, 0, &mut slots, &mut selected);
         let layer = banner_layers(&slots[3]).remove(0);
         let layers = vec![layer; MAX_PATTERNS];
         slots[0] = slots[0].clone().with(&BannerPatterns { layers });

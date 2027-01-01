@@ -3560,6 +3560,7 @@ impl Renderer {
         let presented =
             self.frames
                 .submit_and_present(encoder, &self.ctx, &self.swapchain, image_index)?;
+        self.item_entity_pipeline.trim_variants(&self.ctx.device);
         if let Some(timer) = &mut self.gpu_timer {
             timer.submitted(frame);
         }
