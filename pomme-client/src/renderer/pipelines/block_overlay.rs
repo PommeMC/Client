@@ -394,7 +394,11 @@ fn create_pipeline(
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::BlockEntityKind;
+
     use super::*;
+    use crate::renderer::chunk::block_lighter::LightLevels;
+    use crate::renderer::pipelines::block_entity::{BlockEntityRenderInfo, crumbling};
 
     #[test]
     fn randomized_model_offset_moves_destroy_overlay_with_bamboo() {
@@ -418,6 +422,37 @@ mod tests {
         assert_eq!(verts.len(), shell.vertices.len());
         let first = Vec3::from_array(shell.vertices[0].position) + Vec3::new(1.0, 2.0, 3.0);
         assert_eq!(verts[0].position, first.to_array());
+    }
+
+    #[test]
+    fn a_statue_cracks_on_its_posed_model() {
+        let info = BlockEntityRenderInfo {
+            pos: BlockPos::new(10, 4, -3),
+            kind: BlockEntityKind::CopperGolemStatue,
+            yaw: 180.0,
+            variant: 0,
+            lid_open: 0.0,
+            light: LightLevels::FULL_BRIGHT,
+            placement: None,
+            banner: None,
+            skull_animation: None,
+            head_skin: None,
+            conduit: None,
+            pot: None,
+        };
+        let anchor = glam::DVec3::new(8.0, 0.0, 0.0);
+        let corner = (info.pos.corner() - anchor).as_vec3();
+        let local: Vec<_> = crumbling(&info, anchor)
+            .iter()
+            .map(|vertex| Vec3::from_array(vertex.position) - corner)
+            .collect();
+        let min = local.iter().copied().reduce(Vec3::min).unwrap();
+        let max = local.iter().copied().reduce(Vec3::max).unwrap();
+        // Arm to arm, feet to antenna, and the nose to the north.
+        let expected_min = Vec3::new(1.0, 0.0, 2.0) / 16.0;
+        let expected_max = Vec3::new(15.0, 24.0, 13.0) / 16.0;
+        assert!(min.abs_diff_eq(expected_min, 0.002), "{min}");
+        assert!(max.abs_diff_eq(expected_max, 0.002), "{max}");
     }
 
     /// Each axis-aligned cube face must project to exactly one crack tile: its

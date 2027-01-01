@@ -15,14 +15,13 @@ use super::{
 /// `CopperGolemStatueBlock.Pose`, in its order.
 pub const STATUE_POSES: [&str; 4] = ["standing", "sitting", "running", "star"];
 
-/// The statue model for each of [`STATUE_POSES`].
-pub fn bake_copper_golem_statue_models() -> Vec<BakedEntityModel> {
-    vec![
-        bake_copper_golem_model(),
-        bake_sitting(),
-        bake_running(),
-        bake_star(),
-    ]
+pub fn bake_copper_golem_statue_model(pose: usize) -> BakedEntityModel {
+    match STATUE_POSES[pose] {
+        "sitting" => bake_sitting(),
+        "running" => bake_running(),
+        "star" => bake_star(),
+        _ => bake_copper_golem_model(),
+    }
 }
 
 /// Vanilla `CopperGolemModel.createSittingPoseBodyLayer`.
