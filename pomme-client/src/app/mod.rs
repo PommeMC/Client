@@ -798,7 +798,7 @@ impl ApplicationHandler for App {
                     self.core.font_sources(),
                     self.core.use_vanilla_block_cache(),
                     &self.core.data_dirs.cache_dir,
-                    self.core.menu.vsync,
+                    self.core.vsync(),
                 ) {
                     Ok(boot) => {
                         window.request_redraw();
