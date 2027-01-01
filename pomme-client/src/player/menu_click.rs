@@ -379,6 +379,9 @@ pub struct BundleClick {
     /// The hovered bundle's slot and selected entry; cleared when the click
     /// resets it (`removeOne`, `toggleSelectedItem(-1)`).
     pub selection: Option<(u16, i32)>,
+    /// The slot a creative quick-move or swap clicked, whose bundle vanilla
+    /// `BundleMouseActions.onSlotClicked` unselects before the click.
+    pub unselected: Option<u16>,
     pub sound: Option<crate::ui::bundle::Sound>,
 }
 
@@ -1423,7 +1426,7 @@ mod bundle_tests {
         let mut cursor = ItemStack::Empty;
         let mut click = BundleClick {
             selection,
-            sound: None,
+            ..Default::default()
         };
         apply_click(
             ContainerKind::Player,

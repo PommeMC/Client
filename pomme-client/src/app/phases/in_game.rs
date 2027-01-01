@@ -1424,7 +1424,7 @@ impl GameState {
                 .bundle_selection
                 .filter(|(m, _, _)| *m == menu)
                 .map(|(_, slot, selected)| (slot, selected)),
-            sound: None,
+            ..Default::default()
         }
     }
 
@@ -2694,6 +2694,26 @@ fn toggle_bundle_selection(
     send_bundle_selection(sender, slot + packet_offset, selected);
 }
 
+/// Vanilla `BundleMouseActions.unselectedBundleItem`, if `slot` holds a bundle.
+fn unselect_bundle(
+    game: &mut GameState,
+    sender: &crate::net::sender::PacketSender,
+    menu: i32,
+    slot: u16,
+    packet_offset: u16,
+) {
+    if is_bundle_slot(game, slot) {
+        toggle_bundle_selection(
+            game,
+            sender,
+            menu,
+            slot,
+            packet_offset,
+            crate::ui::bundle::NO_SELECTION,
+        );
+    }
+}
+
 fn is_bundle_slot(game: &GameState, slot: u16) -> bool {
     game.menu_slots()
         .get(usize::from(slot))
@@ -2739,13 +2759,12 @@ fn bundle_slot_hover(
     scroll: (f32, f32),
     (cursor, sw, sh, gs): ((f32, f32), f32, f32, f32),
 ) -> bool {
-    use crate::ui::bundle::{self, NO_SELECTION};
+    use crate::ui::bundle;
     if let Some((menu, slot, _)) = game.bundle_hovered
         && menu == menu_id
         && Some(slot) != hovered
-        && is_bundle_slot(game, slot)
     {
-        toggle_bundle_selection(game, sender, menu_id, slot, packet_offset, NO_SELECTION);
+        unselect_bundle(game, sender, menu_id, slot, packet_offset);
     }
     game.bundle_hovered = hovered.map(|slot| (menu_id, slot, is_bundle_slot(game, slot)));
 
@@ -5082,16 +5101,7 @@ pub fn update_game(
                 ClickOperation::Swap(click) => click.source_slot,
                 _ => continue,
             };
-            if is_bundle_slot(game, slot) {
-                toggle_bundle_selection(
-                    game,
-                    &connection.packet_tx,
-                    menu_id,
-                    slot,
-                    0,
-                    crate::ui::bundle::NO_SELECTION,
-                );
-            }
+            unselect_bundle(game, &connection.packet_tx, menu_id, slot, 0);
         }
         send_container_clicks(game, connection, &core.audio, ops);
 
@@ -5199,7 +5209,12 @@ pub fn update_game(
             effects,
             &mut bundle,
         );
+        let unselected = bundle.unselected;
         game.finish_bundle_click(0, bundle, &core.audio);
+        if let Some(slot) = unselected {
+            let packet_offset = game.creative_state.bundle_packet_offset();
+            unselect_bundle(game, &connection.packet_tx, 0, slot, packet_offset);
+        }
         if let Some(lines) = effect_tooltip {
             crate::ui::common::push_tooltip_lines(&mut elements, cursor, sw, sh, gs, lines);
         }
