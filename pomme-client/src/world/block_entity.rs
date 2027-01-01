@@ -525,27 +525,13 @@ impl BlockEntities {
 /// warnings and to detect stale block-entity map entries; the subset the BE
 /// pipeline actually draws is [`rendered_kind`].
 pub fn is_block_entity_block(name: &str) -> bool {
-    rendered_kind(name).is_some() // chests, copper chests, shulker boxes
-        || matches!(
+    if synthesized_kind(name).is_some() {
+        return true;
+    }
+    matches!(
         name,
-        // Signs
-        | "oak_sign" | "spruce_sign" | "birch_sign" | "jungle_sign" | "acacia_sign" | "dark_oak_sign"
-        | "mangrove_sign" | "cherry_sign" | "pale_oak_sign" | "bamboo_sign"
-        | "crimson_sign" | "warped_sign"
-        | "oak_wall_sign" | "spruce_wall_sign" | "birch_wall_sign" | "jungle_wall_sign"
-        | "acacia_wall_sign" | "dark_oak_wall_sign" | "mangrove_wall_sign" | "cherry_wall_sign"
-        | "pale_oak_wall_sign" | "bamboo_wall_sign"
-        | "crimson_wall_sign" | "warped_wall_sign"
-        | "oak_hanging_sign" | "spruce_hanging_sign" | "birch_hanging_sign" | "jungle_hanging_sign"
-        | "acacia_hanging_sign" | "dark_oak_hanging_sign" | "mangrove_hanging_sign"
-        | "cherry_hanging_sign" | "pale_oak_hanging_sign" | "bamboo_hanging_sign"
-        | "crimson_hanging_sign" | "warped_hanging_sign"
-        | "oak_wall_hanging_sign" | "spruce_wall_hanging_sign" | "birch_wall_hanging_sign"
-        | "jungle_wall_hanging_sign" | "acacia_wall_hanging_sign" | "dark_oak_wall_hanging_sign"
-        | "mangrove_wall_hanging_sign" | "cherry_wall_hanging_sign" | "pale_oak_wall_hanging_sign"
-        | "bamboo_wall_hanging_sign" | "crimson_wall_hanging_sign" | "warped_wall_hanging_sign"
         // Banners
-        | "white_banner" | "orange_banner" | "magenta_banner" | "light_blue_banner"
+        "white_banner" | "orange_banner" | "magenta_banner" | "light_blue_banner"
         | "yellow_banner" | "lime_banner" | "pink_banner" | "gray_banner"
         | "light_gray_banner" | "cyan_banner" | "purple_banner" | "blue_banner"
         | "brown_banner" | "green_banner" | "red_banner" | "black_banner"
@@ -617,11 +603,11 @@ const DYE_TEXT_COLORS: [u32; 16] = [
 
 const BLACK_DYE: usize = 15;
 
-/// Sign `WoodType` names, in the order the block-entity pipeline lists
-/// its textures.
-pub(crate) const SIGN_WOOD_NAMES: [&str; 12] = [
+/// Sign `WoodType` names. Keep the legacy sign textures first, in their
+/// pipeline order. Poplar has a block model and editor sprites only.
+pub(crate) const SIGN_WOOD_NAMES: [&str; 13] = [
     "oak", "spruce", "birch", "jungle", "acacia", "dark_oak", "mangrove", "cherry", "pale_oak",
-    "bamboo", "crimson", "warped",
+    "bamboo", "crimson", "warped", "poplar",
 ];
 
 /// A sign block's shape, from `SignBlock`'s four subclasses.
@@ -1331,6 +1317,28 @@ mod tests {
             decorated_pot_patterns(&NbtCompound::new(), &registries),
             [None, None, None, None]
         );
+    }
+
+    #[test]
+    fn every_native_sign_has_a_text_transform() {
+        let table = crate::world::block::BlockStateTable::native();
+        for id in 0..table.state_count() {
+            let data = table.block_state_data(table.try_state(id as u32).unwrap());
+            if data.id().ends_with("_sign") {
+                assert!(is_block_entity_block(data.id()), "{}", data.id());
+                let sign = SignBlock::of(data.id(), data.properties()).unwrap();
+                let wood = SIGN_WOOD_NAMES[sign.wood];
+                assert!(data.id().starts_with(wood), "{}", data.id());
+                let y = if data.id().ends_with("_hanging_sign") {
+                    0.625
+                } else if data.id().ends_with("_wall_sign") {
+                    0.1875
+                } else {
+                    0.5
+                };
+                assert_eq!(sign.base_transformation().transform_point3(Vec3::ZERO).y, y);
+            }
+        }
     }
 
     #[test]
