@@ -23,7 +23,7 @@ option = { gui_scale = 2 }
 open_inventory = true
 
 [[step]]
-cursor = [248, 237]
+cursor = [248, 242]
 
 [[step]]
 key_down = { key = "key.keyboard.left.shift" }
