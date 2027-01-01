@@ -697,6 +697,19 @@ impl GameState {
         self.silent_entities.clear();
     }
 
+    fn reset_environment_probe(&mut self) {
+        self.environment_probe = EnvironmentProbe::new(self.resolve_environment());
+    }
+
+    /// Resets what a respawn in the same dimension keeps. Runs after
+    /// `enter_dimension`, whose probe saw the old weather.
+    fn start_new_level(&mut self) {
+        self.clear_entities();
+        self.sky_state.rain_level = 0.0;
+        self.sky_state.thunder_level = 0.0;
+        self.reset_environment_probe();
+    }
+
     /// Resets the level for a new dimension, with a mesh dispatcher for its
     /// shading. The caller clears the old meshes.
     pub fn enter_dimension(
@@ -728,10 +741,7 @@ impl GameState {
         // next tick samples the new level's.
         self.biome_weights = Default::default();
         self.sky_flash_time = 0;
-        // A new `ClientLevel` starts dry; the server resends its weather.
-        self.sky_state.rain_level = 0.0;
-        self.sky_state.thunder_level = 0.0;
-        self.environment_probe = EnvironmentProbe::new(self.resolve_environment());
+        self.reset_environment_probe();
         // The old level's columns stay as its distant terrain; the name
         // still names it until `DimensionName`.
         self.keep_edited_columns();
@@ -2699,7 +2709,7 @@ impl AppCore {
                 }
                 NetworkEvent::DimensionName { name, login } => {
                     if starts_new_level(login, &game.dimension, &name) {
-                        game.clear_entities();
+                        game.start_new_level();
                     }
                     game.dimension = name;
                 }

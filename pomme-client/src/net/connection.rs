@@ -662,9 +662,9 @@ fn extract_biome_climate(
     let mut result = std::collections::HashMap::new();
     if let Some(registry) = biome_registry(holder) {
         for (id, (_, nbt)) in registry.map.iter().enumerate() {
-            let has_precipitation = nbt.byte("has_precipitation").is_none_or(|b| b != 0);
-            let temp = nbt_float(nbt, "temperature").unwrap_or(0.8);
-            let downfall = nbt_float(nbt, "downfall").unwrap_or(0.4);
+            let has_precipitation = nbt_number(nbt, "has_precipitation").is_none_or(|v| v != 0.0);
+            let temp = nbt_number(nbt, "temperature").unwrap_or(0.8);
+            let downfall = nbt_number(nbt, "downfall").unwrap_or(0.4);
 
             let effects = nbt.get("effects").and_then(|v| match v {
                 simdnbt::owned::NbtTag::Compound(c) => Some(c),
@@ -716,12 +716,8 @@ fn extract_biome_climate(
     result
 }
 
-fn nbt_float(nbt: &simdnbt::owned::NbtCompound, key: &str) -> Option<f32> {
-    nbt.get(key).and_then(|v| match v {
-        simdnbt::owned::NbtTag::Float(f) => Some(*f),
-        simdnbt::owned::NbtTag::Double(d) => Some(*d as f32),
-        _ => None,
-    })
+fn nbt_number(nbt: &simdnbt::owned::NbtCompound, key: &str) -> Option<f32> {
+    nbt.get(key).and_then(super::environment_wire::number)
 }
 
 fn nbt_color_from_compound(compound: &simdnbt::owned::NbtCompound, key: &str) -> Option<i32> {
@@ -1187,6 +1183,7 @@ fn friendly_error_reason(err: &ConnectionError) -> String {
 #[cfg(test)]
 mod tests {
     use pomme_protocol::version::NATIVE;
+    use pomme_registry::identifier::Identifier;
 
     use super::*;
 
@@ -1255,8 +1252,6 @@ mod tests {
     /// embedded elements.
     #[test]
     fn filled_biome_entries_carry_their_climate() {
-        use pomme_registry::identifier::Identifier;
-
         let holder = crate::net::known_packs::filled_holder(NATIVE.protocol, "worldgen/biome")
             .expect("biomes fill");
         let climates = extract_biome_climate(&holder);
@@ -1274,6 +1269,28 @@ mod tests {
         assert_eq!(plains.downfall, 0.4);
         assert!(plains.has_precipitation);
         assert!(!climate("minecraft:the_end").has_precipitation);
+    }
+
+    #[test]
+    fn has_precipitation_reads_any_number_and_defaults_to_true() {
+        use simdnbt::owned::{NbtCompound, NbtTag};
+
+        let rains = |tag: Option<NbtTag>| {
+            let mut biome = NbtCompound::new();
+            if let Some(tag) = tag {
+                biome.insert("has_precipitation", tag);
+            }
+            let mut holder = crate::net::registry_holder::RegistryHolder::default();
+            holder.append(
+                Identifier::new("minecraft:worldgen/biome"),
+                vec![(Identifier::new("minecraft:plains"), Some(biome))],
+            );
+            extract_biome_climate(&holder)[&0].has_precipitation
+        };
+        assert!(!rains(Some(NbtTag::Byte(0))));
+        assert!(!rains(Some(NbtTag::Int(0))));
+        assert!(rains(Some(NbtTag::Int(1))));
+        assert!(rains(None));
     }
 
     #[test]

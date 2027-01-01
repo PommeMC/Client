@@ -38,6 +38,38 @@ wait_ms = 2000
 [[step]]
 screenshot = "rain_starting"
 
+# A respawn in the same dimension keeps the level's rain: the server resends
+# none this faint.
+[[step]]
+chat = "/kill @s"
+
+[[step]]
+expect = { player = { health = 0.0 } }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+cursor_to_button = "Respawn"
+
+[[step]]
+mouse_down = "left"
+
+[[step]]
+mouse_up = "left"
+
+[[step]]
+expect = { player = { health = 20.0 } }
+
+[[step]]
+wait_ms = 1000
+
+[[step]]
+expect = { player = { raining = true } }
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 180 0"
+
 [[step]]
 chat = "/tick unfreeze"
 
