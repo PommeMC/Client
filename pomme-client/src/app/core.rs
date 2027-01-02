@@ -5093,15 +5093,13 @@ impl AppCore {
         if let Some(id) = game.interaction.take_charged_hit()
             && !crate::player::is_spectator(game.player.game_mode)
         {
-            // Player.attack only applies knockback when hurtClient reports a
-            // hit.
-            let landed = game.entity_store.living.get(&id).is_some_and(|e| {
-                e.entity_type == EntityKind::Player || crate::entity::is_boat(e.entity_type)
-            }) || game
-                .non_living_store
-                .get(id)
-                .is_some_and(|e| e.hurt_client() || e.kind == EntityKind::EndCrystal);
-            if landed {
+            let target = game
+                .entity_store
+                .living
+                .get(&id)
+                .map(|entity| entity.entity_type)
+                .or_else(|| game.non_living_store.get(id).map(|entity| entity.kind));
+            if target.is_some_and(crate::player::interaction::takes_sprint_hit) {
                 game.player.spend_sprint_on_hit();
             }
         }

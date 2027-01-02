@@ -2097,6 +2097,17 @@ pub fn within_block_interaction_range(
     eye.clamp(corner, corner + 1.0).distance_squared(eye) < range * range
 }
 
+/// Targets that reach knockback in `Player.attack` on the client.
+/// `BlockAttachedEntity.skipAttackInteraction` handles a punch before
+/// knockback, even when the same target reports a hit to a projectile.
+pub(crate) fn takes_sprint_hit(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Player | EntityKind::EndCrystal | EntityKind::ShulkerBullet
+    ) || crate::entity::is_boat(kind)
+        || crate::entity::minecart::is_minecart(kind)
+}
+
 /// Vanilla `Player.getCurrentItemAttackStrengthDelay`, in ticks. Equipment
 /// and enchantment modifiers are applied server-side and arrive in the synced
 /// `ATTACK_SPEED` attribute snapshot.
@@ -3770,6 +3781,28 @@ mod tests {
             use_on("lectern", &book, Some(ItemKind::WrittenBook)).0,
             swung(true)
         );
+    }
+
+    #[test]
+    fn punching_a_hanging_entity_does_not_spend_a_sprint() {
+        for kind in [
+            EntityKind::ItemFrame,
+            EntityKind::GlowItemFrame,
+            EntityKind::Painting,
+            EntityKind::LeashKnot,
+            EntityKind::Cow,
+        ] {
+            assert!(!takes_sprint_hit(kind), "{kind:?}");
+        }
+        for kind in [
+            EntityKind::Player,
+            EntityKind::OakBoat,
+            EntityKind::Minecart,
+            EntityKind::EndCrystal,
+            EntityKind::ShulkerBullet,
+        ] {
+            assert!(takes_sprint_hit(kind), "{kind:?}");
+        }
     }
 
     #[test]
