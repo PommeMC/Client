@@ -31,6 +31,36 @@ impl MoveDelta {
             Self::Stepped(steps) => steps.iter().map(|(delta, _)| *delta).sum(),
         }
     }
+
+    /// `VecDelta.decode`: the positions of the move of an entity at `base`.
+    pub fn decode(&self, base: DVec3) -> PositionPath {
+        match self {
+            Self::Linear(delta) => PositionPath::Linear(moved(base, *delta)),
+            Self::Stepped(steps) if steps.is_empty() => PositionPath::Linear(base),
+            Self::Stepped(steps) => {
+                let mut position = base;
+                let walk = |&(delta, ticks): &(DVec3, u32)| {
+                    position = moved(position, delta);
+                    (position, ticks)
+                };
+                PositionPath::Stepped(steps.iter().map(walk).collect())
+            }
+        }
+    }
+}
+
+/// `VecDeltaCodec.decode`: an axis that moves starts from `base` rounded to
+/// the 4096ths of a block that deltas are sent in.
+fn moved(base: DVec3, delta: DVec3) -> DVec3 {
+    // Java Math.round resolves negative half steps toward positive infinity.
+    let scaled = base * DELTA_STEPS;
+    let floor = scaled.floor();
+    let rounded = DVec3::select(
+        (scaled - floor).cmplt(DVec3::splat(0.5)),
+        floor,
+        floor + 1.0,
+    ) / DELTA_STEPS;
+    DVec3::select(delta.cmpeq(DVec3::ZERO), base, rounded + delta)
 }
 
 /// `PositionPath`: where a position sync puts its entity, at once or through
@@ -372,9 +402,11 @@ fn move_delta(r: &mut Reader, steps: usize) -> DecodeResult<MoveDelta> {
 /// `VecDelta.Stepped.MIN_BYTES_PER_STEP`: a one-byte tick count and three
 /// shorts.
 const MIN_BYTES_PER_STEP: usize = 7;
+/// `VecDeltaCodec.TRUNCATION_STEPS`.
+const DELTA_STEPS: f64 = 4096.0;
 
 fn delta(r: &mut Reader) -> DecodeResult<DVec3> {
-    let mut axis = || Ok(f64::from(r.i16()?) / 4096.0);
+    let mut axis = || Ok(f64::from(r.i16()?) / DELTA_STEPS);
     Ok(DVec3::new(axis()?, axis()?, axis()?))
 }
 
@@ -465,6 +497,20 @@ mod tests {
                 y_head_rot: -180.0,
                 data: 5,
             }
+        );
+    }
+
+    #[test]
+    fn relative_steps_round_only_the_axes_that_move() {
+        let unit = 1.0 / DELTA_STEPS;
+        let base = DVec3::new(-1.5 * unit, 64.123, 1.5 * unit);
+        let delta = MoveDelta::Stepped(vec![(DVec3::X * unit, 1), (DVec3::Z * unit, 2)]);
+        assert_eq!(
+            delta.decode(base),
+            PositionPath::Stepped(vec![
+                (DVec3::new(0.0, base.y, base.z), 1),
+                (DVec3::new(0.0, base.y, 3.0 * unit), 2),
+            ])
         );
     }
 
