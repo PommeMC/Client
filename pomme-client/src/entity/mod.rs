@@ -2419,7 +2419,17 @@ pub struct ItemEntityStore {
     pickups: Vec<PickupAnimation>,
 }
 
+impl ItemEntity {
+    pub fn bounding_box(&self) -> Aabb {
+        Aabb::from_center(self.position.into(), ITEM_HALF_WIDTH, ITEM_HALF_WIDTH)
+    }
+}
+
 impl ItemEntityStore {
+    pub fn boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
+        self.items.values().map(ItemEntity::bounding_box)
+    }
+
     #[cfg(feature = "test-harness")]
     pub fn items(&self) -> impl Iterator<Item = (i32, &ItemEntity)> {
         self.items.iter().map(|(id, item)| (*id, item))
@@ -2683,7 +2693,7 @@ fn tick_item_physics(
         return;
     }
 
-    let aabb = Aabb::from_center(entity.position.into(), ITEM_HALF_WIDTH, ITEM_HALF_WIDTH);
+    let aabb = entity.bounding_box();
     let ctx = CollisionContext::entity(entity.position.y, false, false);
     let (delta, on_ground) = resolve_collision(
         crate::physics::collision::CollisionWorld::new(chunk_store, block_state_table),

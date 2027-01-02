@@ -109,6 +109,7 @@ pub struct EntityUse<'a> {
     pub game_master: bool,
     pub entities: &'a EntityStore,
     pub non_living: &'a crate::entity::non_living::NonLivingStore,
+    pub items: &'a crate::entity::ItemEntityStore,
     /// Every vehicle's passengers.
     pub passengers: &'a HashMap<i32, Vec<i32>>,
     /// Each leashed entity's holder.
@@ -970,6 +971,7 @@ impl InteractionState {
             block_tags: block_registry.tags(),
             entities: entity_use.entities,
             non_living: entity_use.non_living,
+            items: entity_use.items,
             is_spectator: entity_use.is_spectator,
             spectator: entity_use.spectator,
             player_aabb,
@@ -1267,6 +1269,9 @@ impl InteractionState {
         }
         if is_minecart_item(&item) {
             return Some(self.minecart_use_on(world, hit));
+        }
+        if item == "end_crystal" {
+            return Some(self.end_crystal_use_on(world, hit));
         }
         if item == "compass" && target_id == LODESTONE {
             return success;
@@ -3464,6 +3469,7 @@ mod tests {
             block_tags: &block_tags,
             entities: &entities,
             non_living: &non_living,
+            items: &crate::entity::ItemEntityStore::new(),
             is_spectator: &|_| false,
             spectator,
             player_aabb,
@@ -3527,6 +3533,59 @@ mod tests {
         assert_eq!(on("rail"), swung);
         assert_eq!(on("activator_rail"), swung);
         assert_eq!(on("stone"), UseResult::Fail);
+    }
+
+    #[test]
+    fn an_end_crystal_never_passes_the_click_on() {
+        let on = |name| use_on(name, &[], Some(ItemKind::EndCrystal)).0;
+        assert_eq!(on("obsidian"), UseResult::Success { swing: true });
+        assert_eq!(on("bedrock"), UseResult::Success { swing: true });
+        assert_eq!(on("stone"), UseResult::Fail);
+    }
+
+    #[test]
+    fn crystal_placement_checks_two_blocks_for_entities_and_one_for_air() {
+        let hit = BlockHitResult {
+            block_pos: BlockPos::new(1, 64, 1),
+            face: Direction::Up,
+            hit_point: dvec3(1.5, 65.0, 1.5),
+        };
+        let state = InteractionState::new();
+        let place = |world: &PlaceWorld| state.end_crystal_use_on(world, hit);
+        place_world(
+            "obsidian",
+            &EntityStore::new(),
+            &cart_over_the_target(66.5),
+            |world| {
+                assert_eq!(place(world), UseResult::Fail);
+            },
+        );
+        place_world(
+            "obsidian",
+            &EntityStore::new(),
+            &NonLivingStore::new(),
+            |world| {
+                let stone = world.table.find_state("stone", &[]);
+                world.chunks.set_block_state(1, 66, 1, stone, world.table);
+                assert_eq!(place(world), UseResult::Success { swing: true });
+                let mut items = crate::entity::ItemEntityStore::new();
+                items.spawn_item(
+                    1,
+                    uuid::Uuid::nil(),
+                    Position::new(1.5, 65.0, 1.5),
+                    DVec3::ZERO,
+                );
+                assert_eq!(
+                    place(&PlaceWorld {
+                        items: &items,
+                        ..*world
+                    }),
+                    UseResult::Fail
+                );
+                world.chunks.set_block_state(1, 65, 1, stone, world.table);
+                assert_eq!(place(world), UseResult::Fail);
+            },
+        );
     }
 
     #[test]
@@ -3647,6 +3706,7 @@ mod tests {
             block_tags: &block_tags,
             entities,
             non_living,
+            items: &crate::entity::ItemEntityStore::new(),
             is_spectator: &|_| false,
             spectator: false,
             player_aabb: Aabb::new(dvec3(10.0, 64.0, 10.0), dvec3(10.6, 65.8, 10.6)),

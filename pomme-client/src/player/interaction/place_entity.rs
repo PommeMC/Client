@@ -1,8 +1,8 @@
 //! The client's own answer to placing an entity from an item: item frames
 //! (`HangingEntityItem.useOn`), minecarts (`MinecartItem.useOn`), boats
-//! (`BoatItem.use`) and spawn eggs on a fluid (`SpawnEggItem.use`). A
-//! success swings the hand and a failure ends the click; `CONSUME` is a
-//! success without the swing.
+//! (`BoatItem.use`), spawn eggs on a fluid (`SpawnEggItem.use`) and end
+//! crystals (`EndCrystalItem.useOn`). A success swings the hand and a
+//! failure ends the click; `CONSUME` is a success without the swing.
 // TODO: paintings, which pick their variant in `Painting.create`;
 // `mayUseItemAt` (adventure mode's `can_place_on`); the `fixed` flag of a
 // frame's entity data.
@@ -41,6 +41,7 @@ pub(super) struct PlaceWorld<'a> {
     pub block_tags: &'a BlockTags,
     pub entities: &'a EntityStore,
     pub non_living: &'a crate::entity::non_living::NonLivingStore,
+    pub items: &'a crate::entity::ItemEntityStore,
     pub is_spectator: &'a dyn Fn(&LivingEntity) -> bool,
     pub spectator: bool,
     pub player_aabb: Aabb,
@@ -112,6 +113,37 @@ impl InteractionState {
         });
         let survives = !world.blocked(&self.world_border, &pop_box) && supported && !crowded;
         UseResult::Success { swing: survives }
+    }
+
+    /// `EndCrystalItem.useOn`: obsidian and bedrock take a crystal if nothing
+    /// is in the two blocks above. Otherwise the click fails, and isn't passed
+    /// on to the item's use and the other hand.
+    pub(super) fn end_crystal_use_on(&self, world: &PlaceWorld, hit: BlockHitResult) -> UseResult {
+        let base = world.block_id(hit.block_pos);
+        let above = hit.block_pos.relative(Direction::Up);
+        if !matches!(base, "obsidian" | "bedrock") || !world.block_data(above).is_air() {
+            return UseResult::Fail;
+        }
+        let cell = Aabb::block(above.x, above.y, above.z);
+        let space = Aabb::new(cell.min, cell.max + DVec3::Y);
+        let living = (world.entities.living.values())
+            .filter(|entity| !(world.is_spectator)(entity))
+            .map(living_entity_aabb);
+        let crowded = living
+            .chain(world.items.boxes())
+            .chain(world.entities.dragon_parts().map(|(_, _, bounds)| bounds))
+            .chain(world.non_living.entities().map(|(_, entity)| {
+                entity
+                    .bounding_box()
+                    .unwrap_or_else(|| entity.dimensions_box(*entity.position))
+            }))
+            .chain((!world.spectator).then_some(world.player_aabb))
+            .any(|other| other.intersects(&space));
+        if crowded {
+            UseResult::Fail
+        } else {
+            UseResult::Success { swing: true }
+        }
     }
 
     /// `MinecartItem.useOn`: a rail takes the cart, unless under
