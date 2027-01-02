@@ -101,6 +101,12 @@ pub enum GamePacket {
         id: u128,
         action: ResourcePackAction,
     },
+    /// `ServerboundSetBeaconPacket`: the mob effect ids of the confirmed
+    /// powers.
+    SetBeacon {
+        primary: Option<u32>,
+        secondary: Option<u32>,
+    },
     /// `ServerboundSelectTradePacket`: the offer the player picked.
     SelectTrade {
         index: i32,
@@ -326,6 +332,7 @@ impl GamePacket {
             Self::RenameItem { .. } => "rename_item",
             Self::ResourcePack { .. } => "resource_pack",
             Self::SelectTrade { .. } => "select_trade",
+            Self::SetBeacon { .. } => "set_beacon",
             Self::SetCarriedItem { .. } => "set_carried_item",
             Self::SetCreativeModeSlot { .. } => "set_creative_mode_slot",
             Self::SignUpdate { .. } => "sign_update",
@@ -495,6 +502,14 @@ impl GamePacket {
                 write_varint(buf, *action as u32);
             }
             Self::SelectTrade { index } => var_i32(buf, *index),
+            Self::SetBeacon { primary, secondary } => {
+                for effect in [primary, secondary] {
+                    buf.push(u8::from(effect.is_some()));
+                    if let Some(effect) = effect {
+                        write_varint(buf, *effect);
+                    }
+                }
+            }
             Self::SetCarriedItem { slot } => buf.extend(slot.to_be_bytes()),
             // `ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC`, whose patch
             // length-prefixes each component value.
@@ -732,6 +747,10 @@ mod tests {
             GamePacket::ResourcePack {
                 id: UUID,
                 action: ResourcePackAction::FailedReload,
+            },
+            GamePacket::SetBeacon {
+                primary: Some(2),
+                secondary: Some(9),
             },
             GamePacket::SetCarriedItem { slot: 8 },
             GamePacket::SignUpdate {

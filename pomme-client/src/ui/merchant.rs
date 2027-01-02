@@ -7,13 +7,14 @@ use std::time::Instant;
 
 use pomme_item::ItemStack;
 
+use super::chat::TooltipContext;
 use super::common::{
     FONT_SIZE, SLOT_SIZE, hit_test, push_button, push_item_count, push_item_decorations,
     push_item_glyph, push_item_icon_with_owner, push_stack_tooltip, push_tooltip,
 };
 use super::container::{
-    ContainerInput, ContainerResult, DragState, Panel, SlotCtx, gesture_result, push_backdrop,
-    push_cursor_stack,
+    ContainerInput, ContainerResult, DragState, Panel, SlotCtx, WidgetKeys, gesture_result,
+    push_backdrop, push_cursor_stack,
 };
 use super::menu::helpers::{focus_cursor, step_ring};
 use crate::player::inventory::item_resource_name;
@@ -228,26 +229,11 @@ fn can_level_up(level: i32) -> bool {
     (1..5).contains(&level)
 }
 
-/// The keys `Screen.keyPressed` takes for the trade buttons this frame.
-#[derive(Clone, Copy, Default)]
-pub struct Keys {
-    pub tab: bool,
-    /// Shift is held: Tab goes backwards.
-    pub shift: bool,
-    pub up: bool,
-    pub down: bool,
-    pub left: bool,
-    pub right: bool,
-    /// Enter, Space or the keypad's Enter: `AbstractButton.keyPressed`'s
-    /// selection keys.
-    pub select: bool,
-}
-
 /// Where `Screen.keyPressed`'s focus navigation leaves the focus among
 /// `visible` buttons. Tab wraps (the screen clears the focus and goes again);
 /// an arrow stops at the ends; with nothing focused, Tab and Down take the
 /// first button, Shift+Tab and Up the last, and Left and Right the first.
-fn navigate(focused: Option<usize>, visible: usize, keys: Keys) -> Option<usize> {
+fn navigate(focused: Option<usize>, visible: usize, keys: WidgetKeys) -> Option<usize> {
     let last = visible.checked_sub(1)?;
     if keys.tab {
         return Some(step_ring(focused, visible, keys.shift));
@@ -277,12 +263,12 @@ pub fn build_merchant(
     cursor: (f32, f32),
     input: &ContainerInput,
     scroll: f32,
-    keys: Keys,
+    keys: WidgetKeys,
     kind: ContainerKind,
     slots: &[ItemStack],
     title: &str,
     state: &mut MerchantState,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext,
     advanced_tooltips: bool,
     cursor_item: &ItemStack,
     drag: &mut Option<DragState>,
@@ -428,7 +414,7 @@ pub fn build_merchant(
                 elements,
                 offer,
                 gx.floor() - BUTTON_X,
-                registries,
+                tooltip,
                 advanced_tooltips,
                 cursor,
                 (screen_w, screen_h),
@@ -438,13 +424,7 @@ pub fn build_merchant(
     }
 
     let mut container = if select_trade.is_some() {
-        ContainerResult {
-            clicked_outside: false,
-            ops: Vec::new(),
-            button: None,
-            hovered,
-            pointer: false,
-        }
+        ContainerResult::consumed(hovered)
     } else {
         gesture_result(
             input,
@@ -704,7 +684,7 @@ fn button_tooltip(
     elements: &mut Vec<MenuElement>,
     offer: &Offer,
     x: f32,
-    registries: &crate::net::registry_holder::RegistryHolder,
+    tooltip: TooltipContext,
     advanced: bool,
     cursor: (f32, f32),
     screen: (f32, f32),
@@ -721,7 +701,7 @@ fn button_tooltip(
     };
     if let ItemStack::Present(data) = &stack {
         push_stack_tooltip(
-            elements, data, registries, advanced, cursor, screen.0, screen.1, gs,
+            elements, data, tooltip, advanced, cursor, screen.0, screen.1, gs,
         );
     }
 }
@@ -796,8 +776,8 @@ mod tests {
         assert_eq!((min_xp(5), max_xp(5)), (0, 0));
     }
 
-    fn keys(f: impl FnOnce(&mut Keys)) -> Keys {
-        let mut keys = Keys::default();
+    fn keys(f: impl FnOnce(&mut WidgetKeys)) -> WidgetKeys {
+        let mut keys = WidgetKeys::default();
         f(&mut keys);
         keys
     }

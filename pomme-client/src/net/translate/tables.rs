@@ -297,6 +297,8 @@ impl GameIds {
             }),
             v768: (protocol <= 768).then(|| Ids768 {
                 level_particles_id: id(Clientbound, "level_particles"),
+                move_vehicle_id: id(Serverbound, "move_vehicle"),
+                move_vehicle_old_id: required_id(table, Phase::Game, Serverbound, "move_vehicle"),
             }),
             v767: (protocol <= 767).then(|| Ids767 {
                 player_position_id: id(Clientbound, "player_position"),
@@ -322,6 +324,8 @@ impl GameIds {
                 ]
                 .map(|n| id(Serverbound, n)),
                 client_information_id: id(Serverbound, "client_information"),
+                use_item_on_id: id(Serverbound, "use_item_on"),
+                use_item_on_old_id: required_id(table, Phase::Game, Serverbound, "use_item_on"),
             }),
             v766: (protocol <= 766).then(|| Ids766 {
                 projectile_power_id: id(Clientbound, "projectile_power"),
@@ -378,10 +382,8 @@ impl GameIds {
                 set_score_id: id(Clientbound, "set_score"),
                 reset_score_id: id(Clientbound, "reset_score"),
                 resource_pack_push_id: id(Clientbound, "resource_pack_push"),
-                drops: [
-                    id(Clientbound, "server_data"),
-                    id(Clientbound, "map_item_data"),
-                ],
+                map_item_data_id: id(Clientbound, "map_item_data"),
+                drops: [id(Clientbound, "server_data")],
                 resource_pack_response_id: id(Serverbound, "resource_pack"),
                 resource_pack_response_old_id: required_id(
                     table,
@@ -395,6 +397,8 @@ impl GameIds {
                 forget_level_chunk_id: id(Clientbound, "forget_level_chunk"),
                 block_entity_data_id: id(Clientbound, "block_entity_data"),
                 tag_query_id: id(Clientbound, "tag_query"),
+                update_mob_effect_id: id(Clientbound, "update_mob_effect"),
+                remove_mob_effect_id: id(Clientbound, "remove_mob_effect"),
                 add_player_old_id: required_id(table, Phase::Game, Clientbound, "add_player"),
                 add_entity_old_id: required_id(table, Phase::Game, Clientbound, "add_entity"),
                 player_entity_type: wire_entity_type(protocol, "player"),

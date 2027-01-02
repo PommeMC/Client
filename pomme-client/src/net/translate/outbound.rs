@@ -159,6 +159,11 @@ impl Translation {
                 return translate_container_click(v769.container_click_old_id, &frame[pos..]);
             }
         }
+        if let Some(v768) = &ids.v768
+            && id == v768.move_vehicle_id
+        {
+            return strip_last_byte(v768.move_vehicle_old_id, &frame[pos..]);
+        }
         if let Some(v766) = &ids.v766
             && id == v766.use_item_id
         {
@@ -167,6 +172,9 @@ impl Translation {
         if let Some(v767) = &ids.v767 {
             if id == v767.player_input_id {
                 return translate_player_input(v767.player_input_old_id, &frame[pos..]);
+            }
+            if id == v767.use_item_on_id {
+                return translate_use_item_on(v767.use_item_on_old_id, &frame[pos..]);
             }
             if id == v767.client_information_id
                 && let Some(old) = old
@@ -201,6 +209,10 @@ impl Translation {
         }
     }
 
+    fn is_763(&self) -> bool {
+        self.game_ids.as_ref().is_some_and(|ids| ids.v763.is_some())
+    }
+
     /// Remaps an outbound packet's static-registry ids into the launched
     /// version's id space. Never drops the packet; entries the older version
     /// lacks degrade to empty (the server resyncs the slot).
@@ -211,6 +223,12 @@ impl Translation {
                     self.remap_hashed(stack);
                 }
                 self.remap_hashed(&mut click.carried);
+            }
+            // 1.20.1 numbers mob effects from 1.
+            GamePacket::SetBeacon { primary, secondary } if self.is_763() => {
+                for effect in [primary, secondary] {
+                    *effect = effect.map(|id| id + 1);
+                }
             }
             // A wire version with an item grammar translates the frame.
             GamePacket::SetCreativeModeSlot { stack, .. } if !self.translates_items() => {

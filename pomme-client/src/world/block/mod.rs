@@ -10,6 +10,7 @@
 //! current world queries and a per-pass RNG, independent of coordinate
 //! sampling.
 
+mod block_animations;
 pub(crate) mod block_registry;
 mod block_state_table;
 mod condition;
@@ -29,6 +30,7 @@ pub(crate) use block_state_table::BlockStateTable;
 pub(crate) use flow::fluid_flow;
 use glam::{DVec3, dvec3};
 use pomme_block::BlockState;
+use pomme_protocol::registries::native_block_name;
 pub(crate) use render_props::{FaceCover, MeshKind, RenderProps};
 
 use crate::physics::block_shape::LocalBox;
@@ -303,6 +305,10 @@ impl BlockStateData {
         &self.properties
     }
 
+    pub(crate) fn facing(&self) -> Option<model::Direction> {
+        model::Direction::from_str(self.properties().get("facing")?)
+    }
+
     pub(crate) fn is_air(&self) -> bool {
         self.is_air
     }
@@ -365,13 +371,14 @@ impl BlockStateData {
             )
     }
 
-    /// Vanilla `Block.shouldRenderFace`: a neighbour's face against this
-    /// block is hidden when it can occlude and its occlusion shape (the
-    /// outline, here) is the full block, whatever its model's quads.
-    pub(crate) fn occludes_neighbor_faces(&self) -> bool {
-        !self.is_air
-            && self.light.can_occlude
-            && self.outline_boxes().is_none_or(is_full_cube_shape)
+    /// Vanilla `isSolidRender`: it can occlude and its occlusion shape (the
+    /// outline, but for the sculk shrieker's) is the full block, whatever its
+    /// model's quads.
+    pub(crate) fn is_solid_render(&self) -> bool {
+        self.light.can_occlude
+            && self
+                .outline_boxes()
+                .is_none_or(|shape| is_full_cube_shape(shape) && self.id != "sculk_shrieker")
     }
 
     /// `None` is a full cube; an empty slice is not targetable.
@@ -877,7 +884,7 @@ fn build_table(data: &EmbeddedBlocks) -> Vec<BlockStateData> {
             "state data out of order at '{}'",
             block.name
         );
-        let name = intern(&block.name);
+        let name = intern(native_block_name(&block.name));
         if !load_behaviors().contains_key(&block.name) {
             tracing::warn!("no behavior entry for block '{}', using defaults", name);
         }
@@ -1935,7 +1942,7 @@ mod tests {
         let data = |name| {
             block_state_table.block_state_data(block_state_table.first_state_of(name).unwrap())
         };
-        let occludes = |name| data(name).occludes_neighbor_faces();
+        let occludes = |name| data(name).is_solid_render();
         // Grass's extra overlay quads and mud's lower collision don't matter,
         // to the per-block skip or to each face's cull.
         for name in ["stone", "grass_block", "mud", "soul_sand"] {
@@ -1945,7 +1952,14 @@ mod tests {
                 assert_eq!(cover, FaceCover::Full, "{name} {direction:?}");
             }
         }
-        for name in ["air", "glass", "oak_leaves", "oak_slab", "dirt_path"] {
+        for name in [
+            "air",
+            "glass",
+            "oak_leaves",
+            "oak_slab",
+            "dirt_path",
+            "sculk_shrieker",
+        ] {
             assert!(!occludes(name), "{name}");
         }
     }
@@ -2135,6 +2149,16 @@ mod tests {
                 large,
                 "{name}"
             );
+        }
+    }
+
+    #[test]
+    fn older_tables_name_blocks_as_the_native_assets_do() {
+        for data in BLOCK_DATA {
+            let table = build_table(data);
+            let has = |name| table.iter().any(|state| state.id() == name);
+            assert!(!has("grass") && !has("chain"), "{}", data.protocol);
+            assert!(has("short_grass"), "{}", data.protocol);
         }
     }
 

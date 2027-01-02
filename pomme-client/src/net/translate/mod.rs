@@ -203,9 +203,10 @@
 //!   appended UPDATE_HAT after UPDATE_LIST_ORDER rather than inserting it, so
 //!   every older mask is a prefix of 26.2's, and `writeFixedBitSet` is one byte
 //!   at 6, 7 and 8 actions alike
-//! - serverbound `move_vehicle` lacks the trailing onGround bool and 1.21.4
-//!   split `pick_item` into the from_block/from_entity pair; the pair is
-//!   suppressed quietly below 769 (TODO: port the slot-based `pick_item`)
+//! - serverbound `move_vehicle` lacks the trailing onGround bool, which is
+//!   stripped, and 1.21.4 split `pick_item` into the from_block/from_entity
+//!   pair; the pair is suppressed quietly below 769 (TODO: port the slot-based
+//!   `pick_item`)
 //! - clientbound `set_held_slot` reads a byte where 26.2 reads a varint; hotbar
 //!   slots encode identically
 //!
@@ -248,6 +249,8 @@
 //!   quietly
 //! - serverbound `client_information` lacks the trailing `particleStatus` enum
 //!   1.21.2 appended; it is stripped in both phases
+//! - serverbound `use_item_on`'s block hit lacks the `worldBorderHit` bool
+//!   1.21.2 appended after `inside`; it is stripped
 //! - `AbstractArrow` gained `in_ground` at index 10, so an arrow sends its
 //!   effect color at 10 and a trident its loyalty/foil at 10/11, where 26.2
 //!   reads 11 and 11/12. The metadata rewrite lifts them, for the entities
@@ -317,8 +320,8 @@
 //!   (`FriendlyByteBuf.writeComponent`); `component_pass` transcodes every
 //!   consumed component field via `json_to_nbt` (mixed arrays normalize to
 //!   compound lists) and the entity-data component serializers (5/6) transcode
-//!   in the metadata walk — `server_data` and `map_item_data` drop instead
-//!   (pomme never reads them), `server_data` once its secure-chat flag is read
+//!   in the metadata walk — `server_data` drops instead (pomme never reads it)
+//!   once its secure-chat flag is read
 //! - `set_score` carries a method byte (its REMOVE arm becomes the
 //!   `reset_score` packet 1.20.3 added) and no display/numberFormat;
 //!   `set_objective` ends at the render type
@@ -560,6 +563,8 @@ struct Ids774 {
 /// 768 need.
 struct Ids768 {
     level_particles_id: u32,
+    move_vehicle_id: u32,
+    move_vehicle_old_id: u32,
 }
 
 /// Dispatch ids and synthesis targets for the 1.21.2 rework (protocol 767).
@@ -585,6 +590,8 @@ struct Ids767 {
     /// The four `move_player_*` ids whose flags byte must drop to onGround.
     move_player_ids: [u32; 4],
     client_information_id: u32,
+    use_item_on_id: u32,
+    use_item_on_old_id: u32,
 }
 
 /// Native-space dispatch ids for the frame rewrites protocol 766 needs.
@@ -647,9 +654,10 @@ struct Ids764 {
     set_score_id: u32,
     reset_score_id: u32,
     resource_pack_push_id: u32,
+    map_item_data_id: u32,
     /// Dropped quietly: component-bearing packets pomme never consumes
-    /// (`server_data`, `map_item_data`).
-    drops: [u32; 2],
+    /// (`server_data`).
+    drops: [u32; 1],
     /// Serverbound: native + wire ids for the resource_pack reply rewrite.
     resource_pack_response_id: u32,
     resource_pack_response_old_id: u32,
@@ -745,6 +753,8 @@ struct Ids763 {
     forget_level_chunk_id: u32,
     block_entity_data_id: u32,
     tag_query_id: u32,
+    update_mob_effect_id: u32,
+    remove_mob_effect_id: u32,
     add_player_old_id: u32,
     add_entity_old_id: u32,
     /// The wire version's `player` entity type; the entity reader turns it
@@ -937,6 +947,8 @@ mod chunks;
 use chunks::*;
 
 mod recipes;
+
+pub(super) mod registries;
 
 #[cfg(test)]
 mod recipe_translation_tests;

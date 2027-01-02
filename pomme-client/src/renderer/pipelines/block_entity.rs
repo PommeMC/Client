@@ -7,7 +7,10 @@ use crate::renderer::block_entity_model::SkullKind;
 use crate::renderer::camera::CameraUniform;
 use crate::renderer::chunk::atlas::{MAX_MIP_LEVEL, MippedSprite, SpritePlayback};
 use crate::renderer::chunk::block_lighter::LightLevels;
-use crate::renderer::entity_model::{BakedEntityModel, EntityVertex, ModelConvention, PartAnim};
+use crate::renderer::entity_model::{
+    BakedEntityModel, EntityVertex, ModelConvention, PartAnim, STATUE_POSES,
+    bake_copper_golem_statue_model,
+};
 use crate::renderer::pipelines::block_overlay;
 use crate::renderer::pipelines::entity_renderer::{
     BlendMode, ENTITY_ALPHA_CUTOFF, ModelInput, WHITE_TINT, create_pipeline, fallback_texture,
@@ -41,6 +44,7 @@ pub struct BlockEntityRenderInfo {
     pub head_skin: Option<String>,
     pub conduit: Option<ConduitRender>,
     pub pot: Option<PotRender>,
+    pub bell_rotation: Option<glam::Vec3>,
 }
 
 /// `ConduitRenderState`, with the camera the eye faces.
@@ -57,7 +61,7 @@ pub struct ConduitRender {
 /// One draw of the conduit, its matrix block-local.
 struct ConduitPart {
     model: ConduitModel,
-    texture: ConduitTexture,
+    texture: AtlasSprite,
     matrix: glam::Mat4,
 }
 
@@ -77,7 +81,7 @@ fn conduit_parts(conduit: &ConduitRender) -> Vec<ConduitPart> {
         let turn = glam::Mat4::from_rotation_y(conduit.active_rotation.to_radians());
         return vec![part(
             ConduitModel::Shell,
-            ConduitTexture::Shell,
+            AtlasSprite::Shell,
             glam::Mat4::from_translation(center) * turn,
         )];
     }
@@ -87,22 +91,22 @@ fn conduit_parts(conduit: &ConduitRender) -> Vec<ConduitPart> {
     let axis = glam::Vec3::new(0.5, 1.0, 0.5).normalize();
     let (wind_texture, wind_turn) = match conduit.tick_count / 66 % 3 {
         1 => (
-            ConduitTexture::VerticalWind,
+            AtlasSprite::VerticalWind,
             glam::Mat4::from_rotation_x(FRAC_PI_2),
         ),
-        2 => (ConduitTexture::Wind, glam::Mat4::from_rotation_z(FRAC_PI_2)),
-        _ => (ConduitTexture::Wind, glam::Mat4::IDENTITY),
+        2 => (AtlasSprite::Wind, glam::Mat4::from_rotation_z(FRAC_PI_2)),
+        _ => (AtlasSprite::Wind, glam::Mat4::IDENTITY),
     };
     let wind = |matrix| part(ConduitModel::Wind, wind_texture, matrix);
     let eye_texture = if conduit.is_hunting {
-        ConduitTexture::OpenEye
+        AtlasSprite::OpenEye
     } else {
-        ConduitTexture::ClosedEye
+        AtlasSprite::ClosedEye
     };
     vec![
         part(
             ConduitModel::Cage,
-            ConduitTexture::Cage,
+            AtlasSprite::Cage,
             glam::Mat4::from_translation(float_center)
                 * glam::Mat4::from_axis_angle(axis, conduit.active_rotation),
         ),
@@ -147,26 +151,48 @@ pub fn crumbling(
                 block_overlay::push_model_triangles(&mut vertices, model, part.matrix, origin);
             }
         }
+    } else if info.bell_rotation.is_some() {
+        let model = block_entity_model::bake_bell_model();
+        push_posed_model(&mut vertices, info, &model, glam::Mat4::IDENTITY, origin);
     } else if let (Some(_), Some((kind, placement))) = (info.skull_animation, info.placement) {
         let model = block_entity_model::bake_skull_model(SkullKind::ALL[kind as usize]);
-        let transforms = model.compute_part_transforms(&part_anim(info, &model));
-        for (&(start, count), transform) in model.part_ranges.iter().zip(transforms) {
-            let part = &model.vertices[start as usize..(start + count) as usize];
-            block_overlay::push_model_triangles(&mut vertices, part, placement * transform, origin);
-        }
+        push_posed_model(&mut vertices, info, &model, placement, origin);
+    } else if info.kind == BlockEntityKind::CopperGolemStatue {
+        let model = bake_copper_golem_statue_model(info.variant as usize % STATUE_POSES.len());
+        let matrix = model_matrix(info, &model, info.pos.corner());
+        push_posed_model(&mut vertices, info, &model, matrix, origin);
     }
     vertices
 }
 
-/// Indexes [`CONDUIT_TEXTURES`].
+pub fn cracks_block_model(info: &BlockEntityRenderInfo) -> bool {
+    info.bell_rotation.is_some()
+}
+
+fn push_posed_model(
+    vertices: &mut Vec<block_overlay::OverlayVertex>,
+    info: &BlockEntityRenderInfo,
+    model: &BakedEntityModel,
+    matrix: glam::Mat4,
+    origin: [f32; 3],
+) {
+    let transforms = model.compute_part_transforms(&part_anim(info, model));
+    for (&(start, count), transform) in model.part_ranges.iter().zip(transforms) {
+        let part = &model.vertices[start as usize..(start + count) as usize];
+        block_overlay::push_model_triangles(vertices, part, matrix * transform, origin);
+    }
+}
+
+/// Indexes [`ATLAS_SPRITES`].
 #[derive(Clone, Copy)]
-enum ConduitTexture {
+enum AtlasSprite {
     Shell,
     Cage,
     Wind,
     VerticalWind,
     ClosedEye,
     OpenEye,
+    BellBody,
 }
 
 /// Indexes `bake_conduit_models`.
@@ -270,14 +296,15 @@ macro_rules! sign_textures {
     };
 }
 
-/// `ConduitRenderer.MAPPER`'s sprites, in [`ConduitTexture`] order.
-const CONDUIT_TEXTURES: [ResourceId; 6] = [
+/// The block atlas's sprites drawn here, in [`AtlasSprite`] order.
+const ATLAS_SPRITES: [ResourceId; 7] = [
     resource_id!("minecraft:textures/entity/conduit/base.png"),
     resource_id!("minecraft:textures/entity/conduit/cage.png"),
     resource_id!("minecraft:textures/entity/conduit/wind.png"),
     resource_id!("minecraft:textures/entity/conduit/wind_vertical.png"),
     resource_id!("minecraft:textures/entity/conduit/closed_eye.png"),
     resource_id!("minecraft:textures/entity/conduit/open_eye.png"),
+    resource_id!("minecraft:textures/entity/bell/bell_body.png"),
 ];
 
 const SIGN_TEXTURES: &[&[ResourceId]] = sign_textures!("");
@@ -293,7 +320,7 @@ pub const BANNER_PATTERN_BASE: &str = "minecraft:base";
 
 /// Where the banner pattern textures are, `Sheets.BANNER_MAPPER`'s
 /// `entity/banner` under `textures/`.
-const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
+pub(crate) const BANNER_PATTERN_DIR: &str = "textures/entity/banner";
 /// `SkullBlockRenderer.SKIN_BY_TYPE`, in `SkullKind::ALL` order.
 const SKULL_TEXTURES: &[&[ResourceId]] = &[
     &[SkullKind::Skeleton.texture()],
@@ -357,7 +384,38 @@ const TRAPPED_CHEST_TEXTURES: &[&[ResourceId]] = chest_textures!("trapped");
 const ENDER_CHEST_TEXTURES: &[&[ResourceId]] =
     &[&[resource_id!("minecraft:textures/entity/chest/ender.png")]];
 
-const SHULKER_TEXTURES: &[&[ResourceId]] = &[
+/// `CopperGolemOxidationLevels`' textures in [`weathering_stage`] order, the
+/// second name the one assets from before 26.1 have. Each repeats per
+/// [`STATUE_POSES`] entry, as a variant picks both its texture and its model.
+const STATUE_TEXTURES: [&[ResourceId]; 4 * STATUE_POSES.len()] = {
+    const STAGES: [&[ResourceId]; 4] = [
+        &[resource_id!(
+            "minecraft:textures/entity/copper_golem/copper_golem.png"
+        )],
+        &[
+            resource_id!("minecraft:textures/entity/copper_golem/copper_golem_exposed.png"),
+            resource_id!("minecraft:textures/entity/copper_golem/exposed_copper_golem.png"),
+        ],
+        &[
+            resource_id!("minecraft:textures/entity/copper_golem/copper_golem_weathered.png"),
+            resource_id!("minecraft:textures/entity/copper_golem/weathered_copper_golem.png"),
+        ],
+        &[
+            resource_id!("minecraft:textures/entity/copper_golem/copper_golem_oxidized.png"),
+            resource_id!("minecraft:textures/entity/copper_golem/oxidized_copper_golem.png"),
+        ],
+    ];
+    let mut textures = [STAGES[0]; 4 * STATUE_POSES.len()];
+    let mut variant = 0;
+    while variant < textures.len() {
+        textures[variant] = STAGES[variant / STATUE_POSES.len()];
+        variant += 1;
+    }
+    textures
+};
+
+/// By dye id, then undyed.
+pub(super) const SHULKER_TEXTURES: &[&[ResourceId]] = &[
     &[resource_id!(
         "minecraft:textures/entity/shulker/shulker_white.png"
     )],
@@ -474,9 +532,15 @@ fn base_part_count(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> us
     }
 }
 
-/// The parts' pose: a chest's or shulker box's lid, a banner's flag, or a
-/// skull's jaw or ears.
+/// The parts' pose: a chest's or shulker box's lid, a banner's flag, a
+/// skull's jaw or ears, or a bell's swing.
 fn part_anim(info: &BlockEntityRenderInfo, model: &BakedEntityModel) -> PartAnim {
+    if let Some(rotation) = info.bell_rotation {
+        return PartAnim {
+            rotation: vec![(0, rotation)],
+            ..Default::default()
+        };
+    }
     match (&info.banner, info.skull_animation) {
         (Some(banner), _) => flag_anim(model, banner.phase),
         (None, Some(animation)) => block_entity_model::skull_pose(model, animation),
@@ -489,7 +553,7 @@ fn flag_part(model: &BakedEntityModel) -> Option<usize> {
 }
 
 /// `BannerFlagModel.setupAnim`: the flag swings on its top edge.
-fn flag_anim(model: &BakedEntityModel, phase: f32) -> PartAnim {
+pub(crate) fn flag_anim(model: &BakedEntityModel, phase: f32) -> PartAnim {
     use std::f32::consts::PI;
 
     let Some(flag) = flag_part(model) else {
@@ -529,6 +593,15 @@ fn lid_anim(kind: BlockEntityKind, openness: f32) -> PartAnim {
     }
 }
 
+/// A copper block's `WeatheringCopper.WeatherState`; waxing keeps the stage.
+fn weathering_stage(name: &str) -> u32 {
+    let name = name.strip_prefix("waxed_").unwrap_or(name);
+    ["exposed_", "weathered_", "oxidized_"]
+        .iter()
+        .position(|stage| name.starts_with(stage))
+        .map_or(0, |i| i as u32 + 1)
+}
+
 pub fn variant_for_block(
     kind: BlockEntityKind,
     name: &str,
@@ -542,16 +615,19 @@ pub fn variant_for_block(
                 Some("right") => 2,
                 _ => 0,
             };
-            // Copper weathering stage selects the material row (waxing keeps
-            // the stage's texture); trapped chests have no copper form.
-            let material = match name.strip_prefix("waxed_").unwrap_or(name) {
-                "copper_chest" => 1,
-                "exposed_copper_chest" => 2,
-                "weathered_copper_chest" => 3,
-                "oxidized_copper_chest" => 4,
-                _ => 0,
+            let material = if name.ends_with("copper_chest") {
+                1 + weathering_stage(name)
+            } else {
+                0
             };
             material * 3 + ty
+        }
+        BlockEntityKind::CopperGolemStatue => {
+            let pose = props
+                .get("copper_golem_pose")
+                .and_then(|pose| name_index(&STATUE_POSES, pose))
+                .unwrap_or(0);
+            weathering_stage(name) * STATUE_POSES.len() as u32 + pose
         }
         BlockEntityKind::ShulkerBox => name
             .strip_suffix("_shulker_box")
@@ -591,6 +667,7 @@ pub fn yaw_for_block(kind: BlockEntityKind, props: &crate::world::block::PropMap
         BlockEntityKind::Chest
         | BlockEntityKind::TrappedChest
         | BlockEntityKind::EnderChest
+        | BlockEntityKind::CopperGolemStatue
         | BlockEntityKind::ShulkerBox => match props.get("facing") {
             Some("south") => 0.0,
             Some("west") => 90.0,
@@ -638,6 +715,14 @@ fn base_kind_definitions() -> Vec<KindDef> {
     let ender_models = vec![chest_models[0].clone()];
     vec![
         KindDef {
+            kind: BlockEntityKind::CopperGolemStatue,
+            models: (0..STATUE_POSES.len())
+                .map(bake_copper_golem_statue_model)
+                .collect(),
+            tex_variants: &STATUE_TEXTURES,
+            tex_size: 64,
+        },
+        KindDef {
             kind: BlockEntityKind::Chest,
             models: chest_models.clone(),
             tex_variants: if xmas {
@@ -665,7 +750,7 @@ fn base_kind_definitions() -> Vec<KindDef> {
         },
         KindDef {
             kind: BlockEntityKind::ShulkerBox,
-            models: vec![block_entity_model::bake_shulker_box_model()],
+            models: vec![crate::renderer::entity_model::bake_shulker_box_model()],
             tex_variants: SHULKER_TEXTURES,
             tex_size: 64,
         },
@@ -680,9 +765,15 @@ fn base_kind_definitions() -> Vec<KindDef> {
         KindDef {
             kind: BlockEntityKind::Conduit,
             models: block_entity_model::bake_conduit_models().into(),
-            // Drawn from `conduit_sprites`.
+            // Drawn from `atlas_sprites`.
             tex_variants: &[],
             tex_size: 16,
+        },
+        KindDef {
+            kind: BlockEntityKind::Bell,
+            models: vec![block_entity_model::bake_bell_model()],
+            tex_variants: &[],
+            tex_size: 32,
         },
         KindDef {
             kind: BlockEntityKind::Banner,
@@ -714,11 +805,11 @@ pub struct BlockEntityPipeline {
     /// binds at set 3.
     pub pack_binding: Option<super::shaderpack::PackBinding>,
     texture_sampler: rhi::backend::Sampler,
-    /// The block atlas's sampler, for `conduit_sprites`.
+    /// The block atlas's sampler, for `atlas_sprites`.
     mipped_sampler: rhi::backend::Sampler,
     entries: HashMap<BlockEntityKind, KindEntry>,
-    /// By [`ConduitTexture`].
-    conduit_sprites: [SpriteSlots; 6],
+    /// By [`AtlasSprite`].
+    atlas_sprites: [SpriteSlots; 7],
     /// Banner pattern textures by `asset_id`.
     banner_patterns: HashMap<String, TextureSlot>,
     /// Player heads' skins by head key, drawn in place of the default skin.
@@ -800,7 +891,7 @@ impl BlockEntityPipeline {
         let banner_patterns = texture_set(BANNER_PATTERN_DIR);
         let pot_sides = texture_set(DECORATED_POT_DIR);
 
-        let conduit_sprites = CONDUIT_TEXTURES.map(|id| {
+        let atlas_sprites = ATLAS_SPRITES.map(|id| {
             build_sprite_slots(
                 device,
                 texture_layout,
@@ -829,7 +920,7 @@ impl BlockEntityPipeline {
             texture_sampler,
             mipped_sampler,
             entries,
-            conduit_sprites,
+            atlas_sprites,
             banner_patterns,
             head_skins: HashMap::new(),
             pot_sides,
@@ -868,13 +959,13 @@ impl BlockEntityPipeline {
 
     /// The block atlas's `cycleAnimationFrames`, for the sprites drawn here.
     pub fn tick_animations(&mut self) {
-        for sprite in &mut self.conduit_sprites {
+        for sprite in &mut self.atlas_sprites {
             sprite.playback.tick();
         }
     }
 
     pub fn hold_animations(&mut self) {
-        for sprite in &mut self.conduit_sprites {
+        for sprite in &mut self.atlas_sprites {
             sprite.playback.hold();
         }
     }
@@ -918,12 +1009,16 @@ impl BlockEntityPipeline {
                 bound_set = rhi::backend::BindGroup::default();
                 continue;
             }
-            let variant_idx = (info.variant as usize).min(entry.textures.len().saturating_sub(1));
-            let slot = info
-                .head_skin
-                .as_ref()
-                .and_then(|key| self.head_skins.get(key))
-                .unwrap_or(&entry.textures[variant_idx]);
+            let slot = if info.kind == BlockEntityKind::Bell {
+                self.atlas_sprites[AtlasSprite::BellBody as usize].shown()
+            } else {
+                let variant_idx =
+                    (info.variant as usize).min(entry.textures.len().saturating_sub(1));
+                info.head_skin
+                    .as_ref()
+                    .and_then(|key| self.head_skins.get(key))
+                    .unwrap_or_else(|| &entry.textures[variant_idx])
+            };
             if bound_set != slot.set {
                 self.bind_texture(pass, frame, slot.set);
                 bound_set = slot.set;
@@ -957,7 +1052,7 @@ impl BlockEntityPipeline {
         let block = block_matrix(info, anchor);
         for part in conduit_parts(conduit) {
             let (start, count) = entry.models[part.model as usize].part_ranges[0];
-            let sprite = &self.conduit_sprites[part.texture as usize];
+            let sprite = &self.atlas_sprites[part.texture as usize];
             self.bind_texture(pass, frame, sprite.shown().set);
             push_part(pass, block * part.matrix, WHITE_TINT, info.light);
             pass.draw(count, 1, start, 0);
@@ -1086,7 +1181,7 @@ impl BlockEntityPipeline {
             .banner_patterns
             .values_mut()
             .chain(self.pot_sides.values_mut())
-            .chain(self.conduit_sprites.iter_mut().flat_map(|s| &mut s.frames))
+            .chain(self.atlas_sprites.iter_mut().flat_map(|s| &mut s.frames))
         {
             slot.destroy(device);
         }
@@ -1113,7 +1208,10 @@ fn create_pipelines(
 
 /// Every texture under `dir`, by the `asset_id` that names it
 /// (`Sheets.getBannerSprite`, `Sheets.DECORATED_POT_MAPPER`).
-fn entity_texture_ids(resources: &dyn ResourceManager, dir: &str) -> Vec<(String, ResourceId)> {
+pub(crate) fn entity_texture_ids(
+    resources: &dyn ResourceManager,
+    dir: &str,
+) -> Vec<(String, ResourceId)> {
     let prefix = format!("{dir}/");
     match resources.list_resources(dir, &|id| id.path().ends_with(".png")) {
         Ok(entries) => entries
@@ -1288,4 +1386,37 @@ fn upload_texture_slot(
     let set = util::create_texture_group(device, texture_layout, texture.handle(), sampler);
 
     TextureSlot { texture, set }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::world::block::PropMap;
+
+    #[test]
+    fn a_statue_picks_its_pose_model_and_its_stage_texture() {
+        let props = PropMap::from_pairs(vec![("copper_golem_pose", "running"), ("facing", "east")]);
+        let kind = BlockEntityKind::CopperGolemStatue;
+        let variant = variant_for_block(kind, "waxed_weathered_copper_golem_statue", &props);
+        assert_eq!(variant as usize % STATUE_POSES.len(), 2);
+        assert_eq!(
+            STATUE_TEXTURES[variant as usize],
+            &[
+                resource_id!("minecraft:textures/entity/copper_golem/copper_golem_weathered.png"),
+                resource_id!("minecraft:textures/entity/copper_golem/weathered_copper_golem.png"),
+            ]
+        );
+        assert_eq!(yaw_for_block(kind, &props), 270.0);
+    }
+
+    #[test]
+    fn a_copper_chest_picks_its_stage_s_row() {
+        let props = PropMap::from_pairs(vec![("type", "right")]);
+        let variant = |name| variant_for_block(BlockEntityKind::Chest, name, &props);
+        assert_eq!(variant("chest"), 2);
+        assert_eq!(variant("copper_chest"), 5);
+        assert_eq!(variant("waxed_copper_chest"), 5);
+        assert_eq!(variant("exposed_copper_chest"), 8);
+        assert_eq!(variant("waxed_oxidized_copper_chest"), 14);
+    }
 }

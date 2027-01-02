@@ -75,7 +75,7 @@ impl SubtitleOverlayState {
         }
         self.subtitles.push(Subtitle {
             key: key.to_string(),
-            text: crate::lang::translate(key).unwrap_or(key).to_string(),
+            text: crate::lang::translate_or(key, key),
             range,
             played_at: vec![PlayedAt { pos, time: now }],
         });

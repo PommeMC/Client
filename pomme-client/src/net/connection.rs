@@ -20,6 +20,7 @@ use super::sender::{Outbound, PacketSender};
 use crate::chat_component::ComponentText;
 use crate::ui::server_dialog::DialogRegistry;
 use crate::world::block::BlockStateTable;
+use crate::world::block_entity::BANNER_PATTERN_REGISTRY;
 
 #[derive(Error, Debug)]
 pub enum ConnectionError {
@@ -300,6 +301,10 @@ async fn read_inline_registries(conn: &mut Conn) -> Result<Joined, ConnectionErr
                 .map_err(ConnectionError::Disconnected)?;
         }
     }
+    super::translate::registries::upgrade(
+        crate::version::session_protocol(),
+        &mut registries.holder,
+    );
     Ok(Joined {
         configured: Configured {
             registries: std::sync::Arc::new(registries.holder),
@@ -606,6 +611,7 @@ async fn config_sequence(
                     // TODO: timeline tags resent without registry data
                     // keep the previous resolution.
                     _ => {
+                        super::translate::registries::upgrade(protocol, &mut registries.holder);
                         super::environment_wire::resolve_timeline_tags(
                             &mut registries.holder,
                             &received_timeline_tags.unwrap_or_default(),
@@ -640,13 +646,13 @@ async fn config_sequence(
     }
 }
 
+pub(crate) const BIOME_REGISTRY: &str = "minecraft:worldgen/biome";
+
 /// The synced biome registry, in protocol-id order.
 pub(crate) fn biome_registry(
     holder: &crate::net::registry_holder::RegistryHolder,
 ) -> Option<&crate::net::registry_holder::Registry> {
-    holder.get(&pomme_registry::identifier::Identifier::new(
-        "minecraft:worldgen/biome",
-    ))
+    holder.get(&BIOME_REGISTRY.into())
 }
 
 /// How many biomes chunk sections can name.
@@ -662,8 +668,9 @@ fn extract_biome_climate(
     let mut result = std::collections::HashMap::new();
     if let Some(registry) = biome_registry(holder) {
         for (id, (_, nbt)) in registry.map.iter().enumerate() {
-            let temp = nbt_float(nbt, "temperature").unwrap_or(0.8);
-            let downfall = nbt_float(nbt, "downfall").unwrap_or(0.4);
+            let has_precipitation = nbt_number(nbt, "has_precipitation").is_none_or(|v| v != 0.0);
+            let temp = nbt_number(nbt, "temperature").unwrap_or(0.8);
+            let downfall = nbt_number(nbt, "downfall").unwrap_or(0.4);
 
             let effects = nbt.get("effects").and_then(|v| match v {
                 simdnbt::owned::NbtTag::Compound(c) => Some(c),
@@ -699,6 +706,7 @@ fn extract_biome_climate(
             result.insert(
                 id as u32,
                 BiomeClimate {
+                    has_precipitation,
                     temperature: temp,
                     downfall,
                     grass_color_override,
@@ -714,12 +722,8 @@ fn extract_biome_climate(
     result
 }
 
-fn nbt_float(nbt: &simdnbt::owned::NbtCompound, key: &str) -> Option<f32> {
-    nbt.get(key).and_then(|v| match v {
-        simdnbt::owned::NbtTag::Float(f) => Some(*f),
-        simdnbt::owned::NbtTag::Double(d) => Some(*d as f32),
-        _ => None,
-    })
+fn nbt_number(nbt: &simdnbt::owned::NbtCompound, key: &str) -> Option<f32> {
+    nbt.get(key).and_then(super::environment_wire::number)
 }
 
 fn nbt_color_from_compound(compound: &simdnbt::owned::NbtCompound, key: &str) -> Option<i32> {
@@ -791,8 +795,8 @@ fn registry_tags(
     )
 }
 
-/// Forwards the item and `minecraft:block` tags of an `update_tags` packet,
-/// and the placeable paintings.
+/// Forwards the item, banner pattern and `minecraft:block` tags of an
+/// `update_tags` packet, and the placeable paintings.
 fn forward_tags(event_tx: &Sender<NetworkEvent>, tags: &Tags) {
     send_ordered(
         event_tx,
@@ -805,6 +809,9 @@ fn forward_tags(event_tx: &Sender<NetworkEvent>, tags: &Tags) {
             .map(|(_, elements)| elements.clone())
             .unwrap_or_default();
         send_ordered(event_tx, NetworkEvent::PlaceablePaintings(placeable));
+    }
+    if let Some(patterns) = registry_tags(tags, BANNER_PATTERN_REGISTRY) {
+        send_ordered(event_tx, NetworkEvent::BannerPatternTags(patterns));
     }
     let Some(tags) = tags.get("minecraft:block") else {
         return;
@@ -1185,6 +1192,7 @@ fn friendly_error_reason(err: &ConnectionError) -> String {
 #[cfg(test)]
 mod tests {
     use pomme_protocol::version::NATIVE;
+    use pomme_registry::identifier::Identifier;
 
     use super::*;
 
@@ -1253,19 +1261,45 @@ mod tests {
     /// embedded elements.
     #[test]
     fn filled_biome_entries_carry_their_climate() {
-        use pomme_registry::identifier::Identifier;
-
         let holder = crate::net::known_packs::filled_holder(NATIVE.protocol, "worldgen/biome")
             .expect("biomes fill");
-        let plains_id = biome_registry(&holder)
-            .expect("biomes")
-            .map
-            .get_index_of(&Identifier::new("minecraft:plains"))
-            .expect("plains biome") as u32;
+        let climates = extract_biome_climate(&holder);
+        let climate = |name| {
+            let id = biome_registry(&holder)
+                .expect("biomes")
+                .map
+                .get_index_of(&Identifier::new(name))
+                .expect("a biome") as u32;
+            climates[&id]
+        };
 
-        let plains = &extract_biome_climate(&holder)[&plains_id];
+        let plains = climate("minecraft:plains");
         assert_eq!(plains.temperature, 0.8);
         assert_eq!(plains.downfall, 0.4);
+        assert!(plains.has_precipitation);
+        assert!(!climate("minecraft:the_end").has_precipitation);
+    }
+
+    #[test]
+    fn has_precipitation_reads_any_number_and_defaults_to_true() {
+        use simdnbt::owned::{NbtCompound, NbtTag};
+
+        let rains = |tag: Option<NbtTag>| {
+            let mut biome = NbtCompound::new();
+            if let Some(tag) = tag {
+                biome.insert("has_precipitation", tag);
+            }
+            let mut holder = crate::net::registry_holder::RegistryHolder::default();
+            holder.append(
+                Identifier::new("minecraft:worldgen/biome"),
+                vec![(Identifier::new("minecraft:plains"), Some(biome))],
+            );
+            extract_biome_climate(&holder)[&0].has_precipitation
+        };
+        assert!(!rains(Some(NbtTag::Byte(0))));
+        assert!(!rains(Some(NbtTag::Int(0))));
+        assert!(rains(Some(NbtTag::Int(1))));
+        assert!(rains(None));
     }
 
     #[test]

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use pomme_item::ItemStack;
-use pomme_item::components::{DyedColor, EquipmentSlot, Equippable};
+use pomme_item::components::{DyeColor, DyedColor, EquipmentSlot, Equippable};
 use pomme_registry::builtin::{EntityKind, ItemKind};
 use serde::Deserialize;
 
@@ -311,6 +311,7 @@ pub struct EntityRenderInfo {
     pub creaking: entity_model::CreakingAnims,
     pub warden: entity_model::WardenAnims,
     pub breeze: entity_model::BreezeAnims,
+    pub shulker: entity_model::ShulkerAnims,
     /// `ArrowRenderState.shake`: the landing quiver's remaining ticks.
     pub arrow_shake: f32,
     /// `EvokerFangsRenderState.biteProgress`.
@@ -455,6 +456,7 @@ impl Default for EntityRenderInfo {
             creaking: entity_model::CreakingAnims::default(),
             warden: entity_model::WardenAnims::default(),
             breeze: entity_model::BreezeAnims::default(),
+            shulker: entity_model::ShulkerAnims::default(),
             arrow_shake: 0.0,
             bite_progress: 0.0,
             crystal_shows_bottom: true,
@@ -788,33 +790,12 @@ pub fn wool_color_tint(color: u8) -> [f32; 4] {
     WOOL_COLOR_RGBA[(color & 0x0F) as usize]
 }
 
-/// Vanilla `DyeColor.getTextureDiffuseColor` — the modern dye table used by
-/// collar layers (`WOOL_COLOR_RGBA` above is the legacy wool table).
-pub const DYE_COLOR_RGBA: [[f32; 4]; 16] = [
-    rgb(0xF9FFFE), // 0 white
-    rgb(0xF9801D), // 1 orange
-    rgb(0xC74EBD), // 2 magenta
-    rgb(0x3AB3DA), // 3 light_blue
-    rgb(0xFED83D), // 4 yellow
-    rgb(0x80C71F), // 5 lime
-    rgb(0xF38BAA), // 6 pink
-    rgb(0x474F52), // 7 gray
-    rgb(0x9D9D97), // 8 light_gray
-    rgb(0x169C9C), // 9 cyan
-    rgb(0x8932B8), // 10 purple
-    rgb(0x3C44AA), // 11 blue
-    rgb(0x835432), // 12 brown
-    rgb(0x5E7C16), // 13 green
-    rgb(0xB02E26), // 14 red
-    rgb(0x1D1D21), // 15 black
-];
-
-/// Out-of-range ids are white (vanilla `DyeColor.byId`).
+/// The modern dye colours, used by collar layers (`WOOL_COLOR_RGBA` above is
+/// the legacy wool table). Out-of-range ids are white (vanilla
+/// `DyeColor.byId`).
 pub fn dye_color_tint(color: u8) -> [f32; 4] {
-    DYE_COLOR_RGBA
-        .get(color as usize)
-        .copied()
-        .unwrap_or(DYE_COLOR_RGBA[0])
+    let [red, green, blue] = DyeColor::from_id(color.into()).texture_color();
+    rgb(u32::from_be_bytes([0, red, green, blue]))
 }
 
 pub fn jeb_sheep_tint(entity_id: i32, age_in_ticks: u32) -> [f32; 4] {
@@ -1042,8 +1023,8 @@ fn destroy_armor_assets(device: &rhi::backend::Device, assets: &mut HashMap<Stri
 }
 
 impl ArmorMeshes {
-    // TODO: the other vanilla `HumanoidArmorLayer` wearers once pomme renders
-    // them: parched, giant.
+    // TODO: the giant, the other vanilla `HumanoidArmorLayer` wearer, once
+    // pomme renders its armor.
     fn for_entity(&self, kind: EntityKind, is_baby: bool, slot: usize) -> Option<&ArmorMesh> {
         if slot >= 4 {
             return None;
@@ -1068,7 +1049,8 @@ impl ArmorMeshes {
             | EntityKind::Drowned
             | EntityKind::Skeleton
             | EntityKind::Stray
-            | EntityKind::Bogged => Some(&self.humanoid[slot]),
+            | EntityKind::Bogged
+            | EntityKind::Parched => Some(&self.humanoid[slot]),
             _ => None,
         }
     }
@@ -1166,6 +1148,7 @@ enum AnimationType {
     Creaking,
     Warden,
     Breeze,
+    Shulker,
     WindCharge,
     Witch,
     Wolf,
@@ -1551,6 +1534,7 @@ fn mob_definitions() -> Vec<MobDef> {
     const STRAY_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "stray_overlay");
     const BOGGED_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged");
     const BOGGED_OVERLAY_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "bogged_overlay");
+    const PARCHED_TEX: &[&[ResourceId]] = tex_table!("skeleton" => "parched");
     const CREEPER_TEX: &[&[ResourceId]] = tex_table!("creeper" => "creeper");
     const CREEPER_ARMOR_TEX: &[&[ResourceId]] = tex_table!("creeper" => "creeper_armor");
     // Indexed by whether the invulnerable texture shows.
@@ -2191,6 +2175,14 @@ fn mob_definitions() -> Vec<MobDef> {
                 BOGGED_OVERLAY_TEX,
                 64,
             )],
+            baby_overlays: vec![],
+        },
+        MobDef {
+            kind: EntityKind::Parched,
+            anim: AnimationType::Skeleton,
+            adult: vec![opaque(entity_model::bake_parched_model(), PARCHED_TEX, 64)],
+            baby: None,
+            adult_overlays: vec![],
             baby_overlays: vec![],
         },
         MobDef {
@@ -2944,6 +2936,15 @@ fn mob_definitions() -> Vec<MobDef> {
                 translucent(entity_model::bake_breeze_model(), BREEZE_TEX, 32),
             )
         },
+        single(
+            EntityKind::Shulker,
+            AnimationType::Shulker,
+            opaque(
+                entity_model::bake_shulker_model(),
+                super::block_entity::SHULKER_TEXTURES,
+                64,
+            ),
+        ),
         // `WindChargeRenderer`, for the player's charge and the breeze's.
         single(
             EntityKind::WindCharge,
@@ -3811,6 +3812,12 @@ impl EntityRenderer {
                 &info.warden,
             ),
             AnimationType::Breeze => entity_model::compute_breeze_anim(model, &info.breeze),
+            AnimationType::Shulker => entity_model::compute_shulker_anim(
+                model,
+                &info.shulker,
+                info.head_x_rot_deg,
+                info.age_in_ticks,
+            ),
             AnimationType::WindCharge => {
                 entity_model::compute_wind_charge_anim(model, info.age_in_ticks)
             }
@@ -4087,6 +4094,7 @@ impl EntityRenderer {
                 | EntityKind::Skeleton
                 | EntityKind::Stray
                 | EntityKind::Bogged
+                | EntityKind::Parched
                 | EntityKind::WitherSkeleton
                 | EntityKind::Piglin
                 | EntityKind::PiglinBrute
@@ -4277,7 +4285,13 @@ impl EntityRenderer {
                     continue;
                 }
                 let variant = entry.base_variant(info.is_baby, self.effective_variant_index(info));
-                let entity_mat = Self::entity_matrix(info, anchor);
+                let mut entity_mat = Self::entity_matrix(info, anchor);
+                // `ShulkerModel`'s `entityCutoutZOffset`.
+                // TODO: the mob heads' (`SkullBlockRenderer`) and shulker
+                // boxes', in the block entity pipeline.
+                if info.entity_kind == EntityKind::Shulker {
+                    entity_mat = view_offset_z_layering((eye - anchor).as_vec3()) * entity_mat;
+                }
                 let anim = self.compute_anim(entry.anim, &variant.model, info);
                 // Shared with every overlay that isn't `own_pivots`.
                 let part_transforms = variant.model.compute_part_transforms(&anim);
@@ -5075,6 +5089,14 @@ pub(crate) fn entity_bounds(kind: EntityKind, is_baby: bool) -> (f32, f32) {
     }
 }
 
+/// Vanilla `VIEW_OFFSET_Z_LAYERING`: a scale toward the `eye`, so a face wins
+/// the depth test against a block's it lies on.
+fn view_offset_z_layering(eye: glam::Vec3) -> glam::Mat4 {
+    glam::Mat4::from_translation(eye)
+        * glam::Mat4::from_scale(glam::Vec3::splat(1.0 - 1.0 / 4096.0))
+        * glam::Mat4::from_translation(-eye)
+}
+
 /// Bounding-sphere frustum + distance cull. The frustum planes operate on
 /// camera-relative coords (like chunk cull), so the entity position is
 /// rebased against the eye in f64 first.
@@ -5094,6 +5116,7 @@ fn entity_visible(
     // well past its hitbox).
     let inflate = match info.entity_kind {
         EntityKind::Sniffer => 0.6,
+        EntityKind::Shulker => crate::entity::shulker::physical_peek(info.shulker.peek),
         _ => 0.0,
     };
     // `HappyGhastRenderer.getBoundingBoxForCulling` drops the box's floor by

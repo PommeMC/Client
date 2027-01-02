@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use glam::DVec3;
+use glam::{DVec3, FloatExt};
 use pomme_item::ItemStack;
 
 use super::common::{self, FONT_SIZE, TextWidthFn, WHITE, push_item_icon_with_owner};
@@ -601,15 +601,67 @@ pub fn build_underwater_overlay(
     });
 }
 
-/// Vanilla `Hud.extractCameraOverlays`: vignette, equippable camera overlay
-/// (pumpkin), and nether-portal overlay, drawn under the rest of the HUD.
-/// TODO: powder snow, spyglass, nausea overlays; the portal/nausea projection
+/// Vanilla `Hud.scopeScale` once the player stops scoping.
+pub const SCOPE_SCALE_START: f32 = 0.5;
+const SCOPE_SCALE_END: f32 = 1.125;
+
+pub fn advance_scope_scale(scale: f32, ticks: f32) -> f32 {
+    scale.lerp(SCOPE_SCALE_END, 0.5 * ticks)
+}
+
+/// Vanilla `Hud.extractSpyglassOverlay`.
+fn build_spyglass_overlay(
+    elements: &mut Vec<MenuElement>,
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+    scale: f32,
+) {
+    let [gui_w, gui_h] = [screen_w, screen_h].map(|px| common::gui_size(px, gs) as i32);
+    let size = (gui_w.min(gui_h) as f32 * scale).floor() as i32;
+    let (left, top) = ((gui_w - size) / 2, (gui_h - size) / 2);
+    let (right, bottom) = (left + size, top + size);
+    let px = |v: i32| v as f32 * gs;
+    elements.push(MenuElement::Image {
+        x: px(left),
+        y: px(top),
+        w: px(size),
+        h: px(size),
+        sprite: SpriteId::SpyglassScope,
+        tint: [1.0; 4],
+    });
+    for [x0, y0, x1, y1] in [
+        [0, bottom, gui_w, gui_h],
+        [0, 0, gui_w, top],
+        [0, top, left, bottom],
+        [right, top, gui_w, bottom],
+    ] {
+        if x1 > x0 && y1 > y0 {
+            elements.push(MenuElement::Rect {
+                x: px(x0),
+                y: px(y0),
+                w: px(x1 - x0),
+                h: px(y1 - y0),
+                corner_radius: 0.0,
+                color: [0.0, 0.0, 0.0, 1.0],
+            });
+        }
+    }
+}
+
+/// Vanilla `Hud.extractCameraOverlays`: vignette, the spyglass or else the
+/// equippable camera overlay (pumpkin), and nether-portal overlay, drawn under
+/// the rest of the HUD.
+/// TODO: powder snow, nausea overlays; the portal/nausea projection
 /// spin warp lives in GameRenderer and is also unimplemented.
+#[allow(clippy::too_many_arguments)]
 pub fn build_camera_overlays(
     elements: &mut Vec<MenuElement>,
     screen_w: f32,
     screen_h: f32,
+    gs: f32,
     vignette_brightness: Option<f32>,
+    scope_scale: Option<f32>,
     pumpkin: bool,
     portal_intensity: f32,
     border_warning: f32,
@@ -622,7 +674,9 @@ pub fn build_camera_overlays(
             warning: border_warning,
         });
     }
-    if pumpkin {
+    if let Some(scale) = scope_scale {
+        build_spyglass_overlay(elements, screen_w, screen_h, gs, scale);
+    } else if pumpkin {
         elements.push(MenuElement::PumpkinOverlay {
             w: screen_w,
             h: screen_h,
@@ -1383,7 +1437,7 @@ fn locator_dot_sprite(style: WaypointStyleId, index: usize) -> SpriteId {
                 DEFAULT[(index - 1).min(3)]
             }
         }
-        WaypointStyleId::Missing => SpriteId::LocatorDotMissing,
+        WaypointStyleId::Missing => SpriteId::Missing,
     }
 }
 

@@ -803,7 +803,7 @@ impl ApplicationHandler for App {
                     self.core.font_sources(),
                     self.core.use_vanilla_block_cache(),
                     &self.core.data_dirs.cache_dir,
-                    self.core.menu.options.vsync,
+                    self.core.vsync(),
                 ) {
                     Ok(boot) => {
                         window.request_redraw();
@@ -1182,7 +1182,6 @@ impl ApplicationHandler for App {
                                                 &mut self.core.menu,
                                                 &connection,
                                             ) {
-                                                self.core.input.unclick(code);
                                                 // A chord can open a screen.
                                                 self.core.apply_cursor_grab(
                                                     &gfx.window,

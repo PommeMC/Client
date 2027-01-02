@@ -25,6 +25,7 @@ mod hud_wire;
 pub mod item_codec;
 pub mod known_packs;
 mod lifecycle_wire;
+mod map_wire;
 mod player_info_wire;
 mod player_wire;
 mod recipe_wire;
@@ -43,6 +44,7 @@ mod wire_corpus;
 #[cfg(test)]
 mod wire_tests;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -59,6 +61,7 @@ use crate::entity::components::Position;
 use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::chunk::HeightmapKind;
+use crate::world::map_data::MapUpdate;
 
 /// A packet's per-column light payload (chunk load or standalone update):
 /// present sections listed in `*_updates`, selected by `*_y_mask`, with
@@ -130,6 +133,8 @@ pub struct DimensionInfo {
     pub ambient_light: f32,
     /// The `world_clock` driving this dimension's day time.
     pub default_clock: Option<String>,
+    /// The day time of a pre-1.21.11 dimension type that stops it.
+    pub fixed_time: Option<u64>,
     /// The level is superflat (`ClientLevelData.isFlat`), which drops its
     /// horizon and void darkness to the world's floor.
     pub flat: bool,
@@ -140,6 +145,7 @@ pub struct DimensionInfo {
 /// The painting variants' registry, which also names its tags.
 pub(crate) const PAINTING_VARIANT_REGISTRY: &str = "minecraft:painting_variant";
 pub(crate) const ENCHANTMENT_REGISTRY: &str = "minecraft:enchantment";
+pub(crate) const DAMAGE_TYPE_REGISTRY: &str = "minecraft:damage_type";
 
 pub enum NetworkEvent {
     /// Ordered before login/configuration events on both transports.
@@ -159,6 +165,8 @@ pub enum NetworkEvent {
     BlockTags {
         tags: Vec<(String, Vec<i32>)>,
     },
+    /// By the registry's ids.
+    BannerPatternTags(HashMap<String, Vec<usize>>),
     BiomeColors {
         colors: std::collections::HashMap<u32, crate::renderer::chunk::mesher::BiomeClimate>,
     },
@@ -236,6 +244,7 @@ pub enum NetworkEvent {
         entity_id: i32,
         slots: Vec<(EquipmentSlot, ItemStack)>,
     },
+    MapItemData(MapUpdate),
     Waypoint {
         operation: pomme_protocol::waypoint::WaypointOperation,
         waypoint: pomme_protocol::waypoint::TrackedWaypoint,
@@ -744,6 +753,8 @@ pub enum NetworkEvent {
     },
     EntityDamaged {
         id: i32,
+        /// Its protocol id in the synced `damage_type` registry.
+        damage_type: u32,
     },
     EntityDied {
         id: i32,

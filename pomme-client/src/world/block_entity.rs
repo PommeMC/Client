@@ -1,21 +1,26 @@
 use std::collections::HashMap;
+use std::f32::consts::PI;
 
 use glam::{Mat4, Vec3};
-use pomme_item::components::ProvidesPotteryPattern;
+use pomme_item::components::{DirectBannerPattern, ProvidesPotteryPattern};
 use pomme_item::{ItemStack, ItemStackData};
 use pomme_registry::builtin::{BlockEntityKind, ItemKind};
-use pomme_registry::data::DecoratedPotPatternKey;
-use pomme_registry::{DataRegistry, DataRegistryKey, Identifier};
+use pomme_registry::data::{BannerPatternKind, BannerPatternKindKey, DecoratedPotPatternKey};
+use pomme_registry::{DataRegistry, DataRegistryKey, Holder, Identifier};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use crate::chat_component::{Component, list_elements};
+use crate::lang;
 use crate::net::item_codec::SessionNames;
 use crate::net::registry_holder::RegistryHolder;
 use crate::physics::movement::mth_sin;
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::block_entity_model::SkullKind;
 use crate::ui::common::HeadProfile;
-use crate::world::block::{BlockStateData, PropMap};
+use crate::world::beacon::{BeaconLevel, BeaconState};
+use crate::world::block::model::Direction;
+use crate::world::block::{BlockStateData, BlockStateTable, BlockTags, PropMap};
+use crate::world::chunk::ChunkStore;
 use crate::world::conduit::ConduitState;
 use crate::world::spawner::Spawner;
 
@@ -40,6 +45,8 @@ pub struct StoredBlockEntity {
     pub pot_wobble: Option<PotWobble>,
     /// A vault's display item and its spin.
     pub vault: Option<VaultDisplay>,
+    pub bell: Option<BellShake>,
+    pub beacon: Option<Box<BeaconState>>,
 }
 
 impl StoredBlockEntity {
@@ -61,6 +68,7 @@ impl StoredBlockEntity {
         let spawner = (kind == BlockEntityKind::MobSpawner).then(|| Spawner::from_nbt(&nbt));
         let vault =
             (kind == BlockEntityKind::Vault).then(|| VaultDisplay::from_nbt(&nbt, registries));
+        let bell = (kind == BlockEntityKind::Bell).then(BellShake::default);
         Self {
             kind,
             nbt,
@@ -72,13 +80,32 @@ impl StoredBlockEntity {
             spawner,
             pot_wobble: None,
             vault,
+            bell,
+            beacon: (kind == BlockEntityKind::Beacon).then(Box::default),
         }
+    }
+
+    /// `BlockEntity.triggerEvent`; false for a kind that keeps no event state
+    /// here.
+    pub fn trigger_event(&mut self, id: u8, data: u8, game_time: i64) -> bool {
+        if let Some(gateway) = &mut self.gateway {
+            gateway.trigger_event(id);
+        } else if let Some(spawner) = &mut self.spawner {
+            spawner.trigger_event(id);
+        } else if let Some(bell) = &mut self.bell {
+            bell.trigger_event(id, data);
+        } else if self.kind == BlockEntityKind::DecoratedPot {
+            self.pot_wobble = PotWobble::from_event(id, data, game_time).or(self.pot_wobble);
+        } else {
+            return false;
+        }
+        true
     }
 
     /// `BlockEntity.loadWithComponents` on the entity already at its
     /// position: a gateway keeps its cooldown, a skull its animation, a
-    /// spawner and a vault their spin and a pot its wobble, which their data
-    /// doesn't carry.
+    /// spawner and a vault their spin, a pot its wobble, a bell its swing and a
+    /// beacon its beam, which their data doesn't carry.
     pub fn load_over(mut self, old: Option<&Self>) -> Self {
         if let (Some(gateway), Some(old)) = (&mut self.gateway, old.and_then(|old| old.gateway)) {
             gateway.teleport_cooldown = old.teleport_cooldown;
@@ -97,10 +124,18 @@ impl StoredBlockEntity {
             spawner.keep_spin(old);
         }
         self.pot_wobble = old.and_then(|old| old.pot_wobble);
+        if let (Some(bell), Some(old)) = (&mut self.bell, old.and_then(|old| old.bell)) {
+            *bell = old;
+        }
         if let (Some(vault), Some(old)) = (&mut self.vault, old.and_then(|old| old.vault.as_ref()))
         {
             vault.spin = old.spin;
             vault.prev_spin = old.prev_spin;
+        }
+        if let (Some(beacon), Some(old)) =
+            (&mut self.beacon, old.and_then(|old| old.beacon.as_ref()))
+        {
+            beacon.clone_from(old);
         }
         self
     }
@@ -128,6 +163,56 @@ impl SkullAnimation {
             self.ticks as f32 + partial_tick
         } else {
             self.ticks as f32
+        }
+    }
+}
+
+/// `BellBlockEntity`'s `ticks`, and its `clickDirection` while `shaking`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BellShake {
+    ticks: u32,
+    direction: Option<Direction>,
+}
+
+impl BellShake {
+    const DURATION: u32 = 50;
+
+    /// `BellBlockEntity.triggerEvent`: block event 1, its data the 3D
+    /// direction the bell was hit from.
+    pub fn trigger_event(&mut self, id: u8, data: u8) {
+        if id == 1 {
+            *self = Self {
+                ticks: 0,
+                direction: Some(Direction::from_3d(data.into())),
+            };
+        }
+    }
+
+    /// `BellBlockEntity.clientTick`.
+    // `showBellParticles` is left out: its colours have no alpha, so vanilla's
+    // burst toward nearby raiders is invisible.
+    pub fn tick(&mut self) {
+        if self.direction.is_some() {
+            self.ticks += 1;
+        }
+        if self.ticks >= Self::DURATION {
+            *self = Self::default();
+        }
+    }
+
+    /// `BellModel.setupAnim`: the body's rotation.
+    pub fn rotation(self, partial_tick: f32) -> Vec3 {
+        let Some(direction) = self.direction else {
+            return Vec3::ZERO;
+        };
+        let ticks = self.ticks as f32 + partial_tick;
+        let swing = mth_sin(ticks / PI) / (4.0 + ticks / 3.0);
+        match direction {
+            Direction::North => Vec3::new(-swing, 0.0, 0.0),
+            Direction::South => Vec3::new(swing, 0.0, 0.0),
+            Direction::East => Vec3::new(0.0, 0.0, -swing),
+            Direction::West => Vec3::new(0.0, 0.0, swing),
+            Direction::Down | Direction::Up => Vec3::ZERO,
         }
     }
 }
@@ -263,6 +348,7 @@ impl GatewayBeam {
 /// block-entity blocks either have real block models or placeholder cubes.
 pub fn rendered_kind(name: &str) -> Option<BlockEntityKind> {
     match name {
+        s if s.ends_with("copper_golem_statue") => Some(BlockEntityKind::CopperGolemStatue),
         "chest" => Some(BlockEntityKind::Chest),
         "trapped_chest" => Some(BlockEntityKind::TrappedChest),
         "ender_chest" => Some(BlockEntityKind::EnderChest),
@@ -293,11 +379,17 @@ pub fn drawn_by_pipeline(kind: BlockEntityKind, has_block_model: bool) -> bool {
 }
 
 /// The block entity a block gets the moment it's placed, before (or without)
-/// any data from the server: [`rendered_kind`]'s, and signs, whose editor
-/// opens on the empty sign the placement made.
+/// any data from the server: [`rendered_kind`]'s, signs, whose editor opens
+/// on the empty sign the placement made, bells, whose body the pipeline draws
+/// inside their block model's frame, and beacons, whose beam the client works
+/// out for itself.
 fn synthesized_kind(name: &str) -> Option<BlockEntityKind> {
     rendered_kind(name).or_else(|| {
-        if name.ends_with("_hanging_sign") {
+        if name == "bell" {
+            Some(BlockEntityKind::Bell)
+        } else if name == "beacon" {
+            Some(BlockEntityKind::Beacon)
+        } else if name.ends_with("_hanging_sign") {
             Some(BlockEntityKind::HangingSign)
         } else {
             name.ends_with("_sign").then_some(BlockEntityKind::Sign)
@@ -310,7 +402,8 @@ fn synthesized_kind(name: &str) -> Option<BlockEntityKind> {
 fn is_synthesized(kind: BlockEntityKind) -> bool {
     matches!(
         kind,
-        BlockEntityKind::Chest
+        BlockEntityKind::CopperGolemStatue
+            | BlockEntityKind::Chest
             | BlockEntityKind::TrappedChest
             | BlockEntityKind::EnderChest
             | BlockEntityKind::ShulkerBox
@@ -318,8 +411,10 @@ fn is_synthesized(kind: BlockEntityKind) -> bool {
             | BlockEntityKind::Skull
             | BlockEntityKind::Conduit
             | BlockEntityKind::DecoratedPot
+            | BlockEntityKind::Bell
             | BlockEntityKind::Sign
             | BlockEntityKind::HangingSign
+            | BlockEntityKind::Beacon
     )
 }
 
@@ -381,8 +476,7 @@ impl BlockEntities {
         self.columns.remove(&column);
     }
 
-    /// `Level.tickBlockEntities` for the end gateways and vaults, the only
-    /// ones the client ticks here.
+    /// `Level.tickBlockEntities` for the end gateways, vaults and bells.
     // TODO: `VaultBlockEntity.Client.tick` also emits the idle flame and
     // connection particles and plays the ambient sound.
     pub fn tick_client(&mut self) {
@@ -392,6 +486,9 @@ impl BlockEntities {
             }
             if let Some(vault) = &mut entity.vault {
                 vault.tick();
+            }
+            if let Some(bell) = &mut entity.bell {
+                bell.tick();
             }
         }
     }
@@ -403,6 +500,38 @@ impl BlockEntities {
             .filter(|(_, entity)| entity.kind == kind)
             .map(|(pos, _)| *pos)
             .collect()
+    }
+
+    /// `Level.tickBlockEntities` for the beacons, which read the level their
+    /// own entries are stored in.
+    pub fn tick_beacons(
+        chunks: &mut ChunkStore,
+        table: BlockStateTable,
+        tags: &BlockTags,
+        game_time: u64,
+    ) {
+        for pos in chunks.block_entities.positions(BlockEntityKind::Beacon) {
+            let Some(mut beacon) = chunks
+                .block_entities
+                .get_mut(&pos)
+                .and_then(|entity| entity.beacon.take())
+            else {
+                continue;
+            };
+            let block = table.block_state_data(chunks.get_block_state(pos.x, pos.y, pos.z));
+            if block.id() == "beacon" {
+                let level = BeaconLevel {
+                    chunks,
+                    table,
+                    tags,
+                    game_time,
+                };
+                beacon.tick(pos, &level);
+            }
+            if let Some(entity) = chunks.block_entities.get_mut(&pos) {
+                entity.beacon = Some(beacon);
+            }
+        }
     }
 
     /// `Level.tickBlockEntities` for the mob spawners: each one's
@@ -427,13 +556,13 @@ impl BlockEntities {
         center: glam::DVec3,
         blocks: f64,
     ) -> impl Iterator<Item = (&BlockPos, &StoredBlockEntity)> {
-        let chunks = move |at: f64| {
-            ((at - blocks).floor() as i32 >> 4)..=((at + blocks).floor() as i32 >> 4)
-        };
-        chunks(center.x)
-            .flat_map(move |x| chunks(center.z).map(move |z| ChunkPos::new(x, z)))
-            .filter_map(|column| self.columns.get(&column))
-            .flatten()
+        let chunks =
+            |at: f64| ((at - blocks).floor() as i32 >> 4)..=((at + blocks).floor() as i32 >> 4);
+        let (xs, zs) = (chunks(center.x), chunks(center.z));
+        self.columns
+            .iter()
+            .filter(move |(column, _)| xs.contains(&column.x) && zs.contains(&column.z))
+            .flat_map(|(_, entities)| entities)
     }
 }
 
@@ -730,8 +859,8 @@ pub struct BannerLayer {
 }
 
 /// `BannerBlockEntity.loadAdditional`'s `patterns`: each layer's pattern a
-/// synced `banner_pattern` entry by name or one sent inline, at most the 16
-/// `BannerRenderer` draws. A layer that doesn't resolve is skipped.
+/// synced `banner_pattern` entry by name or one sent inline, at most the
+/// [`MAX_BANNER_LAYERS`] drawn. A layer that doesn't resolve is skipped.
 // TODO: servers before 1.20.5 send `Patterns` with short codes and dye ids,
 // which `net::translate` doesn't rewrite yet, so those banners show plain.
 pub fn banner_layers(
@@ -758,11 +887,58 @@ pub fn banner_layers(
                 color: DYE_COLOR_NAMES.iter().position(|&n| n == color)? as u8,
             })
         })
-        .take(16)
+        .take(MAX_BANNER_LAYERS)
         .collect()
 }
 
-const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+pub(crate) const BANNER_PATTERN_REGISTRY: &str = "minecraft:banner_pattern";
+/// `BannerRenderer.submitPatterns` stops after this many layers.
+pub(crate) const MAX_BANNER_LAYERS: usize = 16;
+
+/// A synced `banner_pattern` entry's `asset_id`.
+pub(crate) fn banner_pattern_asset(entry: &NbtCompound) -> Identifier {
+    let asset_id = entry.string("asset_id").map(|id| id.to_string());
+    Identifier::new(asset_id.unwrap_or_default())
+}
+
+/// The `asset_id` of a banner item's `pattern`, a reference looked up in
+/// `assets` ([`banner_pattern_assets`]).
+pub(crate) fn banner_layer_asset<'a>(
+    pattern: &'a Holder<BannerPatternKind, DirectBannerPattern>,
+    assets: &'a [Identifier],
+) -> Option<&'a Identifier> {
+    match pattern {
+        Holder::Reference(entry) => assets.get(entry.protocol_id() as usize),
+        Holder::Direct(direct) => Some(&direct.asset_id),
+    }
+}
+
+/// The `translation_key` the game's own pattern `id` has.
+pub(crate) fn banner_pattern_translation_key(id: &Identifier) -> String {
+    format!("block.{}.banner.{}", id.namespace(), id.path())
+}
+
+pub(crate) fn banner_pattern_entry_key(entry: &NbtCompound) -> Option<String> {
+    entry.string("translation_key").map(|key| key.to_string())
+}
+
+/// `BannerPatternLayers.Layer.description`.
+pub(crate) fn banner_layer_description(translation_key: &str, color: &str) -> String {
+    let key = format!("{translation_key}.{color}");
+    lang::translate(&key).map_or_else(|| key.clone(), str::to_owned)
+}
+
+/// Each banner pattern's `asset_id`, by protocol id; the game's own where
+/// the server syncs no registry.
+pub fn banner_pattern_assets(registries: &RegistryHolder) -> Vec<Identifier> {
+    match registries.get(&BANNER_PATTERN_REGISTRY.into()) {
+        Some(registry) => registry.map.values().map(banner_pattern_asset).collect(),
+        None => BannerPatternKindKey::ALL
+            .iter()
+            .map(|key| key.clone().into_ident())
+            .collect(),
+    }
+}
 
 /// `DecoratedPotRenderer.modelTransformation`, block-local: the model turned
 /// about the block's center to face `facing`.
@@ -1157,6 +1333,28 @@ mod tests {
             Vec3::ZERO
         );
         assert!(decorated_pot_transformation(&props("up"), None).is_none());
+    }
+
+    #[test]
+    fn a_bell_swings_for_fifty_ticks_away_from_its_hit() {
+        let mut bell = BellShake::default();
+        bell.tick();
+        assert_eq!(bell.rotation(0.5), Vec3::ZERO);
+        bell.trigger_event(0, 2);
+        assert_eq!(bell, BellShake::default());
+        bell.trigger_event(1, 2);
+        bell.tick();
+        let north = bell.rotation(0.0);
+        assert!(north.x < 0.0 && north.z == 0.0);
+        bell.trigger_event(1, 4);
+        bell.tick();
+        assert_eq!(bell.rotation(0.0), Vec3::new(0.0, 0.0, -north.x));
+        for _ in 0..48 {
+            bell.tick();
+        }
+        assert_ne!(bell.rotation(0.0), Vec3::ZERO);
+        bell.tick();
+        assert_eq!(bell, BellShake::default());
     }
 
     #[test]

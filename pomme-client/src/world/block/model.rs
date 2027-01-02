@@ -4,23 +4,31 @@ use std::io::{self, Read};
 use std::sync::{Arc, LazyLock, RwLock};
 
 use glam::{Mat3, Mat4, Quat, Vec3};
-use pomme_item::components::PotDecorations;
-use pomme_registry::DataRegistryKey;
+use pomme_item::components::{BannerPatterns, DyeColor, PotDecorations};
+use pomme_protocol::registries::native_block_name;
 use pomme_registry::data::DecoratedPotPatternKey;
+use pomme_registry::{DataRegistryKey, Identifier};
 use serde::Deserialize;
 
 use super::json_bundle::JsonBundle;
 use super::render_assets::{FaceTextures, LoadProgress, Tint};
 use crate::assets::AssetId;
 use crate::renderer::block_entity_model::{
-    POT_BASE_PARTS, SkullKind, bake_conduit_models, bake_decorated_pot_model, bake_shield_model,
-    bake_skull_model,
+    POT_BASE_PARTS, SkullKind, bake_banner_models, bake_conduit_models, bake_decorated_pot_model,
+    bake_shield_model, bake_skull_model,
 };
 use crate::renderer::chunk::mesher::Colormap;
-use crate::renderer::entity_model::{PartAnim, cube_face_positions, cube_face_uvs};
+use crate::renderer::entity_model::{
+    BakedEntityModel, PartAnim, cube_face_positions, cube_face_uvs,
+};
+use crate::renderer::pipelines::block_entity::{
+    BANNER_PATTERN_BASE, BANNER_PATTERN_DIR, entity_texture_ids, flag_anim,
+};
 use crate::resources::managers::ResourceManager;
 use crate::resources::{ResourceContent, ResourceId};
-use crate::world::block_entity::pottery_pattern;
+use crate::world::block_entity::{
+    BannerBlock, MAX_BANNER_LAYERS, banner_layer_asset, pottery_pattern,
+};
 
 /// Source-pinned selections prepared before the model worker starts. Only
 /// content suppliers cross the thread boundary; parsing and baking stay there.
@@ -28,6 +36,9 @@ pub(crate) struct ModelInputs {
     pub(super) blockstates: BTreeMap<ResourceId, Vec<ResourceContent>>,
     pub(crate) models: BTreeMap<ResourceId, ResourceContent>,
     pub(crate) items: BTreeMap<ResourceId, ResourceContent>,
+    /// Every pack's banner pattern textures, interned for
+    /// `banner_item_variant` to find.
+    pub(super) banner_textures: Vec<TextureId>,
     grass_colormap: Option<ResourceContent>,
 }
 
@@ -63,10 +74,15 @@ impl ModelInputs {
                 "minecraft:textures/colormap/grass.png"
             ))?
             .map(|resource| resource.content().clone());
+        let banner_textures = entity_texture_ids(resources, BANNER_PATTERN_DIR)
+            .into_iter()
+            .map(|(asset, _)| TextureId::intern(&banner_texture(&Identifier::new(asset))))
+            .collect();
         Ok(Self {
             blockstates,
             models,
             items,
+            banner_textures,
             grass_colormap,
         })
     }
@@ -314,6 +330,14 @@ impl Direction {
         Direction::East,
     ];
 
+    /// Vanilla `Direction.Plane.HORIZONTAL`.
+    pub const HORIZONTAL: [Direction; 4] = [
+        Direction::North,
+        Direction::East,
+        Direction::South,
+        Direction::West,
+    ];
+
     pub fn opposite(self) -> Self {
         match self {
             Direction::Down => Direction::Up,
@@ -333,6 +357,18 @@ impl Direction {
             Direction::South => [0, 0, 1],
             Direction::West => [-1, 0, 0],
             Direction::East => [1, 0, 0],
+        }
+    }
+
+    /// Vanilla `Direction.getRotation`: turns up onto this direction.
+    pub fn rotation(self) -> Quat {
+        match self {
+            Direction::Down => Quat::from_rotation_x(PI),
+            Direction::Up => Quat::IDENTITY,
+            Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
+            Direction::South => Quat::from_rotation_x(FRAC_PI_2),
+            Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
+            Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
         }
     }
 
@@ -528,8 +564,8 @@ static TEXTURE_NAMES: LazyLock<RwLock<TextureNames>> = LazyLock::new(Default::de
 
 impl TextureId {
     pub fn intern(name: &str) -> Self {
-        if let Some(&id) = TEXTURE_NAMES.read().unwrap().ids.get(name) {
-            return Self(id);
+        if let Some(id) = Self::get(name) {
+            return id;
         }
         let mut table = TEXTURE_NAMES.write().unwrap();
         if let Some(&id) = table.ids.get(name) {
@@ -540,6 +576,18 @@ impl TextureId {
         table.names.push(name);
         table.ids.insert(name, id);
         Self(id)
+    }
+
+    /// The id of a `name` interned already: for names a server sends, which
+    /// interning would leak without bound.
+    pub fn get(name: &str) -> Option<Self> {
+        TEXTURE_NAMES
+            .read()
+            .unwrap()
+            .ids
+            .get(name)
+            .copied()
+            .map(Self)
     }
 
     pub fn name(self) -> &'static str {
@@ -1201,6 +1249,15 @@ pub fn bake_item_models(
         bake_decorated_pot_item_model(pot.gui_transform, pot.gui_light),
     );
 
+    // `BannerSpecialRenderer`; `banner_item_variant` gives each stack its
+    // colours.
+    let banner = resolve_model("item/template_banner", inputs, &mut model_cache);
+    register_special(
+        "banner",
+        &banner,
+        bake_banner_item_model(banner.gui_transform, banner.gui_light),
+    );
+
     // `BlockStateDefinitions.getItemFrameFakeState`'s models, which
     // `ItemFrameRenderer` draws the frame with.
     for glow in [false, true] {
@@ -1231,17 +1288,17 @@ pub fn bake_item_models(
 }
 
 /// A special renderer's entity model as an item mesh: `model` under the
-/// item's `transformation`, each face lit by its own normal as the GUI's item
-/// lighting does.
+/// item's `transformation`.
 fn bake_entity_item_model(
-    model: &crate::renderer::entity_model::BakedEntityModel,
+    model: &BakedEntityModel,
     item: Mat4,
     texture: &str,
     (tex_w, tex_h): (u32, u32),
     gui: DisplayTransform,
     gui_light: GuiLight,
 ) -> BakedModel {
-    let (l0, l1) = gui_lights(gui_light);
+    let lights = gui_lights(gui_light);
+    let texture = TextureId::intern(texture);
     let transforms = model.compute_part_transforms(&PartAnim::default());
     let mut quads = Vec::new();
     for (part, transform) in model.parts.iter().zip(&transforms) {
@@ -1252,30 +1309,18 @@ fn bake_entity_item_model(
                 .iter()
                 .zip(cube_face_uvs(cube))
             {
-                let mut positions = corners.map(|p| to_item.transform_point3(Vec3::from(p)));
-                let mut uvs = [[u1, v0], [u0, v0], [u0, v1], [u1, v1]]
+                let positions = corners.map(|p| to_item.transform_point3(Vec3::from(p)));
+                let uvs = [[u1, v0], [u0, v0], [u0, v1], [u1, v1]]
                     .map(|[u, v]| [u / tex_w as f32, v / tex_h as f32]);
-                let mut normal = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
-                // Item meshes cull back faces, so wind each face outward.
                 let face_center = positions.iter().sum::<Vec3>() / 4.0;
-                if normal.dot(face_center - center) < 0.0 {
-                    positions.reverse();
-                    uvs.reverse();
-                    normal = -normal;
-                }
-                let n_gui = transform_gui_normal(normal.normalize().to_array(), gui);
-                quads.push(BakedQuad {
-                    positions: positions.map(|p| p.to_array()),
+                quads.push(outward_quad(
+                    positions,
                     uvs,
-                    texture: TextureId::intern(texture),
-                    cullface: None,
-                    tint: super::render_assets::Tint::None,
-                    tint_index: None,
-                    shade_light: lambert_shade(n_gui, l0, l1),
-                    shade_face: None,
-                    emission: 0,
-                    ambient_occlusion: true,
-                });
+                    face_center - center,
+                    texture,
+                    gui,
+                    lights,
+                ));
             }
         }
     }
@@ -1317,16 +1362,6 @@ pub fn pot_item_key(decorations: &PotDecorations) -> Option<String> {
         .then(|| format!("{POT_ITEM_VARIANT}{}", patterns.join(",")))
 }
 
-/// The pot item the mesh `name` is of, for what it shares with the plain
-/// pot's.
-pub fn pot_item_base(name: &str) -> &str {
-    if name.starts_with(POT_ITEM_VARIANT) {
-        "decorated_pot"
-    } else {
-        name
-    }
-}
-
 /// Every pattern texture a pot item's sides may take.
 pub static POT_PATTERN_TEXTURES: LazyLock<Vec<String>> = LazyLock::new(|| {
     DecoratedPotPatternKey::ALL
@@ -1337,7 +1372,7 @@ pub static POT_PATTERN_TEXTURES: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 /// The plain pot mesh with the sides of the variant `key`: its last four
 /// quads are the front, back, left and right sides.
-pub fn pot_item_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
+fn pot_item_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
     let patterns: Vec<_> = key.strip_prefix(POT_ITEM_VARIANT)?.split(',').collect();
     let [back, left, right, front] = patterns[..] else {
         return None;
@@ -1357,57 +1392,207 @@ pub fn pot_item_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
     Some(model)
 }
 
-/// `DecoratedPotRenderer`'s model as an item mesh, untransformed: the base
-/// parts in the base texture, the sides in the blank side's.
-fn bake_decorated_pot_item_model(gui: DisplayTransform, gui_light: GuiLight) -> BakedModel {
-    const BASE: &str = "entity/decorated_pot/decorated_pot_base";
-    const SIDE: &str = POT_SIDE_TEXTURE;
-    let (l0, l1) = gui_lights(gui_light);
-    let model = bake_decorated_pot_model();
-    let transforms = model.compute_part_transforms(&PartAnim::default());
+/// A literal block entity model posed by `anim` under `to_item` as an item
+/// mesh, each part in the texture `texture` gives its index.
+fn bake_vertex_item_model(
+    model: &BakedEntityModel,
+    anim: &PartAnim,
+    to_item: Mat4,
+    texture: impl Fn(usize) -> TextureId,
+    gui: DisplayTransform,
+    gui_light: GuiLight,
+) -> BakedModel {
+    let lights = gui_lights(gui_light);
+    let transforms = model.compute_part_transforms(anim);
     let mut quads = Vec::new();
     for (part, (&(start, count), transform)) in
         model.part_ranges.iter().zip(&transforms).enumerate()
     {
-        let texture = TextureId::intern(if part < POT_BASE_PARTS { BASE } else { SIDE });
+        let to_item = to_item * *transform;
         let vertices = &model.vertices[start as usize..(start + count) as usize];
         for face in vertices.as_chunks::<6>().0 {
             // A face's triangles are corners 0, 1, 2 and 0, 2, 3.
             let corners = [face[0], face[1], face[2], face[5]];
-            let mut positions =
-                corners.map(|vertex| transform.transform_point3(Vec3::from(vertex.position)));
-            let mut uvs = corners.map(|vertex| vertex.tex_coords.map(|uv| f32::from(uv) / 65535.0));
-            let outward = transform.transform_vector3(Vec3::new(
-                f32::from(face[0].normal[0]),
-                f32::from(face[0].normal[1]),
-                f32::from(face[0].normal[2]),
+            quads.push(outward_quad(
+                corners.map(|vertex| to_item.transform_point3(Vec3::from(vertex.position))),
+                corners.map(|vertex| vertex.tex_coords.map(|uv| f32::from(uv) / 65535.0)),
+                to_item.transform_vector3(Vec3::new(
+                    f32::from(face[0].normal[0]),
+                    f32::from(face[0].normal[1]),
+                    f32::from(face[0].normal[2]),
+                )),
+                texture(part),
+                gui,
+                lights,
             ));
-            let mut normal = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
-            // Item meshes cull back faces, so wind each face outward.
-            if normal.dot(outward) < 0.0 {
-                positions.reverse();
-                uvs.reverse();
-                normal = -normal;
-            }
-            let n_gui = transform_gui_normal(normal.normalize_or_zero().to_array(), gui);
-            quads.push(BakedQuad {
-                positions: positions.map(|p| p.to_array()),
-                uvs,
-                texture,
-                cullface: None,
-                tint: super::render_assets::Tint::None,
-                tint_index: None,
-                shade_light: lambert_shade(n_gui, l0, l1),
-                shade_face: None,
-                emission: 0,
-                ambient_occlusion: true,
-            });
         }
     }
     BakedModel {
         quads,
         is_full_cube: false,
     }
+}
+
+/// A special renderer's face as an item quad, lit by its own normal as the
+/// GUI's item lighting does. Item meshes cull back faces, so it is wound to
+/// face `outward`.
+fn outward_quad(
+    mut positions: [Vec3; 4],
+    mut uvs: [[f32; 2]; 4],
+    outward: Vec3,
+    texture: TextureId,
+    gui: DisplayTransform,
+    (l0, l1): ([f32; 3], [f32; 3]),
+) -> BakedQuad {
+    let mut normal = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
+    if normal.dot(outward) < 0.0 {
+        positions.reverse();
+        uvs.reverse();
+        normal = -normal;
+    }
+    let n_gui = transform_gui_normal(normal.normalize_or_zero().to_array(), gui);
+    BakedQuad {
+        positions: positions.map(|p| p.to_array()),
+        uvs,
+        texture,
+        cullface: None,
+        tint: Tint::None,
+        tint_index: None,
+        shade_light: lambert_shade(n_gui, l0, l1),
+        shade_face: None,
+        emission: 0,
+        ambient_occlusion: true,
+    }
+}
+
+/// The mesh key of a banner item: its base colour's id, then each pattern
+/// layer's asset name and colour id.
+const BANNER_ITEM_VARIANT: &str = "banner#";
+
+fn banner_texture(asset: &Identifier) -> String {
+    let path = format!("entity/banner/{}", asset.path());
+    match asset.namespace() {
+        "minecraft" => path,
+        namespace => format!("{namespace}:{path}"),
+    }
+}
+
+/// `BannerSpecialRenderer`'s mesh key for a banner of `base` colour, its
+/// pattern references looked up in `assets`, by protocol id.
+pub fn banner_item_key(base: DyeColor, patterns: &BannerPatterns, assets: &[Identifier]) -> String {
+    let mut key = format!("{BANNER_ITEM_VARIANT}{}", base.id());
+    let layers = patterns.layers.iter().filter_map(|layer| {
+        let asset = banner_layer_asset(&layer.pattern, assets)?;
+        Some(format!(",{asset}:{}", layer.color.id()))
+    });
+    key.extend(layers.take(MAX_BANNER_LAYERS));
+    key
+}
+
+fn banner_item_layers(key: &str) -> Option<Vec<(&str, DyeColor)>> {
+    let dye = |id: &str| id.parse().ok().map(DyeColor::from_id);
+    let mut parts = key.strip_prefix(BANNER_ITEM_VARIANT)?.split(',');
+    let base = (BANNER_PATTERN_BASE, dye(parts.next()?)?);
+    let layers = parts.filter_map(|part| {
+        let (pattern, color) = part.rsplit_once(':')?;
+        Some((pattern, dye(color)?))
+    });
+    Some(std::iter::once(base).chain(layers).collect())
+}
+
+/// The tint palette of the banner mesh `key`, one colour per layer.
+pub fn banner_item_palette(key: &str) -> Option<Vec<u32>> {
+    let layers = banner_item_layers(key)?;
+    Some(
+        layers
+            .into_iter()
+            .map(|(_, color)| {
+                let [red, green, blue] = color.texture_color();
+                u32::from_be_bytes([0xFF, red, green, blue])
+            })
+            .collect(),
+    )
+}
+
+/// The plain banner mesh with the layers of the variant `key` drawn over its
+/// flag, the mesh's last six quads.
+fn banner_item_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
+    let layers = banner_item_layers(key)?;
+    let mut model = plain.clone();
+    let flag = model.quads.split_off(model.quads.len().checked_sub(6)?);
+    model.quads.extend_from_slice(&flag);
+    for (index, (pattern, _)) in layers.into_iter().enumerate() {
+        let texture = TextureId::get(&banner_texture(&Identifier::new(pattern)))
+            .unwrap_or_else(|| TextureId::intern("missingno"));
+        model.quads.extend(flag.iter().map(|quad| BakedQuad {
+            texture,
+            tint_index: Some(index as _),
+            ..quad.clone()
+        }));
+    }
+    Some(model)
+}
+
+/// `BannerSpecialRenderer`'s standing banner under its item definition's
+/// `transformation`, with no pattern layers.
+fn bake_banner_item_model(gui: DisplayTransform, gui_light: GuiLight) -> BakedModel {
+    let item = BannerBlock {
+        wall: false,
+        color: 0,
+        angle: 0.0,
+    }
+    .transformation();
+    let [standing, _] = bake_banner_models();
+    let texture = TextureId::intern("entity/banner/banner_base");
+    bake_vertex_item_model(
+        &standing,
+        &flag_anim(&standing, 0.0),
+        item,
+        |_| texture,
+        gui,
+        gui_light,
+    )
+}
+
+/// The item the mesh `name` is of, for what a variant shares with the plain
+/// item's.
+pub fn item_mesh_base(name: &str) -> &str {
+    if name.starts_with(POT_ITEM_VARIANT) {
+        "decorated_pot"
+    } else if name.starts_with(BANNER_ITEM_VARIANT) {
+        "banner"
+    } else {
+        name
+    }
+}
+
+/// Whether `name` is a mesh built for what a stack carries, its sherds or
+/// banner patterns, of which there can be any number.
+pub fn is_item_variant(name: &str) -> bool {
+    item_mesh_base(name) != name
+}
+
+pub fn item_mesh_variant(plain: &BakedModel, key: &str) -> Option<BakedModel> {
+    if key.starts_with(BANNER_ITEM_VARIANT) {
+        banner_item_variant(plain, key)
+    } else {
+        pot_item_variant(plain, key)
+    }
+}
+
+/// `DecoratedPotRenderer`'s model as an item mesh, untransformed: the base
+/// parts in the base texture, the sides in the blank side's.
+fn bake_decorated_pot_item_model(gui: DisplayTransform, gui_light: GuiLight) -> BakedModel {
+    const BASE: &str = "entity/decorated_pot/decorated_pot_base";
+    const SIDE: &str = POT_SIDE_TEXTURE;
+    bake_vertex_item_model(
+        &bake_decorated_pot_model(),
+        &PartAnim::default(),
+        Mat4::IDENTITY,
+        |part| TextureId::intern(if part < POT_BASE_PARTS { BASE } else { SIDE }),
+        gui,
+        gui_light,
+    )
 }
 
 fn bake_chest_item_model(gui: DisplayTransform, gui_light: GuiLight) -> BakedModel {
@@ -1775,11 +1960,21 @@ fn for_each_blockstate(
 ) {
     // Vanilla BlockStateModelLoader instantiates each definition low-to-high,
     // replacing only states supplied by that layer. No native directory bypass.
-    for (name, contents) in bundle.blockstates() {
+    for (name, contents) in native_blockstates(bundle.blockstates()) {
         if let Ok(blockstate) = serde_json::from_str::<BlockstateFile>(contents) {
             callback(name, &blockstate);
         }
     }
+}
+
+/// An older version's assets name a renamed block as it did, so its file is
+/// keyed by the native name, unless that has one of its own.
+fn native_blockstates(files: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    files.iter().filter_map(|(name, contents)| {
+        let native = native_block_name(name);
+        let shadowed = native != name && files.iter().any(|(other, _)| other == native);
+        (!shadowed).then_some((native, contents.as_str()))
+    })
 }
 
 fn extract_default_model_ref(blockstate: &BlockstateFile) -> Option<&ModelRef> {
@@ -3382,6 +3577,32 @@ mod tests {
         assert!(!baked.trees.contains_key("pack:bad_tint"));
     }
 
+    #[test]
+    fn old_blockstate_files_take_the_native_name_unless_it_has_its_own() {
+        let files = |names: &[&str]| -> Vec<(String, String)> {
+            names
+                .iter()
+                .map(|&name| (name.to_owned(), name.to_owned()))
+                .collect()
+        };
+        let keyed = |files: &[(String, String)]| -> Vec<(String, String)> {
+            native_blockstates(files)
+                .map(|(name, file)| (name.to_owned(), file.to_owned()))
+                .collect()
+        };
+        assert_eq!(
+            keyed(&files(&["chain", "grass"])),
+            [
+                ("iron_chain".to_owned(), "chain".to_owned()),
+                ("short_grass".to_owned(), "grass".to_owned())
+            ]
+        );
+        assert_eq!(
+            keyed(&files(&["grass", "short_grass"])),
+            [("short_grass".to_owned(), "short_grass".to_owned())]
+        );
+    }
+
     /// The missing model bakes as a full cube.
     #[test]
     fn the_missing_item_model_bakes() {
@@ -3668,6 +3889,65 @@ mod tests {
     }
 
     #[test]
+    fn a_banner_item_draws_its_base_colour_and_layers_over_the_flag() {
+        use pomme_item::components::{BannerPatternLayer, DirectBannerPattern};
+        use pomme_registry::data::BannerPatternKind;
+        use pomme_registry::{DataRegistry, Holder};
+
+        let one_layer = |pattern| BannerPatterns {
+            layers: vec![BannerPatternLayer {
+                pattern,
+                color: DyeColor::Black,
+            }],
+        };
+        let direct = |asset_id| {
+            one_layer(Holder::Direct(DirectBannerPattern {
+                asset_id: Identifier::new(asset_id),
+                translation_key: String::new(),
+            }))
+        };
+        let patterns = direct("minecraft:creeper");
+        let key = banner_item_key(DyeColor::Red, &patterns, &[]);
+        assert_eq!(key, "banner#14,minecraft:creeper:15");
+        assert_eq!(item_mesh_base(&key), "banner");
+        assert_eq!(banner_item_palette(&key).map(|p| p.len()), Some(2));
+
+        // A datapack's pattern, named by its place in the server's registry.
+        let referenced = one_layer(Holder::Reference(BannerPatternKind::new_raw(0)));
+        let assets = [Identifier::new("pack:star")];
+        let custom = banner_item_key(DyeColor::Red, &referenced, &assets);
+        assert_eq!(custom, "banner#14,pack:star:15");
+        assert_eq!(
+            banner_item_layers(&custom).map(|layers| layers[1].0),
+            Some("pack:star")
+        );
+
+        let plain = bake_banner_item_model(DisplayTransform::IDENTITY, GuiLight::Front);
+        for pattern in ["base", "creeper"] {
+            TextureId::intern(&banner_texture(&Identifier::new(pattern)));
+        }
+        let layers = |key: &str| -> Vec<_> {
+            item_mesh_variant(&plain, key).unwrap().quads[plain.quads.len()..]
+                .iter()
+                .step_by(6)
+                .map(|quad| (quad.texture.name(), quad.tint_index))
+                .collect()
+        };
+        assert_eq!(
+            layers(&key),
+            [
+                ("entity/banner/base", Some(0)),
+                ("entity/banner/creeper", Some(1)),
+            ]
+        );
+
+        // A pattern no pack has a texture for isn't interned.
+        let invented = banner_item_key(DyeColor::Red, &direct("server:invented"), &[]);
+        assert_eq!(layers(&invented)[1], ("missingno", Some(1)));
+        assert_eq!(TextureId::get("server:entity/banner/invented"), None);
+    }
+
+    #[test]
     fn a_pot_item_with_sherds_takes_their_patterns_on_its_sides() {
         use pomme_item::{ItemStack, ItemStackData};
         use pomme_registry::builtin::ItemKind;
@@ -3684,7 +3964,7 @@ mod tests {
         assert_eq!(pot_item_key(&PotDecorations::default()), None);
         let key = pot_item_key(&decorations).unwrap();
         assert_eq!(key, "decorated_pot#angler,,,heart");
-        assert_eq!(pot_item_base(&key), "decorated_pot");
+        assert_eq!(item_mesh_base(&key), "decorated_pot");
 
         let plain = bake_decorated_pot_item_model(DisplayTransform::IDENTITY, GuiLight::Front);
         let variant = pot_item_variant(&plain, &key).unwrap();

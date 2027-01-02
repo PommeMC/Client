@@ -128,12 +128,21 @@ impl BlockOverlayPipeline {
         anchor: glam::DVec3,
         stage: u32,
         block_entity_vertices: Vec<OverlayVertex>,
+        with_block_model: bool,
     ) {
-        let vertices = if block_entity_vertices.is_empty() {
+        let mut vertices = if with_block_model || block_entity_vertices.is_empty() {
             build_overlay_vertices(registry, state, block_pos, anchor)
         } else {
-            block_entity_vertices
+            Vec::new()
         };
+        vertices.extend(block_entity_vertices);
+        if vertices.len() > MAX_OVERLAY_VERTS {
+            tracing::warn!(
+                "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
+                vertices.len()
+            );
+            vertices.truncate(MAX_OVERLAY_VERTS);
+        }
         if vertices.is_empty() {
             return;
         }
@@ -223,13 +232,6 @@ fn build_overlay_vertices(
         }
     }
 
-    if verts.len() > MAX_OVERLAY_VERTS {
-        tracing::warn!(
-            "block overlay model emitted {} verts; capping at {MAX_OVERLAY_VERTS}",
-            verts.len()
-        );
-        verts.truncate(MAX_OVERLAY_VERTS);
-    }
     verts
 }
 
@@ -296,20 +298,8 @@ fn push_face(
 fn project_crack_uv(world: Vec3, dir: Direction) -> [f32; 2] {
     let mut p = Quat::from_rotation_y(PI) * world;
     p = Quat::from_rotation_x(-FRAC_PI_2) * p;
-    p = face_rotation(dir) * p;
+    p = dir.rotation() * p;
     [-p.x, -p.y]
-}
-
-/// `Direction.getRotation()` (Direction.java:157).
-fn face_rotation(dir: Direction) -> Quat {
-    match dir {
-        Direction::Down => Quat::from_rotation_x(PI),
-        Direction::Up => Quat::IDENTITY,
-        Direction::North => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(PI),
-        Direction::South => Quat::from_rotation_x(FRAC_PI_2),
-        Direction::West => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(FRAC_PI_2),
-        Direction::East => Quat::from_rotation_x(FRAC_PI_2) * Quat::from_rotation_z(-FRAC_PI_2),
-    }
 }
 
 fn load_destroy_atlas(
@@ -394,7 +384,52 @@ fn create_pipeline(
 
 #[cfg(test)]
 mod tests {
+    use pomme_registry::builtin::BlockEntityKind;
+
     use super::*;
+    use crate::renderer::chunk::block_lighter::LightLevels;
+    use crate::renderer::pipelines::block_entity::{BlockEntityRenderInfo, crumbling};
+
+    /// The crack vertices of a block entity, from its block's corner.
+    fn block_local_cracks(
+        kind: BlockEntityKind,
+        yaw: f32,
+        bell_rotation: Option<Vec3>,
+    ) -> Vec<Vec3> {
+        let info = BlockEntityRenderInfo {
+            pos: BlockPos::new(10, 4, -3),
+            kind,
+            yaw,
+            variant: 0,
+            lid_open: 0.0,
+            light: LightLevels::FULL_BRIGHT,
+            placement: None,
+            banner: None,
+            skull_animation: None,
+            head_skin: None,
+            conduit: None,
+            pot: None,
+            bell_rotation,
+        };
+        let anchor = glam::DVec3::new(8.0, 0.0, 0.0);
+        let corner = (info.pos.corner() - anchor).as_vec3();
+        crumbling(&info, anchor)
+            .iter()
+            .map(|vertex| Vec3::from_array(vertex.position) - corner)
+            .collect()
+    }
+
+    #[test]
+    fn the_bell_s_cracks_stay_on_the_bell() {
+        let cracks = block_local_cracks(BlockEntityKind::Bell, 0.0, Some(Vec3::ZERO));
+        assert!(!cracks.is_empty());
+        for local in cracks {
+            assert!(
+                local.min_element() >= 0.0 && local.max_element() <= 1.0,
+                "{local}"
+            );
+        }
+    }
 
     #[test]
     fn randomized_model_offset_moves_destroy_overlay_with_bamboo() {
@@ -418,6 +453,18 @@ mod tests {
         assert_eq!(verts.len(), shell.vertices.len());
         let first = Vec3::from_array(shell.vertices[0].position) + Vec3::new(1.0, 2.0, 3.0);
         assert_eq!(verts[0].position, first.to_array());
+    }
+
+    #[test]
+    fn a_statue_cracks_on_its_posed_model() {
+        let local = block_local_cracks(BlockEntityKind::CopperGolemStatue, 180.0, None);
+        let min = local.iter().copied().reduce(Vec3::min).unwrap();
+        let max = local.iter().copied().reduce(Vec3::max).unwrap();
+        // Arm to arm, feet to antenna, and the nose to the north.
+        let expected_min = Vec3::new(1.0, 0.0, 2.0) / 16.0;
+        let expected_max = Vec3::new(15.0, 24.0, 13.0) / 16.0;
+        assert!(min.abs_diff_eq(expected_min, 0.002), "{min}");
+        assert!(max.abs_diff_eq(expected_max, 0.002), "{max}");
     }
 
     /// Each axis-aligned cube face must project to exactly one crack tile: its

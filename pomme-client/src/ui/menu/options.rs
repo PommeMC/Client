@@ -2557,6 +2557,7 @@ fn next_shader_pack(dir: &std::path::Path, current: Option<&str>) -> Option<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::renderer::pipelines::menu_overlay::TooltipWidget;
     use crate::ui::text_edit::KeyMods;
 
     /// Preserves the persisted JSON format and every options screen's visible
@@ -3430,8 +3431,10 @@ mod tests {
             MenuElement::Tooltip { widget, .. } => Some(*widget),
             _ => None,
         });
-        assert!(button.is_some());
-        assert_eq!(tooltip, Some(button));
+        let Some(Some(TooltipWidget::Hovered { top, height })) = tooltip else {
+            panic!("no widget tooltip");
+        };
+        assert_eq!(button, Some((top, height)));
     }
 
     #[test]

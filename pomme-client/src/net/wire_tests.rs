@@ -12,6 +12,7 @@ use pomme_protocol::packets::{Direction, PacketTable, Phase};
 use pomme_protocol::player::{self, PlayerPacket};
 use pomme_protocol::player_info::{self, PlayerInfoPacket};
 use pomme_protocol::scoreboard::{self, ObjectiveMethod, ScoreboardPacket};
+use pomme_protocol::serverbound::GamePacket;
 use pomme_protocol::sound::{self, SoundPacket};
 use pomme_protocol::wire;
 use pomme_registry::identifier::Identifier;
@@ -1135,8 +1136,8 @@ fn explode_plays_spawns_tracks_then_knocks_back() {
     assert!(events.next().is_none());
 }
 
-/// A silent explosion plays nothing, and a block particle with options is
-/// read past and kept as one pomme doesn't draw.
+/// A silent explosion plays nothing, and its block particle is read with its
+/// options.
 #[test]
 fn silent_explode_skips_its_sound() {
     let events: Vec<_> = fixture_events("explode", "explode/silent").collect();
@@ -1153,7 +1154,7 @@ fn silent_explode_skips_its_sound() {
     let [dust] = &explosion.particles[..] else {
         panic!("one block particle");
     };
-    assert!(dust.kind.is_none());
+    assert!(matches!(dust.kind, Some(ServerParticleKind::Dust { .. })));
 }
 
 /// Every version on 26.2's `explode` layout reaches the handler with its
@@ -1964,6 +1965,62 @@ fn translate_use_item_766() {
     );
 }
 
+/// Outbound `use_item_on` drops the `worldBorderHit` bool 1.21.2 added
+/// after `inside`; 1.21.2 keeps it.
+#[test]
+fn translate_use_item_on_767() {
+    let native = pomme_protocol::vanilla_fixtures::case("serverbound/use_item_on");
+    // Hand, block pos, direction, cursor floats, inside.
+    let border_at = 1 + 8 + 1 + 12 + 1;
+    assert_eq!(native[border_at], 0);
+    let old_payload = [&native[..border_at], &native[border_at + 1..]].concat();
+    for protocol in 763..=767 {
+        let frames = translation_for(protocol).translate_outbound_game_frame(game_frame(
+            Direction::Serverbound,
+            "use_item_on",
+            "serverbound/use_item_on",
+        ));
+        let mut expected = Vec::new();
+        wire::write_varint(
+            &mut expected,
+            old_id(protocol, Direction::Serverbound, "use_item_on"),
+        );
+        expected.extend_from_slice(&old_payload);
+        assert_eq!(frames, [expected], "protocol {protocol}");
+    }
+    let frames = translation_for(768).translate_outbound_game_frame(game_frame(
+        Direction::Serverbound,
+        "use_item_on",
+        "serverbound/use_item_on",
+    ));
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].ends_with(&native));
+}
+
+/// Outbound `move_vehicle` drops the onGround bool 1.21.4 appended; 1.21.4
+/// keeps it.
+#[test]
+fn translate_move_vehicle_768() {
+    let native = pomme_protocol::vanilla_fixtures::case("move_vehicle");
+    let frame = || game_frame(Direction::Serverbound, "move_vehicle", "move_vehicle");
+    for protocol in 763..=768 {
+        let mut expected = Vec::new();
+        wire::write_varint(
+            &mut expected,
+            old_id(protocol, Direction::Serverbound, "move_vehicle"),
+        );
+        expected.extend_from_slice(&native[..native.len() - 1]);
+        assert_eq!(
+            translation_for(protocol).translate_outbound_game_frame(frame()),
+            [expected],
+            "protocol {protocol}"
+        );
+    }
+    let frames = translation_for(769).translate_outbound_game_frame(frame());
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].ends_with(&native));
+}
+
 /// A 1.20.4 optional item (`bool + item + i8 count + NBT`) translates bare
 /// through `container_set_content` (whose trailing carried stack survives);
 /// the NBT drops.
@@ -2173,33 +2230,73 @@ fn merchant_offers_keep_their_indices_past_a_missing_item() {
     assert_eq!(kept, [0, 2]);
 }
 
+/// An `update_mob_effect` as versions before 1.20.5 send it.
+fn old_update_mob_effect(protocol: i32, effect: u32, amplifier: u8) -> Vec<u8> {
+    let mut old = Vec::new();
+    wire::write_varint(
+        &mut old,
+        old_id(protocol, Direction::Clientbound, "update_mob_effect"),
+    );
+    wire::write_varint(&mut old, 7); // entity id
+    wire::write_varint(&mut old, effect);
+    old.push(amplifier);
+    wire::write_varint(&mut old, 600); // duration
+    old.push(0); // flags
+    old.push(0); // factor data: absent
+    old
+}
+
 /// 1.20.5 widened `update_mob_effect`'s amplifier from a byte to a varint
 /// and dropped the trailing factor-data NBT.
 #[test]
 fn translate_update_mob_effect_765() {
-    let mut old = Vec::new();
-    wire::write_varint(
-        &mut old,
-        old_id(765, Direction::Clientbound, "update_mob_effect"),
-    );
-    wire::write_varint(&mut old, 7); // entity id
-    wire::write_varint(&mut old, 1); // effect
-    old.push(2); // amplifier
-    wire::write_varint(&mut old, 600); // duration
-    old.push(0); // flags
-    old.push(0); // factor data: absent
-
     let PlayerPacket::UpdateEffect {
         entity,
         amplifier,
         duration,
         flags,
         ..
-    } = translate_and_read(765, old, "update_mob_effect", player::read)
+    } = translate_and_read(
+        765,
+        old_update_mob_effect(765, 1, 2),
+        "update_mob_effect",
+        player::read,
+    )
     else {
         panic!("wrong packet");
     };
     assert_eq!((entity, amplifier, duration, flags), (7, 2, 600, 0));
+}
+
+#[test]
+fn mob_effect_ids_start_at_one_on_763() {
+    let PlayerPacket::UpdateEffect {
+        effect, amplifier, ..
+    } = translate_and_read(
+        763,
+        old_update_mob_effect(763, 1, 1),
+        "update_mob_effect",
+        player::read,
+    )
+    else {
+        panic!("wrong packet");
+    };
+    assert_eq!((effect, amplifier), (0, 1));
+
+    let mut remove = Vec::new();
+    wire::write_varint(
+        &mut remove,
+        old_id(763, Direction::Clientbound, "remove_mob_effect"),
+    );
+    wire::write_varint(&mut remove, 7);
+    wire::write_varint(&mut remove, 1);
+
+    let PlayerPacket::RemoveEffect { entity, effect } =
+        translate_and_read(763, remove, "remove_mob_effect", player::read)
+    else {
+        panic!("wrong packet");
+    };
+    assert_eq!((entity, effect), (7, 0));
 }
 
 /// 1.20.4 `update_attributes` keys attributes by resource location (mapped
@@ -2646,6 +2743,30 @@ fn translate_login_hello_765() {
     assert_eq!(&translated[..], old);
 }
 
+#[test]
+fn set_beacon_effect_ids_start_at_one_on_763() {
+    let sent = |protocol: i32| {
+        let mut packet = GamePacket::SetBeacon {
+            primary: Some(2),
+            secondary: None,
+        };
+        let translation = translation_for(protocol);
+        translation.remap_outbound(&mut packet);
+        let frames = translation.translate_outbound_game_frame(packet.encode());
+        let [frame] = &frames[..] else {
+            panic!("one frame");
+        };
+        let mut pos = 0;
+        assert_eq!(
+            wire::read_varint(frame, &mut pos),
+            Some(old_id(protocol, Direction::Serverbound, "set_beacon"))
+        );
+        frame[pos..].to_vec()
+    };
+    assert_eq!(sent(763), [1, 3, 0]);
+    assert_eq!(sent(764), [1, 2, 0]);
+}
+
 /// A 26.2 `container_click`'s hashed stacks become bare old-form items
 /// (`bool + item + i8 count + empty NBT`).
 #[test]
@@ -2798,6 +2919,80 @@ fn plain(nbt: &[u8]) -> String {
     crate::net::chat::read_component(nbt, &mut 0)
         .unwrap()
         .plain_text()
+}
+
+/// `map_item_data`'s decoration names transcode; the colour patch after
+/// them is copied.
+#[test]
+fn translate_map_item_data_764() {
+    let mut old = Vec::new();
+    wire::write_varint(
+        &mut old,
+        old_id(764, Direction::Clientbound, "map_item_data"),
+    );
+    old.extend_from_slice(&[7, 2, 1]); // map 7, scale 2, locked
+    old.extend_from_slice(&[1, 2]); // two decorations
+    old.extend_from_slice(&[1, 0xF4, 34, 5, 1]); // a named frame
+    write_json(&mut old, r#"{"text":"Home"}"#);
+    old.extend_from_slice(&[4, 0, 0x80, 15, 0]); // an unnamed target_x
+    old.extend_from_slice(&[2, 1, 1, 2, 2, 0x2D, 0x87]); // a 2x1 patch at (1, 2)
+
+    let packet = translate_and_read(764, old, "map_item_data", pomme_protocol::map::read);
+    let decorations = packet.decorations.expect("decorations");
+    assert_eq!(
+        plain(decorations[0].name.as_deref().expect("a name")),
+        "Home"
+    );
+    assert_eq!(
+        (
+            decorations[1].kind,
+            decorations[1].y,
+            decorations[1].name.as_ref()
+        ),
+        (4, -128, None)
+    );
+    let patch = packet.color_patch.expect("a patch");
+    assert_eq!(
+        (patch.start_x, patch.start_y, &patch.colors[..]),
+        (1, 2, &[0x2D, 0x87][..])
+    );
+}
+
+#[test]
+fn map_item_data_passes_through_from_765() {
+    for protocol in [765, 767, 774, 776] {
+        let mut old = Vec::new();
+        wire::write_varint(
+            &mut old,
+            old_id(protocol, Direction::Clientbound, "map_item_data"),
+        );
+        old.extend(pomme_protocol::vanilla_fixtures::case(
+            "map_item_data/patch",
+        ));
+        assert_eq!(
+            translate_and_read(protocol, old, "map_item_data", pomme_protocol::map::read),
+            pomme_protocol::vanilla_fixtures::decoded(
+                "map_item_data/patch",
+                pomme_protocol::map::read
+            ),
+            "{protocol}"
+        );
+    }
+}
+
+#[test]
+fn map_item_data_fixture_lands_as_an_event() {
+    let crate::net::NetworkEvent::MapItemData(update) =
+        fixture_event("map_item_data", "map_item_data/patch")
+    else {
+        panic!("expected a map update");
+    };
+    assert_eq!((update.map_id, update.scale, update.locked), (7, 2, true));
+    let name = update.decorations.expect("decorations")[0]
+        .name
+        .clone()
+        .expect("a name");
+    assert_eq!(crate::ui::text::span_text(&name), "Home");
 }
 
 /// `player_combat_kill`'s trailing component.
@@ -4208,8 +4403,7 @@ fn player_and_world_fixtures_land_as_events() {
 }
 
 /// The game's own `level_particles` reads past its particle's options to the
-/// fields after them, and a particle pomme draws nothing for is taken
-/// without an event.
+/// fields after them.
 #[test]
 fn level_particles_fixtures_read() {
     let NetworkEvent::LevelParticles {
@@ -4237,11 +4431,17 @@ fn level_particles_fixtures_read() {
         }
     ));
 
-    assert!(
-        fixture_events("level_particles", "level_particles/dust")
-            .next()
-            .is_none()
-    );
+    assert!(matches!(
+        fixture_event("level_particles", "level_particles/dust"),
+        NetworkEvent::LevelParticles {
+            kind: ServerParticleKind::Dust {
+                color: 0x00FF_0000,
+                scale: 2.0,
+            },
+            count: 3,
+            ..
+        }
+    ));
 }
 
 /// The game's own command tree lands as an event through pomme's raw handler.

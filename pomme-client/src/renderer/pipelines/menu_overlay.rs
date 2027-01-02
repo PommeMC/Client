@@ -2,14 +2,19 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use pomme_protocol::map::DECORATION_TYPES;
+
 use crate::assets::load_resource_image;
 use crate::player::default_skin;
+use crate::renderer::pipelines::block_entity::{BANNER_PATTERN_DIR, entity_texture_ids};
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, packing, rhi, shader, util};
 use crate::resources::pack_resources::{POMME_ICON, POMME_ICONS_FONT, POMME_UI_FONT};
 use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
 use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphInfo, GlyphMap};
 use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
 use crate::world::block::item_model::ItemHolder;
+use crate::world::block::model::TextureId;
+use crate::world::map_data::MAP_SIZE;
 
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
@@ -21,7 +26,7 @@ const INITIAL_COLORED_FONT_LAYERS: u32 = 4;
 
 /// menu_overlay.frag's texture slots: slot `n` binds its texture at `n` and
 /// its sampler at `TEXTURE_SLOTS + n`.
-const TEXTURE_SLOTS: u32 = 9;
+const TEXTURE_SLOTS: u32 = 10;
 const TEXTURES: &[rhi::BindGroupLayoutEntry] = &{
     let stage = rhi::ShaderStages::FRAGMENT;
     let mut entries = [rhi::BindGroupLayoutEntry::texture(stage); 2 * TEXTURE_SLOTS as usize];
@@ -446,6 +451,7 @@ pub struct MenuGeometry {
     mc_glyph_map: Option<GlyphMap>,
     obfuscation_rng: ObfuscationRng,
     favicon_regions: std::collections::HashMap<String, [f32; 4]>,
+    map_regions: HashMap<i32, [f32; 4]>,
     /// Inline objects drawn since the app last drained them, so the next
     /// frame's atlas holds what the text actually asked for.
     drawn_inline_objects: std::collections::HashMap<String, InlineObject>,
@@ -481,6 +487,7 @@ impl MenuGeometry {
             mc_glyph_map,
             obfuscation_rng: ObfuscationRng::new(obfuscation_seed),
             favicon_regions: std::collections::HashMap::new(),
+            map_regions: HashMap::new(),
             drawn_inline_objects: std::collections::HashMap::new(),
             overlay_uvs,
         };
@@ -895,6 +902,57 @@ impl MenuGeometry {
                         *size,
                         [1.0, 1.0, 1.0, 1.0],
                     );
+                }
+                MenuElement::Map { x, y, size, id } => {
+                    if let Some(&[u0, v0, u1, v1]) = self.map_regions.get(id) {
+                        push_quad(
+                            &mut vertices,
+                            *x,
+                            *y,
+                            *size,
+                            *size,
+                            u0,
+                            v0,
+                            u1,
+                            v1,
+                            [1.0; 4],
+                            MAP_MODE,
+                            [*size, *size],
+                            0.0,
+                        );
+                    }
+                }
+                MenuElement::MapDecoration {
+                    kind,
+                    x,
+                    y,
+                    size,
+                    pivot,
+                    rotation,
+                } => {
+                    if let Some(r) = self
+                        .sprite_atlas
+                        .regions
+                        .get(&SpriteId::MapDecoration(*kind))
+                    {
+                        let start = vertices.len();
+                        push_quad(
+                            &mut vertices,
+                            *x,
+                            *y,
+                            *size,
+                            *size,
+                            r.u0,
+                            r.v1,
+                            r.u1,
+                            r.v0,
+                            [1.0; 4],
+                            2.0,
+                            [*size, *size],
+                            0.0,
+                        );
+                        rotate_verts(&mut vertices[start..], *pivot, *rotation);
+                    }
                 }
                 MenuElement::SkinFace {
                     x,
@@ -1680,6 +1738,7 @@ pub struct MenuOverlayPipeline {
     vertex_slots: Vec<VertexSlot>,
     favicon: TextureResources,
     favicon_atlas_size: u32,
+    map_atlas: TextureResources,
     overlay: TextureResources,
     underwater: TextureResources,
 }
@@ -1745,34 +1804,18 @@ impl MenuOverlayPipeline {
         };
 
         let sprite = TextureResources {
-            texture: sprite_texture(device, &atlases.sprites),
+            texture: atlas_texture(device, "sprite_atlas", &atlases.sprites),
             sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
         };
 
-        let item_placeholder = TextureResources {
-            texture: util::create_sampled_texture(
-                device,
-                "item_atlas_placeholder",
-                &[0u8, 0, 0, 0],
-                1,
-                1,
-            ),
-            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
-        };
+        let item_placeholder = placeholder_texture(device, "item_atlas_placeholder", [0; 4]);
 
         let (mc_font, mc_font_color) =
             create_font_textures(device, geometry.mc_glyph_map.is_some())?;
 
-        let favicon = TextureResources {
-            texture: util::create_sampled_texture(
-                device,
-                "favicon_placeholder",
-                &[255u8, 255, 255, 255],
-                1,
-                1,
-            ),
-            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
-        };
+        let favicon = placeholder_texture(device, "favicon_placeholder", [255; 4]);
+
+        let map_atlas = placeholder_texture(device, "map_placeholder", [0; 4]);
 
         let overlay = TextureResources {
             texture: util::create_sampled_texture(
@@ -1806,6 +1849,7 @@ impl MenuOverlayPipeline {
             overlay.slot(),
             underwater.slot(),
             mc_font_color.slot(),
+            map_atlas.slot(),
         ];
         let tex_set = device.create_bind_group(tex_layout, &texture_slot_bindings(&slots));
 
@@ -1840,6 +1884,7 @@ impl MenuOverlayPipeline {
             vertex_slots,
             favicon,
             favicon_atlas_size: 1,
+            map_atlas,
             overlay,
             underwater,
         })
@@ -2134,6 +2179,23 @@ impl MenuOverlayPipeline {
         self.rebind_textures(device);
     }
 
+    /// Waits for the GPU, which may still be drawing with the old atlas.
+    fn replace_atlas(
+        &mut self,
+        device: &rhi::backend::Device,
+        slot: usize,
+        resources: fn(&mut Self) -> &mut TextureResources,
+        label: &str,
+        atlas: &AtlasImage,
+    ) {
+        device.wait_idle();
+        let resources = resources(self);
+        std::mem::replace(&mut resources.texture, atlas_texture(device, label, atlas))
+            .destroy(device);
+        let (texture, sampler) = resources.slot();
+        self.set_texture(device, slot, texture, sampler);
+    }
+
     fn rebind_textures(&mut self, device: &rhi::backend::Device) {
         self.tex_set.replace(
             device,
@@ -2215,12 +2277,8 @@ impl MenuOverlayPipeline {
         atlas: SpriteAtlas,
         sprites: AtlasImage,
     ) {
-        device.wait_idle();
-        std::mem::replace(&mut self.sprite.texture, sprite_texture(device, &sprites))
-            .destroy(device);
+        self.replace_atlas(device, 1, |p| &mut p.sprite, "sprite_atlas", &sprites);
         self.geometry.sprite_atlas = atlas;
-        let (texture, sampler) = self.sprite.slot();
-        self.set_texture(device, 1, texture, sampler);
     }
 
     pub fn update_favicon_atlas(
@@ -2232,51 +2290,24 @@ impl MenuOverlayPipeline {
             return;
         }
 
-        let icon_size = 64u32;
-        let cols = (favicons.len() as f32).sqrt().ceil() as u32;
-        let rows = (favicons.len() as u32).div_ceil(cols);
-        let atlas_w = cols * icon_size;
-        let atlas_h = rows * icon_size;
-        let mut pixels = vec![0u8; (atlas_w * atlas_h * 4) as usize];
-        let mut regions = std::collections::HashMap::new();
-
-        for (i, (addr, rgba, src_size)) in favicons.iter().enumerate() {
-            let col = i as u32 % cols;
-            let row = i as u32 / cols;
-            let dst_x = col * icon_size;
-            let dst_y = row * icon_size;
-
-            for py in 0..icon_size {
-                for px in 0..icon_size {
-                    let sx = (px * src_size / icon_size).min(src_size - 1);
-                    let sy = (py * src_size / icon_size).min(src_size - 1);
-                    let src_off = ((sy * src_size + sx) * 4) as usize;
-                    let dst_off = (((dst_y + py) * atlas_w + dst_x + px) * 4) as usize;
-                    if src_off + 3 < rgba.len() && dst_off + 3 < pixels.len() {
-                        pixels[dst_off..dst_off + 4].copy_from_slice(&rgba[src_off..src_off + 4]);
-                    }
-                }
-            }
-
-            let u0 = dst_x as f32 / atlas_w as f32;
-            let v0 = dst_y as f32 / atlas_h as f32;
-            let u1 = (dst_x + icon_size) as f32 / atlas_w as f32;
-            let v1 = (dst_y + icon_size) as f32 / atlas_h as f32;
-            regions.insert(addr.clone(), [u0, v0, u1, v1]);
-        }
-
-        device.wait_idle();
-
-        std::mem::replace(
-            &mut self.favicon.texture,
-            util::create_sampled_texture(device, "favicon_atlas", &pixels, atlas_w, atlas_h),
-        )
-        .destroy(device);
+        let (atlas, regions) = pack_cells(favicons, 64);
+        self.replace_atlas(device, 5, |p| &mut p.favicon, "favicon_atlas", &atlas);
         self.geometry.favicon_regions = regions;
-        self.favicon_atlas_size = atlas_w;
+        self.favicon_atlas_size = atlas.width;
+    }
 
-        let (texture, sampler) = self.favicon.slot();
-        self.set_texture(device, 5, texture, sampler);
+    pub fn update_map_atlas(
+        &mut self,
+        device: &rhi::backend::Device,
+        maps: &[(i32, Vec<u8>, u32)],
+    ) {
+        if maps.is_empty() {
+            self.geometry.map_regions.clear();
+            return;
+        }
+        let (atlas, regions) = pack_cells(maps, MAP_SIZE as u32);
+        self.replace_atlas(device, 9, |p| &mut p.map_atlas, "map_atlas", &atlas);
+        self.geometry.map_regions = regions;
     }
 
     pub fn recreate_pipeline(
@@ -2305,6 +2336,7 @@ impl MenuOverlayPipeline {
             &mut self.sprite,
             &mut self.item_placeholder,
             &mut self.favicon,
+            &mut self.map_atlas,
             &mut self.overlay,
             &mut self.underwater,
             &mut self.mc_font,
@@ -2515,9 +2547,9 @@ pub enum MenuElement {
         scale: f32,
         screen_w: f32,
         screen_h: f32,
-        /// The hovered widget's top and height, when the tooltip is one of
+        /// The widget the tooltip belongs to, when it is one of
         /// `WidgetTooltipHolder`'s and so keeps clear of it.
-        widget: Option<(f32, f32)>,
+        widget: Option<TooltipWidget>,
     },
     /// `ClientBundleTooltip` under the bundle's styled name.
     BundleTooltip {
@@ -2557,6 +2589,24 @@ pub enum MenuElement {
         size: f32,
         address: String,
     },
+    /// A map's colours (`GuiGraphicsExtractor.map`), `size` pixels square.
+    Map {
+        x: f32,
+        y: f32,
+        size: f32,
+        id: i32,
+    },
+    /// A map decoration's sprite over `size` pixels square from `(x, y)`,
+    /// upside down as `GuiGraphicsExtractor.map` blits it, then turned about
+    /// `pivot` (radians, clockwise on screen).
+    MapDecoration {
+        kind: u8,
+        x: f32,
+        y: f32,
+        size: f32,
+        pivot: (f32, f32),
+        rotation: f32,
+    },
     /// A player's 8x8 skin face, looked up in the shared face/favicon atlas by
     /// UUID; falls back to `DefaultPlayerSkin.get(uuid)`'s face until it loads.
     SkinFace {
@@ -2579,6 +2629,9 @@ pub enum MenuElement {
     /// Vanilla `WinScreen.extractBackground` under the poem: the end portal
     /// over the whole screen. Only as the first element.
     EndPortalBackground,
+    /// Drawn by [`super::fire_overlay::FireOverlayPipeline`]. Only ahead of
+    /// every other element but `UnderwaterOverlay`.
+    FireOverlay,
     /// Full-screen vignette, multiplying the framebuffer down by `brightness`.
     Vignette {
         w: f32,
@@ -2681,7 +2734,8 @@ pub enum SpriteId {
     LocatorDotDefault2,
     LocatorDotDefault3,
     LocatorDotBowtie,
-    LocatorDotMissing,
+    /// Stands in for a sprite the server names and no pack has.
+    Missing,
     LocatorArrowUp0,
     LocatorArrowUp1,
     LocatorArrowDown0,
@@ -2715,12 +2769,39 @@ pub enum SpriteId {
     AnvilError,
     SmithingBackground,
     SmithingError,
+    SpyglassScope,
+    BeaconBackground,
+    BeaconButton,
+    BeaconButtonDisabled,
+    BeaconButtonSelected,
+    BeaconButtonHighlighted,
+    BeaconConfirm,
+    BeaconCancel,
     StonecutterBackground,
     StonecutterScroller,
     StonecutterScrollerDisabled,
     StonecutterRecipe,
     StonecutterRecipeHighlighted,
     StonecutterRecipeSelected,
+    CartographyTableBackground,
+    CartographyTableScaledMap,
+    CartographyTableDuplicatedMap,
+    CartographyTableMap,
+    CartographyTableLocked,
+    CartographyTableError,
+    LoomBackground,
+    LoomError,
+    LoomPattern,
+    LoomPatternHighlighted,
+    LoomPatternSelected,
+    LoomScroller,
+    LoomScrollerDisabled,
+    LoomBannerSlot,
+    LoomDyeSlot,
+    LoomPatternSlot,
+    /// `entity/banner/banner_base`, the flag under its patterns.
+    BannerFlag,
+    BannerPattern(TextureId),
     VillagerBackground,
     VillagerOutOfStock,
     VillagerXpBarBackground,
@@ -2938,6 +3019,8 @@ pub enum SpriteId {
     Sign(u8),
     /// `textures/gui/hanging_signs/<wood>.png`.
     HangingSign(u8),
+    /// `MapDecorationTypes`' sprites, by registry id.
+    MapDecoration(u8),
 }
 
 pub const CREATIVE_TAB_SPRITES: [[[SpriteId; 7]; 2]; 2] = [
@@ -3005,6 +3088,8 @@ const INV_TEX_H: u32 = 166;
 /// neighbour; a transparent moat makes that a no-op instead of a smear. Vanilla
 /// bakes the same symmetric one-texel pad at mip 0 (`Stitcher.registerSprite`).
 const SPRITE_PAD: u32 = 1;
+
+const MAP_MODE: f32 = 11.0;
 
 /// Spins already-built vertices about a screen-space pivot. Every quad the
 /// pipeline emits is axis-aligned, so rotation is applied after the fact
@@ -3498,6 +3583,91 @@ fn build_sprite_atlas(
             0.0,
         ),
         (
+            SpriteId::SpyglassScope,
+            resource_id!("minecraft:textures/misc/spyglass_scope.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButton,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonSelected,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_selected.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconConfirm,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/confirm.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconCancel,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/cancel.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomError,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPattern,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternSelected,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern_selected.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomScrollerDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/scroller_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomBannerSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/banner.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomDyeSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/dye.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/banner_pattern.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BannerFlag,
+            resource_id!("minecraft:textures/entity/banner/banner_base.png"),
+            0.0,
+        ),
+        (
             SpriteId::StonecutterScroller,
             resource_id!("minecraft:textures/gui/sprites/container/stonecutter/scroller.png"),
             0.0,
@@ -3526,6 +3696,35 @@ fn build_sprite_atlas(
             resource_id!(
                 "minecraft:textures/gui/sprites/container/stonecutter/recipe_selected.png"
             ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableScaledMap,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/cartography_table/scaled_map.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableDuplicatedMap,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/cartography_table/duplicated_map.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableMap,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/map.png"),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableLocked,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/locked.png"),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableError,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/error.png"),
             0.0,
         ),
         (
@@ -4453,11 +4652,27 @@ fn build_sprite_atlas(
                 ),
             ]
         });
+    let map_decoration_sprites = DECORATION_TYPES.iter().enumerate().map(|(i, kind)| {
+        (
+            SpriteId::MapDecoration(i as u8),
+            ResourceId::from_parts(
+                "minecraft",
+                &format!("textures/map/decorations/{}.png", kind.asset),
+            )
+            .expect("valid map decoration resource ID"),
+            0.0,
+        )
+    });
+    let banner_patterns = entity_texture_ids(resources, BANNER_PATTERN_DIR)
+        .into_iter()
+        .map(|(asset, id)| (SpriteId::BannerPattern(TextureId::intern(&asset)), id, 0.0));
     for (id, asset_key, border) in sprites
         .into_iter()
+        .chain(banner_patterns)
         .chain(effect_icons)
         .chain(boss_bar_sprites)
         .chain(sign_sprites)
+        .chain(map_decoration_sprites)
     {
         match load_resource_image(resources, &asset_key) {
             Ok(img) => {
@@ -4585,14 +4800,7 @@ fn build_sprite_atlas(
         }
     }
 
-    // Placeholder for unknown waypoint styles (vanilla shows missingno).
-    images.push((
-        SpriteId::LocatorDotMissing,
-        vec![255, 0, 255, 255],
-        1,
-        1,
-        0.0,
-    ));
+    images.push((SpriteId::Missing, vec![255, 0, 255, 255], 1, 1, 0.0));
 
     // Container backgrounds live in a 256x256 atlas; crop out the used region
     // from texel `src` (vanilla's blit `u`, `v`).
@@ -4654,6 +4862,13 @@ fn build_sprite_atlas(
             96,
         ),
         (
+            SpriteId::BeaconBackground,
+            resource_id!("minecraft:textures/gui/container/beacon.png"),
+            (0, 0),
+            230,
+            219,
+        ),
+        (
             SpriteId::ShulkerBoxBackground,
             resource_id!("minecraft:textures/gui/container/shulker_box.png"),
             (0, 0),
@@ -4705,6 +4920,20 @@ fn build_sprite_atlas(
         (
             SpriteId::StonecutterBackground,
             resource_id!("minecraft:textures/gui/container/stonecutter.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::CartographyTableBackground,
+            resource_id!("minecraft:textures/gui/container/cartography_table.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::LoomBackground,
+            resource_id!("minecraft:textures/gui/container/loom.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
@@ -5196,19 +5425,70 @@ impl TextureResources {
     }
 }
 
-fn sprite_texture(device: &rhi::backend::Device, sprites: &AtlasImage) -> rhi::backend::Texture {
-    util::create_sampled_texture(
-        device,
-        "sprite_atlas",
-        &sprites.pixels,
-        sprites.width,
-        sprites.height,
-    )
+fn placeholder_texture(
+    device: &rhi::backend::Device,
+    label: &str,
+    pixel: [u8; 4],
+) -> TextureResources {
+    TextureResources {
+        texture: util::create_sampled_texture(device, label, &pixel, 1, 1),
+        sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
+    }
+}
+
+fn atlas_texture(
+    device: &rhi::backend::Device,
+    label: &str,
+    atlas: &AtlasImage,
+) -> rhi::backend::Texture {
+    util::create_sampled_texture(device, label, &atlas.pixels, atlas.width, atlas.height)
 }
 
 fn destroy_texture_resources(device: &rhi::backend::Device, res: &mut TextureResources) {
     res.sampler.destroy(device);
     std::mem::take(&mut res.texture).destroy(device);
+}
+
+/// Packs square RGBA images, each with its key and size, into a grid of `cell`
+/// pixel cells, and returns where each key's image landed in it.
+fn pack_cells<K: Clone + Eq + std::hash::Hash>(
+    images: &[(K, Vec<u8>, u32)],
+    cell: u32,
+) -> (AtlasImage, HashMap<K, [f32; 4]>) {
+    let cols = (images.len() as f32).sqrt().ceil() as u32;
+    let rows = (images.len() as u32).div_ceil(cols);
+    let (width, height) = (cols * cell, rows * cell);
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let mut regions = HashMap::new();
+    for (i, (key, rgba, src_size)) in images.iter().enumerate() {
+        let (dx, dy) = (i as u32 % cols * cell, i as u32 / cols * cell);
+        for py in 0..cell {
+            for px in 0..cell {
+                let sx = (px * src_size / cell).min(src_size - 1);
+                let sy = (py * src_size / cell).min(src_size - 1);
+                let src = util::rgba_offset(sx, sy, *src_size);
+                let dst = util::rgba_offset(dx + px, dy + py, width);
+                if let Some(pixel) = rgba.get(src..src + 4) {
+                    pixels[dst..dst + 4].copy_from_slice(pixel);
+                }
+            }
+        }
+        regions.insert(
+            key.clone(),
+            [
+                dx as f32 / width as f32,
+                dy as f32 / height as f32,
+                (dx + cell) as f32 / width as f32,
+                (dy + cell) as f32 / height as f32,
+            ],
+        );
+    }
+    let atlas = AtlasImage {
+        pixels,
+        width,
+        height,
+    };
+    (atlas, regions)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5681,7 +5961,18 @@ struct McTooltipDraw {
     scale: f32,
     screen_w: f32,
     screen_h: f32,
-    widget: Option<(f32, f32)>,
+    widget: Option<TooltipWidget>,
+}
+
+/// Which of `WidgetTooltipHolder`'s positioners places a widget's tooltip.
+#[derive(Clone, Copy, Debug)]
+pub enum TooltipWidget {
+    Hovered {
+        top: f32,
+        height: f32,
+    },
+    /// Focused from the keyboard and not hovered, at `[x, y, w, h]`.
+    Focused([f32; 4]),
 }
 
 /// A laid-out tooltip, in framebuffer pixels.
@@ -5747,6 +6038,23 @@ fn menu_tooltip_position(
     (x, y)
 }
 
+/// `BelowOrAboveWidgetTooltipPositioner`, in gui units.
+fn below_or_above_tooltip_position(
+    (screen_w, screen_h): (i32, i32),
+    (w, h): (i32, i32),
+    [left, top, width, height]: [i32; 4],
+) -> (i32, i32) {
+    let mut x = left + 3;
+    let mut y = top + height + 3 + 1;
+    if y + h + 3 > screen_h {
+        y = top - h - 3 - 1;
+    }
+    if x + w > screen_w {
+        x = (left + width - w - 3).max(4);
+    }
+    (x, y)
+}
+
 /// The tooltip's positioner then `TooltipRenderUtil.extractTooltipBackground`
 /// (PADDING 3, MARGIN 9) around a `content_w` x `content_h` box. Positioning
 /// runs in whole gui units of `px` framebuffer pixels, as vanilla's does.
@@ -5760,7 +6068,12 @@ fn tooltip_box(draw: McTooltipDraw, px: f32, content_w: f32, content_h: f32) -> 
     let cursor = ((draw.x / px).floor() as i32, (draw.y / px).floor() as i32);
     let size = (gui(content_w), gui(content_h));
     let (x, y) = match draw.widget {
-        Some((top, height)) => menu_tooltip_position(cursor, screen, size, (gui(top), gui(height))),
+        Some(TooltipWidget::Hovered { top, height }) => {
+            menu_tooltip_position(cursor, screen, size, (gui(top), gui(height)))
+        }
+        Some(TooltipWidget::Focused(rect)) => {
+            below_or_above_tooltip_position(screen, size, rect.map(gui))
+        }
         None => default_tooltip_position(cursor, screen, size),
     };
     let (text_x, text_y) = (x as f32 * px, y as f32 * px);
@@ -6179,7 +6492,10 @@ mod tests {
     #[test]
     fn a_widget_tooltip_sits_below_the_widget() {
         let draw = McTooltipDraw {
-            widget: Some((40.0, 20.0)),
+            widget: Some(TooltipWidget::Hovered {
+                top: 40.0,
+                height: 20.0,
+            }),
             ..unscaled_tooltip(100.0, 50.0)
         };
         let layout = tooltip_box(draw, 1.0, 40.0, 8.0);
@@ -6190,6 +6506,13 @@ mod tests {
     fn a_widget_tooltip_goes_above_a_widget_near_the_bottom() {
         let position = menu_tooltip_position((100, 80), (1000, 100), (40, 8), (70, 20));
         assert_eq!(position, (112, 56));
+    }
+
+    #[test]
+    fn a_focused_widget_tooltip_sits_under_or_over_its_widget() {
+        let at = |rect| below_or_above_tooltip_position((200, 100), (40, 8), rect);
+        assert_eq!(at([20, 30, 22, 22]), (23, 56));
+        assert_eq!(at([180, 76, 20, 20]), (157, 64));
     }
 
     #[test]
