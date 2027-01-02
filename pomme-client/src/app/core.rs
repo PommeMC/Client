@@ -4,7 +4,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use glam::{FloatExt, dvec3};
+use glam::{DVec3, FloatExt, dvec3};
+use pomme_protocol::entity::MoveDelta;
 use pomme_protocol::serverbound::{
     ClientCommand, GamePacket, Input, InteractionHand, MoveFlags, PlayerCommand, ResourcePackAction,
 };
@@ -3833,56 +3834,32 @@ impl AppCore {
                 }
                 NetworkEvent::EntityMoved {
                     id,
-                    dx,
-                    dy,
-                    dz,
+                    delta,
+                    look,
                     on_ground,
                 } => {
                     // Vanilla `handleMoveEntity`: an entity this client moves
                     // only takes the position as the base later moves decode
                     // against.
                     if game.steered_boat() == Some(id) {
-                        game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
+                        if let Some(delta) = &delta {
+                            game.entity_store.shift_living_base(id, delta);
+                        }
                     } else {
                         game.entity_store
-                            .move_living_delta(id, dx, dy, dz, on_ground);
-                        game.item_entity_store.move_delta(id, dx, dy, dz, on_ground);
-                        self.move_tracked_entity(game, id, dvec3(dx, dy, dz), on_ground);
-                    }
-                }
-                NetworkEvent::EntityMovedRotated {
-                    id,
-                    dx,
-                    dy,
-                    dz,
-                    y_rot_deg,
-                    x_rot_deg,
-                    on_ground,
-                } => {
-                    if game.steered_boat() == Some(id) {
-                        game.entity_store.shift_living_base(id, dvec3(dx, dy, dz));
-                    } else {
-                        game.entity_store
-                            .move_living_delta(id, dx, dy, dz, on_ground);
-                        game.entity_store
-                            .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
-                        game.non_living_store
-                            .rotate(id, y_rot_deg, x_rot_deg, on_ground);
-                        game.item_entity_store.move_delta(id, dx, dy, dz, on_ground);
-                        self.move_tracked_entity(game, id, dvec3(dx, dy, dz), on_ground);
-                    }
-                }
-                NetworkEvent::EntityRotated {
-                    id,
-                    y_rot_deg,
-                    x_rot_deg,
-                    on_ground,
-                } => {
-                    if game.steered_boat() != Some(id) {
-                        game.entity_store
-                            .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
-                        game.non_living_store
-                            .rotate(id, y_rot_deg, x_rot_deg, on_ground);
+                            .move_living(id, delta.as_ref(), look, on_ground);
+                        if let Some(look) = look {
+                            game.non_living_store.rotate(
+                                id,
+                                look.y_rot_deg(),
+                                look.x_rot_deg(),
+                                on_ground,
+                            );
+                        }
+                        if let Some(DVec3 { x, y, z }) = delta.as_ref().map(MoveDelta::total) {
+                            game.item_entity_store.move_delta(id, x, y, z, on_ground);
+                            self.move_tracked_entity(game, id, DVec3 { x, y, z }, on_ground);
+                        }
                     }
                 }
                 NetworkEvent::EntityMotion { id, velocity } => {
@@ -3906,29 +3883,35 @@ impl AppCore {
                 }
                 NetworkEvent::EntityTeleported {
                     id,
-                    position,
+                    path,
                     velocity,
-                    y_rot_deg,
-                    x_rot_deg,
+                    look,
                     on_ground,
                 } => {
+                    let Some(end) = path.end() else {
+                        continue;
+                    };
+                    let position = Position::from(end);
                     // `handleEntityPositionSync` (no velocity) only moves the
                     // base of an entity this client moves; a teleport still
                     // moves it.
                     if velocity.is_none() && game.steered_boat() == Some(id) {
                         game.entity_store.set_living_base(id, position);
                     } else {
-                        game.entity_store.teleport_living(id, position, on_ground);
                         game.entity_store
-                            .rotate_living(id, y_rot_deg, x_rot_deg, on_ground);
+                            .teleport_living(id, &path, look, on_ground);
                         if let Some(velocity) = velocity {
                             game.entity_store.set_living_motion(id, velocity);
                         }
                         game.item_entity_store
                             .teleport(id, position, velocity, on_ground);
                         game.non_living_store.teleport(id, position, velocity);
-                        game.non_living_store
-                            .rotate(id, y_rot_deg, x_rot_deg, on_ground);
+                        game.non_living_store.rotate(
+                            id,
+                            look.y_rot_deg(),
+                            look.x_rot_deg(),
+                            on_ground,
+                        );
                         game.entity_positions.insert(id, position);
                         sync_hanging_position(game, id);
                         self.audio

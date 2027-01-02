@@ -52,12 +52,13 @@ use pomme_block::BlockState;
 use pomme_item::ItemStack;
 use pomme_item::components::EquipmentSlot;
 use pomme_protocol::codec::{DecodeResult, Reader};
+use pomme_protocol::entity::{MoveDelta, PositionPath};
 use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::builtin::{BlockEntityKind, EntityKind};
 use simdnbt::owned::NbtCompound;
 
 use crate::entity::MetaValue;
-use crate::entity::components::Position;
+use crate::entity::components::{LookDirection, Position};
 use crate::entity::villager::{VillagerKind, VillagerProfession};
 use crate::position::{BlockPos, ChunkPos};
 use crate::world::chunk::HeightmapKind;
@@ -539,26 +540,11 @@ pub enum NetworkEvent {
         /// hanging entity's 3D direction.
         data: i32,
     },
+    /// `ClientboundMoveEntityPacket`: a move, a turn or both.
     EntityMoved {
         id: i32,
-        dx: f64,
-        dy: f64,
-        dz: f64,
-        on_ground: bool,
-    },
-    EntityMovedRotated {
-        id: i32,
-        dx: f64,
-        dy: f64,
-        dz: f64,
-        y_rot_deg: f32,
-        x_rot_deg: f32,
-        on_ground: bool,
-    },
-    EntityRotated {
-        id: i32,
-        y_rot_deg: f32,
-        x_rot_deg: f32,
+        delta: Option<MoveDelta>,
+        look: Option<LookDirection>,
         on_ground: bool,
     },
     EntityMotion {
@@ -575,13 +561,12 @@ pub enum NetworkEvent {
     },
     EntityTeleported {
         id: i32,
-        position: Position,
+        path: PositionPath,
         /// `TeleportEntity` applies the packet's velocity; `EntityPositionSync`
         /// doesn't (vanilla `setValuesFromPositionPacket` vs
         /// `handleEntityPositionSync`).
         velocity: Option<DVec3>,
-        y_rot_deg: f32,
-        x_rot_deg: f32,
+        look: LookDirection,
         on_ground: bool,
     },
     LevelEvent {

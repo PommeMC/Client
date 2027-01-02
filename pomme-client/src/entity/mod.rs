@@ -10,6 +10,7 @@ pub mod ender_dragon;
 pub mod glowing;
 pub mod guardian;
 pub mod illusioner;
+mod interpolation;
 pub mod leash;
 pub mod light;
 pub mod minecart;
@@ -27,9 +28,11 @@ use std::collections::HashMap;
 
 use dimensions::EntityDimensions;
 use glam::DVec3;
+use interpolation::{Interpolation, Pose};
 use pomme_item::ItemStack;
 use pomme_item::components::{EquipmentSlot, nbt_int};
 use pomme_item::hash::Names;
+use pomme_protocol::entity::{MoveDelta, PositionPath};
 use pomme_registry::Identifier;
 use pomme_registry::builtin::{EntityKind, ItemKind};
 use simdnbt::owned::NbtCompound;
@@ -812,7 +815,10 @@ fn normalize_player_index_at(kind: EntityKind, index: u8, protocol: i32) -> u8 {
     }
 }
 
-const INTERPOLATION_STEPS: i32 = 3;
+/// How many ticks `lerpHeadTo` takes for a head rotation.
+const HEAD_TURN_TICKS: i32 = 3;
+/// Beyond this distance a teleport isn't interpolated.
+const MAX_INTERPOLATED_DISTANCE: f64 = 64.0;
 /// Vanilla `LivingEntity.hurtDuration`, never assigned anything but 10.
 pub const HURT_DURATION: u8 = 10;
 /// Vanilla default arm-swing duration in ticks
@@ -1088,12 +1094,10 @@ pub struct LivingEntity {
     tentacle_movement: f32,
     tentacle_speed: f32,
     rotate_speed: f32,
-    interp_target: Position,
+    interpolation: Interpolation,
     /// The position the server's relative moves decode against
     /// (`Entity.getPositionCodec`).
     position_base: Position,
-    interp_look_dir: LookDirection,
-    interp_steps: i32,
     interp_head_y_rot_deg: f32,
     interp_head_y_rot_steps: i32,
 }
@@ -1614,10 +1618,14 @@ impl LivingEntity {
             tentacle_movement: 0.0,
             tentacle_speed: 1.0 / (fastrand::f32() + 1.0) * 0.2,
             rotate_speed: 0.0,
-            interp_target: position,
+            interpolation: Interpolation::new(
+                entity_type,
+                Pose {
+                    position: position.into(),
+                    look: look_dir,
+                },
+            ),
             position_base: position,
-            interp_look_dir: look_dir,
-            interp_steps: 0,
             interp_head_y_rot_deg: y_rot_deg,
             interp_head_y_rot_steps: 0,
         }
@@ -1675,14 +1683,26 @@ impl LivingEntity {
         )
     }
 
-    fn interpolate_to_pos(&mut self, pos: Position) {
-        if self.entity_type == EntityKind::Shulker {
-            self.set_shulker_pos(pos);
-            return;
+    fn pose(&self) -> Pose {
+        Pose {
+            position: self.position.into(),
+            look: self.look_dir,
         }
-        self.interp_target = pos;
-        self.position_base = pos;
-        self.interp_steps = INTERPOLATION_STEPS;
+    }
+
+    fn set_pose(&mut self, pose: Pose) {
+        if self.entity_type == EntityKind::Shulker {
+            self.set_shulker_pos(pose.position.into());
+        } else {
+            self.position = pose.position.into();
+        }
+        self.look_dir = pose.look;
+    }
+
+    /// Vanilla `Entity.moveOrInterpolateTo`.
+    fn interpolate_to(&mut self, path: Option<&PositionPath>, look: Option<LookDirection>) {
+        let pose = self.interpolation.interpolate_to(self.pose(), path, look);
+        self.set_pose(pose);
     }
 
     /// `Shulker.setPos`: it has no interpolation handler, and sits in the
@@ -1697,9 +1717,7 @@ impl LivingEntity {
             BlockPos::containing(*self.position),
             BlockPos::containing(centred),
         );
-        self.position_base = pos;
         self.position = centred.into();
-        self.interp_target = self.position;
         if from != to && self.shulker.change_block(from, to) {
             self.prev_position = self.position;
         }
@@ -1708,32 +1726,17 @@ impl LivingEntity {
     /// Vanilla `getClientPosition`: where it's interpolating to, or where it
     /// is.
     pub fn client_position(&self) -> Position {
-        if self.interp_steps > 0 {
-            self.interp_target
-        } else {
-            self.position
-        }
+        self.interpolation.target(self.pose()).position.into()
     }
 
     /// `InterpolationHandler.interpolate`: one step toward the server's pose;
     /// false when none is left.
     pub fn interpolate(&mut self) -> bool {
-        if self.interp_steps == 0 {
-            return false;
+        let pose = self.interpolation.tick(self.pose());
+        if let Some(pose) = pose {
+            self.set_pose(pose);
         }
-        let alpha = 1.0 / self.interp_steps as f64;
-        self.position = self.position.lerp(self.interp_target, alpha);
-        let y_rot = lerp_angle(
-            self.look_dir.y_rot_deg(),
-            self.interp_look_dir.y_rot_deg(),
-            1.0 / self.interp_steps as f32,
-        );
-        let x_rot = self.look_dir.x_rot_deg()
-            + (self.interp_look_dir.x_rot_deg() - self.look_dir.x_rot_deg())
-                / self.interp_steps as f32;
-        self.look_dir = LookDirection::new(y_rot, x_rot);
-        self.interp_steps -= 1;
-        true
+        pose.is_some()
     }
 
     pub fn tick_interpolation(&mut self) {
@@ -1744,12 +1747,12 @@ impl LivingEntity {
         self.prev_velocity = self.velocity;
         self.fall_fly_ticks = next_fall_fly_ticks(self.fall_fly_ticks, self.is_fall_flying);
 
-        let interpolated = self.interpolate();
+        self.interpolate();
         // `EnderDragon.aiStep` replaces `LivingEntity.aiStep`.
         if self.entity_type == EntityKind::EnderDragon {
             return;
         }
-        if !interpolated {
+        if !self.interpolation.is_active() {
             // `LivingEntity.aiStep` for an entity that can't simulate movement.
             self.velocity *= 0.98;
         }
@@ -2755,19 +2758,50 @@ impl EntityStore {
             .insert(id, LivingEntity::new(entity_type, position, look_dir, uuid));
     }
 
-    pub fn move_living_delta(&mut self, id: i32, dx: f64, dy: f64, dz: f64, on_ground: bool) {
-        if let Some(entity) = self.living.get_mut(&id) {
-            let target = entity.position_base + DVec3::new(dx, dy, dz);
-            entity.interpolate_to_pos(target);
-            entity.on_ground = on_ground;
+    /// Vanilla `handleMoveEntity`: a move from the last position the server
+    /// sent, a turn, or both.
+    pub fn move_living(
+        &mut self,
+        id: i32,
+        delta: Option<&MoveDelta>,
+        look: Option<LookDirection>,
+        on_ground: bool,
+    ) {
+        let Some(entity) = self.living.get_mut(&id) else {
+            return;
+        };
+        let path = delta.map(|delta| delta.decode(entity.position_base.into()));
+        if let Some(end) = path.as_ref().and_then(PositionPath::end) {
+            entity.position_base = end.into();
         }
+        entity.interpolate_to(path.as_ref(), look);
+        entity.on_ground = on_ground;
     }
 
-    pub fn teleport_living(&mut self, id: i32, position: Position, on_ground: bool) {
-        if let Some(entity) = self.living.get_mut(&id) {
-            entity.interpolate_to_pos(position);
-            entity.on_ground = on_ground;
+    /// Vanilla `handleEntityPositionSync` and `handleTeleportEntity`.
+    pub fn teleport_living(
+        &mut self,
+        id: i32,
+        path: &PositionPath,
+        look: LookDirection,
+        on_ground: bool,
+    ) {
+        let (Some(entity), Some(end)) = (self.living.get_mut(&id), path.end()) else {
+            return;
+        };
+        entity.position_base = end.into();
+        if entity.position.distance(end) > MAX_INTERPOLATED_DISTANCE {
+            entity.interpolation.cancel();
+            entity.set_pose(Pose {
+                position: end,
+                look,
+            });
+            entity.prev_position = entity.position;
+            entity.prev_look_dir = entity.look_dir;
+        } else {
+            entity.interpolate_to(Some(path), Some(look));
         }
+        entity.on_ground = on_ground;
     }
 
     /// Apply LivingEntity SLEEPING_POS; `setPosToBed` is a plain `setPos`, so
@@ -3091,9 +3125,11 @@ impl EntityStore {
     }
 
     /// [`set_living_base`](Self::set_living_base) for a relative move.
-    pub fn shift_living_base(&mut self, id: i32, delta: DVec3) {
-        if let Some(entity) = self.living.get_mut(&id) {
-            entity.position_base += delta;
+    pub fn shift_living_base(&mut self, id: i32, delta: &MoveDelta) {
+        if let Some(entity) = self.living.get_mut(&id)
+            && let Some(end) = delta.decode(entity.position_base.into()).end()
+        {
+            entity.position_base = end.into();
         }
     }
 
@@ -3108,7 +3144,7 @@ impl EntityStore {
     ) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.position_base = position;
-            entity.interp_steps = 0;
+            entity.interpolation.cancel();
             entity.position = position;
             entity.prev_position = position;
             entity.body_y_rot_deg = look.y_rot_deg();
@@ -3287,21 +3323,10 @@ impl EntityStore {
         }
     }
 
-    /// Rotation half of any movement packet: rotation plus onGround. Extends
-    /// any in-flight position lerp instead of re-targeting it (vanilla
-    /// `moveOrInterpolateTo` rotation overloads).
-    pub fn rotate_living(&mut self, id: i32, y_rot_deg: f32, x_rot_deg: f32, on_ground: bool) {
-        if let Some(entity) = self.living.get_mut(&id) {
-            entity.interp_look_dir = LookDirection::new(y_rot_deg, x_rot_deg);
-            entity.interp_steps = entity.interp_steps.max(INTERPOLATION_STEPS);
-            entity.on_ground = on_ground;
-        }
-    }
-
     pub fn update_head_rotation(&mut self, id: i32, head_y_rot_deg: f32) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.interp_head_y_rot_deg = head_y_rot_deg;
-            entity.interp_head_y_rot_steps = INTERPOLATION_STEPS;
+            entity.interp_head_y_rot_steps = HEAD_TURN_TICKS;
         }
     }
 
@@ -4025,7 +4050,12 @@ mod tests {
         let mut store = EntityStore::new();
         let start = Position::new(0.5, 64.0, 0.5);
         spawn(&mut store, 1, EntityKind::Shulker, start);
-        store.teleport_living(1, Position::new(4.5, 65.0, 0.5), true);
+        store.teleport_living(
+            1,
+            &PositionPath::Linear(DVec3::new(4.25, 65.0, 0.5)),
+            LookDirection::default(),
+            true,
+        );
         let shulker = &store.living[&1];
         assert_eq!(*shulker.position, DVec3::new(4.5, 65.0, 0.5));
         assert_eq!(*shulker.prev_position, *shulker.position);
@@ -4034,7 +4064,12 @@ mod tests {
             shulker.shulker.render_offset(block, 0.0),
             DVec3::new(-4.0, -1.0, 0.0)
         );
-        store.move_living_delta(1, -4.0, -1.0, 0.0, true);
+        store.move_living(
+            1,
+            Some(&MoveDelta::Linear(DVec3::new(-4.0, -1.0, 0.0))),
+            None,
+            true,
+        );
         assert_eq!(*store.living[&1].position, *start);
     }
 
@@ -4848,12 +4883,12 @@ mod tests {
             Position::new(0.0, 64.0, 0.0),
         );
         store.set_living_motion(1, DVec3::new(1.0, 0.0, 0.0));
-        store.move_living_delta(1, 1.0, 0.0, 0.0, true);
+        store.move_living(1, Some(&MoveDelta::Linear(DVec3::X)), None, true);
         tick(&mut store);
         assert_eq!(store.living[&1].velocity, DVec3::new(1.0, 0.0, 0.0));
 
         let entity = store.living.get_mut(&1).unwrap();
-        entity.interp_steps = 0;
+        entity.interpolation.cancel();
         tick(&mut store);
         assert_eq!(store.living[&1].velocity, DVec3::new(0.98, 0.0, 0.0));
     }
@@ -4907,7 +4942,7 @@ mod tests {
             EntityKind::Zombie,
             Position::new(0.0, 64.0, 0.0),
         );
-        store.move_living_delta(1, 3.0, 0.0, 0.0, true);
+        store.move_living(1, Some(&MoveDelta::Linear(DVec3::X * 3.0)), None, true);
         let before = store.living[&1].position;
 
         tick(&mut store);

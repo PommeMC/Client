@@ -4,13 +4,14 @@
 
 use crossbeam_channel::Sender;
 use pomme_protocol::codec::DecodeResult;
-use pomme_protocol::entity::{self, EntityPacket};
+use pomme_protocol::entity::{self, EntityPacket, PositionPath};
 use pomme_protocol::serverbound::InteractionHand;
 use pomme_registry::Registry;
 use pomme_registry::builtin::EntityKind;
 
 use super::NetworkEvent;
 use super::handler::send_ordered;
+use crate::entity::components::LookDirection;
 use crate::entity::ravager;
 
 /// `ClientboundAnimatePacket.WAKE_UP`.
@@ -62,38 +63,16 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             }
         }
         EntityPacket::Remove { ids } => NetworkEvent::EntitiesRemoved { ids },
-        // TODO: a stepped delta is applied as one move, and a stepped path
-        // below jumps to its end; 26.3 walks the entity through the steps
-        // (`VecDelta.Stepped.decode`).
         EntityPacket::Move {
             id,
             delta,
             rotation,
             on_ground,
-        } => match (delta.map(|delta| delta.total()), rotation) {
-            (Some(d), Some((y_rot_deg, x_rot_deg))) => NetworkEvent::EntityMovedRotated {
-                id,
-                dx: d.x,
-                dy: d.y,
-                dz: d.z,
-                y_rot_deg,
-                x_rot_deg,
-                on_ground,
-            },
-            (Some(d), None) => NetworkEvent::EntityMoved {
-                id,
-                dx: d.x,
-                dy: d.y,
-                dz: d.z,
-                on_ground,
-            },
-            (None, Some((y_rot_deg, x_rot_deg))) => NetworkEvent::EntityRotated {
-                id,
-                y_rot_deg,
-                x_rot_deg,
-                on_ground,
-            },
-            (None, None) => return None,
+        } => NetworkEvent::EntityMoved {
+            id,
+            delta,
+            look: rotation.map(|(y_rot, x_rot)| LookDirection::new(y_rot, x_rot)),
+            on_ground,
         },
         // Unlike a teleport, a position sync doesn't change velocity.
         EntityPacket::PositionSync {
@@ -104,10 +83,9 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             on_ground,
         } => NetworkEvent::EntityTeleported {
             id,
-            position: path.end()?.into(),
+            path,
             velocity: None,
-            y_rot_deg: y_rot,
-            x_rot_deg: x_rot,
+            look: LookDirection::new(y_rot, x_rot),
             on_ground,
         },
         // TODO: apply `relative` (vanilla
@@ -119,10 +97,9 @@ fn event(packet: EntityPacket) -> Option<NetworkEvent> {
             on_ground,
         } => NetworkEvent::EntityTeleported {
             id,
-            position: change.position.into(),
+            path: PositionPath::Linear(change.position),
             velocity: Some(change.delta),
-            y_rot_deg: change.y_rot,
-            x_rot_deg: change.x_rot,
+            look: LookDirection::new(change.y_rot, change.x_rot),
             on_ground,
         },
         EntityPacket::Motion { id, velocity } => NetworkEvent::EntityMotion { id, velocity },
