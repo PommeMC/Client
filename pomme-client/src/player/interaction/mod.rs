@@ -2880,9 +2880,9 @@ fn nearest_looking_directions(look: LookDirection, clicked: Direction) -> [Direc
 
 /// Vanilla `StandingAndWallBlockItem.getPlacementState` for a torch, with
 /// `WallTorchBlock.getStateForPlacement` and both torches' `canSurvive`.
-/// `None` skips the prediction: where vanilla places nothing, where the
-/// table lacks face sturdiness, and where a standing torch would rest on a
-/// block whose centre support (`canSupportCenter`) the tables don't record.
+/// `None` skips the prediction: where vanilla places nothing or where
+/// a standing torch would rest on a block whose centre support
+/// (`canSupportCenter`) the tables do not record.
 fn torch_placement(
     table: BlockStateTable,
     chunks: &ChunkStore,
@@ -2895,7 +2895,7 @@ fn torch_placement(
     let mut wall_state = None;
     for &direction in directions.iter().filter(|d| d.axis() != 1) {
         let facing = direction.opposite();
-        if at(pos.relative(direction)).is_full_face_sturdy(facing)? {
+        if at(pos.relative(direction)).is_full_face_sturdy(facing) {
             wall_state = table.state_with(wall, &[("facing", facing.name())]);
             break;
         }
@@ -2905,7 +2905,7 @@ fn torch_placement(
             Direction::Up => {}
             Direction::Down => {
                 let below = at(pos.relative(Direction::Down));
-                if below.is_full_face_sturdy(Direction::Up)? {
+                if below.is_full_face_sturdy(Direction::Up) {
                     return Some(standing);
                 }
                 if below.has_collision() {

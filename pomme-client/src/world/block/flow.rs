@@ -54,7 +54,7 @@ pub(crate) fn fluid_flow(
                 let data = table.block_state_data(state_at(x + dx, by, z + dz));
                 data.fluid().kind != fluid.kind
                     && !matches!(data.id(), "ice" | "frosted_ice")
-                    && data.is_full_face_sturdy(direction) == Some(true)
+                    && data.is_full_face_sturdy(direction)
             };
             if solid_face(y) || solid_face(y + 1) {
                 flow = crate::util::java_normalize(flow) + dvec3(0.0, -6.0, 0.0);

@@ -91,7 +91,7 @@ pub(crate) fn eye_in_water(
     let above =
         block_state_table.block_state_data(chunks.get_block_state(block.x, block.y + 1, block.z));
     let source = fluid.amount == 8 && !fluid.falling;
-    let height = if source && above.is_full_face_sturdy(Direction::Down) == Some(true) {
+    let height = if source && above.is_full_face_sturdy(Direction::Down) {
         1.0
     } else {
         water_height(chunks, block_state_table, block.x, block.y, block.z, fluid)

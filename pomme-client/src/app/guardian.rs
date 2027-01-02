@@ -23,8 +23,7 @@ pub(super) fn tick(audio: &AudioEngine, game: &mut GameState) {
         let can_stand_below = game
             .block_registry
             .block_state_data(game.chunk_store.get_block_state(below.x, below.y, below.z))
-            .is_full_face_sturdy(Direction::Up)
-            == Some(true);
+            .is_full_face_sturdy(Direction::Up);
         let flops = e.guardian.tick(
             e.entity_type,
             e.is_in_water,
