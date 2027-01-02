@@ -5082,6 +5082,7 @@ impl AppCore {
                 game_master: game.player.can_use_game_master_blocks(),
                 entities: &game.entity_store,
                 non_living: &game.non_living_store,
+                items: &game.item_entity_store,
                 passengers: &game.vehicle_passengers,
                 leash_holders: &game.leash_holders,
                 player_id: game.player.entity_id,
