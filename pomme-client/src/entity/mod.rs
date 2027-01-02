@@ -1699,6 +1699,12 @@ impl LivingEntity {
         self.look_dir = pose.look;
     }
 
+    /// The seat moves independently of the server's base for relative moves.
+    pub(crate) fn seat_rider(&mut self, feet: DVec3) {
+        self.interpolation.shift_for_seat(feet - *self.position);
+        self.position = feet.into();
+    }
+
     /// Vanilla `Entity.moveOrInterpolateTo`.
     fn interpolate_to(&mut self, path: Option<&PositionPath>, look: Option<LookDirection>) {
         let pose = self.interpolation.interpolate_to(self.pose(), path, look);
@@ -2789,6 +2795,8 @@ impl EntityStore {
         let (Some(entity), Some(end)) = (self.living.get_mut(&id), path.end()) else {
             return;
         };
+        // TODO: distinguish position syncs from TeleportEntity, which
+        // does not reset the relative movement base in vanilla.
         entity.position_base = end.into();
         if entity.position.distance(end) > MAX_INTERPOLATED_DISTANCE {
             entity.interpolation.cancel();
@@ -2798,6 +2806,10 @@ impl EntityStore {
             });
             entity.prev_position = entity.position;
             entity.prev_look_dir = entity.look_dir;
+            if is_boat(entity.entity_type) {
+                entity.body_y_rot_deg = look.y_rot_deg();
+                entity.prev_body_y_rot_deg = entity.body_y_rot_deg;
+            }
         } else {
             entity.interpolate_to(Some(path), Some(look));
         }
@@ -4043,6 +4055,41 @@ mod tests {
         store.living.get_mut(&1).unwrap().body_y_rot_deg = 37.0;
         tick(&mut store);
         assert_eq!(store.living[&1].body_y_rot_deg, 0.0);
+    }
+
+    #[test]
+    fn a_distant_boat_teleport_snaps_the_steering_yaw() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::OakBoat, Position::default());
+        store.move_living(1, None, Some(LookDirection::new(30.0, 0.0)), true);
+        let end = DVec3::X * 65.0;
+        store.teleport_living(
+            1,
+            &PositionPath::Linear(end),
+            LookDirection::new(90.0, 0.0),
+            true,
+        );
+        let boat = store.living.get_mut(&1).unwrap();
+        assert!(!boat.interpolate());
+        assert_eq!(*boat.position, end);
+        assert_eq!(boat.body_y_rot_deg, 90.0);
+        assert_eq!(boat.prev_body_y_rot_deg, 90.0);
+    }
+
+    #[test]
+    fn a_pending_turn_does_not_move_a_dismounting_rider_back() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Player, Position::default());
+        store.move_living(1, None, Some(LookDirection::new(90.0, 0.0)), true);
+        let rider = store.living.get_mut(&1).unwrap();
+        let seat = DVec3::new(3.0, 0.5, 1.0);
+        rider.seat_rider(seat);
+        assert!(rider.interpolate());
+        assert_eq!(*rider.position, seat);
+        assert!(rider.interpolate());
+        assert_eq!(*rider.position, seat);
+        assert_eq!(rider.look_dir.y_rot_deg(), 90.0);
+        assert_eq!(rider.position_base, Position::default());
     }
 
     #[test]

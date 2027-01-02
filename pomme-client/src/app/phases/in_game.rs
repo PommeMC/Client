@@ -1030,7 +1030,7 @@ impl GameState {
         let Some(e) = self.entity_store.living.get_mut(&id) else {
             return;
         };
-        e.position = seat.feet.into();
+        e.seat_rider(seat.feet);
         let Some(boat) = seat.boat else {
             return;
         };

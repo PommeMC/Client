@@ -114,6 +114,7 @@ impl Stepped {
     }
 
     /// `InterpolationData.advance` by one tick.
+    // TODO: scale by Level.getRelativeTickSpeed above 20 TPS.
     fn advance(&mut self) {
         let interval = self.interval as f32;
         let wanted = (self.remaining_ticks / interval).max(1.0);
@@ -145,8 +146,7 @@ enum Handler {
 }
 
 /// The handler of one living entity or boat and the pose it heads for.
-// TODO: vanilla shifts the steps when something other than the interpolation
-// moves the entity, unless a block is in the way
+// TODO: handle displacements other than seating and check collisions
 // (`adjustInterpolationTargetFromDeltas`).
 #[derive(Clone, Debug)]
 pub struct Interpolation {
@@ -241,6 +241,21 @@ impl Interpolation {
                 let pose = stepped.sample(self.target);
                 stepped.advance();
                 Some(pose)
+            }
+        }
+    }
+
+    /// Keep a rider's pending turns and movement relative to its moving seat
+    /// (`SteppedInterpolationHandler.InterpolationData.addDelta`).
+    pub(super) fn shift_for_seat(&mut self, delta: DVec3) {
+        if !self.is_active() {
+            return;
+        }
+        self.target.position += delta;
+        if let Handler::Stepped(stepped) = &mut self.handler {
+            stepped.from.position += delta;
+            for step in &mut stepped.steps {
+                step.pose.position += delta;
             }
         }
     }
