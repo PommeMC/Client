@@ -1240,10 +1240,9 @@ impl InteractionState {
         std::mem::take(&mut self.leads_cut)
     }
 
-    /// Vanilla `Item.useOn` for the items whose client-side result is a
-    /// success: a spawn egg, an item frame, a minecart on a rail, a compass on
-    /// a lodestone and a hoe's block transformer, which is predicted. `None`
-    /// leaves the click to the item's use.
+    /// Client-side `Item.useOn` for spawn eggs, item frames, minecarts,
+    /// end crystals, lodestone compasses and hoes. `None` passes the click
+    /// on to the item's use.
     // TODO: `SpawnEggItem.useOn` fails for an entity type `EntityType.canSpawn`
     // turns down: one the server's feature flags disable, or a monster on
     // Peaceful. Neither the flags nor the difficulty are kept.
@@ -3565,6 +3564,11 @@ mod tests {
             &EntityStore::new(),
             &NonLivingStore::new(),
             |world| {
+                let standing_on_base = PlaceWorld {
+                    player_aabb: Aabb::new(dvec3(1.2, 65.0, 1.2), dvec3(1.8, 66.8, 1.8)),
+                    ..*world
+                };
+                assert_eq!(place(&standing_on_base), UseResult::Fail);
                 let stone = world.table.find_state("stone", &[]);
                 world.chunks.set_block_state(1, 66, 1, stone, world.table);
                 assert_eq!(place(world), UseResult::Success { swing: true });
