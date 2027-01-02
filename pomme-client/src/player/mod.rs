@@ -405,6 +405,16 @@ impl LocalPlayer {
         );
     }
 
+    /// The attacker's part of `Player.causeExtraKnockback`: a hit at full
+    /// strength in a sprint ends the sprint and takes two fifths of the speed.
+    pub fn spend_sprint_on_hit(&mut self) {
+        if self.sprinting {
+            self.velocity.x *= 0.6;
+            self.velocity.z *= 0.6;
+            self.set_sprinting(false);
+        }
+    }
+
     /// An attribute's value; the player's supplier has every one read here.
     /// `Player.canUseGameMasterBlocks`.
     pub fn can_use_game_master_blocks(&self) -> bool {
@@ -1065,6 +1075,19 @@ mod tests {
             player.death_time, 20,
             "removed local players no longer advance their death clock"
         );
+    }
+
+    #[test]
+    fn a_sprint_hit_slows_once() {
+        let mut player = LocalPlayer::new();
+        let walking = player.attribute(AttributeKind::MovementSpeed);
+        player.set_sprinting(true);
+        player.velocity = Velocity::new(1.0, 0.5, -1.0);
+        player.spend_sprint_on_hit();
+        assert!(!player.sprinting);
+        assert_eq!(player.attribute(AttributeKind::MovementSpeed), walking);
+        player.spend_sprint_on_hit();
+        assert_eq!(player.velocity, Velocity::new(0.6, 0.5, -0.6));
     }
 
     #[test]

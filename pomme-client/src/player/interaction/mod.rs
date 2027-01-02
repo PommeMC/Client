@@ -280,6 +280,7 @@ pub struct InteractionState {
     pending_predictions: HashMap<BlockPos, ServerVerifiedState>,
     fuel_clicks: Vec<FuelClick>,
     leads_cut: Vec<i32>,
+    charged_hit: Option<i32>,
     is_destroying: bool,
     destroy_pos: BlockPos,
     /// Held stack captured when the break started, vanilla `destroyingItem`;
@@ -319,6 +320,7 @@ impl InteractionState {
             pending_predictions: HashMap::new(),
             fuel_clicks: Vec::new(),
             leads_cut: Vec::new(),
+            charged_hit: None,
             is_destroying: false,
             destroy_pos: BlockPos {
                 x: -1,
@@ -796,12 +798,28 @@ impl InteractionState {
 
     /// Vanilla `MultiPlayerGameMode.attack`: in creative, holding the button
     /// on into a block waits the break cooldown.
-    fn attack(&mut self, sender: &PacketSender, entity_id: i32, creative: bool) {
+    fn attack(
+        &mut self,
+        sender: &PacketSender,
+        entity_id: i32,
+        creative: bool,
+        attributes: &AttributeMap,
+    ) {
         sender.send_raw(wire::encode_attack(entity_id));
+        // Player.attack samples the charge half a tick ahead, before onAttack
+        // resets it.
+        if (self.attack_strength_ticker as f32 + 0.5) / attack_strength_delay(attributes) > 0.9 {
+            self.charged_hit = Some(entity_id);
+        }
         self.attack_strength_ticker = 0;
         if creative {
             self.destroy_delay = DESTROY_COOLDOWN;
         }
+    }
+
+    /// Target of a fully charged attack this tick, before any follow-up clicks.
+    pub fn take_charged_hit(&mut self) -> Option<i32> {
+        self.charged_hit.take()
     }
 
     /// Vanilla `Minecraft.startAttack`; returns its `endAttack`, true when the
@@ -842,7 +860,7 @@ impl InteractionState {
         };
         let hit = match self.target {
             Some(HitResult::Entity(hit)) => {
-                self.attack(sender, hit.entity_id, creative);
+                self.attack(sender, hit.entity_id, creative, attributes);
                 self.swing(sender);
                 let _ = input.weak_rumble_for_instant();
                 return false;
@@ -2077,6 +2095,17 @@ pub fn within_block_interaction_range(
     let range = interaction_ranges(attributes, creative, protocol).0 + buffer;
     let corner = pos.corner();
     eye.clamp(corner, corner + 1.0).distance_squared(eye) < range * range
+}
+
+/// Targets that reach knockback in `Player.attack` on the client.
+/// `BlockAttachedEntity.skipAttackInteraction` handles a punch before
+/// knockback, even when the same target reports a hit to a projectile.
+pub(crate) fn takes_sprint_hit(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Player | EntityKind::EndCrystal | EntityKind::ShulkerBullet
+    ) || crate::entity::is_boat(kind)
+        || crate::entity::minecart::is_minecart(kind)
 }
 
 /// Vanilla `Player.getCurrentItemAttackStrengthDelay`, in ticks. Equipment
@@ -3755,15 +3784,55 @@ mod tests {
     }
 
     #[test]
+    fn punching_a_hanging_entity_does_not_spend_a_sprint() {
+        for kind in [
+            EntityKind::ItemFrame,
+            EntityKind::GlowItemFrame,
+            EntityKind::Painting,
+            EntityKind::LeashKnot,
+            EntityKind::Cow,
+        ] {
+            assert!(!takes_sprint_hit(kind), "{kind:?}");
+        }
+        for kind in [
+            EntityKind::Player,
+            EntityKind::OakBoat,
+            EntityKind::Minecart,
+            EntityKind::EndCrystal,
+            EntityKind::ShulkerBullet,
+        ] {
+            assert!(takes_sprint_hit(kind), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn sword_hit_uses_the_charge_before_the_click_resets_it() {
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let sender = PacketSender::new(tx);
+        let mut attributes = AttributeMap::player();
+        set_attribute(&mut attributes, AttributeKind::AttackSpeed, 1.6);
+        let mut state = InteractionState::new();
+        state.attack_strength_ticker = 10;
+        state.attack(&sender, 7, false, &attributes);
+        assert_eq!(state.take_charged_hit(), None);
+        state.attack_strength_ticker = 11;
+        state.attack(&sender, 7, false, &attributes);
+        state.attack(&sender, 8, false, &attributes);
+        assert_eq!(state.take_charged_hit(), Some(7));
+        assert_eq!(state.take_charged_hit(), None);
+    }
+
+    #[test]
     fn a_creative_attack_waits_the_break_cooldown() {
         use crate::net::sender::Outbound;
 
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let sender = PacketSender::new(tx);
         let mut state = InteractionState::new();
-        state.attack(&sender, 7, false);
+        let attributes = AttributeMap::player();
+        state.attack(&sender, 7, false, &attributes);
         assert_eq!(state.destroy_delay, 0);
-        state.attack(&sender, 7, true);
+        state.attack(&sender, 7, true, &attributes);
         assert_eq!(state.destroy_delay, DESTROY_COOLDOWN);
         assert_eq!(state.attack_strength_ticker, 0);
         for _ in 0..2 {

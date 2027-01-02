@@ -5090,6 +5090,19 @@ impl AppCore {
             },
             &mut effects,
         );
+        if let Some(id) = game.interaction.take_charged_hit()
+            && !crate::player::is_spectator(game.player.game_mode)
+        {
+            let target = game
+                .entity_store
+                .living
+                .get(&id)
+                .map(|entity| entity.entity_type)
+                .or_else(|| game.non_living_store.get(id).map(|entity| entity.kind));
+            if target.is_some_and(crate::player::interaction::takes_sprint_hit) {
+                game.player.spend_sprint_on_hit();
+            }
+        }
         // `Entity.dropAllLeashConnections`, which the client runs too.
         for cut in game.interaction.take_leads_cut() {
             game.leash_holders
