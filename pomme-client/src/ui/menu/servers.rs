@@ -406,7 +406,7 @@ impl MainMenu {
             true,
         ) {
             self.edit_address
-                .set_value(&self.last_mp_ip, form_inner, &wf);
+                .set_value(&self.options.last_server, form_inner, &wf);
             self.set_screen(Screen::DirectConnect, key_bindings);
             self.focused_field = Some(0);
             self.edit_address.set_focused(true);
@@ -568,7 +568,7 @@ impl MainMenu {
     /// Vanilla `DirectJoinServerScreen.removed`: the address is kept and saved
     /// however the screen closes.
     fn close_direct_connect(&mut self, key_bindings: &KeyBindings) {
-        self.last_mp_ip = self.edit_address.value().to_string();
+        self.options.last_server = self.edit_address.value().to_string();
         self.save_settings(key_bindings);
     }
 
@@ -1219,7 +1219,7 @@ mod tests {
         });
 
         let reopened = test_menu(dir.to_str().unwrap(), &mut key_bindings);
-        assert_eq!(reopened.last_mp_ip, "play.example.net");
+        assert_eq!(reopened.options.last_server, "play.example.net");
         std::fs::remove_dir_all(&dir).ok();
     }
 

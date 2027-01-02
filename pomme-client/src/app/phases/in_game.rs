@@ -2505,7 +2505,7 @@ pub(crate) fn build_server_screens(
                         .key_just_pressed(winit::keyboard::KeyCode::ArrowLeft),
                 ),
                 tick,
-                advanced_tooltips: core.menu.advanced_item_tooltips,
+                advanced_tooltips: core.menu.options.advanced_item_tooltips,
             },
             &|t, s| gfx.renderer.menu_text_width(t, s),
             &|spans, s| gfx.renderer.menu_spans_width(spans, s),
@@ -2646,7 +2646,7 @@ pub fn start_chunk_load(
     game.chunk_load_bench = Some(ChunkLoadBench::new(
         rd,
         game.server_render_distance,
-        core.menu.chunk_detail,
+        core.menu.options.chunk_detail,
         BenchMode::Windowed {
             gpu: gfx.renderer.gpu_name().to_owned(),
             vulkan: gfx.renderer.api_version().to_owned(),
@@ -2672,7 +2672,7 @@ fn apply_render_distance(
     game.sync_client_information(
         connection,
         rd,
-        core.menu.chat_options,
+        core.menu.options.chat_options,
         core.menu.skin_options(),
     );
 }
@@ -2684,7 +2684,7 @@ fn end_chunk_load(core: &mut AppCore, game: &mut GameState, connection: &Connect
         game.sync_client_information(
             connection,
             rd,
-            core.menu.chat_options,
+            core.menu.options.chat_options,
             core.menu.skin_options(),
         );
     }
@@ -3608,7 +3608,7 @@ fn run_ticks(
     }
     gfx.renderer.tick_lightmap(lightmap_info(
         game,
-        core.menu.brightness,
+        core.menu.options.brightness,
         sky_partial_tick(core),
     ));
 }
@@ -3638,13 +3638,14 @@ pub fn update_game(
     core.audio
         .update_entity_sound_position(game.player.entity_id, game.player.position);
     core.audio.set_volumes(core.menu.category_volumes());
-    core.audio.set_subtitles_enabled(core.menu.show_subtitles);
+    core.audio
+        .set_subtitles_enabled(core.menu.options.show_subtitles);
 
     gfx.renderer.set_vsync(core.vsync());
     gfx.renderer
-        .set_menu_blur_radius(core.menu.menu_background_blurriness);
+        .set_menu_blur_radius(core.menu.options.menu_background_blurriness);
     gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());
-    game.chat.set_options(core.menu.chat_options);
+    game.chat.set_options(core.menu.options.chat_options);
 
     // Vanilla pauseIfInactive: losing OS focus for more than half a second
     // with no screen open pauses the game, which also releases the cursor
@@ -3704,7 +3705,7 @@ pub fn update_game(
 
     game.drain_and_upload_meshes(&mut gfx.renderer);
 
-    game.hide_lightning_flashes = core.menu.hide_lightning_flashes;
+    game.hide_lightning_flashes = core.menu.options.hide_lightning_flashes;
     // Sky time ticks unconditionally so it keeps flowing in menus.
     core.time_tick_accumulator = (core.time_tick_accumulator + dt).min(1.0);
     while core.time_tick_accumulator >= TICK_RATE {
@@ -3725,9 +3726,9 @@ pub fn update_game(
         gfx.renderer.update_camera(
             &mut core.input,
             dt,
-            core.menu.sensitivity,
-            core.menu.invert_mouse_x,
-            core.menu.invert_mouse_y,
+            core.menu.options.sensitivity,
+            core.menu.options.invert_mouse_x,
+            core.menu.options.invert_mouse_y,
             scoping,
         );
         // `Entity.turn` tells the vehicle (`onPassengerTurned`): a boat holds
@@ -3845,10 +3846,10 @@ pub fn update_game(
     core.input.text_capture = game.wants_text_input() || game.chat.is_open();
     let screen_open = game.paused || game.gui_open() || game.full_screen_open();
     core.input.set_menu_capture(screen_open);
-    core.input.controls = core.menu.controls;
+    core.input.controls = core.menu.options.controls;
     core.input
         .set_screen_open(screen_open || core.input.text_capture);
-    game.player.sprint_window = u32::from(core.menu.controls.sprint_window);
+    game.player.sprint_window = u32::from(core.menu.options.controls.sprint_window);
     core.input.spectator = crate::player::is_spectator(game.player.game_mode);
     let faces_shown = (core.input.spectator && game.spectator.is_menu_active())
         || (game.online_mode && core.input.performing_action(input::Action::ViewPlayerList));
@@ -3908,7 +3909,7 @@ pub fn update_game(
     gfx.renderer.set_hurt(
         game.player.hurt_time,
         game.player.hurt_dir,
-        core.menu.damage_tilt_strength,
+        core.menu.options.damage_tilt_strength,
     );
     // Plain lerp (vanilla getInterpolatedWalkDistance); the
     // forward-extrapolating camera variant judders across tick boundaries when
@@ -3921,7 +3922,7 @@ pub fn update_game(
     gfx.renderer.set_view_bob(
         bob_walk,
         bob_amount,
-        core.menu.view_bobbing && !game.deterministic,
+        core.menu.options.view_bobbing && !game.deterministic,
     );
     gfx.renderer.set_post_effect(game.drawn_spectator_effect());
     gfx.renderer.update_third_person_distance(
@@ -3981,7 +3982,7 @@ pub fn update_game(
             &enabled,
             &DebugEntryInput {
                 fps: gfx.fps_counter.display_fps(),
-                framerate_limit: core.menu.max_framerate,
+                framerate_limit: core.menu.options.max_framerate,
                 present_mode: gfx.renderer.present_mode(),
                 refresh_rate_hz: gfx
                     .window
@@ -4095,7 +4096,10 @@ pub fn update_game(
             sw,
             sh,
             core.menu.gui_scale(sw, sh),
-            core.menu.vignette.then_some(game.vignette_brightness),
+            core.menu
+                .options
+                .vignette
+                .then_some(game.vignette_brightness),
             scoping.then_some(game.scope_scale),
             gfx.renderer.is_first_person() && head_is_carved_pumpkin(&game.player),
             portal_intensity,
@@ -4208,7 +4212,7 @@ pub fn update_game(
                     .get(&hit.entity_id)
                     .is_some_and(|e| !crate::entity::is_boat(e.entity_type) && e.health > 0.0));
         let attack = hud::AttackIndicatorState {
-            mode: core.menu.attack_indicator,
+            mode: core.menu.options.attack_indicator,
             scale,
             show_full,
         };
@@ -4308,7 +4312,7 @@ pub fn update_game(
                 clicked: core.input.left_just_pressed(),
                 shift: core.input.shift_held(),
                 command_tree: command_tree.as_deref(),
-                advanced_item_tooltips: core.menu.advanced_item_tooltips,
+                advanced_item_tooltips: core.menu.options.advanced_item_tooltips,
                 key_bindings: &core.input.key_bindings,
                 text_width_fn: &|t, s| gfx.renderer.menu_text_width(t, s),
                 spans_width_fn: &|spans, s| gfx.renderer.menu_spans_width(spans, s),
@@ -4367,7 +4371,7 @@ pub fn update_game(
     }
     let in_game_ui = game.in_game_ui() && !game.dialog_open();
     let mut subtitles = Vec::new();
-    if core.menu.show_subtitles && !benchmark_running && (!game.hide_gui || in_game_ui) {
+    if core.menu.options.show_subtitles && !benchmark_running && (!game.hide_gui || in_game_ui) {
         let (yaw_deg, pitch_deg) = gfx.renderer.camera_effective_look_deg();
         game.subtitles.build(
             &mut subtitles,
@@ -5015,7 +5019,7 @@ pub fn update_game(
                             .as_mut()
                             .expect("stonecutter screen has state"),
                         TooltipContext::new(&game.registries, &game.maps),
-                        core.menu.advanced_item_tooltips,
+                        core.menu.options.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
                         &mut game.inv_last_click,
@@ -5090,7 +5094,7 @@ pub fn update_game(
                         &container.title,
                         merchant,
                         TooltipContext::new(&game.registries, &game.maps),
-                        core.menu.advanced_item_tooltips,
+                        core.menu.options.advanced_item_tooltips,
                         &game.cursor_item,
                         &mut game.inv_drag,
                         &mut game.inv_last_click,
@@ -5290,7 +5294,7 @@ pub fn update_game(
                 &mut elements,
                 stack,
                 TooltipContext::new(&game.registries, &game.maps),
-                core.menu.advanced_item_tooltips,
+                core.menu.options.advanced_item_tooltips,
                 core.input.cursor_pos(),
                 sw,
                 sh,
@@ -5334,8 +5338,8 @@ pub fn update_game(
         let (effects, effect_tooltip) = game.screen_effects(sw, sh, gs, cursor, &|spans, s| {
             gfx.renderer.menu_spans_width(spans, s)
         });
-        let operator_tab =
-            core.menu.controls.operator_items_tab && game.player.can_use_game_master_blocks();
+        let operator_tab = core.menu.options.controls.operator_items_tab
+            && game.player.can_use_game_master_blocks();
         game.creative_state.set_operator_tab(operator_tab.then(|| {
             crate::ui::creative_inventory::operator_stacks(
                 &game.registries,
@@ -5361,7 +5365,7 @@ pub fn update_game(
             &game.player.inventory,
             TooltipContext::new(&game.registries, &game.maps),
             gs,
-            core.menu.advanced_item_tooltips,
+            core.menu.options.advanced_item_tooltips,
             core.input.left_held(),
             core.input.right_held(),
             core.input.cursor_moved_this_frame(),
@@ -5473,7 +5477,7 @@ pub fn update_game(
     }
 
     // Above screens and under toasts, shown with F1 too.
-    if !benchmark_running && !game.deterministic && core.menu.show_autosave_indicator {
+    if !benchmark_running && !game.deterministic && core.menu.options.show_autosave_indicator {
         let alpha = game
             .last_saving_indicator_value
             .lerp(game.saving_indicator_value, partial_tick)
@@ -5975,9 +5979,12 @@ pub fn update_game(
     let flames =
         super::flame::Flames::new(gfx.renderer.uv_map(), gfx.renderer.camera_orientation());
     let effective_rd = if game.server_render_distance > 0 {
-        core.menu.render_distance.min(game.server_render_distance)
+        core.menu
+            .options
+            .render_distance
+            .min(game.server_render_distance)
     } else {
-        core.menu.render_distance
+        core.menu.options.render_distance
     };
     let non_living = if benchmark_running {
         super::non_living::NonLivingRenders::default()
@@ -6035,9 +6042,12 @@ pub fn update_game(
         }
     }
     let effective_rd = if game.server_render_distance > 0 {
-        core.menu.render_distance.min(game.server_render_distance)
+        core.menu
+            .options
+            .render_distance
+            .min(game.server_render_distance)
     } else {
-        core.menu.render_distance
+        core.menu.options.render_distance
     };
     if !benchmark_running {
         super::leash::push_ropes(
@@ -6055,7 +6065,7 @@ pub fn update_game(
             },
         );
     }
-    let mut shadow_casters = if core.menu.entity_shadows && !benchmark_running {
+    let mut shadow_casters = if core.menu.options.entity_shadows && !benchmark_running {
         shadow_casters(
             &entity_renders,
             &game.item_entity_store,
@@ -6065,7 +6075,7 @@ pub fn update_game(
     } else {
         Vec::new()
     };
-    if core.menu.entity_shadows {
+    if core.menu.options.entity_shadows {
         shadow_casters.extend(non_living.shadows);
     }
 
@@ -6433,7 +6443,7 @@ pub fn update_game(
     // Off without sky light (see `renderer::distant`'s TODO) or under a
     // shader pack; capturing stops with it.
     let distant_terrain = if game.light_engine.has_sky() && gfx.renderer.distant_terrain_path() {
-        core.menu.distant_terrain
+        core.menu.options.distant_terrain
     } else {
         0
     };
@@ -6470,6 +6480,7 @@ pub fn update_game(
     let hide_cursor = game.input_live() && !game.dead && core.input.is_cursor_captured();
     let shader_pack = core
         .menu
+        .options
         .shader_pack
         .as_ref()
         .map(|name| core.menu.shader_packs_dir.join(name));
@@ -6539,7 +6550,7 @@ pub fn update_game(
         if no_ambience {
             crate::renderer::CloudMode::Off
         } else {
-            core.menu.cloud_mode
+            core.menu.options.cloud_mode
         },
         effective_rd,
         distant_terrain,
@@ -6627,7 +6638,7 @@ pub fn update_game(
                 gfx.renderer.gpu_name(),
                 gfx.renderer.screen_width(),
                 gfx.renderer.screen_height(),
-                core.menu.render_distance,
+                core.menu.options.render_distance,
             ));
             game.benchmark_result = None;
             game.pause_screen = PauseScreen::Main;
@@ -6647,13 +6658,17 @@ pub fn update_game(
     }
 
     // Vanilla `Options.broadcastOptions`.
-    let (chat_options, skin_options) = (core.menu.chat_options, core.menu.skin_options());
+    let (chat_options, skin_options) = (core.menu.options.chat_options, core.menu.skin_options());
     if core.menu.take_options_saved()
-        && game.client_information_outdated(core.menu.render_distance, chat_options, skin_options)
+        && game.client_information_outdated(
+            core.menu.options.render_distance,
+            chat_options,
+            skin_options,
+        )
     {
         game.sync_client_information(
             connection,
-            core.menu.render_distance,
+            core.menu.options.render_distance,
             chat_options,
             skin_options,
         );

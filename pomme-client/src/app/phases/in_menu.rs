@@ -83,7 +83,7 @@ pub fn connect_args(core: &AppCore, transport: Transport, username: String) -> C
         uuid: core.user.uuid,
         access_token: core.user.access_token.clone(),
         view_distance: core.view_distance(),
-        chat_options: core.menu.chat_options,
+        chat_options: core.menu.options.chat_options,
         skin_options: core.menu.skin_options(),
     }
 }
@@ -151,7 +151,7 @@ pub fn update_menu(
 
     gfx.renderer.set_vsync(core.vsync());
     gfx.renderer
-        .set_menu_blur_radius(core.menu.menu_background_blurriness);
+        .set_menu_blur_radius(core.menu.options.menu_background_blurriness);
     gfx.renderer.set_chunk_fade_ms(core.menu.chunk_fade_ms());
 
     apply_resource_pack_options(core, &mut gfx.renderer, None);

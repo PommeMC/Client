@@ -1438,7 +1438,7 @@ impl AppCore {
             &mut input.key_bindings,
         );
 
-        let display_mode = menu.display_mode;
+        let display_mode = menu.options.display_mode;
 
         let audio = crate::audio::AudioEngine::new(&resources, menu.category_volumes());
         let (player_skin_tx, player_skin_rx) = crossbeam_channel::unbounded();
@@ -1736,7 +1736,9 @@ impl AppCore {
     }
 
     pub fn sync_display_mode(&mut self, window: &Window) {
-        let wanted = self.display_mode_override.unwrap_or(self.menu.display_mode);
+        let wanted = self
+            .display_mode_override
+            .unwrap_or(self.menu.options.display_mode);
         if wanted != self.display_mode {
             self.display_mode = wanted;
             self.apply_display_mode(window);
@@ -1799,7 +1801,7 @@ impl AppCore {
 
     /// The chunk radius to ask a server for, from the video settings.
     pub const fn view_distance(&self) -> u8 {
-        self.menu.render_distance as u8
+        self.menu.options.render_distance as u8
     }
 
     /// Every return from a world or server, before the title screen shows.
@@ -1835,7 +1837,7 @@ impl AppCore {
     /// sees (niri to about one a second), and FIFO presentation would pace
     /// the script to them, missing states that last a few ticks.
     pub fn vsync(&self) -> bool {
-        self.menu.vsync && !self.test_window
+        self.menu.options.vsync && !self.test_window
     }
 
     fn lock_os_cursor(&self, window: &Window) {
@@ -2779,7 +2781,7 @@ impl AppCore {
                 NetworkEvent::DimensionInfo(dim) => {
                     game.enter_dimension(
                         dim,
-                        self.menu.render_distance,
+                        self.menu.options.render_distance,
                         &*renderer,
                         self.resources(),
                     );
@@ -4550,7 +4552,7 @@ impl AppCore {
         game.last_update_phases.visibility_ms = ms(t_vis);
 
         let t_rescan = std::time::Instant::now();
-        game.rescan_mesh_jobs(self.menu.chunk_detail);
+        game.rescan_mesh_jobs(self.menu.options.chunk_detail);
         game.last_update_phases.rescan_ms = ms(t_rescan);
 
         disconnect_reason
@@ -4764,7 +4766,7 @@ impl AppCore {
         }
 
         // Vanilla ticks the camera FOV interpolation even while dead.
-        renderer.set_base_fov(self.menu.fov as f32);
+        renderer.set_base_fov(self.menu.options.fov as f32);
         let fov_effect_scale = self.menu.fov_effect();
         // A live player's follows its use actions: `handleKeybinds` runs
         // first and can end a draw.
@@ -5376,7 +5378,7 @@ impl AppCore {
         }
         game.last_sent_on_ground = game.player.on_ground;
         game.last_sent_horizontal_collision = game.player.horizontal_collision;
-        game.player.auto_jump_enabled = self.menu.controls.auto_jump;
+        game.player.auto_jump_enabled = self.menu.options.controls.auto_jump;
     }
 }
 

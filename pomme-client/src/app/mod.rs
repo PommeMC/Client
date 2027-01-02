@@ -240,9 +240,9 @@ fn start_connecting(
     let game = GameState::new(
         &*gfx.renderer,
         core.resources(),
-        core.menu.render_distance,
+        core.menu.options.render_distance,
         world.is_some(),
-        core.menu.chat_options,
+        core.menu.options.chat_options,
         core.menu.skin_options(),
         block_definitions,
         protocol,
@@ -554,13 +554,18 @@ impl App {
         // A script or a benchmark runs without input and isn't idle.
         let attended = !(self.core.test_window || self.chunk_bench.is_some() || benchmarking);
         let limits_afk =
-            self.core.menu.inactivity_fps_limit == crate::ui::menu::InactivityFpsLimit::Afk;
+            self.core.menu.options.inactivity_fps_limit == crate::ui::menu::InactivityFpsLimit::Afk;
         let idle = (attended && limits_afk).then(|| {
             self.last_input
                 .max(self.core.input.gamepad_used_at())
                 .elapsed()
         });
-        framerate_limit(iconified, idle, in_level, self.core.menu.max_framerate)
+        framerate_limit(
+            iconified,
+            idle,
+            in_level,
+            self.core.menu.options.max_framerate,
+        )
     }
 }
 
