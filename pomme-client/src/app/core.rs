@@ -5090,6 +5090,21 @@ impl AppCore {
             },
             &mut effects,
         );
+        if let Some(id) = game.interaction.take_charged_hit()
+            && !crate::player::is_spectator(game.player.game_mode)
+        {
+            // Player.attack only applies knockback when hurtClient reports a
+            // hit.
+            let landed = game.entity_store.living.get(&id).is_some_and(|e| {
+                e.entity_type == EntityKind::Player || crate::entity::is_boat(e.entity_type)
+            }) || game
+                .non_living_store
+                .get(id)
+                .is_some_and(|e| e.hurt_client() || e.kind == EntityKind::EndCrystal);
+            if landed {
+                game.player.spend_sprint_on_hit();
+            }
+        }
         // `Entity.dropAllLeashConnections`, which the client runs too.
         for cut in game.interaction.take_leads_cut() {
             game.leash_holders
