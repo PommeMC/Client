@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use azalea_inventory::ItemStack;
+use pomme_item::ItemStack;
 use serde::{Deserialize, Serialize};
 
 use crate::app::phases::in_game::GameState;
@@ -54,6 +54,10 @@ pub enum Command {
     /// Holds a key down until `key_up`, as `press` names it.
     KeyDown(Key),
     KeyUp(Key),
+    /// The window gaining or losing focus, as the OS moving it would.
+    Focus {
+        focused: bool,
+    },
     /// Assigns inputs to a key binding for this session, unsaved.
     Bind(Bind),
     /// Changes client options through the options screen's own setters.
@@ -63,6 +67,10 @@ pub enum Command {
     /// Moves the cursor to `at`, in GUI pixels from the window's top left.
     Cursor {
         at: [f32; 2],
+    },
+    /// Moves the cursor to the middle of the button labelled `label`.
+    CursorToButton {
+        label: String,
     },
     /// Turns the mouse wheel `y` lines (positive scrolls up) over the open
     /// screen.
@@ -77,15 +85,23 @@ pub enum Command {
         button: Mouse,
     },
     ChatLog,
-    /// A PNG of the next presented frame, written to `path`.
+    /// A PNG of the next presented frame, written to `path`. Chat is cleared
+    /// first, as F3+D clears it, unless `keep_chat` is set.
     Screenshot {
         path: PathBuf,
+        #[serde(default)]
+        keep_chat: bool,
     },
     /// Holds what varies frame to frame still for the rest of the session:
     /// block light flicker, particles, animated textures, clouds, view
     /// bobbing and the autosave indicator, so two runs of a script draw the
     /// same frames.
     Deterministic,
+    /// Holds incoming packets unhandled until released, as a slow connection
+    /// would.
+    HoldPackets {
+        hold: bool,
+    },
     /// Shrinks or caps the chunk arenas, so a small render distance fills
     /// them.
     ChunkArenas(ChunkArenas),
@@ -105,6 +121,8 @@ pub enum Mouse {
     Left,
     Right,
     Middle,
+    Back,
+    Forward,
 }
 
 impl From<Mouse> for winit::event::MouseButton {
@@ -113,6 +131,8 @@ impl From<Mouse> for winit::event::MouseButton {
             Mouse::Left => Self::Left,
             Mouse::Right => Self::Right,
             Mouse::Middle => Self::Middle,
+            Mouse::Back => Self::Back,
+            Mouse::Forward => Self::Forward,
         }
     }
 }
@@ -124,7 +144,7 @@ pub struct Click {
 }
 
 /// Client options to change; fields left out keep their value.
-#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OptionSet {
     pub main_hand: Option<Hand>,
@@ -138,6 +158,18 @@ pub struct OptionSet {
     pub render_distance: Option<u32>,
     /// Distant Terrain in chunks, 0 for off, else clamped to 32..256.
     pub distant_terrain: Option<u32>,
+    /// A pack's folder name in `resourcepacks/` to select, as its row's
+    /// arrow does; prefix `-` to deselect it.
+    pub resource_pack: Option<String>,
+    pub show_subtitles: Option<bool>,
+    /// Chunk Fade in seconds, 0 (none) to 2, in twentieths.
+    pub chunk_fade: Option<f32>,
+    /// Reduce fps when: `minimized` or `afk`.
+    pub inactivity_fps_limit: Option<crate::ui::menu::InactivityFpsLimit>,
+    /// Skin Customization toggles to set, shown or not, by part.
+    pub skin_parts: Option<std::collections::BTreeMap<crate::player::PlayerModelPart, bool>>,
+    /// GUI Scale: a scale, or 0 for Auto.
+    pub gui_scale: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -165,6 +197,9 @@ pub struct Press {
 pub struct Key {
     pub action: Option<String>,
     pub key: Option<String>,
+    /// A `key_down` that is the system's repeat of a key already held.
+    #[serde(default)]
+    pub repeat: bool,
 }
 
 /// Key binding `action` set to `keys` (input ids), or back to its defaults
@@ -220,22 +255,19 @@ pub enum ClickKind {
 }
 
 impl Click {
-    pub fn operation(self) -> azalea_inventory::operations::ClickOperation {
-        use azalea_inventory::operations::{
-            ClickOperation, PickupClick, QuickMoveClick, SwapClick,
-        };
+    pub fn operation(self) -> crate::player::click::ClickOperation {
+        use crate::player::click::{ClickOperation, PickupClick, QuickMoveClick, SwapClick};
         let slot = self.slot;
         match self.op {
             ClickKind::PickupLeft => ClickOperation::Pickup(PickupClick::Left { slot: Some(slot) }),
             ClickKind::PickupRight => {
                 ClickOperation::Pickup(PickupClick::Right { slot: Some(slot) })
             }
-            ClickKind::QuickMove => QuickMoveClick::Left { slot }.into(),
-            ClickKind::Swap { hotbar } => SwapClick {
+            ClickKind::QuickMove => ClickOperation::QuickMove(QuickMoveClick::Left { slot }),
+            ClickKind::Swap { hotbar } => ClickOperation::Swap(SwapClick {
                 source_slot: slot,
                 target_slot: hotbar,
-            }
-            .into(),
+            }),
         }
     }
 }
@@ -302,6 +334,8 @@ pub fn inventory(game: &GameState) -> InventoryInfo {
             None if game.paused && !matches!(game.pause_screen, PauseScreen::Hidden) => {
                 "pause".into()
             }
+            None if game.sign_editor.is_some() => "sign".into(),
+            None if game.win_screen.is_some() => "win".into(),
             None => "none".into(),
         }
     };
@@ -345,8 +379,9 @@ pub struct LivingInfo {
     /// Body yaw in degrees.
     pub y_rot: f32,
     pub variant: u32,
-    /// The variant's asset name, for the kinds with a texture pool.
-    pub variant_name: Option<&'static str>,
+    /// The variant's asset name, for the kinds with a texture pool, or a
+    /// painting's (`kebab`).
+    pub variant_name: Option<String>,
     pub baby: bool,
     pub glowing: bool,
     pub crouching: bool,
@@ -355,6 +390,8 @@ pub struct LivingInfo {
     /// Villagers' and zombie villagers' type, profession and level.
     pub villager: Option<VillagerInfo>,
     pub equipment: Vec<(String, StackInfo)>,
+    /// What a non-living entity shows: an item frame's item, a thrown one's.
+    pub item: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -378,7 +415,7 @@ pub struct EntitiesInfo {
 }
 
 pub fn entities(game: &GameState) -> EntitiesInfo {
-    use azalea_registry::builtin::EntityKind;
+    use pomme_registry::builtin::EntityKind;
 
     let living = game
         .entity_store
@@ -407,7 +444,7 @@ pub fn entities(game: &GameState) -> EntitiesInfo {
                 position: glam::DVec3::from(entity.position).to_array(),
                 y_rot: entity.look_dir.y_rot_deg(),
                 variant: entity.variant,
-                variant_name: order.get(entity.variant as usize).copied(),
+                variant_name: order.get(entity.variant as usize).map(|v| v.to_string()),
                 baby: entity.is_baby,
                 glowing: entity.is_glowing,
                 crouching: entity.is_crouching,
@@ -421,8 +458,30 @@ pub fn entities(game: &GameState) -> EntitiesInfo {
                         Some((format!("{slot:?}").to_lowercase(), StackInfo::of(stack)?))
                     })
                     .collect(),
+                item: None,
             }
         })
+        .chain(game.non_living_store.entities().map(|(id, entity)| {
+            LivingInfo {
+                id,
+                kind: bare(&entity.kind.to_string()),
+                position: glam::DVec3::from(entity.position).to_array(),
+                y_rot: entity.y_rot,
+                variant: 0,
+                variant_name: entity.painting.as_ref().map(|shape| bare(&shape.asset_id)),
+                baby: false,
+                glowing: entity.is_glowing(),
+                crouching: false,
+                sleeping: false,
+                custom_name: None,
+                villager: None,
+                equipment: Vec::new(),
+                item: entity
+                    .item
+                    .as_ref()
+                    .map(|stack| crate::player::inventory::item_resource_name(stack.kind)),
+            }
+        }))
         .collect();
     let items = game
         .item_entity_store
@@ -440,11 +499,13 @@ pub fn entities(game: &GameState) -> EntitiesInfo {
 pub struct PlayerInfo {
     pub health: f32,
     pub food: u32,
+    pub air: i32,
     pub level: i32,
     pub game_mode: u8,
     pub effects: Vec<&'static str>,
     pub max_health: Option<f64>,
     pub raining: bool,
+    pub sky_flash: bool,
     /// Whether the first-person hand is drawn.
     pub hand: bool,
     /// The dimension, e.g. `overworld`.
@@ -457,6 +518,11 @@ pub struct PlayerInfo {
     pub spectating: String,
     /// The spectator view effect drawn, by its vanilla id, empty for none.
     pub post_effect: &'static str,
+    pub using_item: bool,
+    /// Gliding on an elytra.
+    pub fall_flying: bool,
+    /// The arm's swing is under way.
+    pub swinging: bool,
 }
 
 pub fn player(game: &GameState) -> PlayerInfo {
@@ -464,6 +530,7 @@ pub fn player(game: &GameState) -> PlayerInfo {
     PlayerInfo {
         health: player.health,
         food: player.food,
+        air: player.air_supply,
         level: player.experience_level,
         game_mode: player.game_mode,
         effects: player.effects.names().collect(),
@@ -471,6 +538,7 @@ pub fn player(game: &GameState) -> PlayerInfo {
             .attributes
             .value(crate::attribute::AttributeKind::MaxHealth),
         raining: game.sky_state.rain_level > 0.0,
+        sky_flash: game.sky_flashing(),
         hand: crate::app::phases::in_game::renders_first_person_hand(game),
         dimension: bare(&game.dimension),
         day_time: game.sky_state.day_time,
@@ -482,6 +550,9 @@ pub fn player(game: &GameState) -> PlayerInfo {
         post_effect: game
             .drawn_spectator_effect()
             .map_or("", |effect| effect.id()),
+        using_item: game.interaction.is_using_item(),
+        fall_flying: player.fall_flying,
+        swinging: game.interaction.arm_swinging(),
     }
 }
 
@@ -497,6 +568,9 @@ pub struct HudInfo {
     pub sidebar: Vec<String>,
     /// The listed players, in the tab overlay's order.
     pub tab_list: Vec<TabEntryInfo>,
+    pub chat_open: bool,
+    /// The action bar while it shows.
+    pub action_bar: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -553,6 +627,8 @@ pub fn hud(game: &GameState) -> HudInfo {
                 latency: player.latency,
             })
             .collect(),
+        chat_open: game.chat.is_open(),
+        action_bar: game.shown_action_bar().map(|(spans, _)| span_text(spans)),
     }
 }
 

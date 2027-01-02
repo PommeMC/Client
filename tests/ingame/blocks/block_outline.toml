@@ -7,13 +7,7 @@
 wait_ms = 2000
 
 [[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
 chat = "/gamerule send_command_feedback false"
-
-[[step]]
-chat = "/time set 6000"
 
 [[step]]
 chat = "/gamemode creative"
@@ -117,12 +111,10 @@ chat = "/tp @s -145.5 -60 -151.5"
 expect = { player = { position = [-145.5, -60.0, -151.5] } }
 
 [[step]]
-look_at = [-145.5, -59.6, -147.5]
+expect = { player = { game_mode = 3 } }
 
-# Lets the screenshot lines in chat fade off the crosshair, which spectators
-# see on the chest.
 [[step]]
-wait_ms = 10500
+look_at = [-145.5, -59.6, -147.5]
 
 [[step]]
 screenshot = "spectator_chest"
@@ -151,5 +143,3 @@ chat = "/gamemode survival"
 [[step]]
 chat = "/gamerule send_command_feedback true"
 
-[[step]]
-chat = "/gamerule advance_time true"

@@ -1,7 +1,7 @@
 default:
     @just --list
 
-# Stage Minecraft's OpenAL Soft next to the dev binaries, as the release job does.
+# Stage Minecraft's OpenAL Soft next to the dev binaries; release builds embed it.
 openal:
     #!/usr/bin/env bash
     python=$(command -v python3 || command -v python) || {
@@ -45,11 +45,18 @@ chunk-bench rd="16" *args: openal
 chunk-bench-windowed rd="16" *args: openal
     @cargo run --release -p pomme-client -- --chunk-bench {{ rd }} {{ args }}
 
+# Records a CPU profile of the release client with samply (`cargo install
+# samply`) and opens it in the browser, e.g. `just profile --chunk-bench 32
+# --headless` or `just profile --cpu-bench mesh`.
+profile *args: openal
+    @cargo build --profile samply -p pomme-client --features cpu-bench
+    @samply record -- target/samply/pomme-client {{ args }}
+
 client-build *args: openal
     @cargo build -p pomme-client {{ args }}
 
 # In-game test scripts (tests/ingame/README.md) against a local vanilla
-# 26.2 server, e.g. `just ingame-test player/armor_equip` or a whole folder like
+# 26.3 server, e.g. `just ingame-test player/armor_equip` or a whole folder like
 # `just ingame-test entities`; no name runs them all.
 ingame-test *scripts: openal
     @cargo run -p ingame-test -- {{ scripts }}
@@ -63,8 +70,8 @@ wire-fixtures +versions: openal
     cargo run -p ingame-test -- --capture "${args[@]}" world/join
 
 # Just the local test server, for driving a client over the harness socket.
-ingame-server:
-    @cargo run -p ingame-test -- --server-only
+ingame-server *args:
+    @cargo run -p ingame-test -- --server-only {{args}}
 
 # Android (pomme-android/README.md): the arm64 debug APK.
 android_app := "com.pommemc.client"
@@ -88,12 +95,12 @@ android-push-assets src=(home_directory() / "Library/Application Support/Pomme/m
     stage=/data/local/tmp/pomme
     adb shell rm -rf "$stage" && adb shell mkdir -p "$stage/versions"
     adb push "{{ src }}/assets" "$stage/"
-    adb push "{{ src }}/versions/26.2" "$stage/versions/"
+    adb push "{{ src }}/versions/26.3" "$stage/versions/"
     adb shell run-as {{ android_app }} sh -c "'mkdir -p files/minecraft && cp -r $stage/. files/minecraft/'"
     adb shell rm -rf "$stage"
 
 # The launch arguments, as on a command line, e.g.
-# `just android-config --version 26.2 --username Tester --quick-access-multiplayer 10.0.2.2:25565`.
+# `just android-config --version 26.3 --username Tester --quick-access-multiplayer 10.0.2.2:25565`.
 android-config *args:
     #!/usr/bin/env bash
     set -e
@@ -145,11 +152,11 @@ ci-fmt:
 ci-lint:
     @cargo clippy -p pomme-client --release --all-targets --no-default-features --features {{ lint_features }} -- -D warnings
     @cargo clippy -p pomme-protocol -p pomme-auth --release --all-targets --all-features -- -D warnings
-    @cargo clippy -p pomme-dirs -p pomme-install -p azalea-block -p ingame-test -p protogen -p blockgen --release --all-targets -- -D warnings
+    @cargo clippy -p pomme-dirs -p pomme-install -p pomme-relay -p pomme-block -p pomme-registry -p pomme-text -p pomme-item -p ingame-test -p protogen -p blockgen -p typegen --release --all-targets -- -D warnings
 
 # Tests, in the dev profile (dependencies are optimised there).
 ci-test:
-    @cargo nextest run -p pomme-protocol -p pomme-dirs -p pomme-auth -p pomme-install -p ingame-test
+    @cargo nextest run -p pomme-protocol -p pomme-dirs -p pomme-auth -p pomme-install -p pomme-relay -p pomme-block -p pomme-registry -p pomme-text -p pomme-item -p ingame-test -p typegen -p protogen
     @cargo nextest run -p pomme-client --no-default-features
 
 # SteelMC's crate, the client with it, and the test that boots a real world.
@@ -159,38 +166,65 @@ ci-singleplayer:
     @cargo nextest run -p pomme-singleplayer --run-ignored all
 
 # Regenerate a version's packet-id table from the decompiled reference.
-protogen version="26.2":
+protogen version="26.3":
     @cargo run -p protogen -- reference/{{ version }}/decompiled {{ version }} pomme-protocol/src/data/protocol-{{ version }}.json
 
 # Regenerate a version's client-registry id table from the data-generator report.
-registrygen version="26.2":
+registrygen version="26.3":
     @cargo run -p protogen -- registries reference/{{ version }} {{ version }} pomme-protocol/src/data/registries-{{ version }}.json
 
 # Regenerate a version's known-pack table from the extracted reference data.
-knownpackgen version="26.2":
+knownpackgen version="26.3":
     @cargo run -p protogen -- knownpacks reference/{{ version }} {{ version }} pomme-protocol/src/data/known-packs-{{ version }}.json
 
+# Regenerate a version's entity-data serializer order from its server jar's
+# bytecode (tools/protogen/entity_serializers.py); needs javap from the JDK.
+serializergen version="26.3":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    python=$(command -v python3 || command -v python)
+    PATH="{{ jdk }}:$PATH" "$python" tools/protogen/entity_serializers.py reference {{ version }} pomme-protocol/src/data/entity-serializers-{{ version }}.json
+
+# Regenerate pomme-registry's entries and tags (tools/typegen) and pomme-item's
+# default item components (tools/codec-oracle/DefaultComponents.java, run on
+# the reference server jar) from a version's reference dir. Needs Java 25 on
+# PATH or JAVA_HOME.
+typegen version="26.3":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    ref="reference/{{ version }}"
+    cargo run -p typegen -- "$ref" {{ version }} pomme-registry/src
+    cargo fmt -p pomme-registry
+    "{{ just_executable() }}" _oracle "$ref/server.jar" DefaultComponents pomme-item/src/data/default-components.json
+
 # Regenerate a version's block-state table from the data-generator report.
-blockgen version="26.2":
+blockgen version="26.3":
     @cargo run -p blockgen -- blocks reference/{{ version }}/generated/reports/blocks.json {{ version }} pomme-client/src/world/block/data/blocks-{{ version }}.json
 
-# Regenerate the vanilla codec fixtures: packets encoded by the 26.2 server's own
+# Regenerate the vanilla codec fixtures: packets encoded by the 26.3 server's own
 # STREAM_CODECs (tools/codec-oracle/CodecOracle.java), which pomme-protocol's
 # decoders are tested against. Needs Java 25 on PATH or JAVA_HOME.
 codec-fixtures:
     #!/usr/bin/env bash
     set -euo pipefail
     jar=$(cargo run -q -p ingame-test -- --fetch-server)
-    out=target/codec-oracle
+    "{{ just_executable() }}" _oracle "$jar" CodecOracle pomme-protocol/src/data/codec-fixtures-26.3.json
+
+# Compiles `tools/codec-oracle/<tool>.java` against the game classes and
+# libraries in a server bundler jar and runs it with `args`.
+_oracle jar tool +args:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="target/codec-oracle/{{ tool }}"
     sep=":"; if [ "${OS:-}" = "Windows_NT" ]; then sep=";"; fi
     bin=""; if [ -n "${JAVA_HOME:-}" ]; then bin="$JAVA_HOME/bin/"; fi
     rm -rf "$out" && mkdir -p "$out/lib"
     # This unzip build doesn't glob archive members; list them explicitly.
-    unzip -Z1 "$jar" | grep -E '^META-INF/(versions|libraries)/.*\.jar$' \
-        | xargs unzip -qn "$jar" -d "$out/lib"
+    unzip -Z1 "{{ jar }}" | grep -E '^META-INF/(versions|libraries)/.*\.jar$' \
+        | xargs unzip -qn "{{ jar }}" -d "$out/lib"
     cp=$(find "$out/lib" -name '*.jar' | tr '\n' "$sep")
-    "${bin}javac" --release 25 -nowarn -cp "$cp" -d "$out/classes" tools/codec-oracle/CodecOracle.java
-    "${bin}java" -cp "$cp$out/classes" CodecOracle pomme-protocol/src/data/codec-fixtures-26.2.json
+    "${bin}javac" --release 25 -nowarn -cp "$cp" -d "$out/classes" "tools/codec-oracle/{{ tool }}.java"
+    "${bin}java" -cp "$cp$out/classes" {{ tool }} {{ args }}
 
 # JDK bin directory; override with `just jdk=<path> stategen <version>`.
 jdk := if os() == "windows" { "C:/Program Files/Amazon Corretto/jdk25.0.2_10/bin" } else { "/usr/bin" }
@@ -200,7 +234,7 @@ jdk := if os() == "windows" { "C:/Program Files/Amazon Corretto/jdk25.0.2_10/bin
 # --reverse --strip-sigs (Mojang named -> obfuscated mappings), with bundled
 # libraries passed via --lib. All downloaded/remapped inputs stay in reference/.
 # The Python runner selects java[.exe], javac[.exe], and the OS classpath separator.
-stategen version="26.2":
+stategen version="26.3":
     #!/usr/bin/env bash
     set -euo pipefail
     python=$(command -v python3 || command -v python)

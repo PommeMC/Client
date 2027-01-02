@@ -1,12 +1,15 @@
 mod account;
 mod bedrock_screen;
 mod credits;
+mod debug_options;
 mod friends_screen;
 pub(crate) mod helpers;
 mod main_screen;
 mod options;
+pub(crate) use options::{apply_resource_pack_options, sync_resource_packs};
 mod servers;
 mod splash;
+pub(crate) use splash::java_lines;
 mod title_screen;
 mod worlds;
 
@@ -14,11 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+use pomme_install::client::Channel;
 use serde::{Deserialize, Serialize};
 use winit::keyboard::KeyCode;
 
 use crate::app::core::DisplayMode;
-use crate::app::input::{Action, KeyBindings};
+use crate::app::input::{Action, ControlOptions, KeyBindings};
 use crate::audio::SoundCategory;
 use crate::renderer::CloudMode;
 use crate::renderer::pipelines::menu_overlay::{
@@ -26,9 +30,21 @@ use crate::renderer::pipelines::menu_overlay::{
     ICON_LINK, ICON_PAINTBRUSH, ICON_RETRY, ICON_UNIVERSAL_ACCESS, ICON_USER, ICON_USERS,
     MenuElement, SpriteId, TooltipLine,
 };
+use crate::resources::ResourceManager;
+use crate::resources::packs::{PackCompat, PackId};
 use crate::ui::chat::ChatOptions;
 use crate::ui::font::FontOptions;
 use crate::ui::text_edit::{SystemClipboard, TextFieldState, TextInputEvent};
+
+#[derive(Clone)]
+struct ResourcePackRow {
+    pub id: PackId,
+    pub name: String,
+    pub description: String,
+    pub compat: PackCompat,
+    pub is_server: bool,
+    pub enabled: bool,
+}
 
 #[derive(Serialize, Deserialize)]
 struct Settings {
@@ -61,18 +77,28 @@ struct Settings {
     view_bobbing: bool,
     #[serde(default = "default_menu_background_blurriness")]
     menu_background_blurriness: u8,
+    #[serde(default = "default_chunk_fade")]
+    chunk_fade: u8,
     #[serde(default)]
     show_subtitles: bool,
+    #[serde(default)]
+    hide_lightning_flashes: bool,
+    #[serde(default)]
+    advanced_item_tooltips: bool,
     #[serde(default = "default_true")]
     vignette: bool,
     #[serde(default = "default_true")]
     entity_shadows: bool,
+    #[serde(default)]
+    nightly_builds: bool,
     #[serde(default = "default_true")]
     show_autosave_indicator: bool,
     #[serde(default = "default_true")]
     vsync: bool,
     #[serde(default = "default_max_framerate")]
     max_framerate: u32,
+    #[serde(default)]
+    inactivity_fps_limit: InactivityFpsLimit,
     #[serde(default = "default_true")]
     show_online_status: bool,
     #[serde(default = "default_true")]
@@ -129,9 +155,14 @@ struct Settings {
     #[serde(default)]
     chat: ChatOptions,
     #[serde(default)]
+    controls: ControlOptions,
+    #[serde(default)]
     force_unicode_font: bool,
     #[serde(default = "default_japanese_glyph_variants")]
     japanese_glyph_variants: bool,
+    /// The Direct Connect address, as it was when the screen last closed.
+    #[serde(default)]
+    last_server: String,
 }
 
 fn default_fov() -> u32 {
@@ -145,6 +176,42 @@ fn default_max_framerate() -> u32 {
 /// Top of the Max Framerate slider, where the cap is disabled (matching
 /// vanilla, which treats the slider's max as unlimited).
 pub const MAX_FRAMERATE_UNLIMITED: u32 = 260;
+
+/// Vanilla `InactivityFpsLimit`: when the frame rate drops for an unattended
+/// window.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum InactivityFpsLimit {
+    Minimized,
+    #[default]
+    Afk,
+}
+
+impl InactivityFpsLimit {
+    fn cycle(self) -> Self {
+        match self {
+            Self::Minimized => Self::Afk,
+            Self::Afk => Self::Minimized,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Minimized => "Minimized",
+            Self::Afk => "AFK",
+        }
+    }
+
+    fn tooltip(self) -> &'static str {
+        match self {
+            Self::Minimized => "Limits framerate only when the game window is minimized.",
+            Self::Afk => {
+                "Limits framerate to 30 when the game is not getting any player input for more \
+                 than a minute. Further limits it to 10 after 9 more minutes."
+            }
+        }
+    }
+}
 
 const CHUNK_DETAIL_MIN: u32 = 8;
 /// Top of the Chunk Detail slider, where every column meshes at full detail.
@@ -194,6 +261,20 @@ pub const DEFAULT_MENU_BACKGROUND_BLURRINESS: u8 = 5;
 
 fn default_menu_background_blurriness() -> u8 {
     DEFAULT_MENU_BACKGROUND_BLURRINESS
+}
+
+/// Vanilla `chunkSectionFadeInTime`, in twentieths of a second: 0 (none) to
+/// 40, default 15 (0.75 s).
+const MAX_CHUNK_FADE: u8 = 40;
+const DEFAULT_CHUNK_FADE: u8 = 15;
+pub const DEFAULT_CHUNK_FADE_MS: u32 = chunk_fade_ms(DEFAULT_CHUNK_FADE);
+
+fn default_chunk_fade() -> u8 {
+    DEFAULT_CHUNK_FADE
+}
+
+const fn chunk_fade_ms(twentieths: u8) -> u32 {
+    twentieths as u32 * 50
 }
 
 /// Vanilla's `OptionInstance.UnitDouble` range, for sliders an out-of-range
@@ -257,12 +338,17 @@ impl Default for Settings {
             invert_mouse_y: false,
             view_bobbing: true,
             menu_background_blurriness: default_menu_background_blurriness(),
+            chunk_fade: default_chunk_fade(),
             show_subtitles: false,
+            hide_lightning_flashes: false,
+            advanced_item_tooltips: false,
             show_autosave_indicator: true,
             vignette: true,
             entity_shadows: true,
+            nightly_builds: false,
             vsync: true,
             max_framerate: 120,
+            inactivity_fps_limit: InactivityFpsLimit::default(),
             show_online_status: true,
             show_current_server: true,
             skin_cape: true,
@@ -290,8 +376,10 @@ impl Default for Settings {
             display_mode: 0,
             theme: PanoramaTheme::Java.to_u8(),
             chat: ChatOptions::default(),
+            controls: ControlOptions::default(),
             force_unicode_font: false,
             japanese_glyph_variants: default_japanese_glyph_variants(),
+            last_server: String::new(),
         }
     }
 }
@@ -328,8 +416,8 @@ use super::common;
 use super::common::WHITE;
 use super::friends::{self, ActionError, FaceCache, FriendsData};
 use super::server_list::{
-    Compat, PingGeneration, PingResults, PingState, ServerEntry, ServerList, is_valid_address,
-    ping_all_servers,
+    Compat, JoinedServer, PingGeneration, PingResults, PingState, ServerEntry, ServerList,
+    ServerPackStatus, default_server_name, is_valid_address, ping_all_servers,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -355,17 +443,6 @@ impl PanoramaTheme {
             _ => Self::Java,
         }
     }
-
-    /// The panorama cubemap each theme draws: vanilla's ships in the version
-    /// jar, Pomme's alongside the rest of the branded assets, Bedrock's with
-    /// its downloaded UI textures.
-    pub fn panorama_dir(self, dirs: &crate::dirs::DataDirs) -> std::path::PathBuf {
-        match self {
-            Self::Java => dirs.jar_assets_dir.clone(),
-            Self::Pomme => dirs.pomme_assets_dir.join("panoramas"),
-            Self::Bedrock => dirs.bedrock_ui_dir(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -388,14 +465,18 @@ const STRIP_COUNT: usize = 14;
 pub enum MenuAction {
     None,
     Connect {
-        server: String,
+        server: JoinedServer,
         username: String,
         /// From the entry's ping, when joining out of the server list.
         protocol: Option<i32>,
     },
     ChangeTheme(PanoramaTheme),
-    /// Signed in (`Some`) or out (`None`) from the account screen.
-    Account(Option<pomme_auth::AuthAccount>),
+    /// Signed in (`Some`) or out (`None`) from the account screen;
+    /// `by_player` unless it's the stored account restored at launch.
+    Account {
+        account: Option<pomme_auth::AuthAccount>,
+        by_player: bool,
+    },
     /// Open the singleplayer world in this save folder.
     PlayWorld {
         folder: String,
@@ -540,11 +621,89 @@ const COL_SEP: [f32; 4] = [1.0, 1.0, 1.0, 0.07];
 /// Tint of the "Pomme" wordmark, on the title screen and in the credits roll.
 const COL_WORDMARK: [f32; 4] = [0.94, 0.96, 0.99, 0.95];
 
-const FIELD_BG: [f32; 4] = [0.06, 0.07, 0.14, 0.8];
-const FIELD_BORDER: [f32; 4] = [1.0, 1.0, 1.0, 0.08];
-const FIELD_BORDER_FOCUS: [f32; 4] = [0.29, 0.87, 0.5, 0.5];
-
 const DOUBLE_CLICK_MS: u128 = 400;
+
+/// What vanilla `DisconnectedScreen` is built with: its title, the reason,
+/// and its button's text and target, which don't always agree (a lost
+/// singleplayer connection says "Back to Server List" and opens the title
+/// screen).
+// TODO: with multiplayer disabled (`allowsMultiplayer`) the button is
+// `gui.toTitle` and opens the title screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Disconnection {
+    title: &'static str,
+    reason: String,
+    button: &'static str,
+    back: DisconnectBack,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisconnectBack {
+    Title,
+    ServerList,
+    WorldList,
+}
+
+impl DisconnectBack {
+    fn screen(self) -> Screen {
+        match self {
+            Self::Title => Screen::Main,
+            Self::ServerList => Screen::ServerList,
+            Self::WorldList => Screen::WorldList,
+        }
+    }
+}
+
+/// `gui.toMenu`, `DisconnectedScreen`'s default button.
+const TO_SERVER_LIST: &str = "Back to Server List";
+
+impl Disconnection {
+    /// `ConnectScreen` and the login listener: `connect.failed`, back to the
+    /// screen the connection started from.
+    // TODO: a quick play connection's `quickplay.error.title`, back to the
+    // title screen.
+    pub fn connect_failed(reason: String, singleplayer: bool) -> Self {
+        Self::server("Failed to connect to the server", reason, singleplayer)
+    }
+
+    /// `ClientCommonPacketListenerImpl.createDisconnectScreen`:
+    /// `disconnect.lost`, back to the server list when there was a server
+    /// entry, else the title screen.
+    pub fn lost(reason: String, singleplayer: bool) -> Self {
+        Self::server("Connection Lost", reason, singleplayer)
+    }
+
+    fn server(title: &'static str, reason: String, singleplayer: bool) -> Self {
+        Self {
+            title,
+            reason,
+            button: TO_SERVER_LIST,
+            back: if singleplayer {
+                DisconnectBack::Title
+            } else {
+                DisconnectBack::ServerList
+            },
+        }
+    }
+
+    /// A world that couldn't be opened, `gui.toWorld` back to the world
+    /// list: `QuickPlay.joinSingleplayerWorld`'s screen for a quick play
+    /// launch, else titled `selectWorld.access_failure`.
+    // TODO: vanilla shows a world picked from the list failing as a toast
+    // of that title over the world list, not a screen.
+    pub fn world(reason: String, quick_play: bool) -> Self {
+        Self {
+            title: if quick_play {
+                "Failed to Quick Play"
+            } else {
+                "Failed to access world"
+            },
+            reason,
+            button: "Back to World List",
+            back: DisconnectBack::WorldList,
+        }
+    }
+}
 
 enum Screen {
     Main,
@@ -559,10 +718,15 @@ enum Screen {
     DirectConnect,
     AddServer,
     EditServer(usize),
-    Disconnected(String),
+    Disconnected(Disconnection),
     Options,
     OptionsOnline,
     OptionsVideo,
+    /// Pomme's own settings and their category screens (Pomme-only).
+    OptionsPomme,
+    OptionsPommePerformance,
+    OptionsPommeShaders,
+    OptionsPommeUpdates,
     OptionsSkinCustomization,
     OptionsMusicSounds,
     OptionsControls,
@@ -576,6 +740,7 @@ enum Screen {
     OptionsTelemetry,
     OptionsCredits,
     CreditsRoll,
+    DebugOptions,
 }
 
 impl Screen {
@@ -587,6 +752,10 @@ impl Screen {
             Self::Options => Self::Options,
             Self::OptionsOnline => Self::OptionsOnline,
             Self::OptionsVideo => Self::OptionsVideo,
+            Self::OptionsPomme => Self::OptionsPomme,
+            Self::OptionsPommePerformance => Self::OptionsPommePerformance,
+            Self::OptionsPommeShaders => Self::OptionsPommeShaders,
+            Self::OptionsPommeUpdates => Self::OptionsPommeUpdates,
             Self::OptionsSkinCustomization => Self::OptionsSkinCustomization,
             Self::OptionsMusicSounds => Self::OptionsMusicSounds,
             Self::OptionsControls => Self::OptionsControls,
@@ -600,6 +769,7 @@ impl Screen {
             Self::OptionsTelemetry => Self::OptionsTelemetry,
             Self::OptionsCredits => Self::OptionsCredits,
             Self::CreditsRoll => Self::CreditsRoll,
+            Self::DebugOptions => Self::DebugOptions,
             Self::ServerList => Self::ServerList,
             Self::WorldList => Self::WorldList,
             Self::CreateWorld => Self::CreateWorld,
@@ -609,7 +779,7 @@ impl Screen {
             Self::AddServer => Self::AddServer,
             Self::ConfirmDelete(i) => Self::ConfirmDelete(*i),
             Self::EditServer(i) => Self::EditServer(*i),
-            Self::Disconnected(s) => Self::Disconnected(s.clone()),
+            Self::Disconnected(d) => Self::Disconnected(d.clone()),
         }
     }
 }
@@ -647,6 +817,52 @@ pub struct SkinOptions {
     pub main_hand_right: bool,
 }
 
+impl SkinOptions {
+    /// The `PlayerModelPart` mask of the parts shown.
+    pub fn model_parts(self) -> u8 {
+        use crate::player::PlayerModelPart::*;
+        [
+            (Cape, self.cape),
+            (Jacket, self.jacket),
+            (LeftSleeve, self.left_sleeve),
+            (RightSleeve, self.right_sleeve),
+            (LeftPantsLeg, self.left_pants),
+            (RightPantsLeg, self.right_pants),
+            (Hat, self.hat),
+        ]
+        .into_iter()
+        .filter(|&(_, shown)| shown)
+        .fold(0, |mask, (part, _)| mask | part.mask())
+    }
+}
+
+#[cfg(test)]
+mod skin_options_tests {
+    use super::SkinOptions;
+
+    #[test]
+    fn model_parts_set_vanillas_bits() {
+        assert_eq!(SkinOptions::default().model_parts(), 0x7f);
+        let none = SkinOptions {
+            cape: false,
+            jacket: false,
+            left_sleeve: false,
+            right_sleeve: false,
+            left_pants: false,
+            right_pants: false,
+            hat: false,
+            ..SkinOptions::default()
+        };
+        assert_eq!(none.model_parts(), 0);
+        let hat_and_left_sleeve = SkinOptions {
+            left_sleeve: true,
+            hat: true,
+            ..none
+        };
+        assert_eq!(hat_and_left_sleeve.model_parts(), 0b100_0100);
+    }
+}
+
 impl Default for SkinOptions {
     fn default() -> Self {
         Self {
@@ -680,6 +896,8 @@ pub struct MainMenu {
     saves_dir: PathBuf,
     edit_name: TextFieldState,
     edit_address: TextFieldState,
+    /// The add or edit server screen's `CycleButton`.
+    edit_pack_status: ServerPackStatus,
     last_mp_ip: String,
     ping_results: PingResults,
     ping_generation: PingGeneration,
@@ -695,11 +913,16 @@ pub struct MainMenu {
     account_store: Arc<dyn pomme_auth::SecretStore>,
     sign_in: Arc<parking_lot::RwLock<account::SignIn>>,
     sign_in_task: Option<tokio::task::JoinHandle<()>>,
+    /// The newest sign-in attempt; see `SignInProgress`.
+    sign_in_attempt: Arc<std::sync::atomic::AtomicU64>,
     /// No launcher passed an account, so the menu is behind sign-in.
     account_required: bool,
     rt: Arc<tokio::runtime::Runtime>,
     links_open: bool,
     theme_open: bool,
+    /// The open title-screen dropdown's list as last drawn, which the
+    /// buttons under it don't see the cursor through.
+    dropdown_rect: Option<[f32; 4]>,
     /// Return target for Language/Accessibility, which open from both the
     /// title-screen icon row and the Options grid, and for Chat Settings,
     /// which also open from chat.
@@ -717,6 +940,11 @@ pub struct MainMenu {
     /// button shows.
     player_face: Option<String>,
     scroll_offset: f32,
+    /// The cursor's last y while a list's scrollbar is held.
+    scrollbar_drag: Option<f32>,
+    /// The furthest the open draggable list scrolls.
+    #[cfg(feature = "test-harness")]
+    scroll_max: f32,
     /// Which text field of the current form has keyboard focus (index within
     /// the form). Separate from `focus` (button/widget focus ring).
     focused_field: Option<u8>,
@@ -735,10 +963,7 @@ pub struct MainMenu {
     last_click_time: Instant,
     /// Steady clock for label scroll animation.
     created: Instant,
-    /// Credits roll position in unscaled GUI units, and the `CREDITS_KEY_*`
-    /// mask latched from presses and releases the way `WinScreen` latches its.
-    credits_scroll: f32,
-    credits_keys: u8,
+    credits_roll: crate::ui::credits_roll::CreditsRoll,
     last_click_index: Option<usize>,
     pub gui_scale_setting: u32,
     pub render_distance: u32,
@@ -764,12 +989,22 @@ pub struct MainMenu {
     pub view_bobbing: bool,
     /// The Menu Background Blur radius (vanilla `MenuBlurRadius`), 0 for off.
     pub menu_background_blurriness: u8,
+    /// How long a section fades in, in twentieths of a second.
+    chunk_fade: u8,
     pub show_subtitles: bool,
+    /// Vanilla `Options.hideLightningFlash`.
+    pub hide_lightning_flashes: bool,
+    /// Vanilla `Options.advancedItemTooltips`.
+    pub advanced_item_tooltips: bool,
     pub show_autosave_indicator: bool,
     pub vignette: bool,
     pub entity_shadows: bool,
+    /// Whether updates follow master's nightly builds (Pomme-only).
+    nightly_builds: bool,
     pub vsync: bool,
     pub max_framerate: u32,
+    pub inactivity_fps_limit: InactivityFpsLimit,
+    pub debug_entries: crate::ui::debug_entries::DebugEntries,
     pub show_online_status: bool,
     pub show_current_server: bool,
     pub master_volume: f32,
@@ -801,6 +1036,7 @@ pub struct MainMenu {
     /// when focus lands on it, toggled by Enter/Space, gates Left/Right.
     slider_can_change_value: bool,
     pub chat_options: ChatOptions,
+    pub controls: ControlOptions,
     pub force_unicode_font: bool,
     pub japanese_glyph_variants: bool,
     active_slider: Option<&'static str>,
@@ -810,21 +1046,25 @@ pub struct MainMenu {
     /// The options were saved, so the game should broadcast them.
     options_saved: bool,
     bench_render_distance: crate::benchmark::BenchRenderDistance,
-    /// The title screen's splash line, rolled at launch and on every return
-    /// from a world like vanilla's fresh `TitleScreen`. `None` renders nothing.
+    /// `SplashManager`'s list, replaced on every resource reload.
+    splashes: Vec<String>,
+    /// The title screen's splash line. `None` renders nothing.
     pub splash: Option<String>,
     menu_open_time: Option<Instant>,
     last_favicon_count: usize,
     favicon_dirty_since: Option<Instant>,
-    pub active_packs: Vec<crate::resource_pack::PackInfo>,
-    pub available_packs: Vec<crate::resource_pack::PackInfo>,
+    active_packs: Vec<ResourcePackRow>,
+    available_packs: Vec<ResourcePackRow>,
+    resource_completion_revision: u64,
+    asset_reload_revision: u64,
     pub packs_dir: PathBuf,
-    pub pack_toggle: Option<(String, bool)>,
-    pub rescan_packs: bool,
-    pub reload_assets: bool,
+    pack_toggle: Option<(PackId, bool)>,
+    rescan_packs: bool,
+    reload_assets: bool,
     /// Set by a Font Settings toggle, applied by `AppCore::apply_font_options`.
     pub reload_fonts: bool,
     pack_search: TextFieldState,
+    debug_search: TextFieldState,
 }
 
 /// Vanilla EditBox max lengths (UTF-16 units): server name uses the EditBox
@@ -848,7 +1088,8 @@ impl MainMenu {
     ) -> Self {
         let server_list = ServerList::load(game_dir);
         let saves_dir = crate::ui::world_list::saves_dir(game_dir);
-        // Servers ping lazily as their rows draw (build_server_list), not at boot.
+        // Servers ping lazily as their rows draw (build_server_list), not at
+        // boot.
         let ping_results: PingResults = Default::default();
         let settings = load_settings(game_dir);
         *key_bindings = settings.key_bindings;
@@ -868,7 +1109,8 @@ impl MainMenu {
             saves_dir,
             edit_name: TextFieldState::new(MAX_NAME),
             edit_address: TextFieldState::new(MAX_ADDRESS),
-            last_mp_ip: String::new(),
+            edit_pack_status: ServerPackStatus::default(),
+            last_mp_ip: settings.last_server,
             ping_results,
             ping_generation: Default::default(),
             access_token,
@@ -883,10 +1125,12 @@ impl MainMenu {
             account_store: Arc::from(crate::account::store(game_dir)),
             sign_in: Default::default(),
             sign_in_task: None,
+            sign_in_attempt: Default::default(),
             account_required: false,
             rt,
             links_open: false,
             theme_open: false,
+            dropdown_rect: None,
             settings_back: Screen::Options,
             theme: PanoramaTheme::from_u8(settings.theme),
             transition: None,
@@ -896,6 +1140,9 @@ impl MainMenu {
             bedrock_skin: None,
             player_face: None,
             scroll_offset: 0.0,
+            scrollbar_drag: None,
+            #[cfg(feature = "test-harness")]
+            scroll_max: 0.0,
             focused_field: None,
             last_field_click_time: Instant::now(),
             last_field_click: None,
@@ -905,8 +1152,7 @@ impl MainMenu {
             screen_gen: 0,
             last_click_time: Instant::now(),
             created: Instant::now(),
-            credits_scroll: 0.0,
-            credits_keys: 0,
+            credits_roll: crate::ui::credits_roll::CreditsRoll::new(false, 0.0),
             last_click_index: None,
             gui_scale_setting: settings.gui_scale,
             render_distance: settings.render_distance,
@@ -927,12 +1173,18 @@ impl MainMenu {
             menu_background_blurriness: settings
                 .menu_background_blurriness
                 .min(MAX_MENU_BACKGROUND_BLURRINESS),
+            chunk_fade: settings.chunk_fade.min(MAX_CHUNK_FADE),
             show_subtitles: settings.show_subtitles,
+            hide_lightning_flashes: settings.hide_lightning_flashes,
+            advanced_item_tooltips: settings.advanced_item_tooltips,
             show_autosave_indicator: settings.show_autosave_indicator,
             vignette: settings.vignette,
             entity_shadows: settings.entity_shadows,
+            nightly_builds: settings.nightly_builds,
             vsync: settings.vsync,
             max_framerate: settings.max_framerate,
+            inactivity_fps_limit: settings.inactivity_fps_limit,
+            debug_entries: crate::ui::debug_entries::DebugEntries::load(game_dir),
             show_online_status: settings.show_online_status,
             show_current_server: settings.show_current_server,
             master_volume: settings.master_volume,
@@ -963,6 +1215,7 @@ impl MainMenu {
             ),
             slider_can_change_value: true,
             chat_options: settings.chat.sanitized(),
+            controls: settings.controls.sanitized(),
             force_unicode_font: settings.force_unicode_font,
             japanese_glyph_variants: settings.japanese_glyph_variants,
             active_slider: None,
@@ -970,18 +1223,22 @@ impl MainMenu {
             settings_dirty: false,
             options_saved: false,
             bench_render_distance: Default::default(),
+            splashes: Vec::new(),
             splash: None,
             menu_open_time: None,
             last_favicon_count: 0,
             favicon_dirty_since: None,
             active_packs: Vec::new(),
             available_packs: Vec::new(),
+            resource_completion_revision: 0,
+            asset_reload_revision: 0,
             packs_dir: game_dir.join("resourcepacks"),
             pack_toggle: None,
             rescan_packs: false,
             reload_assets: false,
             reload_fonts: false,
             pack_search: TextFieldState::new(MAX_SEARCH),
+            debug_search: TextFieldState::new(MAX_SEARCH),
         };
         // Saved on Bedrock but its files are gone: start on Default and pick
         // Bedrock again, which downloads them and then switches.
@@ -1008,12 +1265,7 @@ impl MainMenu {
     }
 
     fn set_screen(&mut self, screen: Screen, key_bindings: &KeyBindings) {
-        // Vanilla's options screens save as they're removed.
-        if self.is_options_screen() {
-            self.save_options(key_bindings);
-        } else {
-            self.flush_settings(key_bindings);
-        }
+        self.screen_removed(self.is_options_screen(), key_bindings);
         // Vanilla opens Key Binds with a fresh list and returns to Controls's
         // own; neither should inherit the other's offset.
         if matches!(screen, Screen::OptionsKeybinds)
@@ -1021,6 +1273,7 @@ impl MainMenu {
         {
             self.scroll_offset = 0.0;
         }
+        self.scrollbar_drag = None;
         self.screen = screen;
         self.end_binding_capture();
         self.focused_field = None;
@@ -1142,6 +1395,16 @@ impl MainMenu {
         self.options_saved = true;
     }
 
+    /// The closing screen's `removed()`: an options screen saves
+    /// ([`Self::save_options`]), any other writes what's pending.
+    pub fn screen_removed(&mut self, options_screen: bool, key_bindings: &KeyBindings) {
+        if options_screen {
+            self.save_options(key_bindings);
+        } else {
+            self.flush_settings(key_bindings);
+        }
+    }
+
     pub fn take_options_saved(&mut self) -> bool {
         std::mem::take(&mut self.options_saved)
     }
@@ -1175,12 +1438,17 @@ impl MainMenu {
                 invert_mouse_y: self.invert_mouse_y,
                 view_bobbing: self.view_bobbing,
                 menu_background_blurriness: self.menu_background_blurriness,
+                chunk_fade: self.chunk_fade,
                 show_subtitles: self.show_subtitles,
+                hide_lightning_flashes: self.hide_lightning_flashes,
+                advanced_item_tooltips: self.advanced_item_tooltips,
                 show_autosave_indicator: self.show_autosave_indicator,
                 vignette: self.vignette,
                 entity_shadows: self.entity_shadows,
+                nightly_builds: self.nightly_builds,
                 vsync: self.vsync,
                 max_framerate: self.max_framerate,
+                inactivity_fps_limit: self.inactivity_fps_limit,
                 show_online_status: self.show_online_status,
                 show_current_server: self.show_current_server,
                 master_volume: self.master_volume,
@@ -1208,8 +1476,10 @@ impl MainMenu {
                 display_mode: self.display_mode.to_u8(),
                 theme: self.theme.to_u8(),
                 chat: self.chat_options,
+                controls: self.controls,
                 force_unicode_font: self.force_unicode_font,
                 japanese_glyph_variants: self.japanese_glyph_variants,
+                last_server: self.last_mp_ip.clone(),
             },
         )
         .is_err();
@@ -1218,6 +1488,18 @@ impl MainMenu {
     pub fn set_display_mode(&mut self, display_mode: DisplayMode, key_bindings: &KeyBindings) {
         self.display_mode = display_mode;
         self.save_settings(key_bindings);
+    }
+
+    /// Where the open draggable list is scrolled: `top`, `end` or `middle`.
+    #[cfg(feature = "test-harness")]
+    pub fn list_scroll(&self) -> &'static str {
+        if self.scroll_offset <= 0.0 {
+            "top"
+        } else if self.scroll_offset >= self.scroll_max {
+            "end"
+        } else {
+            "middle"
+        }
     }
 
     pub fn main_hand_right(&self) -> bool {
@@ -1249,9 +1531,55 @@ impl MainMenu {
         self.settings_dirty = true;
     }
 
+    fn set_chunk_fade(&mut self, twentieths: u8) {
+        self.chunk_fade = twentieths.min(MAX_CHUNK_FADE);
+        self.settings_dirty = true;
+    }
+
+    #[cfg(feature = "test-harness")]
+    pub(crate) fn set_chunk_fade_secs(&mut self, secs: f32) {
+        self.set_chunk_fade((secs * 1000.0 / chunk_fade_ms(1) as f32).round() as u8);
+    }
+
+    pub fn chunk_fade_ms(&self) -> u32 {
+        chunk_fade_ms(self.chunk_fade)
+    }
+
+    /// F3+H: vanilla flips `advancedItemTooltips` and saves the options.
+    pub fn toggle_advanced_item_tooltips(&mut self, key_bindings: &KeyBindings) -> bool {
+        self.advanced_item_tooltips = !self.advanced_item_tooltips;
+        self.settings_dirty = true;
+        self.save_options(key_bindings);
+        self.advanced_item_tooltips
+    }
+
     pub fn set_main_hand_right(&mut self, right: bool, key_bindings: &KeyBindings) {
         self.skin_main_hand_right = right;
         self.save_settings(key_bindings);
+    }
+
+    /// Shows or hides `part`, as its Skin Customization toggle does.
+    #[cfg(feature = "test-harness")]
+    pub fn set_model_part(&mut self, part: crate::player::PlayerModelPart, shown: bool) {
+        use crate::player::PlayerModelPart::*;
+        *match part {
+            Cape => &mut self.skin_cape,
+            Jacket => &mut self.skin_jacket,
+            LeftSleeve => &mut self.skin_left_sleeve,
+            RightSleeve => &mut self.skin_right_sleeve,
+            LeftPantsLeg => &mut self.skin_left_pants,
+            RightPantsLeg => &mut self.skin_right_pants,
+            Hat => &mut self.skin_hat,
+        } = shown;
+    }
+
+    /// The builds this client updates to at its next start.
+    pub fn update_channel(&self) -> Channel {
+        if self.nightly_builds {
+            Channel::Nightly
+        } else {
+            Channel::Stable
+        }
     }
 
     pub fn open_options(&mut self, key_bindings: &KeyBindings) {
@@ -1277,6 +1605,10 @@ impl MainMenu {
             Screen::Options
                 | Screen::OptionsOnline
                 | Screen::OptionsVideo
+                | Screen::OptionsPomme
+                | Screen::OptionsPommePerformance
+                | Screen::OptionsPommeShaders
+                | Screen::OptionsPommeUpdates
                 | Screen::OptionsSkinCustomization
                 | Screen::OptionsMusicSounds
                 | Screen::OptionsControls
@@ -1290,6 +1622,7 @@ impl MainMenu {
                 | Screen::OptionsTelemetry
                 | Screen::OptionsCredits
                 | Screen::CreditsRoll
+                | Screen::DebugOptions
         )
     }
 
@@ -1305,6 +1638,11 @@ impl MainMenu {
 
     pub fn theme(&self) -> PanoramaTheme {
         self.theme
+    }
+
+    pub(crate) fn commit_theme(&mut self, theme: PanoramaTheme, key_bindings: &KeyBindings) {
+        self.theme = theme;
+        self.save_settings(key_bindings);
     }
 
     /// The title screen's rotating 3D skin. Pomme's and Bedrock's screens
@@ -1323,22 +1661,24 @@ impl MainMenu {
         }
     }
 
-    /// Picks the title screen's splash line. Separate from `new` because the
-    /// asset index it reads through isn't built until after the menu is.
-    pub fn load_splash(
-        &mut self,
-        jar_assets_dir: &Path,
-        asset_index: &Option<crate::assets::AssetIndex>,
-    ) {
-        let now =
-            time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
-        self.splash = splash::pick(
-            jar_assets_dir,
-            asset_index,
-            &self.username,
-            now.month() as u32,
-            u32::from(now.day()),
-        );
+    /// `SplashManager.apply`: a reload swaps the list, not the line showing.
+    pub fn load_splashes(&mut self, resources: &dyn ResourceManager) {
+        self.splashes = splash::load(resources);
+    }
+
+    /// `TitleScreen.init`: a splash is picked only while there is none, so a
+    /// fresh title screen clears it first.
+    pub fn pick_splash(&mut self) {
+        if self.splash.is_none() {
+            let now = time::OffsetDateTime::now_local()
+                .unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+            self.splash = splash::pick(
+                &self.splashes,
+                &self.username,
+                now.month() as u32,
+                u32::from(now.day()),
+            );
+        }
     }
 
     fn is_server_list_screen(&self) -> bool {
@@ -1424,8 +1764,19 @@ impl MainMenu {
             .collect()
     }
 
-    pub fn show_disconnect(&mut self, reason: String, key_bindings: &KeyBindings) {
-        self.set_screen(Screen::Disconnected(reason), key_bindings);
+    /// The screen a player's own disconnect leaves them on: the title screen
+    /// `to_title`, else the server list.
+    pub fn show_after_disconnect(&mut self, to_title: bool, key_bindings: &KeyBindings) {
+        let screen = if to_title {
+            Screen::Main
+        } else {
+            Screen::ServerList
+        };
+        self.set_screen(screen, key_bindings);
+    }
+
+    pub fn show_disconnect(&mut self, disconnection: Disconnection, key_bindings: &KeyBindings) {
+        self.set_screen(Screen::Disconnected(disconnection), key_bindings);
     }
 
     /// Resolves a world for launch, since the world list and the saves
@@ -1495,12 +1846,9 @@ impl MainMenu {
             Screen::Main => {
                 let mut result =
                     self.build_main(screen_w, screen_h, input, text_width_fn, key_bindings);
-                if let Some(action) = self.drive_theme_transition(
-                    &mut result.elements,
-                    screen_w,
-                    screen_h,
-                    key_bindings,
-                ) {
+                if let Some(action) =
+                    self.drive_theme_transition(&mut result.elements, screen_w, screen_h)
+                {
                     result.action = action;
                 }
                 result
@@ -1550,6 +1898,30 @@ impl MainMenu {
             Screen::OptionsVideo => {
                 self.build_options_video(screen_w, screen_h, input, &text_width_fn, key_bindings)
             }
+            Screen::OptionsPomme => {
+                self.build_options_pomme(screen_w, screen_h, input, &text_width_fn, key_bindings)
+            }
+            Screen::OptionsPommePerformance => self.build_options_pomme_performance(
+                screen_w,
+                screen_h,
+                input,
+                &text_width_fn,
+                key_bindings,
+            ),
+            Screen::OptionsPommeShaders => self.build_options_pomme_shaders(
+                screen_w,
+                screen_h,
+                input,
+                &text_width_fn,
+                key_bindings,
+            ),
+            Screen::OptionsPommeUpdates => self.build_options_pomme_updates(
+                screen_w,
+                screen_h,
+                input,
+                &text_width_fn,
+                key_bindings,
+            ),
             Screen::OptionsSkinCustomization => {
                 self.build_options_skin(screen_w, screen_h, input, &text_width_fn, key_bindings)
             }
@@ -1612,15 +1984,38 @@ impl MainMenu {
             Screen::CreditsRoll => {
                 self.build_credits_roll(screen_w, screen_h, input, &text_width_fn, key_bindings)
             }
+            Screen::DebugOptions => {
+                self.build_debug_options(screen_w, screen_h, input, &text_width_fn, key_bindings)
+            }
         }
     }
 
     fn refresh_servers(&self) {
         // Bump first so pings still in flight discard their stale results, then
-        // clear so visible rows re-ping on the next draw (matches vanilla refresh).
+        // clear so visible rows re-ping on the next draw (matches vanilla
+        // refresh).
         self.ping_generation
             .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
         self.ping_results.write().clear();
+    }
+}
+
+#[cfg(feature = "test-harness")]
+impl MainMenu {
+    /// The open screen's name, as the `screen` expect checks it.
+    pub(crate) fn harness_screen(&self) -> &'static str {
+        match self.screen {
+            Screen::Main => "title",
+            Screen::ServerList => "server_list",
+            Screen::DirectConnect => "direct_connect",
+            Screen::WorldList => "world_list",
+            Screen::CreateWorld => "create_world",
+            _ => "other",
+        }
+    }
+
+    pub(crate) fn harness_address(&self) -> &str {
+        self.edit_address.value()
     }
 }
 
@@ -1651,6 +2046,56 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_theme_list_takes_the_clicks_over_the_buttons_beneath_it() {
+        let mut key_bindings = KeyBindings::default();
+        let width = |text: &str, scale: f32| text.len() as f32 * scale * 0.75;
+        for theme in [
+            PanoramaTheme::Java,
+            PanoramaTheme::Pomme,
+            PanoramaTheme::Bedrock,
+        ] {
+            let open_menu = |key_bindings: &mut KeyBindings| {
+                let mut menu = test_menu("pomme-theme-list-click-test", key_bindings);
+                menu.theme = theme;
+                menu.toggle_theme();
+                menu.build(854.0, 480.0, &MenuInput::default(), key_bindings, width);
+                menu
+            };
+            let [x, y, w, h] = open_menu(&mut key_bindings)
+                .dropdown_rect
+                .expect("the open list is drawn");
+            for (i, j) in (1..10).flat_map(|i| (1..10).map(move |j| (i, j))) {
+                let mut menu = open_menu(&mut key_bindings);
+                let click = MenuInput {
+                    cursor: (x + w * i as f32 / 10.0, y + h * j as f32 / 10.0),
+                    clicked: true,
+                    ..Default::default()
+                };
+                let result = menu.build(854.0, 480.0, &click, &mut key_bindings, width);
+                assert!(
+                    !matches!(result.action, MenuAction::Quit)
+                        && matches!(menu.screen, Screen::Main),
+                    "{theme:?}: a click at ({i}, {j}) in the list reached a button beneath",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn advanced_tooltips_survive_a_restart() {
+        let dir =
+            std::env::temp_dir().join(format!("pomme-advanced-tooltips-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu(dir.to_str().unwrap(), &mut key_bindings);
+        assert!(!menu.advanced_item_tooltips);
+        assert!(menu.toggle_advanced_item_tooltips(&key_bindings));
+        let menu = test_menu(dir.to_str().unwrap(), &mut key_bindings);
+        assert!(menu.advanced_item_tooltips);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn options_save_as_their_screen_closes() {
         let dir = std::env::temp_dir().join(format!("pomme-options-save-{}", std::process::id()));
         let mut key_bindings = KeyBindings::default();
@@ -1662,6 +2107,10 @@ mod tests {
         assert!(!menu.take_options_saved(), "a change alone doesn't");
         menu.set_screen(Screen::Options, &key_bindings);
         assert!(menu.take_options_saved());
+        assert!(!menu.take_options_saved());
+        menu.screen_removed(true, &key_bindings);
+        assert!(menu.take_options_saved(), "a replaced options screen saves");
+        menu.screen_removed(false, &key_bindings);
         assert!(!menu.take_options_saved());
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -1678,8 +2127,7 @@ mod tests {
             "server".into(),
             PingState::Success {
                 motd: Vec::new(),
-                online: 0,
-                max: 0,
+                players: Some((0, 0)),
                 latency_ms: 0,
                 version: String::new(),
                 protocol: 0,
@@ -1769,6 +2217,19 @@ mod tests {
     }
 
     #[test]
+    fn chunk_fade_defaults_to_three_quarters_of_a_second_and_clamps_to_two() {
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy.as_object_mut().unwrap().remove("chunk_fade");
+        let legacy: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(chunk_fade_ms(legacy.chunk_fade), 750);
+
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu("chunk-fade-clamp", &mut key_bindings);
+        menu.set_chunk_fade(42);
+        assert_eq!(menu.chunk_fade_ms(), 2000);
+    }
+
+    #[test]
     fn damage_tilt_defaults_to_full_strength_and_clamps_to_unit_range() {
         let mut legacy = serde_json::to_value(Settings::default()).unwrap();
         legacy
@@ -1849,6 +2310,26 @@ mod tests {
         let loaded: Settings = serde_json::from_str(&json).unwrap();
         assert!(loaded.invert_mouse_x);
         assert!(loaded.invert_mouse_y);
+    }
+
+    #[test]
+    fn inactivity_fps_limit_defaults_to_afk_and_round_trips() {
+        let mut legacy = serde_json::to_value(Settings::default()).unwrap();
+        legacy
+            .as_object_mut()
+            .unwrap()
+            .remove("inactivity_fps_limit");
+        let loaded: Settings = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.inactivity_fps_limit, InactivityFpsLimit::Afk);
+
+        let settings = Settings {
+            inactivity_fps_limit: InactivityFpsLimit::Afk.cycle(),
+            ..Settings::default()
+        };
+        let json = serde_json::to_string(&settings).unwrap();
+        assert!(json.contains(r#""inactivity_fps_limit":"minimized""#));
+        let loaded: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.inactivity_fps_limit, InactivityFpsLimit::Minimized);
     }
 
     #[test]

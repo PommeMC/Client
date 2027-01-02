@@ -103,6 +103,14 @@ impl KeyBindings {
             .chain(action.fixed_inputs())
     }
 
+    /// Vanilla `KeyMapping.getTranslatedKeyMessage`: the first assigned
+    /// input's name, or "Not Bound".
+    pub fn key_name(&self, action: Action) -> std::borrow::Cow<'static, str> {
+        self.inputs_for_action(action)
+            .next()
+            .map_or_else(|| super::NOT_BOUND.resolve(), InputKey::display_name)
+    }
+
     /// Whether a physical input is assigned to this action.
     pub fn matches(&self, action: Action, input: &InputKey) -> bool {
         self.inputs_for_action(action)
@@ -112,6 +120,13 @@ impl KeyBindings {
     /// Whether keyboard `code` is assigned to this action.
     pub fn matches_key(&self, action: Action, code: winit::keyboard::KeyCode) -> bool {
         self.matches(action, &InputKey::Keyboard(code))
+    }
+
+    /// Whether `code` is the debug modifier or overlay key, which never act as
+    /// a chord's second key.
+    pub fn is_debug_modifier_or_overlay(&self, code: winit::keyboard::KeyCode) -> bool {
+        self.matches_key(Action::DebugModifier, code)
+            || self.matches_key(Action::ToggleOverlay, code)
     }
 
     /// Replace editable inputs; an empty vector leaves only fixed assignments.

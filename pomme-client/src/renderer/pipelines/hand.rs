@@ -1,14 +1,15 @@
-use std::path::Path;
-
 use glam::camera::rh::proj;
 use glam::{Mat3, Mat4, Vec3};
 
-use crate::assets::{AssetIndex, resolve_asset_path};
+use crate::player::default_skin;
+use crate::player::skin::SkinData;
 use crate::renderer::chunk::block_lighter::LightLevels;
 use crate::renderer::entity_model::pack_normal;
 use crate::renderer::pipelines::lightmap::Lightmap;
-use crate::renderer::{SkinData, rhi, shader, util};
+use crate::renderer::{rhi, shader, util};
+use crate::resources::ResourceManager;
 use crate::world::block::model::CardinalLightType;
+
 const NEAR: f32 = 0.05;
 const FAR: f32 = 10.0;
 
@@ -46,14 +47,14 @@ pub struct HandPipeline {
     vertex_count: u32,
     skin: rhi::backend::Texture,
     skin_sampler: rhi::backend::Sampler,
+    custom_skin: bool,
 }
 
 impl HandPipeline {
     pub fn new(
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
-        jar_assets_dir: &Path,
-        asset_index: &Option<AssetIndex>,
+        resources: &dyn ResourceManager,
         lightmap: &Lightmap,
     ) -> Self {
         let mvp_layout = rhi::backend::create_bind_group_layout(device, util::VERTEX_UNIFORM);
@@ -73,7 +74,7 @@ impl HandPipeline {
             "hand_uniform",
         );
 
-        let (skin, skin_w, skin_h) = load_skin_texture(device, jar_assets_dir, asset_index);
+        let (skin, skin_w, skin_h) = load_skin_texture(device, resources);
 
         let skin_sampler = rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST);
 
@@ -99,6 +100,7 @@ impl HandPipeline {
             vertex_count,
             skin,
             skin_sampler,
+            custom_skin: false,
         }
     }
 
@@ -111,6 +113,7 @@ impl HandPipeline {
         hud_fov: f32,
         swing_progress: f32,
         right_arm: bool,
+        sleeve: bool,
         bob: Mat4,
         hand_pose: Mat4,
         light: LightLevels,
@@ -134,7 +137,13 @@ impl HandPipeline {
         pass.set_bind_groups(0, &[self.mvp_sets[frame], self.skin_set, self.lightmap_set]);
         pass.set_vertex_buffer(0, self.vertex_buffer.handle());
         let first_vertex = if right_arm { 0 } else { self.vertex_count };
-        pass.draw(self.vertex_count, 1, first_vertex, 0);
+        // The arm's box, then its sleeve's.
+        let drawn = if sleeve {
+            self.vertex_count
+        } else {
+            self.vertex_count / 2
+        };
+        pass.draw(drawn, 1, first_vertex, 0);
     }
 
     pub fn skin_texture(&self) -> rhi::backend::TextureHandle {
@@ -146,6 +155,7 @@ impl HandPipeline {
     }
 
     pub fn reload_skin(&mut self, device: &rhi::backend::Device, skin: &SkinData) {
+        self.custom_skin = true;
         let texture = upload_skin_to_gpu(device, &skin.pixels, skin.width, skin.height);
 
         std::mem::replace(&mut self.skin, texture).destroy(device);
@@ -166,6 +176,35 @@ impl HandPipeline {
             skin.height,
             skin.slim
         );
+    }
+
+    /// Whether the profile's own skin is shown, not a default one.
+    pub fn has_profile_skin(&self) -> bool {
+        self.custom_skin
+    }
+
+    /// Shows `DefaultPlayerSkin`'s skin `index`; whether it is slim.
+    pub fn reload_default_skin(
+        &mut self,
+        device: &rhi::backend::Device,
+        resources: &dyn ResourceManager,
+        index: usize,
+    ) -> bool {
+        let (pixels, width, height) =
+            util::load_asset_png(resources, &default_skin::TEXTURES[index][0])
+                .unwrap_or_else(fallback_skin);
+        let slim = index < default_skin::SLIM_COUNT;
+        self.reload_skin(
+            device,
+            &SkinData {
+                pixels,
+                width,
+                height,
+                slim,
+            },
+        );
+        self.custom_skin = false;
+        slim
     }
 
     pub fn recreate_pipeline(
@@ -257,7 +296,23 @@ fn create_arm_vertex_buffer(
     (buffer, arm_vertex_count)
 }
 
+// TODO: build the arm and sleeve from `bake_player_model`'s parts instead of
+// repeating their boxes (the menu preview's `build_arm_mesh` repeats them too).
+/// The arm, then its sleeve overlay (vanilla's `sleeve` cube, inflated by
+/// 0.25).
 fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<HandVertex> {
+    let mut verts = build_arm_box(skin_w, skin_h, slim, right, false);
+    verts.extend(build_arm_box(skin_w, skin_h, slim, right, true));
+    verts
+}
+
+fn build_arm_box(
+    skin_w: u32,
+    skin_h: u32,
+    slim: bool,
+    right: bool,
+    sleeve: bool,
+) -> Vec<HandVertex> {
     let sw = skin_w as f32;
     let sh = skin_h as f32;
 
@@ -272,13 +327,20 @@ fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<
         (true, false) => -3.0,
     } / 16.0;
     let x1: f32 = x0 + w / 16.0;
-    let y0: f32 = -2.0 / 16.0;
-    let y1: f32 = 10.0 / 16.0;
-    let z0: f32 = -2.0 / 16.0;
-    let z1: f32 = 2.0 / 16.0;
+    let e: f32 = if sleeve { 0.25 / 16.0 } else { 0.0 };
+    let (x0, x1) = (x0 - e, x1 + e);
+    let y0: f32 = -2.0 / 16.0 - e;
+    let y1: f32 = 10.0 / 16.0 + e;
+    let z0: f32 = -2.0 / 16.0 - e;
+    let z1: f32 = 2.0 / 16.0 + e;
 
     // texOffs(40, 16) on the right, (32, 48) on the left; h=12 d=4
-    let (u0, v0) = if right { (40.0, 16.0) } else { (32.0, 48.0) };
+    let (u0, v0) = match (right, sleeve) {
+        (true, false) => (40.0, 16.0),
+        (true, true) => (40.0, 32.0),
+        (false, false) => (32.0, 48.0),
+        (false, true) => (48.0, 48.0),
+    };
     let h = 12.0;
     let d = 4.0;
 
@@ -330,17 +392,11 @@ fn build_arm_vertices(skin_w: u32, skin_h: u32, slim: bool, right: bool) -> Vec<
 
 fn load_skin_texture(
     device: &rhi::backend::Device,
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
+    resources: &dyn ResourceManager,
 ) -> (rhi::backend::Texture, u32, u32) {
-    let skin_key = "minecraft/textures/entity/player/wide/steve.png";
-    let skin_path = resolve_asset_path(jar_assets_dir, asset_index, skin_key);
-
-    let (pixels, width, height) = util::load_png(&skin_path).unwrap_or_else(|| {
-        tracing::warn!(
-            "Failed to load skin from {}, using fallback",
-            skin_path.display()
-        );
+    let steve = &default_skin::TEXTURES[default_skin::STEVE][0];
+    let (pixels, width, height) = util::load_asset_png(resources, steve).unwrap_or_else(|| {
+        tracing::warn!("Failed to load skin from {steve}, using fallback");
         fallback_skin()
     });
 
@@ -394,6 +450,18 @@ fn create_pipeline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_arm_draws_its_box_then_its_sleeve() {
+        let verts = build_arm_vertices(64, 64, false, true);
+        assert_eq!(verts.len(), 72);
+        let (arm, sleeve) = verts.split_at(36);
+        let width = |v: &[HandVertex]| {
+            let xs = v.iter().map(|v| v.position[0]);
+            xs.clone().fold(f32::MIN, f32::max) - xs.fold(f32::MAX, f32::min)
+        };
+        assert!((width(sleeve) - width(arm) - 0.5 / 16.0).abs() < 1e-6);
+    }
 
     #[test]
     fn the_left_arm_mirrors_the_right() {

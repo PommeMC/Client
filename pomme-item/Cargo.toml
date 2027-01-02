@@ -1,0 +1,17 @@
+[package]
+name = "pomme-item"
+description = "Item stacks as the client holds them: an item, a count and its component patch."
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+crc32c = "0.6"
+pomme-protocol = { path = "../pomme-protocol" }
+pomme-registry = { path = "../pomme-registry" }
+pomme-text = { path = "../pomme-text" }
+serde_json = { workspace = true }
+simdnbt = "0.10"
+
+[dev-dependencies]
+pomme-protocol = { path = "../pomme-protocol", features = ["vanilla-fixtures"] }

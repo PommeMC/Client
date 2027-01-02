@@ -1,9 +1,11 @@
 mod decoder;
+pub mod elytra_wind;
+pub mod embedded_openal;
+pub mod minecart;
 mod openal;
 mod sounds;
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::JoinHandle;
@@ -13,10 +15,9 @@ use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 
 use self::decoder::{StreamDecoder, decode_all};
 use self::openal::{Buffer, Context, Source, SourceState};
-use self::sounds::{SoundVariant, SoundsIndex};
-use crate::assets::AssetIndex;
+use self::sounds::SoundsIndex;
 use crate::entity::components::Position;
-use crate::resource_pack::ResourcePackManager;
+use crate::resources::{ResourceContent, ResourceId, ResourceManager};
 
 const MENU_MUSIC_EVENT: &str = "music.menu";
 const UI_CLICK_EVENT: &str = "ui.button.click";
@@ -47,6 +48,9 @@ pub enum SoundCategory {
     Ui = 10,
 }
 
+/// `SoundSource::WEATHER` index, for lightning.
+pub const CATEGORY_WEATHER: u8 = SoundCategory::Weather as u8;
+
 /// `SoundSource::BLOCKS` index, for emitting block sounds (e.g. mining)
 /// directly.
 pub const CATEGORY_BLOCKS: u8 = SoundCategory::Blocks as u8;
@@ -54,6 +58,9 @@ pub const CATEGORY_BLOCKS: u8 = SoundCategory::Blocks as u8;
 /// `SoundSource::PLAYERS` index, for client-side player sounds (e.g. item
 /// pickup).
 pub const CATEGORY_PLAYERS: u8 = SoundCategory::Players as u8;
+
+/// `SoundSource::HOSTILE` index, for client-side monster sounds.
+pub const CATEGORY_HOSTILE: u8 = SoundCategory::Hostile as u8;
 
 /// `SoundSource::NEUTRAL` index, for client-side mob sounds.
 pub const CATEGORY_NEUTRAL: u8 = SoundCategory::Neutral as u8;
@@ -96,16 +103,11 @@ impl SoundRef {
         Self::event(id.strip_prefix("minecraft:").unwrap_or(id))
     }
 
-    /// An item component's sound, which items still carry as azalea's holder.
-    pub fn resolve(
-        holder: &azalea_registry::Holder<
-            azalea_registry::builtin::SoundEvent,
-            azalea_core::sound::CustomSound,
-        >,
-    ) -> Self {
-        match holder {
-            azalea_registry::Holder::Reference(event) => Self::from_id(event.to_str()),
-            azalea_registry::Holder::Direct(custom) => Self::from_id(&custom.sound_id.to_string()),
+    /// An item component's sound.
+    pub fn of_item(sound: &pomme_item::components::Sound) -> Self {
+        match sound {
+            pomme_registry::Holder::Reference(event) => Self::from_id(event.to_str()),
+            pomme_registry::Holder::Direct(custom) => Self::from_id(&custom.location.to_string()),
         }
     }
 
@@ -131,21 +133,19 @@ pub struct QueuedSubtitle {
     pub range: f32,
 }
 
-#[derive(Clone, Debug)]
 struct ResolvedSound {
     sound_id: String,
-    path: PathBuf,
+    content: ResourceContent,
     entry_volume: f32,
     entry_pitch: f32,
     stream: bool,
     attenuation_distance: f32,
 }
 
-#[derive(Debug)]
 struct PlayCommand {
     id: u64,
     sound_id: String,
-    path: PathBuf,
+    content: ResourceContent,
     category: SoundCategory,
     volume: f32,
     pitch: f32,
@@ -158,7 +158,6 @@ struct PlayCommand {
     report_completion: bool,
 }
 
-#[derive(Debug)]
 enum AudioCommand {
     Play(PlayCommand),
     SetVolumes([f32; SoundCategory::COUNT]),
@@ -176,6 +175,13 @@ enum AudioCommand {
         entity_id: i32,
         position: [f32; 3],
     },
+    /// A ticking sound's new volume, pitch and place, entry factors applied.
+    Update {
+        id: u64,
+        volume: f32,
+        pitch: f32,
+        position: [f32; 3],
+    },
     StopEntity(i32),
     StopAll,
     ReloadAssets,
@@ -191,6 +197,25 @@ enum AudioEvent {
     EntitySoundEnded(i32),
 }
 
+/// `SoundInstance.Attenuation`: whether a sound fades with distance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Attenuation {
+    Linear,
+    None,
+}
+
+/// A playing instance, with the resolved entry's volume and pitch that
+/// [`AudioEngine::update_sound`] scales by.
+pub struct PlayingSound {
+    pub id: u64,
+    event: String,
+    category: SoundCategory,
+    looping: bool,
+    entry_volume: f32,
+    entry_pitch: f32,
+    attenuation_distance: f32,
+}
+
 /// Plays menu and in-world sounds using a dedicated OpenAL worker thread.
 /// The public facade contains no native handles; OpenAL device/context/source/
 /// buffer state is created, used, and dropped only by the worker.
@@ -198,11 +223,12 @@ pub struct AudioEngine {
     command_tx: Option<Sender<AudioCommand>>,
     event_rx: Receiver<AudioEvent>,
     worker: Option<JoinHandle<()>>,
-    jar_assets_dir: PathBuf,
-    asset_index: Option<AssetIndex>,
     sounds: SoundsIndex,
     volumes: [f32; SoundCategory::COUNT],
     subtitles_enabled: bool,
+    /// `SoundEngine.tickCount`: in-game ticks, for a looping sound's
+    /// subtitle every 10.
+    in_game_ticks: u32,
     subtitle_events: std::sync::Mutex<Vec<QueuedSubtitle>>,
     /// The last 64 sound events played, oldest first, for the harness.
     #[cfg(feature = "test-harness")]
@@ -219,13 +245,8 @@ pub struct AudioEngine {
 }
 
 impl AudioEngine {
-    pub fn new(
-        jar_assets_dir: &Path,
-        asset_index: Option<AssetIndex>,
-        packs: &ResourcePackManager,
-        volumes: [f32; SoundCategory::COUNT],
-    ) -> Self {
-        let sounds = SoundsIndex::load(jar_assets_dir, &asset_index, packs);
+    pub fn new(resources: &dyn ResourceManager, volumes: [f32; SoundCategory::COUNT]) -> Self {
+        let sounds = SoundsIndex::load(resources);
         let (command_tx, command_rx) = crossbeam_channel::unbounded();
         // The worker reports with `try_send`, and a dropped `Finished` would
         // park the menu-music delay at `i32::MAX` forever.
@@ -259,8 +280,8 @@ impl AudioEngine {
                 Ok(Err(e)) => {
                     tracing::warn!(
                         "audio disabled: failed to initialize OpenAL ({e}). \
-                         Releases ship the library next to the binary; for a dev \
-                         build run `just openal` to stage it."
+                         Releases carry the library; for a dev build run \
+                         `just openal` to stage it."
                     );
                     let _ = handle.join();
                     (None, None)
@@ -277,15 +298,7 @@ impl AudioEngine {
             }
         };
 
-        Self::attached(
-            command_tx,
-            event_rx,
-            worker,
-            jar_assets_dir.to_path_buf(),
-            asset_index,
-            sounds,
-            volumes,
-        )
+        Self::attached(command_tx, event_rx, worker, sounds, volumes)
     }
 
     /// Wraps an already-running (or absent) worker.
@@ -293,8 +306,6 @@ impl AudioEngine {
         command_tx: Option<Sender<AudioCommand>>,
         event_rx: Receiver<AudioEvent>,
         worker: Option<JoinHandle<()>>,
-        jar_assets_dir: PathBuf,
-        asset_index: Option<AssetIndex>,
         sounds: SoundsIndex,
         volumes: [f32; SoundCategory::COUNT],
     ) -> Self {
@@ -302,11 +313,10 @@ impl AudioEngine {
             command_tx,
             event_rx,
             worker,
-            jar_assets_dir,
-            asset_index,
             sounds,
             volumes,
             subtitles_enabled: false,
+            in_game_ticks: 0,
             subtitle_events: std::sync::Mutex::new(Vec::new()),
             #[cfg(feature = "test-harness")]
             recent_sounds: Default::default(),
@@ -329,12 +339,16 @@ impl AudioEngine {
             Some(command_tx),
             event_rx,
             None,
-            PathBuf::new(),
-            None,
             SoundsIndex::default(),
             [1.0; SoundCategory::COUNT],
         );
         (engine, event_tx, command_rx)
+    }
+
+    /// An engine with no worker and nothing to play, for tests outside audio.
+    #[cfg(test)]
+    pub(crate) fn silent() -> Self {
+        Self::for_test().0
     }
 
     pub fn set_volumes(&mut self, volumes: [f32; SoundCategory::COUNT]) {
@@ -345,10 +359,10 @@ impl AudioEngine {
         self.send(AudioCommand::SetVolumes(volumes));
     }
 
-    /// Rebuilds the sound-event registry against the current resource-pack
-    /// stack and clears native sources/buffers that may reference old assets.
-    pub fn reload_assets(&mut self, packs: &ResourcePackManager) {
-        self.sounds = SoundsIndex::load(&self.jar_assets_dir, &self.asset_index, packs);
+    /// Rebuilds the registry and queues a native source/buffer reset. Call on
+    /// every resource activation before dispatching sounds from the new view.
+    pub fn reload_assets(&mut self, resources: &dyn ResourceManager) {
+        self.sounds = SoundsIndex::load(resources);
         self.forget_active_sounds();
         self.send(AudioCommand::ReloadAssets);
     }
@@ -373,7 +387,7 @@ impl AudioEngine {
         self.poll_events();
         let (forward, up) = listener_vectors(y_rot_deg, x_rot_deg);
         self.send(AudioCommand::SetListener {
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
             forward,
             up,
         });
@@ -407,7 +421,7 @@ impl AudioEngine {
         self.send(AudioCommand::Play(PlayCommand {
             id,
             sound_id: sound.sound_id,
-            path: sound.path,
+            content: sound.content,
             category: SoundCategory::Ui,
             volume: volume * sound.entry_volume,
             pitch: pitch * sound.entry_pitch,
@@ -423,6 +437,7 @@ impl AudioEngine {
 
     /// Plays a positional world sound. OpenAL owns spatialization and distance
     /// attenuation; Pomme passes Vanilla-equivalent source parameters only.
+    #[allow(clippy::too_many_arguments)]
     pub fn play_world_sound(
         &self,
         sound_ref: &SoundRef,
@@ -432,10 +447,99 @@ impl AudioEngine {
         pitch: f32,
         seed: u64,
     ) {
-        self.play_positioned_sound(sound_ref, category, pos, volume, pitch, seed, None);
+        self.play_positioned_sound(
+            sound_ref,
+            category,
+            pos,
+            volume,
+            pitch,
+            seed,
+            None,
+            false,
+            Attenuation::Linear,
+        );
+    }
+
+    /// `LocalPlayer.playSound`: played locally, since the server sends it only
+    /// to other players.
+    pub fn play_player_sound(&self, event: &str, pos: Position, volume: f32, pitch: f32) {
+        self.play_world_sound(
+            &SoundRef::event(event),
+            CATEGORY_PLAYERS,
+            pos,
+            volume,
+            pitch,
+            fastrand::u64(..),
+        );
+    }
+
+    /// Plays a looping sound for a vanilla `AbstractTickableSoundInstance`,
+    /// which moves and changes it through [`Self::update_sound`] each tick.
+    #[allow(clippy::too_many_arguments)]
+    pub fn play_looping_sound(
+        &self,
+        sound_ref: &SoundRef,
+        category: u8,
+        pos: Position,
+        volume: f32,
+        pitch: f32,
+        attenuation: Attenuation,
+    ) -> Option<PlayingSound> {
+        let seed = fastrand::u64(..);
+        self.play_positioned_sound(
+            sound_ref,
+            category,
+            pos,
+            volume,
+            pitch,
+            seed,
+            None,
+            true,
+            attenuation,
+        )
+    }
+
+    /// `SoundEngine.tickInGameSound`'s count, before it ticks the sounds.
+    pub fn tick_in_game(&mut self) {
+        self.in_game_ticks = self.in_game_ticks.wrapping_add(1);
+    }
+
+    /// `SoundEngine.tick` for a ticking instance: its volume, pitch and place,
+    /// and every 10 ticks a looping one that can be heard is subtitled again.
+    pub fn update_sound(&self, sound: &PlayingSound, pos: Position, volume: f32, pitch: f32) {
+        let volume = volume * sound.entry_volume;
+        self.send(AudioCommand::Update {
+            id: sound.id,
+            volume,
+            pitch: pitch * sound.entry_pitch,
+            position: source_position(pos),
+        });
+        let audible = source_gain(&self.volumes, sound.category, volume) > 0.0;
+        if sound.looping && self.in_game_ticks.is_multiple_of(10) && audible {
+            self.queue_subtitle(
+                &sound.event,
+                pos,
+                attenuation_range(volume, sound.attenuation_distance),
+            );
+        }
+    }
+
+    /// Hands a sound's subtitle, if it has one, to the subtitle overlay.
+    fn queue_subtitle(&self, event: &str, pos: Position, range: f32) {
+        if self.subtitles_enabled
+            && let Some(key) = self.sounds.subtitle(event)
+            && let Ok(mut queue) = self.subtitle_events.lock()
+        {
+            queue.push(QueuedSubtitle {
+                key: key.to_string(),
+                pos,
+                range,
+            });
+        }
     }
 
     /// Returns the playing instance's id, for [`Self::stop`].
+    #[allow(clippy::too_many_arguments)]
     pub fn play_entity_sound(
         &mut self,
         sound_ref: &SoundRef,
@@ -446,20 +550,24 @@ impl AudioEngine {
         seed: u64,
     ) -> Option<u64> {
         // Only a dispatched sound gets an end report to balance the count.
-        let id = self.play_positioned_sound(
-            sound_ref,
-            category,
-            target.pos,
-            volume,
-            pitch,
-            seed,
-            Some(target.id),
-        )?;
+        let id = self
+            .play_positioned_sound(
+                sound_ref,
+                category,
+                target.pos,
+                volume,
+                pitch,
+                seed,
+                Some(target.id),
+                false,
+                Attenuation::Linear,
+            )?
+            .id;
         *self.entity_sound_targets.entry(target.id).or_default() += 1;
         Some(id)
     }
 
-    /// The instance id if the sound resolved and was handed to the worker.
+    /// The instance if the sound resolved and was handed to the worker.
     #[allow(clippy::too_many_arguments)]
     fn play_positioned_sound(
         &self,
@@ -470,7 +578,9 @@ impl AudioEngine {
         pitch: f32,
         seed: u64,
         entity_id: Option<i32>,
-    ) -> Option<u64> {
+        looping: bool,
+        attenuation: Attenuation,
+    ) -> Option<PlayingSound> {
         let sound = self.resolve_sound(sound_ref, Some(seed))?;
         let instance_volume = volume * sound.entry_volume;
         #[cfg(feature = "test-harness")]
@@ -478,34 +588,38 @@ impl AudioEngine {
 
         // Vanilla notifies subtitle listeners before category-volume/distance
         // culling. The subtitle's own range uses the resolved sound's distance.
-        if self.subtitles_enabled
-            && let Some(key) = self.sounds.subtitle(sound_ref.event_name())
-            && let Ok(mut queue) = self.subtitle_events.lock()
-        {
-            queue.push(QueuedSubtitle {
-                key: key.to_string(),
-                pos,
-                range: instance_volume.max(1.0) * sound.attenuation_distance,
-            });
-        }
+        self.queue_subtitle(
+            sound_ref.event_name(),
+            pos,
+            attenuation_range(instance_volume, sound.attenuation_distance),
+        );
 
         let id = self.allocate_id();
         self.send(AudioCommand::Play(PlayCommand {
             id,
             sound_id: sound.sound_id,
-            path: sound.path,
+            content: sound.content,
             category: SoundCategory::from_index(category),
             volume: instance_volume,
             pitch: pitch * sound.entry_pitch,
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
             relative: false,
-            looping: false,
+            looping,
             stream: sound.stream,
-            attenuation_distance: Some(instance_volume.max(1.0) * sound.attenuation_distance),
+            attenuation_distance: (attenuation == Attenuation::Linear)
+                .then(|| attenuation_range(instance_volume, sound.attenuation_distance)),
             entity_id,
             report_completion: false,
         }));
-        self.command_tx.is_some().then_some(id)
+        self.command_tx.is_some().then(|| PlayingSound {
+            id,
+            event: sound_ref.event_name().to_owned(),
+            category: SoundCategory::from_index(category),
+            looping,
+            entry_volume: sound.entry_volume,
+            entry_pitch: sound.entry_pitch,
+            attenuation_distance: sound.attenuation_distance,
+        })
     }
 
     /// Notes a played sound for the harness, keeping the last 64, as vanilla's
@@ -542,7 +656,7 @@ impl AudioEngine {
         }
         self.send(AudioCommand::UpdateEntityPosition {
             entity_id,
-            position: [pos.x as f32, pos.y as f32, pos.z as f32],
+            position: source_position(pos),
         });
     }
 
@@ -642,7 +756,7 @@ impl AudioEngine {
         self.send(AudioCommand::Play(PlayCommand {
             id,
             sound_id: sound.sound_id,
-            path: sound.path,
+            content: sound.content,
             category: SoundCategory::Music,
             volume: sound.entry_volume,
             pitch: sound.entry_pitch,
@@ -664,18 +778,14 @@ impl AudioEngine {
 
     fn resolve_event(&self, event: &str, seed: Option<u64>) -> Option<ResolvedSound> {
         let variant = self.sounds.choose(event, seed)?;
-        Some(self.resolve_variant(event, variant))
-    }
-
-    fn resolve_variant(&self, event: &str, variant: SoundVariant) -> ResolvedSound {
-        ResolvedSound {
+        Some(ResolvedSound {
             sound_id: canonical_sound_id(event),
-            path: variant.path,
+            content: variant.content,
             entry_volume: variant.volume,
             entry_pitch: variant.pitch,
             stream: variant.stream,
             attenuation_distance: variant.attenuation_distance,
-        }
+        })
     }
 
     fn allocate_id(&self) -> u64 {
@@ -691,8 +801,25 @@ impl AudioEngine {
     }
 }
 
-impl Drop for AudioEngine {
-    fn drop(&mut self) {
+impl AudioEngine {
+    /// Starts the engine again from `resources`. The running worker stops
+    /// first: OpenAL's current context belongs to the process, so one made
+    /// current while the old worker still lived would be detached again
+    /// when that worker destroyed its own.
+    pub fn restart(
+        &mut self,
+        resources: &dyn ResourceManager,
+        volumes: [f32; SoundCategory::COUNT],
+    ) {
+        self.restart_with(|| Self::new(resources, volumes));
+    }
+
+    fn restart_with(&mut self, start: impl FnOnce() -> Self) {
+        self.shut_down();
+        *self = start();
+    }
+
+    fn shut_down(&mut self) {
         if let Some(tx) = self.command_tx.take() {
             let _ = tx.send(AudioCommand::Shutdown);
         }
@@ -704,12 +831,20 @@ impl Drop for AudioEngine {
     }
 }
 
+impl Drop for AudioEngine {
+    fn drop(&mut self) {
+        self.shut_down();
+    }
+}
+
 struct AudioWorker {
     context: Context,
     volumes: [f32; SoundCategory::COUNT],
     commands: Receiver<AudioCommand>,
     events: Sender<AudioEvent>,
-    static_buffers: HashMap<PathBuf, Rc<Buffer>>,
+    // Resource activation queues ReloadAssets before any play from the new
+    // view.
+    static_buffers: HashMap<ResourceId, Rc<Buffer>>,
     active: HashMap<u64, ActiveSound>,
 }
 
@@ -717,10 +852,17 @@ struct ActiveSound {
     source: Source,
     sound_id: String,
     category: SoundCategory,
-    base_gain: f32,
+    /// The instance's volume, before the category's.
+    volume: f32,
     entity_id: Option<i32>,
     report_completion: bool,
     kind: ActiveKind,
+}
+
+impl ActiveSound {
+    fn gain(&self, volumes: &[f32; SoundCategory::COUNT]) -> f32 {
+        source_gain(volumes, self.category, self.volume)
+    }
 }
 
 enum ActiveKind {
@@ -848,6 +990,25 @@ impl AudioWorker {
                     }
                 }
             }
+            AudioCommand::Update {
+                id,
+                volume,
+                pitch,
+                position,
+            } => {
+                if let Some(sound) = self.active.get_mut(&id) {
+                    sound.volume = volume;
+                    let gain = sound.gain(&self.volumes);
+                    let updated = sound
+                        .source
+                        .set_gain(gain)
+                        .and_then(|()| sound.source.set_pitch(clamped_source_pitch(pitch)))
+                        .and_then(|()| sound.source.set_position(position));
+                    if let Err(e) = updated {
+                        tracing::warn!("failed to update a ticking sound: {e}");
+                    }
+                }
+            }
             AudioCommand::StopEntity(entity_id) => {
                 let ids: Vec<u64> = self
                     .active
@@ -899,8 +1060,7 @@ impl AudioWorker {
     fn play(&mut self, play: PlayCommand) -> bool {
         // Frees the sources finished sounds still hold before the pool check.
         self.tick();
-        let base_gain = clamped_source_volume(play.volume);
-        let gain = category_gain(&self.volumes, play.category) * base_gain;
+        let gain = source_gain(&self.volumes, play.category, play.volume);
         if gain == 0.0 && play.category != SoundCategory::Music {
             return false;
         }
@@ -919,8 +1079,9 @@ impl AudioWorker {
         };
         if at_capacity {
             tracing::debug!(
-                "OpenAL source pool exhausted; dropping sound {}",
-                play.path.display()
+                "OpenAL source pool exhausted; dropping sound {} from {:?}",
+                play.content.id(),
+                play.content.origin()
             );
             return false;
         }
@@ -945,18 +1106,26 @@ impl AudioWorker {
         }
 
         let (source, kind) = if play.stream {
-            match self.start_stream(source, &play.path) {
+            match self.start_stream(source, &play.content) {
                 Ok((source, stream)) => (source, ActiveKind::Stream(stream)),
                 Err(e) => {
-                    tracing::warn!("failed to stream sound {}: {e}", play.path.display());
+                    tracing::warn!(
+                        "failed to stream sound {} from {:?}: {e}",
+                        play.content.id(),
+                        play.content.origin()
+                    );
                     return false;
                 }
             }
         } else {
-            let buffer = match self.static_buffer(&play.path) {
+            let buffer = match self.static_buffer(&play.content) {
                 Ok(buffer) => buffer,
                 Err(e) => {
-                    tracing::warn!("failed to decode sound {}: {e}", play.path.display());
+                    tracing::warn!(
+                        "failed to decode sound {} from {:?}: {e}",
+                        play.content.id(),
+                        play.content.origin()
+                    );
                     return false;
                 }
             };
@@ -977,7 +1146,7 @@ impl AudioWorker {
                 source,
                 sound_id: play.sound_id,
                 category: play.category,
-                base_gain,
+                volume: play.volume,
                 entity_id: play.entity_id,
                 report_completion: play.report_completion,
                 kind,
@@ -986,26 +1155,26 @@ impl AudioWorker {
         true
     }
 
-    fn static_buffer(&mut self, path: &Path) -> Result<Rc<Buffer>, String> {
-        if let Some(buffer) = self.static_buffers.get(path) {
+    fn static_buffer(&mut self, content: &ResourceContent) -> Result<Rc<Buffer>, String> {
+        if let Some(buffer) = self.static_buffers.get(content.id()) {
             return Ok(Rc::clone(buffer));
         }
-        let decoded = decode_all(path)?;
+        let decoded = decode_all(content)?;
         let buffer = Rc::new(
             self.context
                 .create_buffer(decoded.format, &decoded.samples)?,
         );
         self.static_buffers
-            .insert(path.to_path_buf(), Rc::clone(&buffer));
+            .insert(content.id().clone(), Rc::clone(&buffer));
         Ok(buffer)
     }
 
     fn start_stream(
         &self,
         source: Source,
-        path: &Path,
+        content: &ResourceContent,
     ) -> Result<(Source, StreamPlayback), String> {
-        let mut decoder = StreamDecoder::open(path)?;
+        let mut decoder = StreamDecoder::open(content)?;
         let mut queued = VecDeque::new();
         let mut finished_decoding = false;
         for _ in 0..4 {
@@ -1017,8 +1186,9 @@ impl AudioWorker {
                 }
                 Err(error) => {
                     if let Err(cleanup_error) = source.clear_queue(&mut queued) {
-                        // Releasing the source detaches any buffers OpenAL refused to unqueue.
-                        // Only then may the Rust Buffer owners drop and delete those native ids.
+                        // Releasing the source detaches any buffers OpenAL
+                        // refused to unqueue. Only then may the Rust Buffer
+                        // owners drop and delete those native ids.
                         drop(source);
                         drop(queued);
                         return Err(format!(
@@ -1044,7 +1214,7 @@ impl AudioWorker {
 
     fn refresh_gains(&mut self) {
         for sound in self.active.values() {
-            let gain = category_gain(&self.volumes, sound.category) * sound.base_gain;
+            let gain = sound.gain(&self.volumes);
             if let Err(e) = sound.source.set_gain(gain) {
                 tracing::warn!("failed to update OpenAL source gain: {e}");
             }
@@ -1176,6 +1346,22 @@ fn canonical_sound_id(sound_id: &str) -> String {
     }
 }
 
+/// A world position as OpenAL takes it.
+fn source_position(pos: Position) -> [f32; 3] {
+    [pos.x as f32, pos.y as f32, pos.z as f32]
+}
+
+/// `SoundEngine.calculateVolume`: an instance's volume, clamped, times its
+/// category's.
+fn source_gain(volumes: &[f32; SoundCategory::COUNT], category: SoundCategory, volume: f32) -> f32 {
+    category_gain(volumes, category) * clamped_source_volume(volume)
+}
+
+/// `Sound.getAttenuationDistance(volume)`: how far a sound is heard.
+fn attenuation_range(volume: f32, attenuation_distance: f32) -> f32 {
+    volume.max(1.0) * attenuation_distance
+}
+
 fn clamped_source_volume(volume: f32) -> f32 {
     volume.clamp(0.0, 1.0)
 }
@@ -1195,6 +1381,15 @@ fn category_gain(volumes: &[f32; SoundCategory::COUNT], category: SoundCategory)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_restart_stops_the_old_worker_before_starting_the_new_one() {
+        let (mut engine, _events, commands) = AudioEngine::for_test();
+        engine.restart_with(|| {
+            assert!(matches!(commands.try_recv(), Ok(AudioCommand::Shutdown)));
+            AudioEngine::silent()
+        });
+    }
 
     #[test]
     fn listener_vectors_match_vanilla_axes() {

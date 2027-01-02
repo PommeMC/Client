@@ -1,5 +1,5 @@
 //! Connection lifecycle packets (join, respawn, keep-alive, teleports, time),
-//! as vanilla 26.2 lays them out
+//! as vanilla 26.3 lays them out
 //! (`net/minecraft/network/protocol/{game,common}/Clientbound*Packet`).
 
 use crate::codec::{DecodeResult, Reader};
@@ -34,6 +34,11 @@ pub enum LifecyclePacket {
         clocks: Vec<(u32, ClockState)>,
     },
     SimulationDistance(u32),
+    TickingState {
+        tick_rate: f32,
+        frozen: bool,
+    },
+    TickingStep(i32),
 }
 
 /// `ClientboundLoginPacket`.
@@ -60,8 +65,7 @@ pub struct SpawnInfo {
     pub dimension_type: u32,
     pub dimension: String,
     pub seed: i64,
-    /// `GameType` ids; the previous one is `None` for -1
-    /// (`GameType.byNullableId`).
+    /// `GameType` ids.
     pub game_type: u8,
     pub previous_game_type: Option<u8>,
     pub is_debug: bool,
@@ -132,6 +136,15 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<LifecyclePacket>>
         },
         // ClientboundSetSimulationDistancePacket.java:18
         "set_simulation_distance" => |r| Ok(LifecyclePacket::SimulationDistance(r.varint()?)),
+        // ClientboundTickingStatePacket.java:10
+        "ticking_state" => |r| {
+            Ok(LifecyclePacket::TickingState {
+                tick_rate: r.f32()?,
+                frozen: r.bool()?,
+            })
+        },
+        // ClientboundTickingStepPacket.java:10
+        "ticking_step" => |r| Ok(LifecyclePacket::TickingStep(r.varint()? as i32)),
         _ => return None,
     };
     Some(read(r))
@@ -156,18 +169,16 @@ fn login(r: &mut Reader) -> DecodeResult<Login> {
     })
 }
 
-/// `CommonPlayerSpawnInfo(RegistryFriendlyByteBuf)`
-/// (CommonPlayerSpawnInfo.java:23).
+/// `CommonPlayerSpawnInfo.STREAM_CODEC` (CommonPlayerSpawnInfo.java:19). The
+/// previous game type is `ByteBufCodecs.OPTIONAL_VAR_INT`: 0 for none, else
+/// the id + 1.
 fn spawn_info(r: &mut Reader) -> DecodeResult<SpawnInfo> {
     Ok(SpawnInfo {
         dimension_type: r.varint()?,
         dimension: r.identifier()?.to_owned(),
         seed: r.i64()?,
-        game_type: r.u8()?,
-        previous_game_type: match r.i8()? {
-            -1 => None,
-            id => Some(id as u8),
-        },
+        game_type: r.varint()? as u8,
+        previous_game_type: r.varint()?.checked_sub(1).map(|id| id as u8),
         is_debug: r.bool()?,
         is_flat: r.bool()?,
         last_death: r.optional(|r| Ok((r.identifier()?.to_owned(), r.block_pos()?)))?,
@@ -180,13 +191,6 @@ fn spawn_info(r: &mut Reader) -> DecodeResult<SpawnInfo> {
 mod tests {
     use super::*;
 
-    fn decode(name: &str, bytes: &[u8]) -> LifecyclePacket {
-        let mut r = Reader::new(bytes);
-        let packet = read(name, &mut r).expect("a lifecycle packet").unwrap();
-        r.ensure_eof().unwrap();
-        packet
-    }
-
     #[test]
     fn other_packets_are_not_read() {
         assert!(read("block_update", &mut Reader::new(&[])).is_none());
@@ -196,12 +200,9 @@ mod tests {
     /// built (`CodecOracle.lifecycle`) to exactly its values.
     #[test]
     fn matches_vanilla_encoder() {
-        use crate::vanilla_fixtures::{case, registry_id};
+        use crate::vanilla_fixtures::{case, decoded, registry_id};
 
-        let vanilla = |name: &str| {
-            let packet = name.split('/').next().unwrap();
-            decode(packet, &case(name))
-        };
+        let vanilla = |name| decoded(name, read);
         let spawn = SpawnInfo {
             dimension_type: registry_id("dimension_type", "minecraft:overworld"),
             dimension: "minecraft:overworld".into(),
@@ -325,6 +326,17 @@ mod tests {
         assert_eq!(
             vanilla("set_simulation_distance/twelve"),
             LifecyclePacket::SimulationDistance(12)
+        );
+        assert_eq!(
+            vanilla("ticking_state/frozen"),
+            LifecyclePacket::TickingState {
+                tick_rate: 12.5,
+                frozen: true,
+            }
+        );
+        assert_eq!(
+            vanilla("ticking_step/five"),
+            LifecyclePacket::TickingStep(5)
         );
     }
 }

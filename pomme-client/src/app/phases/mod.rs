@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,18 +14,28 @@ use crate::renderer::pipelines::menu_overlay::MenuElement;
 use crate::singleplayer::World;
 use crate::ui::common;
 
+pub mod beacon_beam;
 pub mod connecting;
+pub mod display;
+pub mod end_crystal;
+pub mod end_portal;
+pub mod flame;
+pub mod guardian_beam;
 pub mod in_game;
 pub mod in_menu;
+pub mod leash;
+pub mod lightning;
+pub mod non_living;
 pub mod saving;
+pub mod spawner;
 
 pub struct Gfx {
-    // Renderer must be dropped before window, as it holds Vulkan resources that require the window
-    // surface to still be alive during cleanup. We do that manually in the `Drop` impl of this
-    // struct.
+    // Renderer must be dropped before window, as it holds Vulkan resources that
+    // require the window surface to still be alive during cleanup. We do that
+    // manually in the `Drop` impl of this struct.
     pub renderer: ManuallyDrop<Renderer>,
-    // Window does not require `ManuallyDrop` because it is dropped normally after the renderer by
-    // the compiler.
+    // Window does not require `ManuallyDrop` because it is dropped normally
+    // after the renderer by the compiler.
     pub window: Arc<Window>,
     pub last_frame: Instant,
     pub fps_counter: FpsCounter,
@@ -32,7 +43,8 @@ pub struct Gfx {
 
 impl Drop for Gfx {
     fn drop(&mut self) {
-        // SAFETY: called inside `drop`, so no code can access `renderer` after this.
+        // SAFETY: called inside `drop`, so no code can access `renderer` after
+        // this.
         unsafe {
             ManuallyDrop::drop(&mut self.renderer);
         }
@@ -63,10 +75,16 @@ impl Panorama {
     }
 }
 
+/// How far back the lows look.
+const LOWS_WINDOW_SECS: f32 = 2.0;
+
 pub struct FpsCounter {
     frame_count: u32,
     elapsed: f32,
     display_fps: u32,
+    window: VecDeque<f32>,
+    window_time: f32,
+    lows: (u32, u32),
 }
 
 impl FpsCounter {
@@ -75,23 +93,54 @@ impl FpsCounter {
             frame_count: 0,
             elapsed: 0.0,
             display_fps: 0,
+            window: VecDeque::new(),
+            window_time: 0.0,
+            lows: (0, 0),
         }
     }
 
-    pub const fn update(&mut self, dt: f32) {
+    pub fn update(&mut self, dt: f32) {
         self.frame_count += 1;
         self.elapsed += dt;
+        self.window.push_back(dt);
+        self.window_time += dt;
+        while self.window_time > LOWS_WINDOW_SECS && self.window.len() > 1 {
+            self.window_time -= self.window.pop_front().unwrap_or_default();
+        }
         if self.elapsed >= 1.0 {
             self.display_fps = self.frame_count;
             self.frame_count = 0;
             self.elapsed -= 1.0;
+            self.lows = self.compute_lows();
         }
+    }
+
+    fn compute_lows(&self) -> (u32, u32) {
+        let mut sorted: Vec<f32> = self.window.iter().copied().collect();
+        sorted.sort_by(f32::total_cmp);
+        let fps = |per| {
+            let secs = crate::util::slowest_mean(&sorted, per);
+            if secs > 0.0 {
+                (1.0 / secs).round() as u32
+            } else {
+                0
+            }
+        };
+        (fps(100), fps(1000))
     }
 
     #[inline]
     #[must_use]
     pub const fn display_fps(&self) -> u32 {
         self.display_fps
+    }
+
+    /// The frame rate of the slowest 1% and 0.1% of the last two seconds'
+    /// frames, updated with `display_fps`.
+    #[inline]
+    #[must_use]
+    pub const fn lows(&self) -> (u32, u32) {
+        self.lows
     }
 }
 
@@ -100,13 +149,33 @@ pub enum ConnectionPhase {
     /// Waiting on the integrated server. Singleplayer only.
     StartingWorld,
     Connecting,
+    /// Logged in and not yet in play; `world` when it began as
+    /// `StartingWorld`.
+    Configuring {
+        world: bool,
+    },
     Loading,
+}
+
+impl ConnectionPhase {
+    pub fn login_finished(&mut self) {
+        match self {
+            Self::StartingWorld => *self = Self::Configuring { world: true },
+            Self::Connecting => *self = Self::Configuring { world: false },
+            Self::Configuring { .. } | Self::Loading => {}
+        }
+    }
+
+    /// Login is done: vanilla's login listener titles a disconnect
+    /// `connect.failed`, its common listener `disconnect.lost`.
+    pub fn logged_in(&self) -> bool {
+        matches!(self, Self::Configuring { .. } | Self::Loading)
+    }
 }
 
 pub enum AppPhase {
     Setup {
         quick_play: Option<crate::app::QuickPlay>,
-        pending_skin_uuid: Option<uuid::Uuid>,
         /// The window and its renderer, once `resumed` has started loading
         /// them.
         loading: Option<Box<Loading>>,
@@ -237,4 +306,41 @@ pub fn draw_status(
     }
 
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_is_logged_in_from_configuration_on() {
+        use ConnectionPhase::*;
+        for (phase, logged_in) in [
+            (StartingWorld, false),
+            (Connecting, false),
+            (Configuring { world: false }, true),
+            (Configuring { world: true }, true),
+            (Loading, true),
+        ] {
+            assert_eq!(phase.logged_in(), logged_in);
+        }
+
+        let after_login = |mut phase: ConnectionPhase| {
+            phase.login_finished();
+            phase
+        };
+        assert!(after_login(Connecting) == Configuring { world: false });
+        assert!(after_login(StartingWorld) == Configuring { world: true });
+    }
+
+    #[test]
+    fn one_slow_frame_sets_both_lows() {
+        let mut counter = FpsCounter::new();
+        for _ in 0..99 {
+            counter.update(0.01);
+        }
+        counter.update(0.02);
+        assert_eq!(counter.display_fps(), 100);
+        assert_eq!(counter.lows(), (50, 50));
+    }
 }

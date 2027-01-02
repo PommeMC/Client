@@ -4,7 +4,8 @@
 
 use std::collections::HashMap;
 
-use azalea_block::BlockState;
+use pomme_block::BlockState;
+use pomme_protocol::registries::{ClientRegistry, RegistryTable, native_block_name};
 
 use super::{
     BEDROCK_LIGHT, BLOCK_DATA, BLOCK_TABLES, BlockStateData, FIRST_STATES, Fluid, FluidKind,
@@ -41,6 +42,20 @@ impl BlockStateTable {
     /// The version whose data files this table was built from.
     pub(crate) fn version(self) -> &'static str {
         BLOCK_DATA[self.slot].version
+    }
+
+    /// This table's name for the block its version calls `name`.
+    pub(crate) fn block_name(self, name: &str) -> &str {
+        let knows_old_name = || {
+            RegistryTable::for_protocol(BLOCK_DATA[self.slot].protocol)
+                .is_some_and(|table| table.id_of(ClientRegistry::Item, name).is_some())
+        };
+        let native = native_block_name(name);
+        if native != name && knows_old_name() {
+            native
+        } else {
+            name
+        }
     }
 
     /// Validates a wire-side state id in this selected table.
@@ -169,8 +184,8 @@ impl BlockStateTable {
 
     /// Unknown state ids use a solid, unlit fallback.
     pub(crate) fn block_state_data(self, state: BlockState) -> &'static BlockStateData {
-        static UNKNOWN: std::sync::LazyLock<BlockStateData> =
-            std::sync::LazyLock::new(|| BlockStateData {
+        static UNKNOWN: std::sync::LazyLock<BlockStateData> = std::sync::LazyLock::new(|| {
+            BlockStateData {
                 id: "unknown",
                 properties: PropMap::from_pairs(Vec::new()),
                 shape: None,
@@ -193,7 +208,10 @@ impl BlockStateTable {
                 light: BEDROCK_LIGHT,
                 push_reaction: PushReaction::Normal,
                 has_block_entity: false,
-            });
+                render: super::RenderProps::UNSET,
+            }
+            .with_render_props()
+        });
         self.table
             .get(u32::from(state) as usize)
             .unwrap_or(&UNKNOWN)

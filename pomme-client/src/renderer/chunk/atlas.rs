@@ -1,9 +1,12 @@
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::assets::{AssetId, AssetIndex};
+use crate::assets::AssetId;
+use crate::particle;
 use crate::renderer::{packing, rhi, util};
+use crate::resources::managers::ResourceManager;
+use crate::resources::{ResourceContent, ResourceId};
+use crate::world::block::FluidModel;
 use crate::world::block::model::TextureId;
 use crate::world::block::render_assets::{BlockRenderAssets, LoadProgress, LoadStage};
 
@@ -16,10 +19,9 @@ pub struct AtlasRegion {
     pub v_min: f32,
     pub u_max: f32,
     pub v_max: f32,
-    /// Exact level-0 content rectangle `(x, y, width, height)` in atlas texels.
-    /// The atlas is capped at 8192², so u16 is sufficient and avoids the
-    /// boundary rounding that motivated the old terrain inset.
-    pub pixel_rect: [u16; 4],
+    /// Exact level-0 content rectangle `(x, y, width, height)` in atlas texels,
+    /// which avoids the boundary rounding that motivated the old terrain inset.
+    pub pixel_rect: [u32; 4],
     /// Index into the atlas's sprite-rectangle buffer, which terrain vertices
     /// carry instead of the rectangle itself. Index 0 is the missing tile.
     pub sprite: u16,
@@ -33,7 +35,6 @@ pub struct AtlasRegion {
     pub translucent: bool,
 }
 
-#[cfg(test)]
 impl AtlasRegion {
     /// A one-texel, fully opaque sprite spanning the whole atlas.
     pub(crate) const UNIT: Self = Self {
@@ -111,6 +112,17 @@ impl AtlasUVMap {
         self.regions.contains_key(name)
     }
 
+    #[cfg(test)]
+    pub(crate) fn empty_for_tests() -> Self {
+        Self::new(
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            Vec::new(),
+            AtlasRegion::UNIT,
+        )
+    }
+
     pub fn missing_region(&self) -> AtlasRegion {
         self.missing
     }
@@ -144,14 +156,14 @@ fn uses_block_atlas_mip_chain(key: &str) -> bool {
         || path == "entity/enchantment/enchanting_table_book"
 }
 
-pub fn atlas_asset_path(key: &str) -> String {
+pub fn atlas_resource_id(key: &str) -> Option<ResourceId> {
     if key.contains(':') {
-        return AssetId::parse(key).asset_key("textures", ".png");
+        return AssetId::parse(key).resource_id("textures", ".png").ok();
     }
     if key.starts_with("item/") || key.starts_with("entity/") || key.starts_with("particle/") {
-        format!("minecraft/textures/{key}.png")
+        ResourceId::from_parts("minecraft", &format!("textures/{key}.png")).ok()
     } else {
-        format!("minecraft/textures/block/{key}.png")
+        ResourceId::from_parts("minecraft", &format!("textures/block/{key}.png")).ok()
     }
 }
 
@@ -177,7 +189,7 @@ const MISSING_TILE: u32 = 16;
 
 /// Maximum block-atlas mip level. Vanilla requests four levels and then lowers
 /// this globally when any stitched block-atlas sprite cannot support them.
-const MAX_MIP_LEVEL: u32 = 4;
+pub(crate) const MAX_MIP_LEVEL: u32 = 4;
 
 struct Source {
     name: String,
@@ -272,13 +284,10 @@ struct AnimatedSprite {
 impl AnimatedSprite {
     /// Vanilla `AnimationState.tick`.
     fn tick(&mut self) {
-        self.sub_frame += 1;
-        let (slot, time) = self.animation.frames[self.frame];
-        if self.sub_frame >= time {
-            self.frame = (self.frame + 1) % self.animation.frames.len();
-            self.sub_frame = 0;
-            self.dirty |= self.animation.frames[self.frame].0 != slot;
-        }
+        let frames = &self.animation.frames;
+        let (slot, _) = frames[self.frame];
+        advance_frame(frames, &mut self.frame, &mut self.sub_frame);
+        self.dirty |= frames[self.frame].0 != slot;
     }
 
     /// Vanilla `AnimationState.needsToDraw`.
@@ -305,6 +314,107 @@ impl AnimatedSprite {
         let progress = ((self.sub_frame as f32 / time as f32) * 1000.0) as i32 as f32 / 1000.0;
         mix_rgba8(current, next, progress, scratch);
         scratch
+    }
+}
+
+/// One tick through `(slot, ticks shown)` frames.
+fn advance_frame(frames: &[(usize, u32)], frame: &mut usize, sub_frame: &mut u32) {
+    *sub_frame += 1;
+    if *sub_frame >= frames[*frame].1 {
+        *frame = (*frame + 1) % frames.len();
+        *sub_frame = 0;
+    }
+}
+
+/// A block atlas sprite that a pipeline draws from textures of its own, one
+/// for each frame it plays.
+// TODO: `interpolate`d animations step instead of blending.
+pub(crate) struct MippedSprite {
+    /// A frame's width and height.
+    pub size: (u32, u32),
+    /// Each unique frame's levels, level 0 first.
+    pub frames: Vec<Vec<Vec<u8>>>,
+    pub playback: SpritePlayback,
+}
+
+impl MippedSprite {
+    /// `None` if the texture or its metadata is missing or invalid.
+    pub fn load(resources: &dyn ResourceManager, id: &ResourceId) -> Option<Self> {
+        let resource = resources.get_resource(id).ok()??;
+        let input = SpriteInput {
+            content: resource.content().clone(),
+            metadata: resource.metadata(),
+        };
+        let (data, width, height) = util::load_resource_png(&input.content)?;
+        let metadata = read_texture_metadata(&input)?;
+        let layout = animation_layout_from_metadata(metadata.animation.as_ref(), width, height)?;
+        let texture = metadata.texture.unwrap_or_default();
+        Some(Self::new(data, (width, height), &layout, &texture))
+    }
+
+    fn new(
+        data: Vec<u8>,
+        (width, height): (u32, u32),
+        layout: &AnimationLayout,
+        texture: &TextureMetadata,
+    ) -> Self {
+        let size = (layout.frame_width, layout.frame_height);
+        let mip_level = MAX_MIP_LEVEL.min(sprite_mip_level(size.0, size.1));
+        let frames = SpriteAnimation::new(&data, width, layout)
+            .map_or_else(|| vec![(0, 1)], |animation| animation.frames);
+        let mips = generate_rgba_mips(
+            data,
+            width,
+            height,
+            mip_level,
+            texture.mipmap_strategy,
+            texture.alpha_cutoff_bias,
+        );
+        Self {
+            size,
+            frames: layout
+                .unique_frames
+                .iter()
+                .map(|&frame| frame_levels(&mips, width, layout, frame))
+                .collect(),
+            playback: SpritePlayback {
+                frames,
+                ..SpritePlayback::still()
+            },
+        }
+    }
+}
+
+/// Where a [`MippedSprite`] is in its frames.
+pub(crate) struct SpritePlayback {
+    /// `(slot in the unique frames, ticks shown)` in play order.
+    frames: Vec<(usize, u32)>,
+    frame: usize,
+    sub_frame: u32,
+}
+
+impl SpritePlayback {
+    /// A sprite with a single frame.
+    pub fn still() -> Self {
+        Self {
+            frames: vec![(0, 1)],
+            frame: 0,
+            sub_frame: 0,
+        }
+    }
+
+    pub fn tick(&mut self) {
+        advance_frame(&self.frames, &mut self.frame, &mut self.sub_frame);
+    }
+
+    pub fn hold(&mut self) {
+        self.frame = 0;
+        self.sub_frame = 0;
+    }
+
+    /// The shown frame's place in the unique frames.
+    pub fn slot(&self) -> usize {
+        self.frames[self.frame].0
     }
 }
 
@@ -343,7 +453,7 @@ enum MipmapStrategy {
     DarkCutout,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Default, serde::Deserialize)]
 struct TextureMetadata {
     #[serde(default)]
     mipmap_strategy: MipmapStrategy,
@@ -417,12 +527,11 @@ fn static_animation_layout(width: u32, height: u32) -> AnimationLayout {
     }
 }
 
-fn read_texture_metadata(metadata_path: Option<&Path>) -> Option<TextureMetadataFile> {
-    let Some(metadata_path) = metadata_path else {
+fn read_texture_metadata(resource: &SpriteInput) -> Option<TextureMetadataFile> {
+    let Some(metadata) = resource.metadata.as_ref() else {
         return Some(TextureMetadataFile::default());
     };
-    let json = std::fs::read_to_string(metadata_path).ok()?;
-    serde_json::from_str(&json).ok()
+    serde_json::from_reader(metadata.open().ok()?).ok()
 }
 
 fn animation_layout_from_metadata(
@@ -524,8 +633,7 @@ fn extract_frame_rgba(
     let frame_y = frame / layout.frames_per_row;
     let row_bytes = full_width as usize * 4;
     let frame_row_bytes = layout.frame_width as usize * 4;
-    let mut output =
-        Vec::with_capacity(layout.frame_width as usize * layout.frame_height as usize * 4);
+    let mut output = Vec::with_capacity(util::rgba_len(layout.frame_width, layout.frame_height));
     for y in 0..layout.frame_height {
         let source_y = frame_y * layout.frame_height + y;
         let start = source_y as usize * row_bytes + frame_x as usize * frame_row_bytes;
@@ -588,50 +696,43 @@ fn sprite_alpha_mask_from_rgba(
     }
 }
 
-fn resolve_texture_resource(
-    asset_key: &str,
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-) -> (PathBuf, Option<PathBuf>) {
-    if let Some((path, metadata)) =
-        packs.and_then(|packs| packs.resolve_asset_with_metadata(asset_key))
-    {
-        return (path, metadata);
-    }
-
-    let path = asset_index
-        .as_ref()
-        .and_then(|index| index.resolve(asset_key))
-        .unwrap_or_else(|| jar_assets_dir.join(asset_key));
-    let metadata_key = format!("{asset_key}.mcmeta");
-    let metadata = packs
-        .and_then(|packs| packs.resolve_asset(&metadata_key))
-        .or_else(|| {
-            asset_index
-                .as_ref()
-                .and_then(|index| index.resolve(&metadata_key))
-        })
-        .or_else(|| {
-            let path = jar_assets_dir.join(&metadata_key);
-            path.exists().then_some(path)
-        });
-    (path, metadata)
+/// Selected on the application thread; only source-pinned factories cross to
+/// the atlas workers, including metadata from the same winning resource floor.
+pub(crate) struct AtlasInputs {
+    sprites: HashMap<ResourceId, SpriteInput>,
 }
 
-fn load_source(
-    name: &str,
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    packs: Option<&crate::resource_pack::ResourcePackManager>,
-    retain_alpha_mask: bool,
-) -> Source {
-    let asset_key = atlas_asset_path(name);
-    let (file_path, metadata_path) =
-        resolve_texture_resource(&asset_key, jar_assets_dir, asset_index, packs);
-    match util::load_png(&file_path) {
+struct SpriteInput {
+    content: ResourceContent,
+    metadata: Option<ResourceContent>,
+}
+
+impl AtlasInputs {
+    pub(crate) fn prepare(resources: &dyn ResourceManager) -> std::io::Result<Self> {
+        let sprites = resources
+            .list_resources("textures", &|id| id.path().ends_with(".png"))?
+            .into_iter()
+            .map(|(id, resource)| {
+                let selected = SpriteInput {
+                    content: resource.content().clone(),
+                    metadata: resource.metadata(),
+                };
+                (id, selected)
+            })
+            .collect();
+        Ok(Self { sprites })
+    }
+}
+
+fn load_source(name: &str, inputs: &AtlasInputs, retain_alpha_mask: bool) -> Source {
+    let resource = atlas_resource_id(name).and_then(|id| inputs.sprites.get(&id));
+    let Some(resource) = resource else {
+        tracing::warn!("Missing texture: {name}");
+        return Source::empty(name);
+    };
+    match util::load_resource_png(&resource.content) {
         Some((data, width, height)) => {
-            let Some(metadata) = read_texture_metadata(metadata_path.as_deref()) else {
+            let Some(metadata) = read_texture_metadata(resource) else {
                 tracing::warn!("Invalid texture metadata: {name}");
                 return Source::empty(name);
             };
@@ -684,7 +785,8 @@ pub(crate) fn atlas_texture_names(
     let texture_names = render_assets
         .texture_names()
         .chain(generated_item_textures.iter().copied())
-        .chain(crate::particle::END_ROD_SPRITES)
+        .chain(particle::atlas_sprites())
+        .chain(FluidModel::sprites())
         .collect();
     (texture_names, generated_item_textures)
 }
@@ -702,26 +804,7 @@ pub(crate) struct AtlasCpu {
 }
 
 impl TextureAtlas {
-    pub fn build(
-        device: &rhi::backend::Device,
-        jar_assets_dir: &Path,
-        asset_index: &Option<AssetIndex>,
-        texture_names: &HashSet<&str>,
-        generated_item_textures: &HashSet<&str>,
-        packs: Option<&crate::resource_pack::ResourcePackManager>,
-    ) -> Result<Self, String> {
-        let cpu = Self::build_cpu(
-            jar_assets_dir,
-            asset_index,
-            texture_names,
-            generated_item_textures,
-            packs,
-            None,
-        );
-        Self::upload(device, cpu)
-    }
-
-    /// The GPU half of [`Self::build`], from [`Self::build_cpu`]'s output.
+    /// Uploads [`Self::build_cpu`]'s output.
     pub fn upload(device: &rhi::backend::Device, cpu: AtlasCpu) -> Result<Self, String> {
         let AtlasCpu {
             uv_map,
@@ -740,7 +823,7 @@ impl TextureAtlas {
             rhi::BufferUsages::STORAGE,
         )?;
 
-        let staging_pixels = build_mip_chain(
+        let levels = build_mip_chain(
             atlas_pixels,
             atlas_size,
             mip_level,
@@ -757,24 +840,20 @@ impl TextureAtlas {
                 ..util::sampled_texture_desc("atlas_image", atlas_size, atlas_size)
             },
         )?;
-        let staging_buffer = rhi::backend::Buffer::try_with_data(
-            device,
-            "atlas_staging",
-            &staging_pixels,
-            rhi::BufferUsages::COPY_SRC,
-        )?;
-
-        let uploaded = util::upload_image_mipmapped(
-            device,
-            staging_buffer.handle(),
-            staging_pixels.len() as u64,
-            texture.handle(),
-            atlas_size,
-            atlas_size,
-            mip_levels,
-        );
-        staging_buffer.destroy(device);
-        uploaded?;
+        // One staging buffer per level: level 0 alone is what the device
+        // limit sized to fit one allocation.
+        for (level, pixels) in (0..).zip(levels) {
+            let size = atlas_size >> level;
+            util::try_upload_image_level(
+                device,
+                texture.handle(),
+                level,
+                &pixels,
+                size,
+                size,
+                "atlas_staging",
+            )?;
+        }
 
         let sampler = rhi::backend::try_create_sampler(
             device,
@@ -922,23 +1001,15 @@ impl TextureAtlas {
     /// The CPU half of [`Self::build`]: loads and packs every sprite into the
     /// level-0 atlas pixels and UV map, with no GPU work.
     pub(crate) fn build_cpu(
-        jar_assets_dir: &Path,
-        asset_index: &Option<AssetIndex>,
+        inputs: &AtlasInputs,
         texture_names: &HashSet<&str>,
         generated_item_textures: &HashSet<&str>,
-        packs: Option<&crate::resource_pack::ResourcePackManager>,
         progress: Option<&LoadProgress>,
     ) -> AtlasCpu {
         let names: Vec<&str> = texture_names.iter().copied().collect();
         LoadProgress::begin_stage(progress, LoadStage::Textures, names.len());
         let mut sources: Vec<Source> = crate::util::parallel_map(&names, |&name| {
-            let source = load_source(
-                name,
-                jar_assets_dir,
-                asset_index,
-                packs,
-                generated_item_textures.contains(name),
-            );
+            let source = load_source(name, inputs, generated_item_textures.contains(name));
             LoadProgress::step(progress);
             source
         });
@@ -966,12 +1037,10 @@ impl TextureAtlas {
             .chain(packed_sources.iter().map(|&(s, pad)| cell(s.w, s.h, pad)))
             .collect();
 
-        const MAX_ATLAS_SIZE: u32 = 8192;
-        let (atlas_size, packed, all_fit) = packing::fit_atlas_size(&sizes, 0, MAX_ATLAS_SIZE);
+        let max_size = util::max_texture_size();
+        let (atlas_size, packed, all_fit) = packing::fit_atlas_size(&sizes, 0, max_size);
         if !all_fit {
-            tracing::warn!(
-                "Atlas at {MAX_ATLAS_SIZE} cap; oversize sources fall back to missing tile"
-            );
+            tracing::warn!("Atlas at {max_size} cap; oversize sources fall back to missing tile");
         }
         let inset = |cell: Option<(u32, u32)>, pad| cell.map(|(x, y)| (x + pad, y + pad));
         // Only an atlas already past its cap loses the missing tile; it then
@@ -985,7 +1054,7 @@ impl TextureAtlas {
             .map(|(&(s, pad), &placement)| (s.name.clone(), inset(placement, pad)))
             .collect();
 
-        let mut atlas_pixels = vec![0u8; (atlas_size * atlas_size * 4) as usize];
+        let mut atlas_pixels = vec![0u8; util::rgba_len(atlas_size, atlas_size)];
         copy_rect_rgba(
             &missing_tile_rgba(),
             MISSING_TILE,
@@ -999,7 +1068,7 @@ impl TextureAtlas {
         let mut regions = HashMap::new();
         let mut sprite_alpha_masks = HashMap::new();
         let mut sprite_pixels = HashMap::new();
-        let mut rects = vec![missing_region.pixel_rect.map(u32::from)];
+        let mut rects = vec![missing_region.pixel_rect];
         for src in &sources {
             match placements.get(src.name.as_str()) {
                 Some(Some((cx, cy))) => {
@@ -1012,7 +1081,7 @@ impl TextureAtlas {
                         .expect("the atlas holds fewer than 8192 sprites");
                     region.opaque = src.opaque;
                     region.translucent = src.translucent;
-                    rects.push(region.pixel_rect.map(u32::from));
+                    rects.push(region.pixel_rect);
                     copy_rect_rgba(
                         &src.data,
                         src.w,
@@ -1026,7 +1095,7 @@ impl TextureAtlas {
                         sprite_alpha_masks.insert(src.name.clone(), mask.clone());
                     }
                     if let Some(mip) = &src.mip_source {
-                        let texels = (src.w * src.h * 4) as usize;
+                        let texels = util::rgba_len(src.w, src.h);
                         sprite_pixels.insert(
                             src.name.clone(),
                             SpritePixels {
@@ -1082,8 +1151,13 @@ fn effective_mip_level(sources: &[Source]) -> u32 {
         .iter()
         .filter(|source| !source.data.is_empty() && source.mip_source.is_some())
         .fold(MAX_MIP_LEVEL, |level, source| {
-            level.min(source.w.trailing_zeros().min(source.h.trailing_zeros()))
+            level.min(sprite_mip_level(source.w, source.h))
         })
+}
+
+/// The deepest level a `width` by `height` sprite halves evenly to.
+fn sprite_mip_level(width: u32, height: u32) -> u32 {
+    width.trailing_zeros().min(height.trailing_zeros())
 }
 
 fn build_mip_chain(
@@ -1093,13 +1167,13 @@ fn build_mip_chain(
     sources: &mut [Source],
     placements: &HashMap<String, Option<(u32, u32)>>,
     missing: (u32, u32),
-) -> Vec<u8> {
+) -> Vec<Vec<u8>> {
     let pad = sprite_padding(mip_level, true);
     let mut levels = Vec::with_capacity((mip_level + 1) as usize);
     levels.push(atlas_pixels);
     for level in 1..=mip_level {
         let size = atlas_size >> level;
-        levels.push(vec![0; (size * size * 4) as usize]);
+        levels.push(vec![0; util::rgba_len(size, size)]);
     }
 
     let missing_mips = generate_rgba_mips(
@@ -1138,19 +1212,7 @@ fn build_mip_chain(
             mip_source.strategy,
             mip_source.alpha_cutoff_bias,
         );
-        let frame_levels = |frame| -> Vec<Vec<u8>> {
-            (0..=mip_level)
-                .map(|level| {
-                    extract_frame_rgba_at_mip(
-                        &full_mips[level as usize],
-                        mip_source.full_width >> level,
-                        layout,
-                        frame,
-                        level,
-                    )
-                })
-                .collect()
-        };
+        let frame_levels = |frame| frame_levels(&full_mips, mip_source.full_width, layout, frame);
         if let Some(animation) = &mut source.animation {
             animation.pixels = layout
                 .unique_frames
@@ -1175,7 +1237,23 @@ fn build_mip_chain(
         }
     }
 
-    levels.concat()
+    levels
+}
+
+/// `frame`'s levels, cut from the mips of its whole strip.
+fn frame_levels(
+    full_mips: &[Vec<u8>],
+    full_width: u32,
+    layout: &AnimationLayout,
+    frame: u32,
+) -> Vec<Vec<u8>> {
+    full_mips
+        .iter()
+        .zip(0..)
+        .map(|(mip, level)| {
+            extract_frame_rgba_at_mip(mip, full_width >> level, layout, frame, level)
+        })
+        .collect()
 }
 
 fn extract_frame_rgba_at_mip(
@@ -1207,11 +1285,10 @@ fn extract_rect_rgba(
     width: u32,
     height: u32,
 ) -> Vec<u8> {
-    let row_bytes = full_width as usize * 4;
     let copy_bytes = width as usize * 4;
-    let mut output = Vec::with_capacity(width as usize * height as usize * 4);
+    let mut output = Vec::with_capacity(util::rgba_len(width, height));
     for row in y..y + height {
-        let start = row as usize * row_bytes + x as usize * 4;
+        let start = util::rgba_offset(x, row, full_width);
         output.extend_from_slice(&data[start..start + copy_bytes]);
     }
     output
@@ -1234,7 +1311,7 @@ fn copy_rect_rgba(
     for row in 0..height + 2 * pad {
         let src_row = row.saturating_sub(pad).min(height - 1) as usize;
         let src = &source[src_row * row_bytes..][..row_bytes];
-        let dst = (((y + row - pad) * destination_width + x - pad) * 4) as usize;
+        let dst = util::rgba_offset(x - pad, y + row - pad, destination_width);
         let (left, rest) = destination[dst..][..row_bytes + 2 * pad_bytes].split_at_mut(pad_bytes);
         let (middle, right) = rest.split_at_mut(row_bytes);
         middle.copy_from_slice(src);
@@ -1250,7 +1327,7 @@ fn copy_rect_rgba(
 /// `source` with a `pad` texel edge-repeating border, as its own image.
 fn padded_rgba(source: &[u8], width: u32, height: u32, pad: u32) -> Vec<u8> {
     let padded_width = width + 2 * pad;
-    let mut out = vec![0; (padded_width * (height + 2 * pad) * 4) as usize];
+    let mut out = vec![0; util::rgba_len(padded_width, height + 2 * pad)];
     copy_rect_rgba(
         source,
         width,
@@ -1329,12 +1406,12 @@ fn generate_rgba_mips(
         let next_width = current_width >> 1;
         let next_height = current_height >> 1;
         let previous = levels.last().unwrap();
-        let mut next = vec![0; (next_width * next_height * 4) as usize];
+        let mut next = vec![0; util::rgba_len(next_width, next_height)];
         for y in 0..next_height {
             for x in 0..next_width {
                 let mut pixels = [[0u8; 4]; 4];
                 for (index, (ox, oy)) in [(0, 0), (1, 0), (0, 1), (1, 1)].into_iter().enumerate() {
-                    let src = (((y * 2 + oy) * current_width + x * 2 + ox) * 4) as usize;
+                    let src = util::rgba_offset(x * 2 + ox, y * 2 + oy, current_width);
                     pixels[index].copy_from_slice(&previous[src..src + 4]);
                 }
                 let color = if strategy == MipmapStrategy::DarkCutout {
@@ -1342,7 +1419,7 @@ fn generate_rgba_mips(
                 } else {
                     mean_linear(pixels)
                 };
-                let dst = ((y * next_width + x) * 4) as usize;
+                let dst = util::rgba_offset(x, y, next_width);
                 next[dst..dst + 4].copy_from_slice(&color);
             }
         }
@@ -1440,7 +1517,7 @@ fn alpha_test_coverage(
     for y in 0..height - 1 {
         for x in 0..width - 1 {
             let alpha_at = |px: u32, py: u32| {
-                let index = ((py * width + px) * 4 + 3) as usize;
+                let index = util::rgba_offset(px, py, width) + 3;
                 (f32::from(data[index]) / 255.0 * alpha_scale).clamp(0.0, 1.0)
             };
             let a00 = alpha_at(x, y);
@@ -1550,7 +1627,7 @@ fn fill_transparent_rgb_with_dark_color(data: &mut [u8], width: u32, height: u32
     let mut min_brightness = u32::MAX;
     for x in 0..width {
         for y in 0..height {
-            let index = ((y * width + x) * 4) as usize;
+            let index = util::rgba_offset(x, y, width);
             let pixel = &data[index..index + 4];
             if pixel[3] == 0 {
                 continue;
@@ -1588,9 +1665,9 @@ fn pixel_region(x: u32, y: u32, w: u32, h: u32, atlas_size: u32) -> AtlasRegion 
         v_min,
         u_max,
         v_max,
-        pixel_rect: [x as u16, y as u16, w as u16, h as u16],
-        // Filled in by the caller from the sprite's texels; the missing tile is a
-        // solid checker at index 0, so these are its values.
+        pixel_rect: [x, y, w, h],
+        // Filled in by the caller from the sprite's texels; the missing tile is
+        // a solid checker at index 0, so these are its values.
         sprite: 0,
         opaque: true,
         translucent: false,
@@ -1701,9 +1778,10 @@ mod tests {
             (16, 16),
         );
 
-        let mut offset = 0;
-        for level in 0..=MAX_MIP_LEVEL {
+        assert_eq!(chain.len(), (MAX_MIP_LEVEL + 1) as usize);
+        for (level, pixels) in (0..).zip(&chain) {
             let size = SIZE >> level;
+            assert_eq!(pixels.len(), (size * size * 4) as usize);
             let level_pad = pad >> level;
             for (source, color) in sources.iter().zip([[255u8, 0, 0, 255], [0, 0, 255, 255]]) {
                 let (x, y) = placements[&source.name].unwrap();
@@ -1714,14 +1792,12 @@ mod tests {
                 );
                 for py in dy..dy + height {
                     for px in dx..dx + width {
-                        let i = offset + ((py * size + px) * 4) as usize;
-                        assert_eq!(&chain[i..i + 4], &color, "level {level} at ({px}, {py})");
+                        let i = ((py * size + px) * 4) as usize;
+                        assert_eq!(&pixels[i..i + 4], &color, "level {level} at ({px}, {py})");
                     }
                 }
             }
-            offset += (size * size * 4) as usize;
         }
-        assert_eq!(offset, chain.len());
     }
 
     #[test]
@@ -1850,7 +1926,7 @@ mod tests {
             &placements,
             (40, 40),
         );
-        let level_one = &chain[(SIZE * SIZE * 4) as usize..];
+        let level_one = &chain[1];
         let level_one_size = SIZE >> 1;
         let expected = mean_linear([[17, 34, 51, 255]; 4]);
         for y in 8..17 {
@@ -2058,6 +2134,43 @@ mod tests {
     }
 
     #[test]
+    fn a_mipped_sprite_plays_its_metadata_frames() {
+        let metadata: AnimationMetadata =
+            serde_json::from_str(r#"{"height":4,"frametime":3,"frames":[1,{"index":0,"time":1}]}"#)
+                .unwrap();
+        let layout = animation_layout_from_metadata(Some(&metadata), 8, 8).unwrap();
+        let strip = [[255, 0, 0, 255].repeat(32), [0, 0, 255, 255].repeat(32)].concat();
+        let mut sprite = MippedSprite::new(strip, (8, 8), &layout, &TextureMetadata::default());
+        assert_eq!(sprite.size, (8, 4));
+        assert_eq!(sprite.frames[0][0], [0, 0, 255, 255].repeat(32));
+        assert_eq!(sprite.frames[0][2], [0, 0, 255, 255].repeat(2));
+        assert_eq!(sprite.frames[1].len(), 3);
+        let shown: Vec<_> = (0..5)
+            .map(|_| {
+                let slot = sprite.playback.slot();
+                sprite.playback.tick();
+                slot
+            })
+            .collect();
+        assert_eq!(shown, [0, 0, 0, 1, 0]);
+        sprite.playback.tick();
+        sprite.playback.tick();
+        sprite.playback.hold();
+        assert_eq!(sprite.playback.slot(), 0);
+    }
+
+    #[test]
+    fn a_still_sprite_mips_to_its_smaller_side() {
+        let sprite = MippedSprite::new(
+            vec![255; util::rgba_len(32, 16)],
+            (32, 16),
+            &static_animation_layout(32, 16),
+            &TextureMetadata::default(),
+        );
+        assert_eq!((sprite.frames.len(), sprite.frames[0].len()), (1, 5));
+    }
+
+    #[test]
     fn explicit_animation_initial_display_uses_first_listed_frame() {
         let metadata = AnimationMetadata {
             width: Some(2),
@@ -2169,7 +2282,7 @@ mod tests {
     #[test]
     fn generated_sprite_uses_same_resource_pack_source_as_atlas() {
         let root = test_temp_dir("item_pack_source");
-        let jar_assets = root.join("jar");
+        let jar_assets = root.join("jar/assets");
         let instance = root.join("instance");
         let base_dir = jar_assets.join("minecraft/textures/item");
         let pack_dir = instance.join("resourcepacks/test_pack/assets/minecraft/textures/item");
@@ -2198,9 +2311,12 @@ mod tests {
         replacement.put_pixel(1, 3, image::Rgba([255, 255, 255, 255]));
         replacement.save(&pack_path).unwrap();
 
-        let mut packs = crate::resource_pack::ResourcePackManager::new(&instance);
-        packs.enable_local_pack("test_pack");
-        let source = load_source("item/cocoa_beans", &jar_assets, &None, Some(&packs), true);
+        let resources = crate::test_util::test_resources(&[
+            root.join("jar"),
+            instance.join("resourcepacks/test_pack"),
+        ]);
+        let inputs = AtlasInputs::prepare(&resources).unwrap();
+        let source = load_source("item/cocoa_beans", &inputs, true);
         let mask = source.alpha_mask.as_ref().unwrap();
         assert_eq!((source.w, source.h), (2, 4));
         assert!(!mask.is_opaque_in_any_frame(0, 0));
@@ -2213,12 +2329,12 @@ mod tests {
     #[test]
     fn cross_namespace_texture_keys_resolve_without_minecraft_rewrite() {
         assert_eq!(
-            atlas_asset_path("other:block/custom"),
-            "other/textures/block/custom.png"
+            atlas_resource_id("other:block/custom").unwrap(),
+            ResourceId::new("other:textures/block/custom.png").unwrap()
         );
         assert_eq!(
-            atlas_asset_path("other:item/custom"),
-            "other/textures/item/custom.png"
+            atlas_resource_id("other:item/custom").unwrap(),
+            ResourceId::new("other:textures/item/custom.png").unwrap()
         );
         assert!(!uses_block_atlas_mip_chain("item/cocoa_beans"));
         assert!(!uses_block_atlas_mip_chain("particle/glitter_0"));

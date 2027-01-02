@@ -24,6 +24,16 @@ impl BlockPos {
         )
     }
 
+    /// Vanilla `Vec3.atLowerCornerOf`.
+    pub fn corner(self) -> glam::DVec3 {
+        glam::DVec3::new(self.x as f64, self.y as f64, self.z as f64)
+    }
+
+    /// Vanilla `Vec3.atCenterOf`.
+    pub fn center(self) -> glam::DVec3 {
+        self.corner() + 0.5
+    }
+
     /// Vanilla `BlockPos.relative`: the neighbour one step towards
     /// `direction`.
     pub fn relative(self, direction: Direction) -> Self {
@@ -50,11 +60,9 @@ impl ChunkPos {
     }
 }
 
-// TODO: drop this once the serverbound packets carrying positions are
-// pomme-encoded.
-impl From<BlockPos> for azalea_core::position::BlockPos {
+impl From<BlockPos> for (i32, i32, i32) {
     fn from(pos: BlockPos) -> Self {
-        Self::new(pos.x, pos.y, pos.z)
+        (pos.x, pos.y, pos.z)
     }
 }
 

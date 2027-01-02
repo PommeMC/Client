@@ -5,6 +5,7 @@ use winit::window::Window;
 
 use super::pipelines::menu_overlay::MenuOverlayPipeline;
 use super::{RendererError, rhi};
+use crate::resources::ResourceManager;
 use crate::ui::font::FontSources;
 
 const PARTS_TAKEN: &str = "boot screen parts are taken only by `into_parts`";
@@ -25,11 +26,11 @@ pub(super) struct BootParts {
 impl BootScreen {
     pub fn new(
         window: &Window,
+        resources: &dyn ResourceManager,
         font_sources: FontSources<'_>,
-        bedrock_ui_dir: Option<&std::path::Path>,
         vsync: bool,
     ) -> Result<Self, RendererError> {
-        let (ctx, swapchain, frames, menu) = bring_up(window, font_sources, bedrock_ui_dir, vsync)?;
+        let (ctx, swapchain, frames, menu) = bring_up(window, resources, font_sources, vsync)?;
         Ok(Self {
             parts: Some(BootParts {
                 ctx,
@@ -90,8 +91,8 @@ impl BootScreen {
 /// window then shown.
 pub(super) fn bring_up(
     window: &Window,
+    resources: &dyn ResourceManager,
     font_sources: FontSources<'_>,
-    bedrock_ui_dir: Option<&std::path::Path>,
     vsync: bool,
 ) -> Result<
     (
@@ -103,6 +104,10 @@ pub(super) fn bring_up(
     RendererError,
 > {
     let ctx = rhi::backend::Context::new(window)?;
+    super::util::set_max_texture_size(
+        ctx.device
+            .max_texture_size_for(rhi::TextureFormat::Rgba8Unorm),
+    );
     let size = window.inner_size();
     let swapchain =
         rhi::backend::Swapchain::new(&ctx, size.width.max(1), size.height.max(1), vsync)?;
@@ -111,8 +116,8 @@ pub(super) fn bring_up(
     let menu = MenuOverlayPipeline::new(
         &ctx.device,
         swapchain.targets(),
+        resources,
         font_sources,
-        bedrock_ui_dir,
         font_layer_limit,
     )
     .map_err(RendererError::Font)?;

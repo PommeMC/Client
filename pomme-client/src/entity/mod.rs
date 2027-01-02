@@ -1,21 +1,45 @@
+pub mod boat;
+pub mod body_rotation;
+pub mod breeze;
 pub mod components;
+pub mod creaking;
 pub mod dimensions;
+pub mod display;
+pub mod elytra;
+pub mod ender_dragon;
 pub mod glowing;
+pub mod guardian;
+pub mod illusioner;
+pub mod leash;
 pub mod light;
+pub mod minecart;
+pub mod minecart_lerp;
+pub mod non_living;
+pub mod ravager;
 pub mod shadow;
+pub mod shulker;
+pub mod vehicle;
 pub mod villager;
+pub mod warden;
+pub mod wither;
 
 use std::collections::HashMap;
 
-use azalea_inventory::ItemStack;
-use azalea_inventory::components::EquipmentSlot;
-use azalea_registry::builtin::EntityKind;
 use dimensions::EntityDimensions;
 use glam::DVec3;
+use pomme_item::ItemStack;
+use pomme_item::components::{EquipmentSlot, nbt_int};
+use pomme_item::hash::Names;
+use pomme_registry::Identifier;
+use pomme_registry::builtin::{EntityKind, ItemKind};
+use simdnbt::owned::NbtCompound;
 
 use crate::attribute::AttributeMap;
 use crate::entity::components::{LookDirection, Position};
 use crate::entity::villager::{VillagerKind, VillagerProfession};
+use crate::net::handler::named_variant_index;
+use crate::net::item_codec::SessionNames;
+use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::physics::block_shape::CollisionContext;
 use crate::physics::collision::resolve_collision;
@@ -59,6 +83,74 @@ pub enum MetaValue {
     Byte(u8),
     Float(f32),
     Long(i64),
+    /// An armor stand pose, degrees.
+    Rotations([f32; 3]),
+    /// `Direction.get3DDataValue`.
+    Direction(u32),
+    OptionalUnsignedInt(Option<u32>),
+    /// A state id in the connection's version.
+    BlockState(u32),
+    OptionalBlockState(Option<u32>),
+    OptionalBlockPos(Option<BlockPos>),
+    Vector3([f32; 3]),
+    /// x, y, z, w.
+    Quaternion([f32; 4]),
+}
+
+/// `ArmorStand`'s synced client flags and poses, and its last hit.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ArmorStandState {
+    /// `DATA_CLIENT_FLAGS`: 0x01 small, 0x04 arms, 0x08 no base plate,
+    /// 0x10 marker.
+    // TODO: a marker's render types (`ArmorStandRenderer.getRenderType`:
+    // no outline, nothing while invisible) and its brightest-block light
+    // probe.
+    pub flags: u8,
+    /// Head, body, left arm, right arm, left leg, right leg, in degrees.
+    pub poses: [[f32; 3]; 6],
+    /// `ArmorStand.lastHit`, the game time of the last wobble.
+    pub last_hit: i64,
+}
+
+impl Default for ArmorStandState {
+    fn default() -> Self {
+        Self {
+            flags: 0,
+            // `DEFAULT_*_POSE`.
+            poses: [
+                [0.0, 0.0, 0.0],
+                [0.0, 0.0, 0.0],
+                [-10.0, 0.0, -10.0],
+                [-15.0, 0.0, 10.0],
+                [-1.0, 0.0, -1.0],
+                [1.0, 0.0, 1.0],
+            ],
+            last_hit: 0,
+        }
+    }
+}
+
+impl ArmorStandState {
+    pub fn is_small(&self) -> bool {
+        self.flags & 0x01 != 0
+    }
+
+    pub fn show_arms(&self) -> bool {
+        self.flags & 0x04 != 0
+    }
+
+    pub fn show_base_plate(&self) -> bool {
+        self.flags & 0x08 == 0
+    }
+
+    pub fn is_marker(&self) -> bool {
+        self.flags & 0x10 != 0
+    }
+
+    /// The `Rotations` constructor: each angle `% 360`, a non-finite one 0.
+    fn rotations(r: [f32; 3]) -> [f32; 3] {
+        r.map(|a| if a.is_finite() { a % 360.0 } else { 0.0 })
+    }
 }
 
 /// Vanilla `Sniffer.State`, in id order.
@@ -600,7 +692,7 @@ fn spring(cur: f32, on: bool, up: f32, down: f32) -> f32 {
 
 /// `AgeableMob` descendants on every supported version (Slime joined only
 /// in 26.2, so it's excluded here and special-cased where it matters).
-fn is_ageable_mob(kind: EntityKind) -> bool {
+pub fn is_ageable_mob(kind: EntityKind) -> bool {
     matches!(
         kind,
         EntityKind::Pig
@@ -628,8 +720,32 @@ fn is_ageable_mob(kind: EntityKind) -> bool {
             | EntityKind::Turtle
             | EntityKind::Axolotl
             | EntityKind::PolarBear
+            | EntityKind::HappyGhast
+            | EntityKind::Strider
+            | EntityKind::Hoglin
     ) || is_equine(&kind)
         || is_llama(kind)
+}
+
+/// `Pose.CROUCHING`'s id.
+pub const POSE_CROUCHING: u32 = 5;
+
+/// `LivingEntity.getVoicePitch`: a baby's voice an octave-ish higher.
+pub fn voice_pitch(is_baby: bool) -> f32 {
+    (fastrand::f32() - fastrand::f32()) * 0.2 + if is_baby { 1.5 } else { 1.0 }
+}
+
+/// `Guardian` and its `ElderGuardian` subclass.
+pub fn is_guardian(kind: EntityKind) -> bool {
+    matches!(kind, EntityKind::Guardian | EntityKind::ElderGuardian)
+}
+
+/// `AbstractIllager`'s kinds.
+pub fn is_illager(kind: EntityKind) -> bool {
+    matches!(
+        kind,
+        EntityKind::Pillager | EntityKind::Vindicator | EntityKind::Evoker | EntityKind::Illusioner
+    )
 }
 
 /// Kinds whose entity-data index 16 is the baby flag: `AgeableMob`
@@ -641,10 +757,13 @@ fn is_baby_kind(kind: EntityKind) -> bool {
         || matches!(
             kind,
             EntityKind::Slime
+                | EntityKind::MagmaCube
                 | EntityKind::Zombie
                 | EntityKind::Husk
                 | EntityKind::Drowned
                 | EntityKind::ZombieVillager
+                | EntityKind::ZombifiedPiglin
+                | EntityKind::Zoglin
         )
 }
 
@@ -676,7 +795,7 @@ fn normalize_ageable_index_at(kind: EntityKind, index: u8, protocol: i32) -> u8 
 /// to 16 (the shoulder compounds at 19/20 were dropped; the frame
 /// translator strips them). Older wire versions are lifted to the 26.x
 /// numbering so `apply_entity_data` matches one index per field.
-fn normalize_player_index(kind: EntityKind, index: u8) -> u8 {
+pub(crate) fn normalize_player_index(kind: EntityKind, index: u8) -> u8 {
     normalize_player_index_at(kind, index, crate::version::session_protocol())
 }
 
@@ -731,10 +850,19 @@ pub struct LivingEntity {
     pub uuid: uuid::Uuid,
     /// `uuid` for a remote player, the key into the tab list and skin cache.
     pub player_uuid: Option<uuid::Uuid>,
+    /// `Avatar.DATA_PLAYER_MODE_CUSTOMISATION`: the `PlayerModelPart` mask
+    /// the player's client reported.
+    pub skin_parts: u8,
+    /// A remote player's name from the tab list as it spawned (vanilla
+    /// `RemotePlayer`'s `GameProfile`), which outlives its tab list entry: a
+    /// server's NPCs leave the list right after they spawn.
+    pub profile_name: Option<String>,
     pub walk_anim_pos: f32,
     pub walk_anim_speed: f32,
     pub prev_walk_anim_speed: f32,
     pub is_baby: bool,
+    /// `AgeableMob.AGE_LOCKED`: a baby held at its age by a golden dandelion.
+    pub age_locked: bool,
     pub is_crouching: bool,
     /// Vanilla LivingEntity SLEEPING_POS metadata.
     pub sleeping_pos: Option<BlockPos>,
@@ -757,17 +885,33 @@ pub struct LivingEntity {
     pub squish: f32,
     pub prev_squish: f32,
     pub slime_size: u8,
+    /// `Phantom.ID_SIZE`.
+    pub phantom_size: u8,
     /// Enderman screaming flag — raises the head and jitters the render
     /// position.
     pub is_creepy: bool,
+    /// `EnderMan.DATA_CARRY_STATE`'s state id.
+    pub carried_block: Option<u32>,
     /// Zombie-family conversion (drowning / villager cure) — body-yaw shake.
     pub is_converting: bool,
-    /// Tamable (wolf/cat) state from the flags byte.
+    /// Tamable (wolf/cat) state from the flags byte; `is_tame` is also the
+    /// equine flag byte's tamed bit.
     pub is_sitting: bool,
     pub is_tame: bool,
+    /// `Ocelot.DATA_TRUSTING`.
+    pub is_trusting: bool,
+    /// `Allay.DATA_CAN_DUPLICATE`.
+    pub can_duplicate: bool,
+    /// `SnowGolem.DATA_PUMPKIN_ID`'s pumpkin bit.
+    pub has_pumpkin: bool,
     pub is_sprinting: bool,
     pub is_invisible: bool,
     pub is_glowing: bool,
+    /// The shared fall-flying flag: gliding on an elytra.
+    pub is_fall_flying: bool,
+    /// `LivingEntity.fallFlyTicks`.
+    pub fall_fly_ticks: u32,
+    pub elytra: elytra::ElytraAnimationState,
     pub is_on_fire: bool,
     /// Dye id, wolf/cat collars (vanilla default red).
     pub collar_color: u8,
@@ -803,6 +947,31 @@ pub struct LivingEntity {
     pub is_eating: bool,
     pub is_standing: bool,
     pub is_open_mouth: bool,
+    /// `Ghast.DATA_IS_CHARGING`: the shooting face; the blaze's `isCharged`
+    /// (`DATA_FLAGS_ID` bit 1), which it reads as on fire.
+    pub is_charging: bool,
+    /// `HappyGhast.IS_LEASH_HOLDER`: shows the ropes over a harness.
+    pub is_leash_holder: bool,
+    /// `Piglin.DATA_IS_CHARGING_CROSSBOW` and
+    /// `Pillager.IS_CHARGING_CROSSBOW`.
+    pub is_charging_crossbow: bool,
+    /// `Raider.IS_CELEBRATING`.
+    pub is_celebrating: bool,
+    /// `SpellcasterIllager.DATA_SPELL_CASTING_ID`: the spell being cast, 0
+    /// for none.
+    pub spell_id: u8,
+    /// `Piglin.DATA_IS_DANCING`.
+    pub is_dancing: bool,
+    /// `getTicksUsingItem`: whole ticks since `DATA_LIVING_ENTITY_FLAGS`
+    /// started a use, `None` while it isn't using an item.
+    pub use_item_ticks: Option<u32>,
+    /// Vanilla `isVehicle`: carrying a passenger, from `SetPassengers`.
+    pub is_vehicle: bool,
+    /// `Strider.DATA_SUFFOCATING`: cold, out of lava.
+    pub is_suffocating: bool,
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` and
+    /// `AbstractPiglin.DATA_IMMUNE_TO_ZOMBIFICATION`.
+    pub immune_to_zombification: bool,
     pub eat_anim: f32,
     pub prev_eat_anim: f32,
     /// Equine rear spring (0..1); the polar bear's
@@ -818,9 +987,16 @@ pub struct LivingEntity {
     pub armor: [Option<ArmorRenderInfo>; 4],
     /// Packet-driven velocity (vanilla remote entities never integrate their
     /// own); feeds the squid body-rotation sim.
+    // TODO: a remote player eases into each packet's velocity over three
+    // ticks (`RemotePlayer.lerpMotion`).
     pub velocity: DVec3,
+    /// `ClientAvatarState.deltaMovementOnPreviousTick`.
+    pub prev_velocity: DVec3,
     /// Vanilla `wasTouchingWater`, probed per tick for aquatic kinds.
     pub is_in_water: bool,
+    /// Boat control state (vanilla `AbstractBoat`); only meaningful while
+    /// the kind is a `*_boat`/`*_raft`.
+    pub boat_sim: boat::BoatSim,
     /// Squid client sim (vanilla `Squid.aiStep`), degrees.
     pub x_body_rot: f32,
     pub prev_x_body_rot: f32,
@@ -850,15 +1026,28 @@ pub struct LivingEntity {
     pub axolotl: AxolotlSim,
     pub armadillo: ArmadilloSim,
     pub goat: GoatSim,
+    pub ender_dragon: ender_dragon::EnderDragonSim,
+    pub illusioner: illusioner::IllusionerSim,
+    pub guardian: guardian::GuardianSim,
+    pub creaking: creaking::CreakingSim,
+    pub ravager: ravager::RavagerSim,
+    pub warden: warden::WardenSim,
+    pub breeze: breeze::BreezeSim,
+    pub shulker: shulker::ShulkerSim,
+    pub wither: wither::WitherSim,
+    body_control: body_rotation::BodyRotationControl,
     /// `Turtle.HAS_EGG` / `LAYING_EGG`.
     pub has_egg: bool,
     pub laying_egg: bool,
     pub puff_state: u8,
     /// Glow squid post-hurt dim timer, synced then decremented client-side.
     pub dark_ticks: i32,
-    /// Iron golem punch / flower-offer countdowns (entity events 4, 11, 34).
+    /// Iron golem punch / flower-offer countdowns (entity events 4, 11, 34);
+    /// the punch's is also the hoglin and zoglin headbutt
+    /// (`attackAnimationRemainingTicks`).
     pub golem_attack_ticks: u8,
     pub golem_offer_flower_ticks: u16,
+    pub armor_stand: ArmorStandState,
     pub villager_kind: VillagerKind,
     pub villager_profession: VillagerProfession,
     pub villager_level: u32,
@@ -871,13 +1060,19 @@ pub struct LivingEntity {
     pub death_time: u32,
     pub age_in_ticks: u32,
     pub custom_name: Option<String>,
+    pub custom_name_spans: Option<Vec<crate::ui::text::TextSpan>>,
+    pub custom_name_visible: bool,
     /// Mob is targeting/attacking (metadata mob-flags bit 0x04). Raises
     /// zombie/skeleton arms.
     pub aggressive: bool,
     /// Mob-flags bit 0x01.
     pub no_ai: bool,
+    /// Mob-flags bit 0x02: the main hand is the left (vanilla
+    /// `Mob.isLeftHanded`).
+    pub left_handed: bool,
     /// Creeper charged/powered flag — shows the blue aura overlay.
     pub powered: bool,
+    pub creeper: CreeperSwell,
     /// Arm-swing animation timer, counts down from `SWING_DURATION` to 0
     /// (driven by the server `Animate` packet). Drives the zombie attack
     /// swing.
@@ -894,35 +1089,236 @@ pub struct LivingEntity {
     tentacle_speed: f32,
     rotate_speed: f32,
     interp_target: Position,
+    /// The position the server's relative moves decode against
+    /// (`Entity.getPositionCodec`).
+    position_base: Position,
     interp_look_dir: LookDirection,
     interp_steps: i32,
     interp_head_y_rot_deg: f32,
     interp_head_y_rot_steps: i32,
 }
 
-/// A baby's (width, height) from the adult's: vanilla `BABY_DIMENSIONS`,
-/// explicit or scaled, else the generic half scale.
-pub(crate) fn baby_dimensions(kind: EntityKind, width: f32, height: f32) -> (f32, f32) {
-    let scale = match kind {
-        EntityKind::Squid | EntityKind::GlowSquid => return (0.5, 0.5),
-        EntityKind::Goat => return (0.45, 0.65),
-        EntityKind::Armadillo | EntityKind::Fox => 0.6,
-        // Their `getAgeScale`.
-        EntityKind::Dolphin => 0.65,
-        EntityKind::Turtle => 0.3,
-        _ => 0.5,
+/// Vanilla `Creeper`'s swell, which the client ticks itself from the synced
+/// `DATA_SWELL_DIR` and `DATA_IS_IGNITED`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CreeperSwell {
+    pub dir: i32,
+    pub ignited: bool,
+    swell: i32,
+    old_swell: i32,
+}
+
+impl Default for CreeperSwell {
+    fn default() -> Self {
+        Self {
+            dir: -1,
+            ignited: false,
+            swell: 0,
+            old_swell: 0,
+        }
+    }
+}
+
+impl CreeperSwell {
+    /// `Creeper.maxSwell`: the default, as the client never learns a
+    /// creeper's `Fuse`.
+    const MAX: i32 = 30;
+
+    /// `Creeper.tick` while the creeper is alive.
+    fn tick(&mut self) {
+        self.old_swell = self.swell;
+        if self.ignited {
+            self.dir = 1;
+        }
+        self.swell = (self.swell + self.dir).clamp(0, Self::MAX);
+    }
+
+    /// `Creeper.getSwelling`.
+    pub fn swelling(&self, partial_tick: f32) -> f32 {
+        let swell = self.old_swell as f32 + partial_tick * (self.swell - self.old_swell) as f32;
+        swell / (Self::MAX - 2) as f32
+    }
+}
+
+/// `ValueInput.getIntOr`: any number under `key`, cut to an int.
+pub(crate) fn saved_int(data: &NbtCompound, key: &str) -> Option<i32> {
+    data.get(key).and_then(nbt_int)
+}
+
+/// `ValueInput.getBooleanOr`: any number under `key` whose byte isn't 0.
+fn saved_flag(data: &NbtCompound, key: &str) -> bool {
+    saved_int(data, key).is_some_and(|value| value as i8 != 0)
+}
+
+/// `DyeColor.LEGACY_ID_CODEC`: a byte, white out of range.
+fn saved_dye(data: &NbtCompound, key: &str) -> u8 {
+    match saved_int(data, key).map(|value| value as i8) {
+        Some(color @ 0..=15) => color as u8,
+        _ => 0,
+    }
+}
+
+const FOX_VARIANTS: [&str; 2] = ["red", "snow"];
+const MOOSHROOM_VARIANTS: [&str; 2] = ["red", "brown"];
+const SALMON_VARIANTS: [&str; 3] = ["small", "medium", "large"];
+const SALMON_DEFAULT_VARIANT: u32 = 1;
+
+/// `Fox.Variant.BY_ID`: out of range is red.
+fn fox_variant(id: i32) -> u32 {
+    u32::from(id == 1)
+}
+
+/// `Rabbit.Variant.BY_ID`, sparse: 99 is the evil one and an unknown id
+/// brown.
+fn rabbit_variant(id: i32) -> u32 {
+    match id {
+        0..=5 => id as u32,
+        99 => 6,
+        _ => 0,
+    }
+}
+
+/// `Llama.Variant.BY_ID` clamps.
+fn llama_variant(id: i32) -> u32 {
+    id.clamp(0, 3) as u32
+}
+
+/// `MushroomCow.Variant.BY_ID` clamps.
+fn mooshroom_variant(id: i32) -> u32 {
+    id.clamp(0, 1) as u32
+}
+
+/// `Horse`'s packed `color | markings << 8`, each wrapping its id range.
+fn horse_variant(packed: i32) -> u32 {
+    let packed = packed as u32;
+    ((packed & 0xFF) % 7) | ((((packed >> 8) & 0xFF) % 5) << 8)
+}
+
+/// `Parrot.Variant.BY_ID` clamps.
+fn parrot_variant(id: i32) -> u32 {
+    id.clamp(0, 4) as u32
+}
+
+/// `Axolotl.Variant.BY_ID`: out of range is lucy.
+fn axolotl_variant(id: i32) -> u32 {
+    if (0..=4).contains(&id) { id as u32 } else { 0 }
+}
+
+/// `Salmon.Variant.BY_ID` clamps.
+fn salmon_variant(id: i32) -> u32 {
+    id.clamp(0, 2) as u32
+}
+
+/// The slot of the variant a saved `key` names, for the types that save a
+/// variant by its serialized name.
+fn named_slot(data: &NbtCompound, key: &str, names: &[&str]) -> Option<u32> {
+    let name = data.string(key)?.to_str();
+    names
+        .iter()
+        .position(|variant| *variant == name)
+        .map(|slot| slot as u32)
+}
+
+/// What the variant of a `kind` saved in `data` is read as, with the default
+/// for what the codec can't read. `None` for a type with no variant here.
+fn saved_variant(kind: EntityKind, data: &NbtCompound, registries: &RegistryHolder) -> Option<u32> {
+    let int = |key: &str| saved_int(data, key);
+    Some(match kind {
+        EntityKind::Cow | EntityKind::Chicken | EntityKind::Cat | EntityKind::Wolf => {
+            let name = data
+                .string("variant")
+                .map(|name| Identifier::new(&*name.to_str()));
+            return named_variant_index(registries, kind, name.as_ref());
+        }
+        EntityKind::Fox => named_slot(data, "Type", &FOX_VARIANTS).unwrap_or(0),
+        EntityKind::Mooshroom => named_slot(data, "Type", &MOOSHROOM_VARIANTS).unwrap_or(0),
+        EntityKind::Salmon => {
+            named_slot(data, "type", &SALMON_VARIANTS).unwrap_or(SALMON_DEFAULT_VARIANT)
+        }
+        EntityKind::Rabbit => int("RabbitType").map_or(0, rabbit_variant),
+        EntityKind::Llama | EntityKind::TraderLlama => int("Variant").map_or(0, llama_variant),
+        EntityKind::Parrot => int("Variant").map_or(0, parrot_variant),
+        EntityKind::Axolotl => int("Variant").map_or(0, axolotl_variant),
+        EntityKind::Horse => int("Variant").map_or(0, horse_variant),
+        EntityKind::TropicalFish => int("Variant").map_or(0, |packed| packed as u32),
+        _ => return None,
+    })
+}
+
+/// `LivingEntity.readAdditionalSaveData`'s `equipment` compound. An invalid
+/// stack in it leaves the whole of it out, as its codec fails whole.
+// TODO: older servers' spawn data isn't rewritten to this layout yet (see
+// the `net::translate` changelog).
+fn saved_equipment(data: &NbtCompound, names: &dyn Names) -> Vec<(EquipmentSlot, ItemStack)> {
+    let Some(equipment) = data.compound("equipment") else {
+        return Vec::new();
     };
-    (width * scale, height * scale)
+    equipment
+        .iter()
+        .map(|(key, tag)| {
+            let slot = EquipmentSlot::from_name(&key.to_str())?;
+            let stack =
+                ItemStack::from_nbt(tag.compound()?, names).filter(ItemStack::is_present)?;
+            Some((slot, stack))
+        })
+        .collect::<Option<_>>()
+        .unwrap_or_default()
+}
+
+impl LivingEntity {
+    // TODO: the rest of each type's `readAdditionalSaveData` that pomme draws
+    // from: the wolf's and cat's collar colour, the villager's and zombie
+    // villager's `VillagerData`, the panda's genes, and the sitting, sleeping
+    // and crouching flags of the fox, wolf, cat and parrot. The pig's, the
+    // frog's and the zombie nautilus' variants wait on pomme drawing them.
+    pub(crate) fn apply_spawn_data(&mut self, data: &NbtCompound, registries: &RegistryHolder) {
+        if let Some(variant) = saved_variant(self.entity_type, data, registries) {
+            self.variant = variant;
+        }
+        for (slot, stack) in saved_equipment(data, &SessionNames(registries)) {
+            self.set_equipment(slot, stack);
+        }
+        let kind = self.entity_type;
+        if is_ageable_mob(kind) {
+            self.is_baby = saved_int(data, "Age").is_some_and(|age| age < 0);
+        } else if is_baby_kind(kind) {
+            self.is_baby = saved_flag(data, "IsBaby");
+        }
+        match kind {
+            EntityKind::Slime | EntityKind::MagmaCube => {
+                let size = saved_int(data, "Size").unwrap_or(0);
+                self.slime_size = size.saturating_add(1).clamp(1, 127) as u8;
+            }
+            EntityKind::Phantom => {
+                self.phantom_size = saved_int(data, "size").unwrap_or(0).clamp(0, 64) as u8;
+            }
+            EntityKind::Sheep => {
+                self.wool_color = Some(saved_dye(data, "Color"));
+                self.is_sheared = saved_flag(data, "Sheared");
+            }
+            EntityKind::Creeper => self.powered = saved_flag(data, "powered"),
+            _ => {}
+        }
+    }
 }
 
 pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimensions {
     let mut dims = EntityDimensions::of(entity.entity_type);
+    // `ArmorStand.MARKER_DIMENSIONS`.
+    if entity.is_marker_stand() {
+        dims.width = 0.0;
+        dims.height = 0.0;
+        return dims;
+    }
     // `Sniffer.DIGGING_DIMENSIONS`, then the same age scale.
     if entity.entity_type == EntityKind::Sniffer && entity.sniffer_state == SnifferState::Digging {
         dims.height -= 0.4;
     }
+    if let Some(size) = entity.size_scale() {
+        return EntityDimensions::scalable(dims.width * size, dims.height * size);
+    }
     if entity.is_baby {
-        (dims.width, dims.height) = baby_dimensions(entity.entity_type, dims.width, dims.height);
+        dims = dims.baby(entity.entity_type);
     }
     dims.height *= entity.stand_height_scale();
     // TODO: `Goat.getDefaultDimensions` scales by 0.7 in `Pose.LONG_JUMPING`;
@@ -930,7 +1326,10 @@ pub(crate) fn living_entity_dimensions(entity: &LivingEntity) -> EntityDimension
     dims
 }
 
-fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
+pub(crate) fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
+    if entity.entity_type == EntityKind::Shulker {
+        return entity.shulker.bounding_box(standing_box(entity));
+    }
     let dims = living_entity_dimensions(entity);
     Aabb::from_center(
         entity.position.into(),
@@ -939,14 +1338,44 @@ fn living_entity_aabb(entity: &LivingEntity) -> Aabb {
     )
 }
 
+pub(crate) fn standing_box(entity: &LivingEntity) -> Aabb {
+    EntityDimensions::of(entity.entity_type).make_bounding_box(*entity.position)
+}
+
+/// `Entity.canBeCollidedWith`: the box of what blocks movement like a block,
+/// boats (`AbstractBoat`) and living shulkers.
+// TODO: happy ghasts collide too.
+pub fn solid_box(entity: &LivingEntity) -> Option<Aabb> {
+    if is_boat(entity.entity_type) {
+        Some(standing_box(entity))
+    } else {
+        (entity.entity_type == EntityKind::Shulker && entity.health > 0.0)
+            .then(|| living_entity_aabb(entity))
+    }
+}
+
+/// `AbstractBoat.canVehicleCollide`: the box a boat hits, of what
+/// [`solid_box`] or [`is_pushable`] allows.
+pub fn boat_collider(entity: &LivingEntity, spectator: bool) -> Option<Aabb> {
+    solid_box(entity).or_else(|| is_pushable(entity, spectator).then(|| standing_box(entity)))
+}
+
 /// Per-kind `pushEntities` / `doPush` overrides. Team rules, spectators and
 /// shared vehicles are the caller's `pusher_allowed` filter.
-// TODO: once these kinds are modeled: ArmorStand no-ops doPush/pushEntities,
-// Vex ticks with noPhysics (no push), and Warden / Creaking gate the
-// reciprocal impulse in isPushable.
+// TODO: Warden / Creaking gate the reciprocal impulse in isPushable.
 fn pushes_local_player(entity: &LivingEntity) -> bool {
-    // `Parrot.doPush` skips players.
-    !matches!(entity.entity_type, EntityKind::Bat | EntityKind::Parrot)
+    // `Parrot.doPush` skips players; `ArmorStand.isPushable` keeps stands out
+    // of the player's `getPushableEntities`; the dragon and the vex have
+    // `noPhysics`; `Shulker.push` does nothing.
+    !matches!(
+        entity.entity_type,
+        EntityKind::Bat
+            | EntityKind::Parrot
+            | EntityKind::ArmorStand
+            | EntityKind::EnderDragon
+            | EntityKind::Vex
+            | EntityKind::Shulker
+    )
 }
 
 /// The pusher's `isPushable`, which gates only the reciprocal impulse.
@@ -974,6 +1403,17 @@ fn living_push_impulses(local: Position, remote: Position) -> Option<(DVec3, DVe
 }
 
 impl LivingEntity {
+    /// Vanilla `getScoreboardName`: the name a player spawned with, anyone
+    /// else's UUID string.
+    // TODO: vanilla doesn't spawn a player the tab list lacks; here one goes
+    // by the list's name once it has one.
+    pub fn scoreboard_name(&self, tab_list: &crate::player::tab_list::TabList) -> String {
+        match &self.profile_name {
+            Some(name) => name.clone(),
+            None => glowing::scoreboard_name(tab_list, self.uuid, self.player_uuid),
+        }
+    }
+
     /// Vanilla `LivingEntity.recreateFromPacket`: the head and body both
     /// start at the packet's head yaw, which `look_dir` carries.
     pub fn new(
@@ -983,10 +1423,19 @@ impl LivingEntity {
         uuid: uuid::Uuid,
     ) -> Self {
         let y_rot_deg = look_dir.y_rot_deg();
-        let default_health = if entity_type == EntityKind::IronGolem {
-            100.0
+        // Each type's default `MAX_HEALTH`, which the server only syncs once
+        // something changes it.
+        let default_health = match entity_type {
+            EntityKind::IronGolem => 100.0,
+            EntityKind::EnderDragon => 200.0,
+            EntityKind::Wither => 300.0,
+            _ => 20.0,
+        };
+        // `Shulker.recreateFromPacket` then zeroes the body yaw.
+        let body_y_rot_deg = if entity_type == EntityKind::Shulker {
+            0.0
         } else {
-            20.0
+            y_rot_deg
         };
         Self {
             position,
@@ -995,15 +1444,18 @@ impl LivingEntity {
             prev_look_dir: look_dir,
             head_y_rot_deg: y_rot_deg,
             prev_head_y_rot_deg: y_rot_deg,
-            body_y_rot_deg: y_rot_deg,
-            prev_body_y_rot_deg: y_rot_deg,
+            body_y_rot_deg,
+            prev_body_y_rot_deg: body_y_rot_deg,
             entity_type,
             uuid,
             player_uuid: (entity_type == EntityKind::Player).then_some(uuid),
+            skin_parts: 0,
+            profile_name: None,
             walk_anim_pos: 0.0,
             walk_anim_speed: 0.0,
             prev_walk_anim_speed: 0.0,
             is_baby: false,
+            age_locked: false,
             is_crouching: false,
             sleeping_pos: None,
             // Spawn grounded: on_ground is packet-driven and a stationary
@@ -1012,11 +1464,13 @@ impl LivingEntity {
             wool_color: None,
             is_sheared: false,
             // Non-default-only metadata means these may never be synced:
-            // vanilla salmon default is MEDIUM (id 1), and `Cat.DEFAULT_VARIANT`
-            // is BLACK.
+            // vanilla salmon default is MEDIUM (id 1),
+            // `Cat.DEFAULT_VARIANT` is BLACK, and `Shulker.DEFAULT_COLOR` is
+            // undyed.
             variant: match entity_type {
                 EntityKind::Salmon => 1,
                 EntityKind::Cat => CAT_DEFAULT_VARIANT,
+                EntityKind::Shulker => 16,
                 _ => 0,
             },
             flap: 0.0,
@@ -1026,13 +1480,21 @@ impl LivingEntity {
             squish: 0.0,
             prev_squish: 0.0,
             slime_size: 1,
+            phantom_size: 0,
             is_creepy: false,
+            carried_block: None,
             is_converting: false,
             is_sitting: false,
             is_tame: false,
+            is_trusting: false,
+            can_duplicate: true,
+            has_pumpkin: true,
             is_sprinting: false,
             is_invisible: false,
             is_glowing: false,
+            is_fall_flying: false,
+            fall_fly_ticks: 0,
+            elytra: Default::default(),
             is_on_fire: false,
             collar_color: 14,
             is_interested: false,
@@ -1059,6 +1521,16 @@ impl LivingEntity {
             is_eating: false,
             is_standing: false,
             is_open_mouth: false,
+            is_charging: false,
+            is_charging_crossbow: false,
+            is_celebrating: false,
+            spell_id: 0,
+            is_dancing: false,
+            use_item_ticks: None,
+            is_leash_holder: false,
+            is_vehicle: false,
+            is_suffocating: false,
+            immune_to_zombification: false,
             eat_anim: 0.0,
             prev_eat_anim: 0.0,
             stand_anim: 0.0,
@@ -1069,7 +1541,9 @@ impl LivingEntity {
             equipment: HashMap::new(),
             armor: Default::default(),
             velocity: DVec3::ZERO,
+            prev_velocity: DVec3::ZERO,
             is_in_water: false,
+            boat_sim: boat::BoatSim::default(),
             x_body_rot: 0.0,
             prev_x_body_rot: 0.0,
             z_body_rot: 0.0,
@@ -1092,12 +1566,23 @@ impl LivingEntity {
             axolotl: AxolotlSim::default(),
             armadillo: ArmadilloSim::default(),
             goat: GoatSim::default(),
+            ender_dragon: ender_dragon::EnderDragonSim::default(),
+            illusioner: illusioner::IllusionerSim::default(),
+            guardian: guardian::GuardianSim::default(),
+            creaking: creaking::CreakingSim::default(),
+            ravager: ravager::RavagerSim::default(),
+            warden: warden::WardenSim::default(),
+            breeze: breeze::BreezeSim::default(),
+            shulker: shulker::ShulkerSim::default(),
+            wither: wither::WitherSim::default(),
+            body_control: body_rotation::BodyRotationControl::default(),
             has_egg: false,
             laying_egg: false,
             puff_state: 0,
             dark_ticks: 0,
             golem_attack_ticks: 0,
             golem_offer_flower_ticks: 0,
+            armor_stand: ArmorStandState::default(),
             villager_kind: VillagerKind::default(),
             villager_profession: VillagerProfession::default(),
             villager_level: 0,
@@ -1108,9 +1593,13 @@ impl LivingEntity {
             death_time: 0,
             age_in_ticks: 0,
             custom_name: None,
+            custom_name_spans: None,
+            custom_name_visible: false,
             aggressive: false,
             no_ai: false,
+            left_handed: false,
             powered: false,
+            creeper: CreeperSwell::default(),
             swing_time: 0,
             flapping: 1.0,
             target_squish: 0.0,
@@ -1126,11 +1615,22 @@ impl LivingEntity {
             tentacle_speed: 1.0 / (fastrand::f32() + 1.0) * 0.2,
             rotate_speed: 0.0,
             interp_target: position,
+            position_base: position,
             interp_look_dir: look_dir,
             interp_steps: 0,
             interp_head_y_rot_deg: y_rot_deg,
             interp_head_y_rot_steps: 0,
         }
+    }
+
+    /// `Entity.isPickable`: a marker armor stand can't be targeted.
+    pub fn is_pickable(&self) -> bool {
+        // `EnderDragon.isPickable`: only its parts are.
+        !self.is_marker_stand() && self.entity_type != EntityKind::EnderDragon
+    }
+
+    fn is_marker_stand(&self) -> bool {
+        self.entity_type == EntityKind::ArmorStand && self.armor_stand.is_marker()
     }
 
     pub fn set_equipment(&mut self, slot: EquipmentSlot, item: ItemStack) {
@@ -1148,6 +1648,24 @@ impl LivingEntity {
         self.equipment.get(&slot)
     }
 
+    /// Vanilla `getItemHeldByArm`: the main hand's item in the main arm.
+    /// Vanilla `LivingEntity.isHolding`: either hand holds a `kind`.
+    pub fn is_holding(&self, kind: ItemKind) -> bool {
+        [EquipmentSlot::Mainhand, EquipmentSlot::Offhand]
+            .into_iter()
+            .filter_map(|slot| self.equipment(slot)?.as_present())
+            .any(|held| held.kind == kind)
+    }
+
+    pub fn item_held_by_arm(&self, right_arm: bool) -> Option<&ItemStack> {
+        let main_arm_right = !self.left_handed;
+        self.equipment(if right_arm == main_arm_right {
+            EquipmentSlot::Mainhand
+        } else {
+            EquipmentSlot::Offhand
+        })
+    }
+
     /// Vanilla `getViewYRot` / `getViewXRot`: the rotation between ticks.
     pub fn view_look(&self, partial_tick: f32) -> LookDirection {
         let (prev, now) = (self.prev_look_dir, self.look_dir);
@@ -1158,28 +1676,80 @@ impl LivingEntity {
     }
 
     fn interpolate_to_pos(&mut self, pos: Position) {
+        if self.entity_type == EntityKind::Shulker {
+            self.set_shulker_pos(pos);
+            return;
+        }
         self.interp_target = pos;
+        self.position_base = pos;
         self.interp_steps = INTERPOLATION_STEPS;
+    }
+
+    /// `Shulker.setPos`: it has no interpolation handler, and sits in the
+    /// middle of a block.
+    fn set_shulker_pos(&mut self, pos: Position) {
+        let centred = DVec3::new(
+            pos.x.floor() + 0.5,
+            (pos.y + 0.5).floor(),
+            pos.z.floor() + 0.5,
+        );
+        let (from, to) = (
+            BlockPos::containing(*self.position),
+            BlockPos::containing(centred),
+        );
+        self.position_base = pos;
+        self.position = centred.into();
+        self.interp_target = self.position;
+        if from != to && self.shulker.change_block(from, to) {
+            self.prev_position = self.position;
+        }
+    }
+
+    /// Vanilla `getClientPosition`: where it's interpolating to, or where it
+    /// is.
+    pub fn client_position(&self) -> Position {
+        if self.interp_steps > 0 {
+            self.interp_target
+        } else {
+            self.position
+        }
+    }
+
+    /// `InterpolationHandler.interpolate`: one step toward the server's pose;
+    /// false when none is left.
+    pub fn interpolate(&mut self) -> bool {
+        if self.interp_steps == 0 {
+            return false;
+        }
+        let alpha = 1.0 / self.interp_steps as f64;
+        self.position = self.position.lerp(self.interp_target, alpha);
+        let y_rot = lerp_angle(
+            self.look_dir.y_rot_deg(),
+            self.interp_look_dir.y_rot_deg(),
+            1.0 / self.interp_steps as f32,
+        );
+        let x_rot = self.look_dir.x_rot_deg()
+            + (self.interp_look_dir.x_rot_deg() - self.look_dir.x_rot_deg())
+                / self.interp_steps as f32;
+        self.look_dir = LookDirection::new(y_rot, x_rot);
+        self.interp_steps -= 1;
+        true
     }
 
     pub fn tick_interpolation(&mut self) {
         self.prev_position = self.position;
         self.prev_look_dir = self.look_dir;
+        self.prev_head_y_rot_deg = self.head_y_rot_deg;
+        self.prev_body_y_rot_deg = self.body_y_rot_deg;
+        self.prev_velocity = self.velocity;
+        self.fall_fly_ticks = next_fall_fly_ticks(self.fall_fly_ticks, self.is_fall_flying);
 
-        if self.interp_steps > 0 {
-            let alpha = 1.0 / self.interp_steps as f64;
-            self.position = self.position.lerp(self.interp_target, alpha);
-            let y_rot = lerp_angle(
-                self.look_dir.y_rot_deg(),
-                self.interp_look_dir.y_rot_deg(),
-                1.0 / self.interp_steps as f32,
-            );
-            let x_rot = self.look_dir.x_rot_deg()
-                + (self.interp_look_dir.x_rot_deg() - self.look_dir.x_rot_deg())
-                    / self.interp_steps as f32;
-            self.look_dir = LookDirection::new(y_rot, x_rot);
-            self.interp_steps -= 1;
-        } else {
+        let interpolated = self.interpolate();
+        // `EnderDragon.aiStep` replaces `LivingEntity.aiStep`.
+        if self.entity_type == EntityKind::EnderDragon {
+            return;
+        }
+        if !interpolated {
             // `LivingEntity.aiStep` for an entity that can't simulate movement.
             self.velocity *= 0.98;
         }
@@ -1202,7 +1772,6 @@ impl LivingEntity {
             v.y = 0.0;
         }
 
-        self.prev_head_y_rot_deg = self.head_y_rot_deg;
         if self.interp_head_y_rot_steps > 0 {
             self.head_y_rot_deg = lerp_angle(
                 self.head_y_rot_deg,
@@ -1211,8 +1780,8 @@ impl LivingEntity {
             );
             self.interp_head_y_rot_steps -= 1;
         }
-
-        self.prev_body_y_rot_deg = self.body_y_rot_deg;
+        self.elytra
+            .tick(self.is_fall_flying, self.is_crouching, self.velocity);
     }
 
     /// Arm-swing progress 0..1 for the current frame. `swing_time` counts down,
@@ -1224,12 +1793,46 @@ impl LivingEntity {
             .clamp(0.0, 1.0)
     }
 
-    /// Vanilla `getEyePosition(partialTick)`, at the standing eye height.
+    /// A player's `getEyeHeight` for its pose.
+    // TODO: swimming, gliding and sleeping eye heights need the synced pose,
+    // which pomme reads only as crouching.
+    pub fn player_eye_height(&self) -> f32 {
+        if self.is_crouching {
+            crate::player::CROUCH_EYE_HEIGHT
+        } else {
+            crate::player::STANDING_EYE_HEIGHT
+        }
+    }
+
+    /// The flag the client's `isOnFire` reads: the shared fire flag, or a
+    /// blaze's charge (`Blaze.isOnFire`).
+    pub fn on_fire_flag(&self) -> bool {
+        if self.entity_type == EntityKind::Blaze {
+            self.is_charging
+        } else {
+            self.is_on_fire
+        }
+    }
+
+    /// Vanilla `getEyePosition(partialTick)`: a player's eye for its pose,
+    /// any other entity's standing one.
     pub fn eye_position(&self, partial: f32) -> Position {
-        let eye = crate::renderer::pipelines::entity_renderer::standing_eye_height(
-            self.entity_type,
-            self.is_baby,
-        );
+        let eye = if self.entity_type == EntityKind::Player {
+            self.player_eye_height()
+        } else if self.is_marker_stand() {
+            // `ArmorStand.MARKER_DIMENSIONS`.
+            0.0
+        } else if let Some(size) = self.size_scale() {
+            crate::renderer::pipelines::entity_renderer::standing_eye_height(
+                self.entity_type,
+                false,
+            ) * size
+        } else {
+            crate::renderer::pipelines::entity_renderer::standing_eye_height(
+                self.entity_type,
+                self.is_baby,
+            )
+        };
         self.prev_position.lerp(self.position, f64::from(partial))
             + DVec3::new(0.0, f64::from(eye * self.stand_height_scale()), 0.0)
     }
@@ -1244,14 +1847,66 @@ impl LivingEntity {
         )
     }
 
+    /// `Avatar.POSES`' crouching height, for a crouching player.
+    pub fn crouched_height(&self) -> Option<f32> {
+        (self.entity_type == EntityKind::Player && self.is_crouching)
+            .then_some(crate::player::CROUCH_HEIGHT as f32)
+    }
+
+    /// The height of its `NAME_TAG` attachment above its feet: the top of
+    /// its current dimensions, or the sniffer's `nameTagOffset`, scaled with
+    /// a baby and by the `scale` attribute unless the size is fixed.
+    // TODO: poses Pomme doesn't track for other entities (swimming, gliding,
+    // a goat's long jump), which change the dimensions too.
+    pub fn name_tag_height(&self) -> f32 {
+        let bounds = |baby| {
+            crate::renderer::pipelines::entity_renderer::entity_bounds(self.entity_type, baby).1
+        };
+        let is_player = self.entity_type == EntityKind::Player;
+        // `LivingEntity.SLEEPING_DIMENSIONS` and a player's `Pose.DYING`, fixed
+        // sizes the scale leaves alone.
+        if self.sleeping_pos.is_some() || is_player && self.health <= 0.0 {
+            return 0.2;
+        }
+        let height = if let Some(height) = self.crouched_height() {
+            height
+        } else if self.entity_type == EntityKind::Sniffer {
+            2.05 * bounds(self.is_baby) / bounds(false)
+        } else if self.entity_type == EntityKind::ArmorStand || self.size_scale().is_some() {
+            // A marker's `MARKER_DIMENSIONS` are 0 by 0, a small stand's half,
+            // and a cube mob's or phantom's scale with its size.
+            living_entity_dimensions(self).height
+        } else {
+            bounds(self.is_baby) * self.stand_height_scale()
+        };
+        let scale = self
+            .attributes
+            .value(crate::attribute::AttributeKind::Scale)
+            .unwrap_or(1.0);
+        height * scale as f32
+    }
+
+    /// What the dimensions scale by in place of the age scale:
+    /// `AbstractCubeMob.getSize` for the cube mobs, and 0.15 more per size
+    /// for the phantom (`Phantom.getDefaultDimensions`).
+    fn size_scale(&self) -> Option<f32> {
+        match self.entity_type {
+            EntityKind::Slime | EntityKind::MagmaCube | EntityKind::SulfurCube => {
+                Some(f32::from(self.slime_size))
+            }
+            EntityKind::Phantom => Some(1.0 + 0.15 * f32::from(self.phantom_size)),
+            _ => None,
+        }
+    }
+
     /// `PolarBear.getDefaultDimensions`' height stretch while standing. Its
     /// `tick` refreshes the dimensions before stepping the stand counter, so
-    /// they hold the previous value.
+    /// they hold the previous value. An open shulker's stretches too.
     fn stand_height_scale(&self) -> f32 {
-        if self.entity_type == EntityKind::PolarBear {
-            1.0 + self.prev_stand_anim / 6.0
-        } else {
-            1.0
+        match self.entity_type {
+            EntityKind::PolarBear => 1.0 + self.prev_stand_anim / 6.0,
+            EntityKind::Shulker => self.shulker.height_scale(),
+            _ => 1.0,
         }
     }
 
@@ -1346,6 +2001,17 @@ impl LivingEntity {
         }
     }
 
+    /// Vanilla `Hoglin.isConverting` and `AbstractPiglin.isConverting`:
+    /// neither immune nor without AI, where `piglins_zombify` holds.
+    pub fn is_zombifying(&self, piglins_zombify: bool) -> bool {
+        matches!(
+            self.entity_type,
+            EntityKind::Hoglin | EntityKind::Piglin | EntityKind::PiglinBrute
+        ) && !self.immune_to_zombification
+            && !self.no_ai
+            && piglins_zombify
+    }
+
     /// Vanilla `Wolf.getWetShade` grayscale, with wetness approximated by the
     /// shake run (rain wetness isn't sampled).
     // TODO: true isInWaterOrRain wetness for the pre-shake 0.75 darkening.
@@ -1420,6 +2086,10 @@ impl LivingEntity {
                 (0.7 * scale, 0.4 * scale)
             }
             EntityKind::TropicalFish => (0.5, 0.4),
+            kind if is_guardian(kind) => {
+                let dims = EntityDimensions::of(self.entity_type);
+                (f64::from(dims.width), f64::from(dims.height))
+            }
             // `Pufferfish.getScale`: states 0/1/2 = 0.5/0.7/1.0.
             EntityKind::Pufferfish => {
                 let scale = match self.puff_state {
@@ -1504,7 +2174,10 @@ impl LivingEntity {
     }
 
     /// Vanilla `AbstractCubeMob.tick` squish spring; the update order matters.
-    fn tick_squish(&mut self) {
+    /// `decrease` is `decreaseSquish`'s per-tick factor.
+    // TODO: the landing particles (`getParticleType`) and squish sound; pomme
+    // has no flame or item-slime particle yet.
+    fn tick_squish(&mut self, decrease: f32) {
         self.prev_squish = self.squish;
         self.squish += (self.target_squish - self.squish) * 0.5;
         if self.on_ground && !self.prev_on_ground {
@@ -1513,7 +2186,7 @@ impl LivingEntity {
             self.target_squish = 1.0;
         }
         self.prev_on_ground = self.on_ground;
-        self.target_squish *= 0.6;
+        self.target_squish *= decrease;
     }
 
     /// Per-kind per-tick animation state (the kind-specific tail of vanilla
@@ -1524,6 +2197,7 @@ impl LivingEntity {
             // folds while a passenger. TODO: passengers (no client-side
             // vehicle tracking for other entities yet).
             EntityKind::Chicken | EntityKind::Parrot => self.tick_flap(),
+            EntityKind::Shulker => self.shulker.tick(),
             // TODO: `Bee.tick`'s falling-nectar drip particles (no drip
             // particle type yet).
             EntityKind::Bee => self.bee.tick(),
@@ -1553,12 +2227,15 @@ impl LivingEntity {
                 let step = if self.is_standing { 1.0 } else { -1.0 };
                 self.stand_anim = (self.stand_anim + step).clamp(0.0, 6.0);
             }
-            EntityKind::Slime => self.tick_squish(),
+            EntityKind::Slime => self.tick_squish(0.6),
+            // `MagmaCube.decreaseSquish`.
+            EntityKind::MagmaCube => self.tick_squish(0.9),
+            EntityKind::Creeper if self.health > 0.0 => self.creeper.tick(),
             EntityKind::SulfurCube => {
                 if self.sulfur_fuse > 0 {
                     self.sulfur_fuse -= 1;
                 }
-                self.tick_squish();
+                self.tick_squish(0.6);
             }
             // `Allay.hasItemInHand` checks only the main hand.
             EntityKind::Allay => {
@@ -1585,37 +2262,106 @@ impl LivingEntity {
                 self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
                 self.golem_offer_flower_ticks = self.golem_offer_flower_ticks.saturating_sub(1);
             }
+            // TODO: `Endermite.aiStep`'s two PORTAL particles a tick (no
+            // PORTAL particle in `ServerParticleKind` yet; the Enderman needs
+            // it too).
+            // TODO: `Ravager.aiStep`'s stun `ENTITY_EFFECT` particles at the
+            // head (no colored `ENTITY_EFFECT` particle yet).
+            EntityKind::Ravager if self.health > 0.0 => {
+                self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
+                self.ravager.tick();
+            }
+            // `Hoglin.aiStep`, `Zoglin.aiStep`.
+            EntityKind::Hoglin | EntityKind::Zoglin => {
+                self.golem_attack_ticks = self.golem_attack_ticks.saturating_sub(1);
+            }
             _ => {}
         }
     }
 
-    /// Vanilla `LivingEntity.tickHeadTurn`.
-    // TODO: a `Mob` turns its body through `BodyRotationControl.clientTick`
-    // instead: the body snaps to its yaw while moving, follows the head past
-    // `getMaxHeadYRot` (75 by default, 15 for a goat, 1 for an axolotl), and
-    // turns to face the head after it holds still for 10 ticks.
-    pub fn tick_body_rotation(&mut self) {
-        let dx = self.position.x - self.prev_position.x;
-        let dz = self.position.z - self.prev_position.z;
-        let dist_sq = (dx * dx + dz * dz) as f32;
-
-        if dist_sq > 0.0025 {
-            let walk_dir = -(dx as f32).atan2(dz as f32).to_degrees();
-            let diff_from_look = wrap_degrees(self.look_dir.y_rot_deg() - walk_dir).abs();
-            let body_target = if diff_from_look > 95.0 && diff_from_look < 265.0 {
-                walk_dir - 180.0
-            } else {
-                walk_dir
-            };
-            let diff = wrap_degrees(body_target - self.body_y_rot_deg);
-            self.body_y_rot_deg += diff * 0.3;
+    /// Vanilla `tickHeadTurn` for this tick's move of (`dx`, `dz`):
+    /// [`turn_body`] for a player, the body control for a `Mob`.
+    pub fn tick_body_rotation(&mut self, dx: f64, dz: f64) {
+        let y_rot = self.look_dir.y_rot_deg();
+        if self.entity_type == EntityKind::Player {
+            self.body_y_rot_deg =
+                turn_body(self.body_y_rot_deg, y_rot, dx, dz, self.swing_time > 0);
+            return;
         }
-
-        let head_diff = wrap_degrees(self.head_y_rot_deg - self.body_y_rot_deg);
-        if head_diff.abs() > 50.0 {
-            self.body_y_rot_deg += head_diff - head_diff.signum() * 50.0;
+        // `ArmorStand.tickHeadTurn`: the body follows the yaw.
+        if self.entity_type == EntityKind::ArmorStand {
+            self.body_y_rot_deg = y_rot;
+            return;
         }
+        // `ShulkerBodyRotationControl.clientTick` does nothing, and
+        // `Shulker.stopRiding` zeroes the yaw a boat gave it. A boat it still
+        // rides sets the yaw again after this.
+        if self.entity_type == EntityKind::Shulker {
+            self.body_y_rot_deg = 0.0;
+            return;
+        }
+        // A scared armadillo's control skips its client tick.
+        if self.entity_type == EntityKind::Armadillo && self.armadillo.is_scared() {
+            return;
+        }
+        // `Endermite.tick`: the body is set to the yaw before the control
+        // runs, so it never lags behind.
+        if self.entity_type == EntityKind::Endermite {
+            self.body_y_rot_deg = y_rot;
+        }
+        // `CreakingBodyRotationControl.clientTick` runs only while it can move.
+        if self.entity_type == EntityKind::Creaking && !self.creaking.can_move() {
+            return;
+        }
+        // `PhantomBodyRotationControl.clientTick`: the body snaps to the yaw,
+        // the head a tick behind it.
+        if self.entity_type == EntityKind::Phantom {
+            self.head_y_rot_deg = self.body_y_rot_deg;
+            self.body_y_rot_deg = y_rot;
+            return;
+        }
+        // `HappyGhastBodyRotationControl.clientTick`: a ridden happy ghast
+        // turns body and head to its yaw first.
+        // TODO: piloting one as the local player (`HappyGhast.tickRidden`,
+        // `getRiddenInput`, `getRiddenSpeed`).
+        if self.entity_type == EntityKind::HappyGhast && self.is_vehicle {
+            self.body_y_rot_deg = y_rot;
+            self.head_y_rot_deg = y_rot;
+        }
+        self.body_control.client_tick(
+            &mut self.body_y_rot_deg,
+            &mut self.head_y_rot_deg,
+            y_rot,
+            (dx, dz),
+            body_rotation::max_head_y_rot(self.entity_type),
+        );
     }
+}
+
+/// Vanilla `LivingEntity.tick`'s body turn into `tickHeadTurn`: the body
+/// turns toward a move of (`dx`, `dz`), facing backwards when the move is
+/// behind `yaw`, or toward `yaw` while the arm swings, and stays within 50
+/// degrees of `yaw`.
+pub fn turn_body(body: f32, yaw: f32, dx: f64, dz: f64, swinging: bool) -> f32 {
+    let mut target = body;
+    if ((dx * dx + dz * dz) as f32) > 0.0025000002 {
+        let walk = dz.atan2(dx) as f32 * 57.295776 - 90.0;
+        let diff = (wrap_degrees(yaw) - walk).abs();
+        target = if 95.0 < diff && diff < 265.0 {
+            walk - 180.0
+        } else {
+            walk
+        };
+    }
+    if swinging {
+        target = yaw;
+    }
+    let mut body = body + wrap_degrees(target - body) * 0.3;
+    let head_diff = wrap_degrees(yaw - body);
+    if head_diff.abs() > 50.0 {
+        body += head_diff - head_diff.signum() * 50.0;
+    }
+    body
 }
 
 pub struct ItemEntity {
@@ -1630,10 +2376,12 @@ pub struct ItemEntity {
     /// Vanilla `ItemStack.getDamageValue()` — the other seed component.
     pub damage: i32,
     pub count: i32,
-    pub stack: Option<azalea_inventory::ItemStackData>,
+    pub stack: Option<pomme_item::ItemStackData>,
     pub age: u32,
     pub bob_offset: f32,
     pub is_glowing: bool,
+    /// `Entity.DATA_NO_GRAVITY`.
+    no_gravity: bool,
     velocity: DVec3,
     on_ground: bool,
     /// Server-authoritative position, tracked from move/teleport packets.
@@ -1645,7 +2393,7 @@ struct PickupAnimation {
     item_id: u32,
     damage: i32,
     count: i32,
-    stack: Option<azalea_inventory::ItemStackData>,
+    stack: Option<pomme_item::ItemStackData>,
     start_pos: Position,
     target_pos: Position,
     bob_offset: f32,
@@ -1658,7 +2406,7 @@ pub struct PickupRenderInfo {
     pub item_id: u32,
     pub damage: i32,
     pub count: i32,
-    pub stack: Option<azalea_inventory::ItemStackData>,
+    pub stack: Option<pomme_item::ItemStackData>,
     pub position: Position,
     pub bob_offset: f32,
     pub age: u32,
@@ -1701,6 +2449,7 @@ impl ItemEntityStore {
                 age: 0,
                 bob_offset,
                 is_glowing: false,
+                no_gravity: false,
                 velocity,
                 on_ground: false,
                 server_pos: position,
@@ -1715,7 +2464,7 @@ impl ItemEntityStore {
         item_id: u32,
         damage: i32,
         count: i32,
-        stack: azalea_inventory::ItemStackData,
+        stack: pomme_item::ItemStackData,
     ) {
         if let Some(entity) = self.items.get_mut(&id) {
             entity.item_name = item_name;
@@ -1726,10 +2475,25 @@ impl ItemEntityStore {
         }
     }
 
-    /// The shared entity flags byte (index 0) of item `id`.
-    pub fn set_shared_flags(&mut self, id: i32, flags: u8) {
+    /// `ItemEntity.DATA_ITEM` set empty: nothing draws.
+    pub fn clear_item(&mut self, id: i32) {
         if let Some(entity) = self.items.get_mut(&id) {
-            entity.is_glowing = shared_flags_glowing(flags);
+            entity.item_name.clear();
+            entity.count = 0;
+            entity.stack = None;
+        }
+    }
+
+    /// The entity data of item `id` its drawing and movement read: the
+    /// shared flags (index 0) and `DATA_NO_GRAVITY` (5).
+    pub fn apply_entity_data(&mut self, id: i32, index: u8, value: MetaValue) {
+        let Some(entity) = self.items.get_mut(&id) else {
+            return;
+        };
+        match (index, value) {
+            (0, MetaValue::Byte(flags)) => entity.is_glowing = shared_flags_glowing(flags),
+            (5, MetaValue::Bool(no_gravity)) => entity.no_gravity = no_gravity,
+            _ => {}
         }
     }
 
@@ -1774,18 +2538,24 @@ impl ItemEntityStore {
         }
     }
 
-    /// Handle a take-item packet: animate the (pre-shrink) cluster flying to
-    /// the collector, then shrink the stack by `amount`, removing it only
-    /// when empty (vanilla `handleTakeItemEntity`). Returns the item's
-    /// position for the pickup sound, or `None` if there's nothing to pick
-    /// up.
-    pub fn pickup(&mut self, item_id: i32, target_pos: Position, amount: i32) -> Option<Position> {
+    /// `handleTakeItemEntity` for an item entity: the pre-shrink cluster flies
+    /// to the collector when the client has one, then the stack shrinks by
+    /// `amount` and goes once empty. Returns where it was, for the sound, or
+    /// `None` for an id the client doesn't have.
+    pub fn pickup(
+        &mut self,
+        item_id: i32,
+        target_pos: Option<Position>,
+        amount: i32,
+    ) -> Option<Position> {
         let entity = self.items.get_mut(&item_id)?;
-        if entity.item_name.is_empty() {
-            return None;
-        }
         let start_pos = entity.position;
-        let anim = PickupAnimation {
+        // An empty stack has nothing to shrink or fly, and goes.
+        if entity.item_name.is_empty() {
+            self.items.remove(&item_id);
+            return Some(start_pos);
+        }
+        let anim = target_pos.map(|target_pos| PickupAnimation {
             item_name: entity.item_name.clone(),
             item_id: entity.item_id,
             damage: entity.damage,
@@ -1796,10 +2566,10 @@ impl ItemEntityStore {
             bob_offset: entity.bob_offset,
             age: entity.age,
             life: 0,
-        };
+        });
         entity.count -= amount;
         let empty = entity.count <= 0;
-        self.pickups.push(anim);
+        self.pickups.extend(anim);
         if empty {
             self.items.remove(&item_id);
         }
@@ -1860,6 +2630,13 @@ impl ItemEntityStore {
     }
 }
 
+/// Whether the chunk holding `pos` is loaded; entities there don't move.
+fn chunk_loaded(chunks: &ChunkStore, pos: DVec3) -> bool {
+    chunks
+        .get_chunk(&ChunkPos::containing(BlockPos::containing(pos)))
+        .is_some()
+}
+
 /// Vanilla `ItemEntity.getDefaultGravity`.
 const ITEM_GRAVITY: f64 = 0.04;
 /// Vanilla `Entity.getAirDrag`.
@@ -1876,14 +2653,13 @@ fn tick_item_physics(
     chunk_store: &ChunkStore,
     block_state_table: crate::world::block::BlockStateTable,
 ) {
+    // Don't simulate (and fall) through unloaded terrain.
+    if !chunk_loaded(chunk_store, *entity.position) {
+        return;
+    }
     let block_x = entity.position.x.floor() as i32;
     let block_y = entity.position.y.floor() as i32;
     let block_z = entity.position.z.floor() as i32;
-    let chunk_pos = ChunkPos::new(block_x.div_euclid(16), block_z.div_euclid(16));
-    if chunk_store.get_chunk(&chunk_pos).is_none() {
-        // Don't simulate (and fall) through unloaded terrain.
-        return;
-    }
 
     let state = chunk_store.get_block_state(block_x, block_y, block_z);
     let fluid = block_state_table.block_state_data(state).fluid();
@@ -1893,7 +2669,9 @@ fn tick_item_physics(
     match fluid.kind {
         FluidKind::Water if fluid_height > 0.1 => apply_item_fluid_movement(entity, 0.99),
         FluidKind::Lava if fluid_height > 0.1 => apply_item_fluid_movement(entity, 0.95),
-        _ => entity.velocity.y -= ITEM_GRAVITY,
+        // `Entity.applyGravity`, none under `NoGravity`.
+        _ if !entity.no_gravity => entity.velocity.y -= ITEM_GRAVITY,
+        _ => {}
     }
 
     // Vanilla rest throttle: a settled item only re-runs collision every
@@ -1957,6 +2735,14 @@ impl EntityStore {
         }
     }
 
+    /// Every dragon's parts, as (id, position, pick box).
+    pub fn dragon_parts(&self) -> impl Iterator<Item = (i32, DVec3, Aabb)> + '_ {
+        self.living
+            .iter()
+            .filter(|(_, e)| e.entity_type == EntityKind::EnderDragon)
+            .flat_map(|(&id, e)| e.ender_dragon.part_boxes(id))
+    }
+
     pub fn spawn_living(
         &mut self,
         id: i32,
@@ -1971,7 +2757,7 @@ impl EntityStore {
 
     pub fn move_living_delta(&mut self, id: i32, dx: f64, dy: f64, dz: f64, on_ground: bool) {
         if let Some(entity) = self.living.get_mut(&id) {
-            let target = entity.interp_target + DVec3::new(dx, dy, dz);
+            let target = entity.position_base + DVec3::new(dx, dy, dz);
             entity.interpolate_to_pos(target);
             entity.on_ground = on_ground;
         }
@@ -2003,40 +2789,73 @@ impl EntityStore {
     /// first subclass field 18, in the 26.x numbering
     /// (`normalize_ageable_index`).
     pub fn apply_entity_data(&mut self, id: i32, index: u8, value: MetaValue) {
-        use MetaValue::{Bool, Byte, Float, Int, Long};
+        use MetaValue::{Bool, Byte, Float, Int, Long, OptionalBlockState};
         let Some(entity) = self.living.get_mut(&id) else {
             return;
         };
         let kind = entity.entity_type;
         let index = normalize_player_index(kind, normalize_ageable_index(kind, index));
         match (kind, index, value) {
+            // `ArmorStand.DATA_CLIENT_FLAGS` and its six poses, ahead of the
+            // mob flags it would otherwise read as.
+            // `ArmorStand.isBaby` is `isSmall`.
+            (EntityKind::ArmorStand, 15, Byte(f)) => {
+                entity.armor_stand.flags = f;
+                entity.is_baby = entity.armor_stand.is_small();
+            }
+            (EntityKind::ArmorStand, 16..=21, MetaValue::Rotations(r)) => {
+                entity.armor_stand.poses[usize::from(index - 16)] = ArmorStandState::rotations(r);
+            }
             // Shared entity flags byte: bit 0x08 = sprinting.
             (_, 0, Byte(f)) => {
                 entity.is_on_fire = shared_flags_on_fire(f);
                 entity.is_sprinting = f & 0x08 != 0;
                 entity.is_invisible = shared_flags_invisible(f);
                 entity.is_glowing = shared_flags_glowing(f);
+                entity.is_fall_flying = f & 0x80 != 0;
+            }
+            (_, 3, Bool(b)) => entity.custom_name_visible = b,
+            (k, 5, Bool(b)) if is_boat(k) => entity.boat_sim.no_gravity = b,
+            // Boats aren't living: `VehicleEntity` 8-10, `AbstractBoat` 11-13.
+            (k, 8..=10, value) if is_boat(k) => {
+                entity.boat_sim.hurt.apply_data(index, &value);
+            }
+            (k, 11, Bool(b)) if is_boat(k) => entity.boat_sim.paddle_state[0] = b,
+            (k, 12, Bool(b)) if is_boat(k) => entity.boat_sim.paddle_state[1] = b,
+            (k, 13, Int(t)) if is_boat(k) => entity.boat_sim.bubble_time = t,
+            // `LivingEntity.onSyncedDataUpdated`: bit 0x01 starts or stops
+            // using an item.
+            (_, 8, Byte(f)) => {
+                entity.use_item_ticks = (f & 0x01 != 0).then(|| entity.use_item_ticks.unwrap_or(0));
             }
             (_, 9, Float(h)) => entity.health = h,
-            // Mob flags byte: bit 0x04 = aggressive. Players aren't mobs;
-            // their 15 is Avatar's main hand (a byte on 1.21.9-1.21.10).
+            (EntityKind::Player, 16, Byte(parts)) => entity.skin_parts = parts,
+            // Mob flags byte: 0x01 no AI, 0x02 left-handed, 0x04 aggressive.
+            // Players aren't mobs; their 15 is Avatar's main hand (a byte on
+            // 1.21.9-1.21.10).
             (k, 15, Byte(f)) if k != EntityKind::Player => {
                 entity.no_ai = f & 0x01 != 0;
+                entity.left_handed = f & 0x02 != 0;
                 entity.aggressive = f & 0x04 != 0;
             }
             (k, 16, Bool(b)) if is_baby_kind(k) => entity.is_baby = b,
+            (k, 17, Bool(b)) if is_ageable_mob(k) || k == EntityKind::Tadpole => {
+                entity.age_locked = b;
+            }
             // Skeleton: powder-snow stray conversion; drives the vanilla
             // `isShaking` body jitter.
             (EntityKind::Skeleton, 16, Bool(b)) => entity.is_converting = b,
             (EntityKind::Bogged, 16, Bool(b)) => entity.is_sheared = b,
-            // Slime size: 16 on 1.21.9-26.1.x, 18 since Slime joined
-            // AgeableMob in 26.2.
-            (EntityKind::Slime, 16 | 18, Int(s)) | (EntityKind::SulfurCube, 18, Int(s)) => {
-                entity.slime_size = s.clamp(1, 127) as u8
-            }
+            // Cube mob size: 16 on 1.21.9-26.1.x, 18 since `AbstractCubeMob`
+            // joined AgeableMob in 26.2.
+            (EntityKind::Slime | EntityKind::MagmaCube, 16 | 18, Int(s))
+            | (EntityKind::SulfurCube, 18, Int(s)) => entity.slime_size = s.clamp(1, 127) as u8,
             // `SulfurCube.onSyncedDataUpdated` primes the fuse from MAX_FUSE.
             (EntityKind::SulfurCube, 19, Int(f)) => entity.sulfur_fuse = f,
             (EntityKind::Allay, 16, Bool(b)) => entity.allay.dancing = b,
+            (EntityKind::Allay, 17, Bool(b)) => entity.can_duplicate = b,
+            (EntityKind::SnowGolem, 16, Byte(f)) => entity.has_pumpkin = f & 0x10 != 0,
+            (EntityKind::Ocelot, 18, Bool(b)) => entity.is_trusting = b,
             (EntityKind::CopperGolem, 16, Int(w)) => {
                 entity.copper_golem.weather = w.clamp(0, 3) as u32
             }
@@ -2048,7 +2867,10 @@ impl EntityStore {
                 entity.wool_color = Some(w & 0x0F);
                 entity.is_sheared = w & 0x10 != 0;
             }
+            (EntityKind::Creeper, 16, Int(dir)) => entity.creeper.dir = dir,
             (EntityKind::Creeper, 17, Bool(b)) => entity.powered = b,
+            (EntityKind::Creeper, 18, Bool(b)) => entity.creeper.ignited = b,
+            (EntityKind::Enderman, 16, OptionalBlockState(state)) => entity.carried_block = state,
             (EntityKind::Enderman, 17, Bool(b)) => entity.is_creepy = b,
             // Zombie-family underwater conversion / zombie villager curing.
             (EntityKind::Zombie | EntityKind::Husk | EntityKind::Drowned, 18, Bool(b))
@@ -2058,8 +2880,7 @@ impl EntityStore {
                 18,
                 Int(c),
             ) => entity.unhappy_counter = c,
-            // `Fox.Variant` id map (ZERO out of range): 0 red, 1 snow.
-            (EntityKind::Fox, 18, Int(v)) => entity.variant = u32::from(v == 1),
+            (EntityKind::Fox, 18, Int(v)) => entity.variant = fox_variant(v),
             (EntityKind::Fox, 19, Byte(f)) => {
                 entity.fox.flags = f;
                 entity.is_sitting = f & 0x01 != 0;
@@ -2070,34 +2891,21 @@ impl EntityStore {
             (EntityKind::Panda, 21, Byte(g)) => entity.panda.main_gene = g,
             (EntityKind::Panda, 22, Byte(g)) => entity.panda.hidden_gene = g,
             (EntityKind::Panda, 23, Byte(f)) => entity.panda.flags = f,
-            // Vanilla sparse rabbit id map: 99 = evil, unknown ids fall back
-            // to brown.
-            (EntityKind::Rabbit, 18, Int(v)) => {
-                entity.variant = match v {
-                    0..=5 => v as u32,
-                    99 => 6,
-                    _ => 0,
-                }
-            }
-            // Equine flags byte: bit 0x10 = eating, 0x20 = standing (rear),
-            // 0x40 = open mouth.
+            (EntityKind::Rabbit, 18, Int(v)) => entity.variant = rabbit_variant(v),
+            // Equine flags byte: bit 0x02 = tamed, 0x10 = eating, 0x20 =
+            // standing (rear), 0x40 = open mouth.
+            (k, 18, Byte(f)) if is_llama(k) => entity.is_tame = f & 0x02 != 0,
             (k, 18, Byte(f)) if is_equine(&k) => {
+                entity.is_tame = f & 0x02 != 0;
                 entity.is_eating = f & 0x10 != 0;
                 entity.is_standing = f & 0x20 != 0;
                 entity.is_open_mouth = f & 0x40 != 0;
             }
             (EntityKind::Donkey | EntityKind::Mule, 19, Bool(b)) => entity.has_chest = b,
             (k, 19, Bool(b)) if is_llama(k) => entity.has_chest = b,
-            // `Llama.Variant` and `MushroomCow.Variant` ids clamp (vanilla
-            // `ByIdMap` CLAMP).
-            (k, 21, Int(v)) if is_llama(k) => entity.variant = v.clamp(0, 3) as u32,
-            (EntityKind::Mooshroom, 18, Int(v)) => entity.variant = v.clamp(0, 1) as u32,
-            // Horse packed variant: `color | markings << 8`, both wrapping
-            // their id ranges (vanilla `ByIdMap` WRAP).
-            (EntityKind::Horse, 19, Int(v)) => {
-                let v = v as u32;
-                entity.variant = ((v & 0xFF) % 7) | ((((v >> 8) & 0xFF) % 5) << 8);
-            }
+            (k, 21, Int(v)) if is_llama(k) => entity.variant = llama_variant(v),
+            (EntityKind::Mooshroom, 18, Int(v)) => entity.variant = mooshroom_variant(v),
+            (EntityKind::Horse, 19, Int(v)) => entity.variant = horse_variant(v),
             // Tamable flags byte: bit 0x01 = sitting, 0x04 = tame.
             (EntityKind::Wolf | EntityKind::Cat | EntityKind::Parrot, 18, Byte(f)) => {
                 entity.is_sitting = f & 0x01 != 0;
@@ -2119,8 +2927,7 @@ impl EntityStore {
             }
             (EntityKind::Cat, 22, Bool(b)) => entity.relax_state_one = b,
             (EntityKind::Bee, 18, Byte(f)) => entity.bee.flags = f,
-            // `Parrot.Variant.BY_ID` clamps out-of-range ids.
-            (EntityKind::Parrot, 20, Int(v)) => entity.variant = v.clamp(0, 4) as u32,
+            (EntityKind::Parrot, 20, Int(v)) => entity.variant = parrot_variant(v),
             // Bat flags byte: bit 0x01 = resting (hanging); a flip restarts
             // the fly/rest animation clock.
             (EntityKind::Bat, 16, Byte(f)) => {
@@ -2135,14 +2942,61 @@ impl EntityStore {
             (EntityKind::Goat, 20, Bool(b)) => entity.goat.has_right_horn = b,
             (EntityKind::Turtle, 18, Bool(b)) => entity.has_egg = b,
             (EntityKind::Turtle, 19, Bool(b)) => entity.laying_egg = b,
-            // `Axolotl.Variant.byId`: out-of-range ids fall back to LUCY.
-            (EntityKind::Axolotl, 18, Int(v)) => {
-                entity.variant = if (0..=4).contains(&v) { v as u32 } else { 0 }
-            }
+            (EntityKind::Axolotl, 18, Int(v)) => entity.variant = axolotl_variant(v),
             (EntityKind::Axolotl, 19, Bool(b)) => entity.axolotl.playing_dead = b,
             (EntityKind::PolarBear, 18, Bool(b)) => entity.is_standing = b,
-            // Salmon size ids clamp to SMALL..LARGE; a pufferfish puff state
-            // outside 0/1 renders big (vanilla `switch` default).
+            (EntityKind::EnderDragon, 16, Int(phase)) => entity.ender_dragon.phase = phase,
+            (EntityKind::Wither, 16..=18, Int(id)) => {
+                entity.wither.targets[usize::from(index - 16)] = id;
+            }
+            (EntityKind::Wither, 19, Int(t)) => entity.wither.invulnerable_ticks = t,
+            (EntityKind::Ghast, 16, Bool(b)) => entity.is_charging = b,
+            (EntityKind::Blaze | EntityKind::Vex, 16, Byte(f)) => entity.is_charging = f & 1 != 0,
+            // `Shulker.DATA_ATTACH_FACE_ID`, `DATA_PEEK_ID` and
+            // `DATA_COLOR_ID`, a dye id or 16 for the undyed shell;
+            // `DyeColor.byId` takes a negative one as white.
+            (EntityKind::Shulker, 16, MetaValue::Direction(face)) => {
+                let face = crate::world::block::model::Direction::from_3d(face as i32);
+                entity.shulker.attach_face = face;
+            }
+            (EntityKind::Shulker, 17, Byte(peek)) => entity.shulker.raw_peek = peek as i8,
+            (EntityKind::Shulker, 18, Byte(color)) => {
+                entity.variant = (color as i8).clamp(0, 16) as u32;
+            }
+            (EntityKind::Piglin, 17, Bool(b)) => entity.is_baby = b,
+            (EntityKind::Piglin, 18, Bool(b)) => entity.is_charging_crossbow = b,
+            (EntityKind::Piglin, 19, Bool(b)) => entity.is_dancing = b,
+            (kind, 16, Bool(b)) if is_illager(kind) => entity.is_celebrating = b,
+            (EntityKind::Pillager, 17, Bool(b)) => entity.is_charging_crossbow = b,
+            (EntityKind::Phantom, 16, Int(size)) => entity.phantom_size = size.clamp(0, 64) as u8,
+            (kind, 16, Bool(b)) if is_guardian(kind) => {
+                entity.guardian.moving = b;
+            }
+            (kind, 17, Int(id)) if is_guardian(kind) => {
+                entity.guardian.set_attack_target(id);
+            }
+            (EntityKind::Creaking, 16, Bool(b)) => entity.creaking.set_can_move(b),
+            (EntityKind::Creaking, 17, Bool(b)) => entity.creaking.set_active(b),
+            (EntityKind::Creaking, 18, Bool(b)) => entity.creaking.set_tearing_down(b),
+            (EntityKind::Creaking, 19, MetaValue::OptionalBlockPos(pos)) => entity
+                .creaking
+                .set_home_pos(pos.map(|pos| glam::IVec3::new(pos.x, pos.y, pos.z))),
+            (EntityKind::Warden, 16, Int(anger)) => entity.warden.anger = anger,
+            (EntityKind::Evoker | EntityKind::Illusioner, 17, Byte(id)) => {
+                entity.spell_id = id;
+            }
+            (EntityKind::HappyGhast, 18, Bool(b)) => entity.is_leash_holder = b,
+            (EntityKind::Hoglin, 18, Bool(b))
+            | (EntityKind::Piglin | EntityKind::PiglinBrute, 16, Bool(b)) => {
+                entity.immune_to_zombification = b
+            }
+            // `Strider.DATA_BOOST_TIME` (18) only feeds a piloting player's
+            // steering.
+            // TODO: piloting a strider as the local player
+            // (`Strider.tickRidden`, `ItemBasedSteering`).
+            (EntityKind::Strider, 19, Bool(b)) => entity.is_suffocating = b,
+            // A pufferfish puff state outside 0/1 renders big (vanilla `switch`
+            // default).
             // `Sniffer.onSyncedDataUpdated`: every update stops all five
             // animation states, then starts the new state's one.
             (EntityKind::Sniffer, 18, Int(id)) => {
@@ -2150,7 +3004,7 @@ impl EntityStore {
                 entity.sniffer_state = state;
                 entity.sniffer_anim_start = state.animated().then_some(entity.age_in_ticks);
             }
-            (EntityKind::Salmon, 17, Int(v)) => entity.variant = v.clamp(0, 2) as u32,
+            (EntityKind::Salmon, 17, Int(v)) => entity.variant = salmon_variant(v),
             (EntityKind::TropicalFish, 17, Int(v)) => entity.variant = v as u32,
             (EntityKind::Pufferfish, 17, Int(s)) => {
                 entity.puff_state = if (0..=1).contains(&s) { s as u8 } else { 2 }
@@ -2160,9 +3014,16 @@ impl EntityStore {
         }
     }
 
-    pub fn set_crouching(&mut self, id: i32, is_crouching: bool) {
+    /// `DATA_POSE`: crouching, and the warden's posed animations, which
+    /// restart even on a repeat of the same pose.
+    pub fn set_pose(&mut self, id: i32, pose: u32) {
         if let Some(entity) = self.living.get_mut(&id) {
-            entity.is_crouching = is_crouching;
+            entity.is_crouching = pose == POSE_CROUCHING;
+            match entity.entity_type {
+                EntityKind::Warden => entity.warden.set_pose(pose as i32, entity.age_in_ticks),
+                EntityKind::Breeze => entity.breeze.set_pose(pose, entity.age_in_ticks),
+                _ => {}
+            }
         }
     }
 
@@ -2221,9 +3082,51 @@ impl EntityStore {
         }
     }
 
-    pub fn set_custom_name(&mut self, id: i32, name: Option<String>) {
+    /// For an entity this client moves: the server's position, kept only
+    /// as the base its later moves decode against (`VecDeltaCodec.setBase`).
+    pub fn set_living_base(&mut self, id: i32, position: Position) {
+        if let Some(entity) = self.living.get_mut(&id) {
+            entity.position_base = position;
+        }
+    }
+
+    /// [`set_living_base`](Self::set_living_base) for a relative move.
+    pub fn shift_living_base(&mut self, id: i32, delta: DVec3) {
+        if let Some(entity) = self.living.get_mut(&id) {
+            entity.position_base += delta;
+        }
+    }
+
+    /// The server's correction of an entity this client moves, dropping any
+    /// interpolation (`handleMoveVehicle`'s `absSnapTo`).
+    pub fn snap_living(
+        &mut self,
+        id: i32,
+        position: Position,
+        look: LookDirection,
+        velocity: DVec3,
+    ) {
+        if let Some(entity) = self.living.get_mut(&id) {
+            entity.position_base = position;
+            entity.interp_steps = 0;
+            entity.position = position;
+            entity.prev_position = position;
+            entity.body_y_rot_deg = look.y_rot_deg();
+            entity.prev_body_y_rot_deg = look.y_rot_deg();
+            entity.look_dir = look;
+            entity.velocity = velocity;
+        }
+    }
+
+    pub fn set_custom_name(
+        &mut self,
+        id: i32,
+        name: Option<String>,
+        spans: Option<Vec<crate::ui::text::TextSpan>>,
+    ) {
         if let Some(entity) = self.living.get_mut(&id) {
             entity.custom_name = name;
+            entity.custom_name_spans = spans;
         }
     }
 
@@ -2302,12 +3205,64 @@ impl EntityStore {
         }
     }
 
-    /// Iron golem punch (entity event 4): vanilla runs a 10-tick swing.
+    /// `ArmorStand.handleEntityEvent(32)`: the hit wobble starts now.
+    pub fn armor_stand_hit(&mut self, id: i32, game_time: i64) -> Option<Position> {
+        let entity = self.living.get_mut(&id)?;
+        (entity.entity_type == EntityKind::ArmorStand).then(|| {
+            entity.armor_stand.last_hit = game_time;
+            entity.position
+        })
+    }
+
+    /// Iron golem punch (entity event 4): vanilla runs a 10-tick swing. The
+    /// hoglin and zoglin headbutt and the ravager's lunge on the same event
+    /// (`Hoglin.handleEntityEvent`, `Zoglin.handleEntityEvent`,
+    /// `Ravager.handleEntityEvent`).
     pub fn golem_punch(&mut self, id: i32) {
         if let Some(entity) = self.living.get_mut(&id)
-            && entity.entity_type == EntityKind::IronGolem
+            && matches!(
+                entity.entity_type,
+                EntityKind::IronGolem
+                    | EntityKind::Hoglin
+                    | EntityKind::Zoglin
+                    | EntityKind::Ravager
+            )
         {
             entity.golem_attack_ticks = 10;
+        }
+    }
+
+    /// The creaking's and warden's `handleEntityEvent` for `event`: the sound
+    /// the creaking then makes, and where, unless it's silent.
+    pub fn mob_event(
+        &mut self,
+        id: i32,
+        event: i8,
+        silent: bool,
+    ) -> Option<(&'static str, Position)> {
+        let entity = self.living.get_mut(&id)?;
+        match entity.entity_type {
+            EntityKind::Creaking if entity.creaking.handle_entity_event(event) => {
+                let sound = if event == creaking::EVENT_ATTACK {
+                    "entity.creaking.attack"
+                } else {
+                    entity.creaking.hurt_sound()
+                };
+                (!silent).then_some((sound, entity.position))
+            }
+            EntityKind::Warden => {
+                entity
+                    .warden
+                    .handle_entity_event(event as u8, entity.age_in_ticks);
+                None
+            }
+            EntityKind::Ravager => {
+                if event == ravager::EVENT_STUNNED {
+                    entity.ravager.stun();
+                }
+                None
+            }
+            _ => None,
         }
     }
 
@@ -2364,6 +3319,31 @@ impl EntityStore {
             .find(|entity| entity.player_uuid == Some(*uuid))
     }
 
+    /// `WitherBoss.aiStep`'s head turn, after [`Self::tick_living`]: it runs
+    /// before `tickHeadTurn`, so on the body yaw from before this tick's turn.
+    /// `other_eye` finds a target outside the store: the local player, or a
+    /// kind pomme doesn't simulate.
+    pub fn tick_wither_heads(&mut self, other_eye: impl Fn(i32) -> Option<DVec3>) {
+        let eye = |id| {
+            self.living
+                .get(&id)
+                .map(|e| *e.eye_position(1.0))
+                .or_else(|| other_eye(id))
+        };
+        let aims: Vec<_> = self
+            .living
+            .iter()
+            .filter(|(_, e)| e.entity_type == EntityKind::Wither)
+            .map(|(&id, e)| (id, [0, 1].map(|i| e.wither.head_target(i).and_then(eye))))
+            .collect();
+        for (id, target_eyes) in aims {
+            let e = self.living.get_mut(&id).expect("collected from the store");
+            e.wither
+                .tick_heads(*e.position, e.prev_body_y_rot_deg, target_eyes);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn tick_living(
         &mut self,
         chunks: &ChunkStore,
@@ -2372,17 +3352,36 @@ impl EntityStore {
         local_push_box: Option<Aabb>,
         pusher_allowed: impl Fn(i32, &LivingEntity) -> bool,
         simulation_distance: u32,
+        controlled_vehicle_id: Option<i32>,
     ) -> DVec3 {
         let mut local_push = DVec3::ZERO;
         let thundering = self.thundering;
         for (&id, entity) in &mut self.living {
-            entity.tick_interpolation();
-            // A scared armadillo's body control skips its client tick.
-            if !(entity.entity_type == EntityKind::Armadillo && entity.armadillo.is_scared()) {
-                entity.tick_body_rotation();
+            if is_boat(entity.entity_type) {
+                // The boat the player steers ticks before its rider.
+                if Some(id) == controlled_vehicle_id {
+                    continue;
+                }
+                boat::tick_client(entity, chunks, block_state_table);
+                // `AbstractBoat.tick`'s push, through `AbstractBoat.push`.
+                let hull = standing_box(entity);
+                if let Some(local_box) = local_push_box
+                    && pusher_allowed(id, entity)
+                    && hull
+                        .inflate(DVec3::new(0.2, -0.01, 0.2))
+                        .intersects(&local_box)
+                    && local_box.min.y <= hull.min.y
+                    && let Some((local_impulse, _)) =
+                        living_push_impulses(player_position, entity.position)
+                {
+                    local_push += local_impulse;
+                }
+                continue;
             }
+            entity.tick_interpolation();
             let dx = entity.position.x - entity.prev_position.x;
             let dz = entity.position.z - entity.prev_position.z;
+            entity.tick_body_rotation(dx, dz);
             let dy = if omnidirectional_air_mover(entity.entity_type) {
                 entity.position.y - entity.prev_position.y
             } else {
@@ -2396,6 +3395,7 @@ impl EntityStore {
                 );
             } else {
                 update_walk_animation(
+                    entity.entity_type,
                     dx,
                     dy,
                     dz,
@@ -2414,6 +3414,9 @@ impl EntityStore {
                 entity.tick_party(chunks, block_state_table);
             }
             entity.tick_kind_anims();
+            if entity.entity_type == EntityKind::Creaking {
+                entity.creaking.tick(entity.age_in_ticks, entity.death_time);
+            }
             if entity.entity_type == EntityKind::Panda {
                 let holding = entity.equipment(EquipmentSlot::Mainhand).is_some();
                 if entity.panda.tick(thundering, entity.is_in_water, holding) {
@@ -2428,13 +3431,24 @@ impl EntityStore {
             if entity.hurt_time > 0 {
                 entity.hurt_time -= 1;
             }
-            tick_death_time(
-                entity.health,
-                within_simulation_distance(entity.position, player_position, simulation_distance),
-                &mut entity.death_time,
-            );
+            // `EnderDragon.tickDeath` keeps its own clock.
+            if entity.entity_type != EntityKind::EnderDragon {
+                tick_death_time(
+                    entity.health,
+                    within_simulation_distance(
+                        entity.position,
+                        player_position,
+                        simulation_distance,
+                    ),
+                    &mut entity.death_time,
+                );
+            }
             if entity.swing_time > 0 {
                 entity.swing_time -= 1;
+            }
+            // `updatingUsingItem` counts `useItemRemaining` down.
+            if let Some(ticks) = &mut entity.use_item_ticks {
+                *ticks += 1;
             }
             // `Villager.tick` and `Panda.tick` count it down, not the
             // wandering trader.
@@ -2469,8 +3483,10 @@ pub fn stop_walk_animation(walk_pos: &mut f32, walk_speed: &mut f32, prev_walk_s
 }
 
 /// Vanilla `calculateEntityAnimation`: `dy` counts only for an
-/// `omnidirectionalAirMover`.
+/// `omnidirectionalAirMover`. `updateWalkAnimation`'s target speed is
+/// `Creaking`'s own for it: a far quicker stride, up to 3.
 pub fn update_walk_animation(
+    kind: EntityKind,
     dx: f64,
     dy: f64,
     dz: f64,
@@ -2479,7 +3495,11 @@ pub fn update_walk_animation(
     prev_walk_speed: &mut f32,
 ) {
     let distance = ((dx * dx + dy * dy + dz * dz) as f32).sqrt();
-    let target_speed = (distance * 4.0).min(1.0);
+    let target_speed = if kind == EntityKind::Creaking {
+        (distance * 25.0).min(3.0)
+    } else {
+        (distance * 4.0).min(1.0)
+    };
     *prev_walk_speed = *walk_speed;
     *walk_speed += (target_speed - *walk_speed) * 0.4;
     *walk_pos += *walk_speed;
@@ -2494,6 +3514,11 @@ pub fn wrap_degrees(deg: f32) -> f32 {
         d += 360.0;
     }
     d
+}
+
+/// `LivingEntity.tick`'s `fallFlyTicks`: counting while gliding, else 0.
+pub fn next_fall_fly_ticks(ticks: u32, fall_flying: bool) -> u32 {
+    if fall_flying { ticks + 1 } else { 0 }
 }
 
 pub fn lerp_angle(from: f32, to: f32, alpha: f32) -> f32 {
@@ -2512,6 +3537,73 @@ pub fn is_equine(kind: &EntityKind) -> bool {
     )
 }
 
+/// Vanilla `LivingEntity.isPushable`: alive and not a spectator; armor
+/// stands and bats never are.
+// TODO: nor while on a ladder, and a ridden horse isn't either.
+pub fn is_pushable(entity: &LivingEntity, spectator: bool) -> bool {
+    entity.health > 0.0
+        && !matches!(entity.entity_type, EntityKind::ArmorStand | EntityKind::Bat)
+        && !spectator
+}
+
+/// Vanilla `AbstractBoat`: boats, rafts and their chest forms. Pomme keeps
+/// them in the living store.
+pub fn is_boat(kind: EntityKind) -> bool {
+    let s = kind.to_str();
+    s.ends_with("_boat") || s.ends_with("_raft")
+}
+
+pub fn is_raft(kind: EntityKind) -> bool {
+    kind.to_str().ends_with("_raft")
+}
+
+pub fn is_chest_boat(kind: EntityKind) -> bool {
+    let s = kind.to_str();
+    s.ends_with("_chest_boat") || s.ends_with("_chest_raft")
+}
+
+/// Vanilla's `ContainerEntity` implementors, the entities that are a
+/// `MenuProvider`.
+pub fn is_container_entity(kind: EntityKind) -> bool {
+    is_chest_boat(kind) || matches!(kind, EntityKind::ChestMinecart | EntityKind::HopperMinecart)
+}
+
+/// Vanilla's `Animal` subclasses.
+pub fn is_animal(kind: EntityKind) -> bool {
+    is_equine(&kind)
+        || is_llama(kind)
+        || matches!(
+            kind,
+            EntityKind::Armadillo
+                | EntityKind::Axolotl
+                | EntityKind::Bee
+                | EntityKind::Camel
+                | EntityKind::CamelHusk
+                | EntityKind::Cat
+                | EntityKind::Chicken
+                | EntityKind::Cow
+                | EntityKind::Fox
+                | EntityKind::Frog
+                | EntityKind::Goat
+                | EntityKind::HappyGhast
+                | EntityKind::Hoglin
+                | EntityKind::Mooshroom
+                | EntityKind::Nautilus
+                | EntityKind::Ocelot
+                | EntityKind::Panda
+                | EntityKind::Parrot
+                | EntityKind::Pig
+                | EntityKind::PolarBear
+                | EntityKind::Rabbit
+                | EntityKind::Sheep
+                | EntityKind::Sniffer
+                | EntityKind::Strider
+                | EntityKind::Turtle
+                | EntityKind::Wolf
+                | EntityKind::ZombieNautilus
+        )
+}
+
 /// Vanilla `Llama` and its `TraderLlama` subclass: `AbstractHorse`s that
 /// pomme renders apart from the horse family.
 pub fn is_llama(kind: EntityKind) -> bool {
@@ -2519,11 +3611,23 @@ pub fn is_llama(kind: EntityKind) -> bool {
 }
 
 pub fn is_living_mob(kind: &EntityKind) -> bool {
-    is_equine(kind)
+    is_boat(*kind)
+        || is_equine(kind)
         || is_llama(*kind)
+        || is_illager(*kind)
+        || is_guardian(*kind)
+        || matches!(
+            kind,
+            EntityKind::Giant
+                | EntityKind::Phantom
+                | EntityKind::Creaking
+                | EntityKind::Warden
+                | EntityKind::Breeze
+        )
         || matches!(
             kind,
             EntityKind::Player
+                | EntityKind::ArmorStand
                 | EntityKind::Bee
                 | EntityKind::Parrot
                 | EntityKind::Pig
@@ -2534,15 +3638,25 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Skeleton
                 | EntityKind::Creeper
                 | EntityKind::Spider
+                | EntityKind::CaveSpider
+                | EntityKind::Silverfish
+                | EntityKind::Ravager
+                | EntityKind::Endermite
+                | EntityKind::Tadpole
+                | EntityKind::Vex
                 | EntityKind::Villager
                 | EntityKind::Enderman
                 | EntityKind::Slime
+                | EntityKind::MagmaCube
                 | EntityKind::Witch
                 | EntityKind::Husk
                 | EntityKind::Drowned
                 | EntityKind::ZombieVillager
                 | EntityKind::Stray
+                | EntityKind::Parched
                 | EntityKind::Bogged
+                | EntityKind::Shulker
+                | EntityKind::WitherSkeleton
                 | EntityKind::Wolf
                 | EntityKind::Cat
                 | EntityKind::Ocelot
@@ -2570,6 +3684,17 @@ pub fn is_living_mob(kind: &EntityKind) -> bool {
                 | EntityKind::Turtle
                 | EntityKind::Axolotl
                 | EntityKind::PolarBear
+                | EntityKind::Wither
+                | EntityKind::Ghast
+                | EntityKind::HappyGhast
+                | EntityKind::Blaze
+                | EntityKind::EnderDragon
+                | EntityKind::Strider
+                | EntityKind::Piglin
+                | EntityKind::PiglinBrute
+                | EntityKind::ZombifiedPiglin
+                | EntityKind::Hoglin
+                | EntityKind::Zoglin
         )
 }
 
@@ -2596,14 +3721,255 @@ fn probes_water(kind: &EntityKind) -> bool {
             | EntityKind::Panda
             | EntityKind::Turtle
             | EntityKind::Axolotl
-    )
+            | EntityKind::Tadpole
+    ) || is_guardian(*kind)
 }
 
 #[cfg(test)]
 mod tests {
-    use azalea_registry::builtin::ItemKind;
+    use pomme_registry::builtin::ItemKind;
+    use simdnbt::owned::NbtTag;
 
     use super::*;
+
+    fn compound(fields: Vec<(&str, NbtTag)>) -> NbtCompound {
+        let mut compound = NbtCompound::new();
+        for (key, tag) in fields {
+            compound.insert(key, tag);
+        }
+        compound
+    }
+
+    fn mob_in(
+        kind: EntityKind,
+        fields: Vec<(&str, NbtTag)>,
+        registries: &RegistryHolder,
+    ) -> LivingEntity {
+        let mut entity = LivingEntity::new(
+            kind,
+            Position::new(0.0, 0.0, 0.0),
+            LookDirection::new(0.0, 0.0),
+            uuid::Uuid::nil(),
+        );
+        entity.apply_spawn_data(&compound(fields), registries);
+        entity
+    }
+
+    fn mob_with(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> LivingEntity {
+        mob_in(kind, fields, &RegistryHolder::default())
+    }
+
+    fn saved_item(name: &str) -> NbtTag {
+        NbtTag::Compound(compound(vec![
+            ("id", NbtTag::String(name.into())),
+            ("count", NbtTag::Int(1)),
+        ]))
+    }
+
+    #[test]
+    fn spawn_data_sets_the_age_and_size_a_mob_is_built_with() {
+        assert!(mob_with(EntityKind::Pig, vec![("Age", NbtTag::Int(-24000))]).is_baby);
+        assert!(!mob_with(EntityKind::Pig, vec![("Age", NbtTag::Int(0))]).is_baby);
+        assert!(mob_with(EntityKind::Zombie, vec![("IsBaby", NbtTag::Byte(1))]).is_baby);
+        assert!(!mob_with(EntityKind::Zombie, vec![("Age", NbtTag::Int(-1))]).is_baby);
+        let slime = mob_with(EntityKind::Slime, vec![("Size", NbtTag::Int(3))]);
+        assert_eq!(slime.slime_size, 4);
+        assert_eq!(mob_with(EntityKind::Slime, vec![]).slime_size, 1);
+        let phantom = mob_with(EntityKind::Phantom, vec![("size", NbtTag::Int(5))]);
+        assert_eq!(phantom.phantom_size, 5);
+    }
+
+    #[test]
+    fn spawn_data_dyes_the_sheep_and_charges_the_creeper() {
+        let sheep = mob_with(
+            EntityKind::Sheep,
+            vec![("Color", NbtTag::Int(6)), ("Sheared", NbtTag::Byte(1))],
+        );
+        assert_eq!((sheep.wool_color, sheep.is_sheared), (Some(6), true));
+        assert_eq!(mob_with(EntityKind::Sheep, vec![]).wool_color, Some(0));
+        assert!(mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Byte(1))]).powered);
+    }
+
+    /// `getIntOr` and `getBooleanOr` read any number, and `DyeColor.byId`
+    /// makes an unknown colour white.
+    #[test]
+    fn spawn_data_reads_any_number_tag() {
+        let wool = |color| mob_with(EntityKind::Sheep, vec![("Color", color)]).wool_color;
+        assert_eq!(wool(NbtTag::Byte(6)), Some(6));
+        assert_eq!(wool(NbtTag::Int(17)), Some(0));
+        assert_eq!(wool(NbtTag::Int(-1)), Some(0));
+        let slime = mob_with(EntityKind::Slime, vec![("Size", NbtTag::Byte(2))]);
+        assert_eq!(slime.slime_size, 3);
+        assert!(mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Int(1))]).powered);
+        assert!(!mob_with(EntityKind::Creeper, vec![("powered", NbtTag::Int(256))]).powered);
+    }
+
+    /// The phantom's size was `Size` before 1.21.5.
+    #[test]
+    fn spawn_data_reads_the_phantom_size() {
+        let phantom = |key| mob_with(EntityKind::Phantom, vec![(key, NbtTag::Int(5))]).phantom_size;
+        assert_eq!(phantom("size"), 5);
+        assert_eq!(phantom("Size"), 0);
+    }
+
+    #[test]
+    fn spawn_data_equips_the_mob_from_the_equipment_compound() {
+        let worn = |fields| NbtTag::Compound(compound(fields));
+        let equipped = mob_with(
+            EntityKind::Zombie,
+            vec![(
+                "equipment",
+                worn(vec![
+                    ("mainhand", saved_item("minecraft:iron_sword")),
+                    ("head", saved_item("minecraft:iron_helmet")),
+                ]),
+            )],
+        );
+        let kind = |slot| equipped.equipment(slot).map(ItemStack::kind);
+        assert_eq!(kind(EquipmentSlot::Mainhand), Some(ItemKind::IronSword));
+        assert_eq!(kind(EquipmentSlot::Head), Some(ItemKind::IronHelmet));
+        assert!(equipped.armor[0].is_some());
+
+        let spoiled = mob_with(
+            EntityKind::Zombie,
+            vec![(
+                "equipment",
+                worn(vec![
+                    ("mainhand", saved_item("minecraft:iron_sword")),
+                    ("legs", worn(vec![])),
+                ]),
+            )],
+        );
+        assert!(spoiled.equipment(EquipmentSlot::Mainhand).is_none());
+    }
+
+    fn variant_of(kind: EntityKind, fields: Vec<(&str, NbtTag)>) -> u32 {
+        mob_with(kind, fields).variant
+    }
+
+    fn text(value: &str) -> NbtTag {
+        NbtTag::String(value.into())
+    }
+
+    #[test]
+    fn spawn_data_reads_the_variants_a_mob_saves() {
+        assert_eq!(variant_of(EntityKind::Fox, vec![("Type", text("snow"))]), 1);
+        assert_eq!(
+            variant_of(EntityKind::Mooshroom, vec![("Type", text("brown"))]),
+            1
+        );
+        assert_eq!(
+            variant_of(EntityKind::Salmon, vec![("type", text("large"))]),
+            2
+        );
+        assert_eq!(
+            variant_of(EntityKind::Salmon, vec![]),
+            SALMON_DEFAULT_VARIANT
+        );
+        assert_eq!(
+            variant_of(EntityKind::Rabbit, vec![("RabbitType", NbtTag::Int(99))]),
+            6
+        );
+        assert_eq!(
+            variant_of(EntityKind::Llama, vec![("Variant", NbtTag::Int(9))]),
+            3
+        );
+        assert_eq!(
+            variant_of(EntityKind::Parrot, vec![("Variant", NbtTag::Int(-4))]),
+            0
+        );
+        assert_eq!(
+            variant_of(EntityKind::Axolotl, vec![("Variant", NbtTag::Int(9))]),
+            0
+        );
+        assert_eq!(
+            variant_of(EntityKind::Horse, vec![("Variant", NbtTag::Int(0x0807))]),
+            3 << 8
+        );
+        assert_eq!(
+            variant_of(
+                EntityKind::TropicalFish,
+                vec![("Variant", NbtTag::Int(0x0102_0304))]
+            ),
+            0x0102_0304
+        );
+        assert_eq!(
+            variant_of(EntityKind::Pig, vec![("Variant", NbtTag::Int(3))]),
+            0
+        );
+    }
+
+    #[test]
+    fn spawn_data_names_a_registry_variant_by_its_entry() {
+        let entry = |name: &str| {
+            let asset = format!("minecraft:entity/cow/cow_{name}");
+            let data = compound(vec![("asset_id", text(&asset))]);
+            (Identifier::new(format!("minecraft:{name}")), Some(data))
+        };
+        let mut registries = RegistryHolder::default();
+        registries.append(
+            Identifier::new("minecraft:cow_variant"),
+            vec![entry("temperate"), entry("cold"), entry("warm")],
+        );
+        let cow = |fields| mob_in(EntityKind::Cow, fields, &registries).variant;
+        assert_eq!(cow(vec![("variant", text("minecraft:warm"))]), 2);
+        assert_eq!(cow(vec![("variant", text("cold"))]), 1);
+        assert_eq!(cow(vec![("variant", text("minecraft:gone"))]), 0);
+        assert_eq!(cow(vec![]), 0);
+    }
+
+    #[test]
+    fn a_lit_creeper_swells_for_thirty_ticks_and_an_unlit_one_shrinks_back() {
+        let mut swell = CreeperSwell::default();
+        swell.tick();
+        assert_eq!(swell.swelling(1.0), 0.0);
+        swell.ignited = true;
+        for _ in 0..14 {
+            swell.tick();
+        }
+        assert_eq!(swell.swelling(1.0), 14.0 / 28.0);
+        assert_eq!(swell.swelling(0.5), 13.5 / 28.0);
+        for _ in 0..40 {
+            swell.tick();
+        }
+        // Capped at `maxSwell`, past the 28 the renderer scales by.
+        assert_eq!(swell.swelling(1.0), 30.0 / 28.0);
+
+        swell.ignited = false;
+        swell.dir = -1;
+        for _ in 0..40 {
+            swell.tick();
+        }
+        assert_eq!(swell.swelling(1.0), 0.0);
+    }
+
+    #[test]
+    fn the_body_turns_toward_a_sideways_walk() {
+        // Facing south (yaw 0) and moving east: the walk direction is -90.
+        let body = turn_body(0.0, 0.0, 0.2, 0.0, false);
+        assert!((body + 27.0).abs() < 1e-4, "{body}");
+    }
+
+    #[test]
+    fn walking_backwards_keeps_the_body_facing_forwards() {
+        let body = turn_body(0.0, 0.0, 0.0, -0.2, false);
+        assert!(body.abs() < 1e-4, "{body}");
+    }
+
+    #[test]
+    fn the_head_drags_the_body_past_50_degrees() {
+        assert_eq!(turn_body(0.0, 120.0, 0.0, 0.0, false), 70.0);
+    }
+
+    #[test]
+    fn a_swing_turns_the_body_toward_the_yaw() {
+        assert!((turn_body(0.0, 40.0, 0.0, 0.0, true) - 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn a_tiny_move_leaves_the_body_alone() {
+        assert_eq!(turn_body(10.0, 0.0, 0.04, 0.0, false), 10.0);
+    }
 
     #[test]
     fn copper_golem_spins_its_head_once_per_idle_cycle() {
@@ -2623,6 +3989,107 @@ mod tests {
     fn spawn(store: &mut EntityStore, id: i32, kind: EntityKind, position: Position) {
         let uuid = uuid::Uuid::from_u128(id as u128);
         store.spawn_living(id, kind, position, LookDirection::default(), uuid);
+    }
+
+    #[test]
+    fn a_shulker_reads_its_face_peek_and_dye() {
+        use crate::world::block::model::Direction;
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Shulker, Position::default());
+        assert_eq!(store.living[&1].variant, 16);
+        store.apply_entity_data(1, 16, MetaValue::Direction(4));
+        store.apply_entity_data(1, 17, MetaValue::Byte(100));
+        store.apply_entity_data(1, 18, MetaValue::Byte(14));
+        let shulker = store.living.get_mut(&1).unwrap();
+        shulker.tick_kind_anims();
+        assert_eq!(shulker.shulker.attach_face, Direction::West);
+        assert!((shulker.shulker.peek_amount(1.0) - 0.05).abs() < 1e-6);
+        assert_eq!(shulker.variant, 14);
+        store.apply_entity_data(1, 18, MetaValue::Byte(16));
+        assert_eq!(store.living[&1].variant, 16);
+        store.apply_entity_data(1, 18, MetaValue::Byte(0xFF));
+        assert_eq!(store.living[&1].variant, 0);
+    }
+
+    #[test]
+    fn a_shulker_out_of_its_boat_faces_the_grid_again() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Shulker, Position::default());
+        store.living.get_mut(&1).unwrap().body_y_rot_deg = 37.0;
+        tick(&mut store);
+        assert_eq!(store.living[&1].body_y_rot_deg, 0.0);
+    }
+
+    #[test]
+    fn a_shulker_snaps_to_the_block_it_teleports_to() {
+        let mut store = EntityStore::new();
+        let start = Position::new(0.5, 64.0, 0.5);
+        spawn(&mut store, 1, EntityKind::Shulker, start);
+        store.teleport_living(1, Position::new(4.5, 65.0, 0.5), true);
+        let shulker = &store.living[&1];
+        assert_eq!(*shulker.position, DVec3::new(4.5, 65.0, 0.5));
+        assert_eq!(*shulker.prev_position, *shulker.position);
+        let block = BlockPos::containing(*shulker.position);
+        assert_eq!(
+            shulker.shulker.render_offset(block, 0.0),
+            DVec3::new(-4.0, -1.0, 0.0)
+        );
+        store.move_living_delta(1, -4.0, -1.0, 0.0, true);
+        assert_eq!(*store.living[&1].position, *start);
+    }
+
+    #[test]
+    fn only_a_living_shulker_is_solid() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Shulker, Position::default());
+        let shulker = store.living.get_mut(&1).unwrap();
+        assert!(solid_box(shulker).is_some());
+        shulker.health = 0.0;
+        assert!(solid_box(shulker).is_none() && boat_collider(shulker, false).is_none());
+    }
+
+    #[test]
+    fn an_enderman_takes_and_drops_its_carried_block() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Enderman, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::OptionalBlockState(Some(9)));
+        assert_eq!(store.living[&1].carried_block, Some(9));
+        store.apply_entity_data(1, 16, MetaValue::OptionalBlockState(None));
+        assert_eq!(store.living[&1].carried_block, None);
+    }
+
+    #[test]
+    fn a_name_tag_sits_on_the_entitys_current_height() {
+        let entity = |kind| {
+            LivingEntity::new(
+                kind,
+                Position::default(),
+                LookDirection::default(),
+                uuid::Uuid::nil(),
+            )
+        };
+        let mut player = entity(EntityKind::Player);
+        assert_eq!(player.name_tag_height(), 1.8);
+        player.is_crouching = true;
+        assert_eq!(player.name_tag_height(), 1.5);
+        player.sleeping_pos = Some(BlockPos::new(0, 0, 0));
+        assert_eq!(player.name_tag_height(), 0.2);
+
+        let mut sniffer = entity(EntityKind::Sniffer);
+        assert_eq!(sniffer.name_tag_height(), 2.05);
+        sniffer.is_baby = true;
+        assert!((sniffer.name_tag_height() - 1.025).abs() < 1e-5);
+
+        // `ArmorStand.MARKER_DIMENSIONS` are 0 by 0; a small stand is half.
+        let mut stand = entity(EntityKind::ArmorStand);
+        assert_eq!(stand.name_tag_height(), 1.975);
+        stand.is_baby = true;
+        assert_eq!(stand.name_tag_height(), 1.975 / 2.0);
+        // `BABY_DIMENSIONS.withEyeHeight(0.9875f)`.
+        assert_eq!(*stand.eye_position(1.0), DVec3::Y * f64::from(0.9875f32));
+        stand.armor_stand.flags = 0x10;
+        assert_eq!(stand.name_tag_height(), 0.0);
+        assert_eq!(*stand.eye_position(1.0), DVec3::ZERO);
     }
 
     #[test]
@@ -2996,6 +4463,254 @@ mod tests {
         );
     }
 
+    /// `Ghast.DATA_IS_CHARGING` (16), and `HappyGhast.IS_LEASH_HOLDER` (18)
+    /// past `AgeableMob`'s baby and age-locked flags; a baby happy ghast is
+    /// 0.2375 of the adult.
+    #[test]
+    fn ghast_data_and_baby_happy_ghast_size() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Ghast, Position::default());
+        spawn(&mut store, 2, EntityKind::HappyGhast, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::Bool(true));
+        store.apply_entity_data(2, 16, MetaValue::Bool(true));
+        store.apply_entity_data(2, 18, MetaValue::Bool(true));
+        assert!(store.living[&1].is_charging);
+        let happy = &store.living[&2];
+        assert!(happy.is_baby && happy.is_leash_holder);
+        assert_eq!(living_entity_dimensions(happy).width, 4.0 * 0.2375);
+    }
+
+    /// `Tadpole.AGE_LOCKED` (17), past `AbstractFish.FROM_BUCKET`.
+    #[test]
+    fn a_tadpole_locks_its_age_at_index_17() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Tadpole, Position::default());
+        store.apply_entity_data(1, 17, MetaValue::Bool(true));
+        assert!(store.living[&1].age_locked);
+    }
+
+    /// `Vex.DATA_FLAGS_ID` (16): bit 1 is `isCharging`.
+    #[test]
+    fn a_vex_charges_with_flag_one() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Vex, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::Byte(0x01));
+        assert!(store.living[&1].is_charging);
+        store.apply_entity_data(1, 16, MetaValue::Byte(0x00));
+        assert!(!store.living[&1].is_charging);
+    }
+
+    /// `Blaze.DATA_FLAGS_ID` (16): bit 1 is `isCharged`, which `Blaze.isOnFire`
+    /// reads in place of the shared fire flag, fire immune as it is.
+    #[test]
+    fn a_charged_blaze_is_on_fire() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Blaze, Position::default());
+        store.apply_entity_data(1, 0, MetaValue::Byte(0x01));
+        let blaze = &store.living[&1];
+        assert!(!blaze.on_fire_flag());
+        assert!(!crate::entity::light::is_on_fire(
+            EntityKind::Blaze,
+            blaze.on_fire_flag()
+        ));
+        store.apply_entity_data(1, 16, MetaValue::Byte(0x01));
+        let blaze = &store.living[&1];
+        assert!(blaze.is_charging && blaze.on_fire_flag());
+        assert!(crate::entity::light::is_on_fire(
+            EntityKind::Blaze,
+            blaze.on_fire_flag()
+        ));
+        store.apply_entity_data(1, 16, MetaValue::Byte(0));
+        assert!(!store.living[&1].on_fire_flag());
+    }
+
+    /// `AbstractCubeMob.ID_SIZE`: 18 past `AgeableMob`'s flags, 16 before
+    /// 26.2; the hitbox scales with it.
+    #[test]
+    fn magma_cube_size_data_scales_its_hitbox() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::MagmaCube, Position::default());
+        spawn(&mut store, 2, EntityKind::MagmaCube, Position::default());
+        store.apply_entity_data(1, 18, MetaValue::Int(4));
+        store.apply_entity_data(2, 16, MetaValue::Int(2));
+        let cube = &store.living[&1];
+        let dims = living_entity_dimensions(cube);
+        assert_eq!((dims.width, dims.height), (0.52 * 4.0, 0.52 * 4.0));
+        // The eye and the name tag scale with it too.
+        assert_eq!(cube.eye_position(1.0).y, f64::from(0.325f32 * 4.0));
+        assert_eq!(cube.name_tag_height(), 0.52 * 4.0);
+        assert_eq!(store.living[&2].slime_size, 2);
+    }
+
+    /// `AbstractCubeMob.getDefaultDimensions` replaces the age scale, so a
+    /// baby sulfur cube keeps its size's box.
+    #[test]
+    fn a_baby_cube_mob_is_sized_by_size_alone() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::SulfurCube, Position::default());
+        let cube = store.living.get_mut(&1).unwrap();
+        cube.is_baby = true;
+        cube.slime_size = 1;
+        let dims = living_entity_dimensions(cube);
+        assert_eq!((dims.width, dims.height), (0.49, 0.49));
+    }
+
+    /// `MagmaCube.decreaseSquish`: the jump stretch decays by 0.9 a tick, not
+    /// the slime's 0.6.
+    #[test]
+    fn magma_cube_squish_decays_slower_than_a_slime() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::MagmaCube, Position::default());
+        let e = store.living.get_mut(&1).unwrap();
+        e.prev_on_ground = true;
+        e.on_ground = false;
+        e.tick_kind_anims();
+        assert_eq!(e.target_squish, 0.9);
+        e.tick_kind_anims();
+        assert_eq!(e.squish, 0.45);
+    }
+
+    /// `Raider`'s celebrating flag at 16, then the pillager's
+    /// charging-crossbow flag and a spellcaster's spell at 17.
+    #[test]
+    fn illager_data() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Pillager, Position::default());
+        spawn(&mut store, 2, EntityKind::Evoker, Position::default());
+        for id in [1, 2] {
+            store.apply_entity_data(id, 16, MetaValue::Bool(true));
+        }
+        store.apply_entity_data(1, 17, MetaValue::Bool(true));
+        store.apply_entity_data(2, 17, MetaValue::Byte(2));
+        let (pillager, evoker) = (&store.living[&1], &store.living[&2]);
+        assert!(pillager.is_celebrating && pillager.is_charging_crossbow && !pillager.is_baby);
+        assert!(evoker.is_celebrating && !evoker.is_baby);
+        assert_eq!(evoker.spell_id, 2);
+    }
+
+    /// `Piglin`'s baby, charging-crossbow and dancing flags (17-19, past
+    /// `AbstractPiglin`'s immunity at 16), the zombified piglin's zombie
+    /// baby flag at 16, and `DATA_LIVING_ENTITY_FLAGS`' use-item clock.
+    #[test]
+    fn piglin_data_and_use_item_ticks() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Piglin, Position::default());
+        spawn(
+            &mut store,
+            2,
+            EntityKind::ZombifiedPiglin,
+            Position::default(),
+        );
+        assert!(store.living[&1].is_zombifying(true));
+        store.apply_entity_data(1, 16, MetaValue::Bool(true));
+        assert!(!store.living[&1].is_baby && !store.living[&1].is_zombifying(true));
+        for index in 17..=19 {
+            store.apply_entity_data(1, index, MetaValue::Bool(true));
+        }
+        store.apply_entity_data(2, 16, MetaValue::Bool(true));
+        let piglin = &store.living[&1];
+        assert!(piglin.is_baby && piglin.is_charging_crossbow && piglin.is_dancing);
+        assert!(store.living[&2].is_baby);
+
+        store.apply_entity_data(1, 8, MetaValue::Byte(1));
+        tick(&mut store);
+        tick(&mut store);
+        store.apply_entity_data(1, 8, MetaValue::Byte(1));
+        assert_eq!(store.living[&1].use_item_ticks, Some(2));
+        store.apply_entity_data(1, 8, MetaValue::Byte(0));
+        assert_eq!(store.living[&1].use_item_ticks, None);
+    }
+
+    /// A ravager's lunge (event 4) and stun (event 39) count down in its
+    /// `aiStep`, which stops once it's dead.
+    #[test]
+    fn ravager_lunge_and_stun_count_down() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Ravager, Position::default());
+        store.golem_punch(1);
+        assert_eq!(store.mob_event(1, ravager::EVENT_STUNNED, false), None);
+        tick(&mut store);
+        store.living.get_mut(&1).unwrap().health = 0.0;
+        tick(&mut store);
+        let e = &store.living[&1];
+        assert_eq!(e.golem_attack_ticks, 9);
+        assert_eq!(e.ravager.stunned_ticks(), 39);
+    }
+
+    /// `Hoglin.DATA_IMMUNE_TO_ZOMBIFICATION` (18) past `AgeableMob`'s flags,
+    /// `Zoglin.DATA_BABY_ID` (16), and entity event 4's 10-tick headbutt.
+    #[test]
+    fn hoglin_data_and_headbutt() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Hoglin, Position::default());
+        spawn(&mut store, 2, EntityKind::Zoglin, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::Bool(true));
+        store.apply_entity_data(2, 16, MetaValue::Bool(true));
+        assert!(store.living[&1].is_baby && store.living[&2].is_baby);
+        assert!(store.living[&1].is_zombifying(true));
+        assert!(!store.living[&1].is_zombifying(false));
+        store.apply_entity_data(1, 18, MetaValue::Bool(true));
+        assert!(!store.living[&1].is_zombifying(true));
+        assert!(!store.living[&2].is_zombifying(true));
+        store.golem_punch(2);
+        let zoglin = store.living.get_mut(&2).unwrap();
+        assert_eq!(zoglin.golem_attack_ticks, 10);
+        zoglin.tick_kind_anims();
+        assert_eq!(zoglin.golem_attack_ticks, 9);
+    }
+
+    /// `HappyGhastBodyRotationControl`: a ridden happy ghast's body and head
+    /// snap to its yaw.
+    #[test]
+    fn a_ridden_happy_ghast_faces_its_yaw() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::HappyGhast, Position::default());
+        let e = store.living.get_mut(&1).unwrap();
+        e.look_dir = LookDirection::new(90.0, 0.0);
+        e.is_vehicle = true;
+        e.tick_body_rotation(0.0, 0.0);
+        assert_eq!((e.body_y_rot_deg, e.head_y_rot_deg), (90.0, 90.0));
+    }
+
+    /// `PhantomBodyRotationControl`: the body snaps to the yaw and the head
+    /// takes the body's old yaw.
+    #[test]
+    fn a_phantoms_body_snaps_to_its_yaw() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Phantom, Position::default());
+        let e = store.living.get_mut(&1).unwrap();
+        e.body_y_rot_deg = 30.0;
+        e.look_dir = LookDirection::new(120.0, 0.0);
+        e.tick_body_rotation(0.0, 0.0);
+        assert_eq!((e.body_y_rot_deg, e.head_y_rot_deg), (120.0, 30.0));
+    }
+
+    /// `Endermite.tick` sets `yBodyRot` to the yaw before the body control
+    /// runs, so a still endermite's body is already on its yaw.
+    #[test]
+    fn an_endermites_body_follows_its_yaw() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Endermite, Position::default());
+        let e = store.living.get_mut(&1).unwrap();
+        e.body_y_rot_deg = 30.0;
+        e.look_dir = LookDirection::new(120.0, 0.0);
+        e.tick_body_rotation(0.0, 0.0);
+        assert_eq!(e.body_y_rot_deg, 120.0);
+    }
+
+    /// `Strider.DATA_SUFFOCATING` (19), past `AgeableMob`'s baby and
+    /// age-locked flags and `DATA_BOOST_TIME`.
+    #[test]
+    fn strider_data() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Strider, Position::default());
+        store.apply_entity_data(1, 16, MetaValue::Bool(true));
+        store.apply_entity_data(1, 18, MetaValue::Int(140));
+        store.apply_entity_data(1, 19, MetaValue::Bool(true));
+        let strider = &store.living[&1];
+        assert!(strider.is_baby && strider.is_suffocating);
+    }
+
     fn tick(store: &mut EntityStore) {
         store.tick_living(
             &ChunkStore::new(2),
@@ -3004,7 +4719,26 @@ mod tests {
             None,
             |_, _| true,
             10,
+            None,
         );
+    }
+
+    #[test]
+    fn a_left_handed_mob_holds_its_main_hand_item_in_the_left_arm() {
+        let sword = ItemStack::new(ItemKind::IronSword, 1);
+        let shield = ItemStack::new(ItemKind::Shield, 1);
+        let mut entity = LivingEntity::new(
+            EntityKind::Skeleton,
+            Position::default(),
+            LookDirection::default(),
+            uuid::Uuid::nil(),
+        );
+        entity.set_equipment(EquipmentSlot::Mainhand, sword.clone());
+        entity.set_equipment(EquipmentSlot::Offhand, shield.clone());
+        assert_eq!(entity.item_held_by_arm(true), Some(&sword));
+        entity.left_handed = true;
+        assert_eq!(entity.item_held_by_arm(true), Some(&shield));
+        assert_eq!(entity.item_held_by_arm(false), Some(&sword));
     }
 
     #[test]
@@ -3066,6 +4800,8 @@ mod tests {
             (4, EntityKind::Zombie),
             (5, EntityKind::Zombie),
             (6, EntityKind::Parrot),
+            (7, EntityKind::EnderDragon),
+            (8, EntityKind::Vex),
         ] {
             spawn(&mut store, id, kind, Position::new(0.25, 64.0, 0.0));
         }
@@ -3081,18 +4817,23 @@ mod tests {
             Some(local_box),
             |id, _| id != 5,
             10,
+            None,
         );
         let expected = f64::from(0.05_f32) * 0.5;
 
         // A normal mob, a remote player, and a dying mob all push the local
-        // player. Bat and Parrot override the vanilla push path and don't.
+        // player. Bat and Parrot override the vanilla push path and don't, and
+        // the dragon and the vex have `noPhysics`.
         assert_eq!(impulse, DVec3::new(-expected * 3.0, 0.0, 0.0));
         assert_eq!(store.living[&1].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&2].velocity, DVec3::new(expected, 0.0, 0.0));
         assert_eq!(store.living[&3].velocity, DVec3::ZERO);
         assert_eq!(store.living[&6].velocity, DVec3::ZERO);
+        assert_eq!(store.living[&7].velocity, DVec3::ZERO);
+        assert_eq!(store.living[&8].velocity, DVec3::ZERO);
         // Dead LivingEntity::isPushable is false, so it does not receive the
-        // reciprocal impulse even though its tick still pushes the local player.
+        // reciprocal impulse even though its tick still pushes the local
+        // player.
         assert_eq!(store.living[&4].velocity, DVec3::ZERO);
         assert_eq!(store.living[&5].velocity, DVec3::ZERO);
     }
@@ -3115,6 +4856,35 @@ mod tests {
         entity.interp_steps = 0;
         tick(&mut store);
         assert_eq!(store.living[&1].velocity, DVec3::new(0.98, 0.0, 0.0));
+    }
+
+    #[test]
+    fn the_dragon_keeps_its_synced_velocity() {
+        let mut store = EntityStore::new();
+        spawn(
+            &mut store,
+            1,
+            EntityKind::EnderDragon,
+            Position::new(0.0, 64.0, 0.0),
+        );
+        let velocity = DVec3::new(0.002, 0.5, 0.0);
+        store.set_living_motion(1, velocity);
+        tick(&mut store);
+        assert_eq!(store.living[&1].velocity, velocity);
+    }
+
+    #[test]
+    fn the_dragon_itself_is_not_pickable() {
+        let entity = |kind| {
+            LivingEntity::new(
+                kind,
+                Position::default(),
+                LookDirection::default(),
+                uuid::Uuid::nil(),
+            )
+        };
+        assert!(entity(EntityKind::Zombie).is_pickable());
+        assert!(!entity(EntityKind::EnderDragon).is_pickable());
     }
 
     #[test]
@@ -3225,8 +4995,43 @@ mod tests {
 
         let mut items = ItemEntityStore::new();
         items.spawn_item(2, uuid::Uuid::nil(), Position::default(), DVec3::ZERO);
-        items.set_shared_flags(2, SHARED_FLAG_GLOWING);
+        items.apply_entity_data(2, 0, MetaValue::Byte(SHARED_FLAG_GLOWING));
         assert!(items.items[&2].is_glowing);
+    }
+
+    /// `Entity.getGravity` is zero under `NoGravity`: a summoned item hangs.
+    #[test]
+    fn a_no_gravity_item_hangs_in_the_air() {
+        let chunks = ChunkStore::with_origin_chunk();
+        let start = Position::new(8.5, 100.0, 8.5);
+        let mut items = ItemEntityStore::new();
+        items.spawn_item(1, uuid::Uuid::nil(), start, DVec3::ZERO);
+        items.spawn_item(2, uuid::Uuid::nil(), start, DVec3::ZERO);
+        items.apply_entity_data(2, 5, MetaValue::Bool(true));
+        for _ in 0..5 {
+            items.tick(&chunks, BlockStateTable::native());
+        }
+        assert!(items.items[&1].position.y < start.y);
+        assert_eq!(items.items[&2].position.y, start.y);
+    }
+
+    #[test]
+    fn a_gliding_player_counts_its_glide_ticks() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Player, Position::default());
+        store.apply_entity_data(1, 0, MetaValue::Byte(0x80));
+        let player = store.living.get_mut(&1).unwrap();
+        assert!(player.is_fall_flying);
+        player.velocity = DVec3::new(0.0, -0.2, 1.0);
+        player.tick_interpolation();
+        let before = player.velocity;
+        player.tick_interpolation();
+        assert_eq!(player.fall_fly_ticks, 2);
+        assert_eq!(player.prev_velocity, before);
+        store.apply_entity_data(1, 0, MetaValue::Byte(0));
+        let player = store.living.get_mut(&1).unwrap();
+        player.tick_interpolation();
+        assert_eq!(player.fall_fly_ticks, 0);
     }
 
     #[test]
@@ -3256,6 +5061,16 @@ mod tests {
             store.living[&2].health, 20.0,
             "vanilla event 3 does not set player health client-side"
         );
+    }
+
+    #[test]
+    fn a_players_model_parts_follow_its_mode_customisation() {
+        let mut store = EntityStore::new();
+        spawn(&mut store, 1, EntityKind::Player, Position::default());
+        assert_eq!(store.living[&1].skin_parts, 0);
+        // The 26.x slot; `player_index_normalization` covers older ones.
+        store.apply_entity_data(1, 16, MetaValue::Byte(0b0100_0010));
+        assert_eq!(store.living[&1].skin_parts, 0b0100_0010);
     }
 
     #[test]

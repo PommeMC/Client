@@ -2,13 +2,13 @@
 //! each of its six sides into a 16x16 face texture on the CPU, colour, depth
 //! and which texels are tinted.
 
-use azalea_block::BlockState;
 use glam::{Mat4, Quat, Vec3, Vec4};
+use pomme_block::BlockState;
 
 use crate::renderer::chunk::atlas::{AtlasUVMap, SpritePixels};
-use crate::world::block::FluidKind;
 use crate::world::block::model::{BakedQuad, Direction, face_positions, face_uvs};
-use crate::world::block::render_assets::{BlockRenderView, Tint};
+use crate::world::block::render_assets::{BlockRenderView, ModelSeed, Tint};
+use crate::world::block::{FluidKind, FluidModel};
 
 /// Each face texture's side, in texels.
 pub(crate) const MODEL_TEXTURE_SIZE: usize = 16;
@@ -383,10 +383,9 @@ impl Bakery {
                 add(quad, fluid == FluidKind::Water, true);
             }
         } else {
-            let quads: Vec<&BakedQuad> = match view.get_baked_model(state) {
-                Some(model) => model.quads.iter().collect(),
-                None => view.get_multipart_quads(state).unwrap_or_default(),
-            };
+            let quads = view
+                .model_quads(state, ModelSeed::First)
+                .unwrap_or_default();
             for quad in quads {
                 let name = quad.texture.name();
                 let Some(sprite) = uv_map.sprite_pixels(name) else {
@@ -441,17 +440,17 @@ impl Bakery {
 /// without a step; the surface's own height comes from the voxel's gap
 /// (`ModelFactory::fluid_surface`).
 fn fluid_quads(uv_map: &AtlasUVMap, fluid: FluidKind) -> Vec<Quad<'_>> {
-    let (still, flow, meta) = match fluid {
-        FluidKind::Water => ("water_still", "water_flow", META_TINTED),
-        _ => ("lava_still", "lava_flow", 0),
+    let Some(model) = FluidModel::of(fluid) else {
+        return Vec::new();
     };
+    let meta = if model.water_tint { META_TINTED } else { 0 };
     let (from, to) = ([0.0; 3], [1.0; 3]);
     Direction::VALUES
         .into_iter()
         .filter_map(|dir| {
             let (name, uv) = match dir {
-                Direction::Up | Direction::Down => (still, [0.0, 0.0, 16.0, 16.0]),
-                _ => (flow, [0.0, 0.0, 8.0, 8.0]),
+                Direction::Up | Direction::Down => (model.still, [0.0, 0.0, 16.0, 16.0]),
+                _ => (model.flowing, [0.0, 0.0, 8.0, 8.0]),
             };
             Some(Quad {
                 positions: face_positions(dir, from, to).map(Vec3::from),

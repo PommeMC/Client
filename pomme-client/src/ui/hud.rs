@@ -1,15 +1,18 @@
 use std::collections::{HashMap, HashSet};
 
-use azalea_inventory::ItemStack;
-use glam::DVec3;
+use glam::{DVec3, FloatExt};
+use pomme_item::ItemStack;
 
-use super::common::{FONT_SIZE, TextWidthFn, WHITE, push_item_icon};
+use super::common::{self, FONT_SIZE, TextWidthFn, WHITE, push_item_icon_with_owner};
+use crate::app::input::{Action, KeyBindings};
 use crate::entity::wrap_degrees;
 use crate::mob_effect::ActiveMobEffects;
 use crate::position::BlockPos;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId};
 use crate::ui::boss_bar::BossBarState;
+use crate::ui::debug_entries::DebugColumns;
 use crate::ui::text::TextSpan;
+use crate::world::block::item_model::{ItemHolder, ItemUse};
 use crate::world::waypoints::{LocatorDot, PitchDirection, WaypointStyleId};
 
 /// Which bar occupies the slot above the hotbar (vanilla `ContextualInfo`).
@@ -60,6 +63,16 @@ pub enum CollisionRule {
     PushOwnTeam,
 }
 
+/// Vanilla `Team.Visibility`, a team's `nameTagVisibility`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum NameTagVisibility {
+    #[default]
+    Always,
+    Never,
+    HideForOtherTeams,
+    HideForOwnTeam,
+}
+
 struct ScoreEntry {
     score: i32,
     display: Option<Vec<TextSpan>>,
@@ -91,8 +104,25 @@ pub(crate) struct ScoreboardTeam {
     /// menu), like vanilla's `PlayerTeam.getColor()` Optional.
     pub(crate) fill_color: Option<u32>,
     collision_rule: CollisionRule,
-    see_friendly_invisibles: bool,
+    name_tag_visibility: NameTagVisibility,
+    options: TeamOptions,
     pub(crate) members: HashSet<String>,
+}
+
+/// `PlayerTeam.unpackOptions`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TeamOptions {
+    pub friendly_fire: bool,
+    pub see_friendly_invisibles: bool,
+}
+
+impl TeamOptions {
+    pub fn unpack(options: u8) -> Self {
+        Self {
+            friendly_fire: options & 1 != 0,
+            see_friendly_invisibles: options & 2 != 0,
+        }
+    }
 }
 
 impl Scoreboard {
@@ -170,7 +200,8 @@ impl Scoreboard {
         color: [f32; 4],
         fill_color: Option<u32>,
         collision_rule: CollisionRule,
-        see_friendly_invisibles: bool,
+        name_tag_visibility: NameTagVisibility,
+        options: TeamOptions,
         members: Option<Vec<String>>,
     ) {
         // Vanilla ignores a parameter change for a team it doesn't know;
@@ -188,7 +219,8 @@ impl Scoreboard {
             color,
             fill_color: None,
             collision_rule,
-            see_friendly_invisibles,
+            name_tag_visibility,
+            options,
             members: HashSet::new(),
         });
         team.display_name = display_name;
@@ -197,7 +229,8 @@ impl Scoreboard {
         team.color = color;
         team.fill_color = fill_color;
         team.collision_rule = collision_rule;
-        team.see_friendly_invisibles = see_friendly_invisibles;
+        team.name_tag_visibility = name_tag_visibility;
+        team.options = options;
         // ADD unions its player list onto an existing team, like vanilla's
         // addPlayerTeam + per-player addPlayerToTeam.
         if let Some(members) = members {
@@ -282,9 +315,39 @@ impl Scoreboard {
     /// team whose formatting carries one, otherwise no owner-derived color.
     /// `Entity.isInvisibleTo`'s team rule: `viewer` sees an invisible
     /// `target` on its own team when the team allows it.
+    /// `Entity.doTeamsAllowDamage`: `attacker` may hurt `target` unless they
+    /// share a team that has friendly fire off.
+    pub fn teams_allow_damage(&self, attacker: &str, target: &str) -> bool {
+        match self.team_of(attacker) {
+            Some((_, team)) if team.members.contains(target) => team.options.friendly_fire,
+            _ => true,
+        }
+    }
+
     pub fn sees_friendly_invisible(&self, viewer: &str, target: &str) -> bool {
-        self.team_of(target)
-            .is_some_and(|(_, team)| team.see_friendly_invisibles && team.members.contains(viewer))
+        self.team_of(target).is_some_and(|(_, team)| {
+            team.options.see_friendly_invisibles && team.members.contains(viewer)
+        })
+    }
+
+    /// `LivingEntityRenderer.shouldShowName`'s team rule for `target`'s name
+    /// tag as `viewer` sees it, `visible` being whether `viewer` can see
+    /// `target` at all; `None` when `target` is on no team.
+    pub fn name_tag_shown(&self, viewer: &str, target: &str, visible: bool) -> Option<bool> {
+        let (team_name, team) = self.team_of(target)?;
+        let allied = self.team_of(viewer).map(|(own, _)| own == team_name);
+        Some(match team.name_tag_visibility {
+            NameTagVisibility::Always => visible,
+            NameTagVisibility::Never => false,
+            NameTagVisibility::HideForOtherTeams => match allied {
+                None => visible,
+                Some(allied) => allied && (team.options.see_friendly_invisibles || visible),
+            },
+            NameTagVisibility::HideForOwnTeam => match allied {
+                None => visible,
+                Some(allied) => !allied && visible,
+            },
+        })
     }
 
     pub fn member_team_color(&self, member: &str) -> Option<u32> {
@@ -294,7 +357,9 @@ impl Scoreboard {
             .fill_color
     }
 
-    fn line(&self, owner: &str, display: Option<&[TextSpan]>) -> Vec<TextSpan> {
+    /// `PlayerTeam.formatNameForTeam`: `owner`'s name, or `display` in its
+    /// place, in its team's prefix, colour and suffix.
+    pub(crate) fn line(&self, owner: &str, display: Option<&[TextSpan]>) -> Vec<TextSpan> {
         let team = self.team_of(owner).map(|(_, team)| team);
         let mut line = team.map_or_else(Vec::new, |team| team.prefix.clone());
         line.extend(display.map_or_else(
@@ -372,7 +437,8 @@ impl Scoreboard {
 }
 
 pub struct DebugInfo<'a> {
-    pub fps: u32,
+    /// [`format_debug_keybind`] for the Debug Options key.
+    pub debug_options_key: String,
     pub position: DVec3,
     pub y_rot_deg: f32,
     pub x_rot_deg: f32,
@@ -482,8 +548,8 @@ const XP_BAR_H: f32 = 5.0;
 /// The hotbar sprite's top-left corner.
 fn hotbar_origin(screen_w: f32, screen_h: f32, gs: f32) -> (f32, f32) {
     (
-        (screen_w / 2.0 - HOTBAR_W * gs / 2.0).round(),
-        (screen_h - HOTBAR_H * gs).round(),
+        common::gui_centered(screen_w, HOTBAR_W, gs),
+        common::gui_from_bottom(screen_h, HOTBAR_H, gs),
     )
 }
 
@@ -535,28 +601,82 @@ pub fn build_underwater_overlay(
     });
 }
 
-/// Vanilla `Hud.extractCameraOverlays`: vignette, equippable camera overlay
-/// (pumpkin), and nether-portal overlay, drawn under the rest of the HUD.
-/// TODO: powder snow, spyglass, nausea overlays; the portal/nausea projection
+/// Vanilla `Hud.scopeScale` once the player stops scoping.
+pub const SCOPE_SCALE_START: f32 = 0.5;
+const SCOPE_SCALE_END: f32 = 1.125;
+
+pub fn advance_scope_scale(scale: f32, ticks: f32) -> f32 {
+    scale.lerp(SCOPE_SCALE_END, 0.5 * ticks)
+}
+
+/// Vanilla `Hud.extractSpyglassOverlay`.
+fn build_spyglass_overlay(
+    elements: &mut Vec<MenuElement>,
+    screen_w: f32,
+    screen_h: f32,
+    gs: f32,
+    scale: f32,
+) {
+    let [gui_w, gui_h] = [screen_w, screen_h].map(|px| common::gui_size(px, gs) as i32);
+    let size = (gui_w.min(gui_h) as f32 * scale).floor() as i32;
+    let (left, top) = ((gui_w - size) / 2, (gui_h - size) / 2);
+    let (right, bottom) = (left + size, top + size);
+    let px = |v: i32| v as f32 * gs;
+    elements.push(MenuElement::Image {
+        x: px(left),
+        y: px(top),
+        w: px(size),
+        h: px(size),
+        sprite: SpriteId::SpyglassScope,
+        tint: [1.0; 4],
+    });
+    for [x0, y0, x1, y1] in [
+        [0, bottom, gui_w, gui_h],
+        [0, 0, gui_w, top],
+        [0, top, left, bottom],
+        [right, top, gui_w, bottom],
+    ] {
+        if x1 > x0 && y1 > y0 {
+            elements.push(MenuElement::Rect {
+                x: px(x0),
+                y: px(y0),
+                w: px(x1 - x0),
+                h: px(y1 - y0),
+                corner_radius: 0.0,
+                color: [0.0, 0.0, 0.0, 1.0],
+            });
+        }
+    }
+}
+
+/// Vanilla `Hud.extractCameraOverlays`: vignette, the spyglass or else the
+/// equippable camera overlay (pumpkin), and nether-portal overlay, drawn under
+/// the rest of the HUD.
+/// TODO: powder snow, nausea overlays; the portal/nausea projection
 /// spin warp lives in GameRenderer and is also unimplemented.
+#[allow(clippy::too_many_arguments)]
 pub fn build_camera_overlays(
     elements: &mut Vec<MenuElement>,
     screen_w: f32,
     screen_h: f32,
+    gs: f32,
     vignette_brightness: Option<f32>,
+    scope_scale: Option<f32>,
     pumpkin: bool,
     portal_intensity: f32,
+    border_warning: f32,
 ) {
     if let Some(brightness) = vignette_brightness {
-        // TODO: nearing the world border tints the vignette cyan (no border
-        // tracking yet).
         elements.push(MenuElement::Vignette {
             w: screen_w,
             h: screen_h,
             brightness,
+            warning: border_warning,
         });
     }
-    if pumpkin {
+    if let Some(scale) = scope_scale {
+        build_spyglass_overlay(elements, screen_w, screen_h, gs, scale);
+    } else if pumpkin {
         elements.push(MenuElement::PumpkinOverlay {
             w: screen_w,
             h: screen_h,
@@ -603,6 +723,10 @@ pub fn build_sleep_overlay(
     });
 }
 
+/// Vanilla `Hud.setOverlayMessage`'s `overlayMessageTime`: how long the action
+/// bar stays up.
+pub(crate) const ACTION_BAR_TICKS: u64 = 60;
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_hud(
     elements: &mut Vec<MenuElement>,
@@ -612,6 +736,7 @@ pub fn build_hud(
     health: f32,
     absorption: f32,
     max_health: f32,
+    hardcore: bool,
     food: u32,
     armor: u32,
     // Gated to survival by the caller.
@@ -627,29 +752,28 @@ pub fn build_hud(
     spectator_crosshair: bool,
     hotbar: &[ItemStack],
     offhand: &ItemStack,
+    // The main hand's and the offhand's use, as their icons' models read it.
+    item_uses: [Option<ItemUse>; 2],
     main_hand_right: bool,
     tool_highlight_timer: u32,
     action_bar: Option<(&[TextSpan], u64)>,
     spans_width_fn: super::common::SpansWidthFn<'_>,
     scoreboard: &Scoreboard,
     effects: &ActiveMobEffects,
+    // Vanilla `Screen.showsActiveEffects`: the open screen lists them instead.
+    screen_shows_effects: bool,
     boss_bars: &BossBarState,
     first_person: bool,
-    debug: Option<&DebugInfo<'_>>,
     gs: f32,
     attack: &AttackIndicatorState,
     text_width_fn: TextWidthFn,
 ) {
-    let cx = screen_w / 2.0;
-    let cy = screen_h / 2.0;
+    let cx = common::gui_half_width(screen_w, gs);
+    let cy = common::gui_half_height(screen_h, gs);
 
     // TODO: vanilla also hides it for the F3 3D-crosshair entry.
     if first_person && (game_mode != 3 || spectator_crosshair) {
-        build_crosshair(elements, cx, cy, gs, attack);
-    }
-
-    if let Some(info) = debug {
-        build_debug_overlay(elements, info, gs, text_width_fn);
+        build_crosshair(elements, screen_w, screen_h, cx, cy, gs, attack);
     }
 
     // The bar geometry also anchors the status rows and XP bar below.
@@ -684,10 +808,21 @@ pub fn build_hud(
 
         let item_size = 16.0 * gs;
         let item_y = (hotbar_y + 3.0 * gs).round();
+        // The player owns its hotbar's icons (`Gui.extractSlot`).
+        let player = |using, selected| {
+            Some(ItemHolder {
+                using,
+                selected,
+                right_handed: main_hand_right,
+            })
+        };
         for (i, item) in hotbar.iter().enumerate().take(9) {
             if let ItemStack::Present(data) = item {
                 let ix = (hotbar_x + 3.0 * gs + i as f32 * SLOT_STRIDE * gs).round();
-                push_item_icon(elements, ix, item_y, item_size, gs, data);
+                let selected = i == selected_slot as usize;
+                let using = item_uses[0].filter(|_| selected);
+                let owner = player(using, selected);
+                push_item_icon_with_owner(elements, ix, item_y, item_size, gs, data, owner);
             }
         }
 
@@ -695,13 +830,14 @@ pub fn build_hud(
             let (sprite, sprite_x, item_x) = offhand_slot(cx, gs, main_hand_right);
             elements.push(MenuElement::Image {
                 x: sprite_x,
-                y: (screen_h - 23.0 * gs).round(),
+                y: common::gui_from_bottom(screen_h, 23.0, gs),
                 w: 29.0 * gs,
                 h: 24.0 * gs,
                 sprite,
                 tint: WHITE,
             });
-            push_item_icon(elements, item_x, item_y, item_size, gs, data);
+            let owner = player(item_uses[1], false);
+            push_item_icon_with_owner(elements, item_x, item_y, item_size, gs, data, owner);
         }
     }
 
@@ -710,7 +846,7 @@ pub fn build_hud(
     // sprite). Spectators get the SpectatorGui hotbar instead
     // (`extractHotbarAndDecorations`).
     if game_mode != 3 && attack.mode == AttackIndicatorMode::Hotbar && attack.scale < 1.0 {
-        let y = (screen_h - 20.0 * gs).round();
+        let y = common::gui_from_bottom(screen_h, 20.0, gs);
         let x = if main_hand_right {
             (cx + (91.0 + 6.0) * gs).round()
         } else {
@@ -758,7 +894,7 @@ pub fn build_hud(
         for span in &mut spans {
             span.color[3] *= alpha;
         }
-        let mut y = screen_h - 59.0 * gs;
+        let mut y = common::gui_from_bottom(screen_h, 59.0, gs);
         if game_mode == 1 {
             y += 14.0 * gs;
         }
@@ -772,15 +908,13 @@ pub fn build_hud(
         });
     }
 
-    if let Some((spans, ticks)) = action_bar
-        && ticks < 60
-    {
-        let alpha = ((60 - ticks).min(20) as f32) / 20.0;
+    if let Some((spans, ticks)) = action_bar {
+        let alpha = ((ACTION_BAR_TICKS - ticks).min(20) as f32) / 20.0;
         let spans = crate::ui::text::with_alpha(spans, alpha);
         elements.push(MenuElement::McText {
             x: cx,
             // Vanilla translates to height - 68 and draws at local y -4.
-            y: screen_h - 72.0 * gs,
+            y: common::gui_from_bottom(screen_h, 72.0, gs),
             spans,
             scale: FONT_SIZE * gs,
             centered: true,
@@ -788,7 +922,9 @@ pub fn build_hud(
         });
     }
 
-    build_effect_icons(elements, screen_w, gs, effects);
+    if !screen_shows_effects {
+        build_effect_icons(elements, screen_w, gs, effects);
+    }
 
     build_boss_bars(elements, screen_w, screen_h, gs, boss_bars);
 
@@ -820,6 +956,7 @@ pub fn build_hud(
             &layout,
             health,
             absorption_halves,
+            hardcore,
             &mut hud_rng,
             gs,
         );
@@ -1005,8 +1142,6 @@ pub fn build_hud(
 /// Vanilla `Hud.extractEffects`: active effect icons anchored to the top-right,
 /// beneficial on the first row, everything else (harmful and neutral) on the
 /// second.
-// TODO: hide while a screen showing effects is open, once the vanilla
-// `EffectsInInventory` panel is ported.
 fn build_effect_icons(
     elements: &mut Vec<MenuElement>,
     screen_w: f32,
@@ -1080,7 +1215,7 @@ fn build_boss_bars(
 ) {
     const BAR_WIDTH: f32 = 182.0;
     const BAR_HEIGHT: f32 = 5.0;
-    let x = (screen_w / 2.0 - 91.0 * gs).round();
+    let x = common::gui_half_width(screen_w, gs) - 91.0 * gs;
     let w = BAR_WIDTH * gs;
     let h = BAR_HEIGHT * gs;
     let mut y_units = 12.0;
@@ -1119,7 +1254,7 @@ fn build_boss_bars(
             elements.push(MenuElement::ScissorPop);
         }
         elements.push(MenuElement::McText {
-            x: screen_w / 2.0,
+            x: common::gui_half_width(screen_w, gs),
             y: ((y_units - 9.0) * gs).round(),
             spans: bar.name.clone(),
             scale: FONT_SIZE * gs,
@@ -1127,7 +1262,7 @@ fn build_boss_bars(
             shadow: true,
         });
         y_units += 10.0 + 9.0;
-        if y_units >= screen_h / gs / 3.0 {
+        if y_units >= (common::gui_size(screen_h, gs) / 3.0).floor() {
             break;
         }
     }
@@ -1170,7 +1305,7 @@ fn build_scoreboard(
 
     let line_h = 9.0 * gs;
     let height = rows.len() as f32 * line_h;
-    let bottom = screen_h / 2.0 + height / 3.0;
+    let bottom = common::gui_half_height(screen_h, gs) + height / 3.0;
     let header_y = bottom - height;
     let left = screen_w - width - 3.0 * gs;
     let right = screen_w - 1.0 * gs;
@@ -1246,7 +1381,7 @@ pub fn build_saving_indicator(
     elements.push(MenuElement::McText {
         x: (screen_w - w - 5.0 * gs).round(),
         // Vanilla `guiHeight - lineHeight(9) - 5`.
-        y: (screen_h - 14.0 * gs).round(),
+        y: common::gui_from_bottom(screen_h, 14.0, gs),
         spans: vec![span],
         scale: fs,
         centered: false,
@@ -1302,7 +1437,7 @@ fn locator_dot_sprite(style: WaypointStyleId, index: usize) -> SpriteId {
                 DEFAULT[(index - 1).min(3)]
             }
         }
-        WaypointStyleId::Missing => SpriteId::LocatorDotMissing,
+        WaypointStyleId::Missing => SpriteId::Missing,
     }
 }
 
@@ -1369,14 +1504,16 @@ fn build_locator_dots(
 /// (`RenderPipelines.CROSSHAIR`).
 fn build_crosshair(
     elements: &mut Vec<MenuElement>,
+    screen_w: f32,
+    screen_h: f32,
     cx: f32,
     cy: f32,
     gs: f32,
     attack: &AttackIndicatorState,
 ) {
     elements.push(MenuElement::ImageInvert {
-        x: (cx - 15.0 * gs / 2.0).round(),
-        y: (cy - 15.0 * gs / 2.0).round(),
+        x: common::gui_centered(screen_w, 15.0, gs),
+        y: common::gui_centered(screen_h, 15.0, gs),
         w: 15.0 * gs,
         h: 15.0 * gs,
         sprite: SpriteId::Crosshair,
@@ -1458,6 +1595,43 @@ fn heart_layout(max_health: f32, health: f32, absorption_halves: i32) -> HeartLa
 /// `y_row_bottom` is the BOTTOM of the bottom row; vanilla's `yLineBase` is
 /// its top, so `y_row_bottom - icon_size` ≡ `yLineBase * gs` and vanilla's
 /// downward-growing y offsets map unchanged.
+/// `Hud.HeartType`, without the blinking sprites.
+// TODO: the blinking sprites, and the poisoned, withered and frozen types.
+#[derive(Clone, Copy)]
+enum HeartType {
+    Container,
+    Normal,
+    Absorbing,
+}
+
+impl HeartType {
+    /// `getSprite`, with `blink` false.
+    fn sprite(self, hardcore: bool, half: bool) -> SpriteId {
+        use SpriteId::*;
+        let [full, half_sprite, hardcore_full, hardcore_half] = match self {
+            Self::Container => [
+                HeartContainer,
+                HeartContainer,
+                HeartContainerHardcore,
+                HeartContainerHardcore,
+            ],
+            Self::Normal => [HeartFull, HeartHalf, HeartHardcoreFull, HeartHardcoreHalf],
+            Self::Absorbing => [
+                HeartAbsorbingFull,
+                HeartAbsorbingHalf,
+                HeartAbsorbingHardcoreFull,
+                HeartAbsorbingHardcoreHalf,
+            ],
+        };
+        match (hardcore, half) {
+            (false, false) => full,
+            (false, true) => half_sprite,
+            (true, false) => hardcore_full,
+            (true, true) => hardcore_half,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_hearts(
     elements: &mut Vec<MenuElement>,
@@ -1466,6 +1640,7 @@ fn build_hearts(
     layout: &HeartLayout,
     health: f32,
     absorption_halves: i32,
+    hardcore: bool,
     rng: &mut crate::util::JavaRandom,
     gs: f32,
 ) {
@@ -1491,28 +1666,18 @@ fn build_hearts(
                 tint: WHITE,
             });
         };
-        // TODO: blinking container / hardcore variants.
-        push(SpriteId::HeartContainer);
+        push(HeartType::Container.sprite(hardcore, false));
         let halves = i * 2;
         if i >= layout.health_containers {
             // TODO: WITHERED replaces ABSORBING under the wither effect.
             let ah = halves - max_health_halves;
             if ah < absorption_halves {
-                push(if ah + 1 == absorption_halves {
-                    SpriteId::HeartAbsorbingHalf
-                } else {
-                    SpriteId::HeartAbsorbingFull
-                });
+                push(HeartType::Absorbing.sprite(hardcore, ah + 1 == absorption_halves));
             }
         }
-        // TODO: blinking old-health overlay; poisoned/withered/frozen/hardcore
-        // heart types.
+        // TODO: blinking old-health overlay.
         if halves < current_health {
-            push(if halves + 1 == current_health {
-                SpriteId::HeartHalf
-            } else {
-                SpriteId::HeartFull
-            });
+            push(HeartType::Normal.sprite(hardcore, halves + 1 == current_health));
         }
     }
 }
@@ -1618,15 +1783,8 @@ fn build_vehicle_hearts(
     }
 }
 
-pub fn build_debug_overlay(
-    elements: &mut Vec<MenuElement>,
-    info: &DebugInfo<'_>,
-    gs: f32,
-    text_width_fn: TextWidthFn,
-) {
-    let fs = super::common::FONT_SIZE * gs;
-    let pad = 4.0 * gs;
-
+/// The F3 lines not yet on debug entries, after the entries' lines.
+pub fn build_debug_overlay(columns: &mut DebugColumns, info: &DebugInfo<'_>) {
     let pos = info.position;
     let bx = pos.x.floor() as i32;
     let by = pos.y.floor() as i32;
@@ -1635,7 +1793,7 @@ pub fn build_debug_overlay(
     let cz = bz.div_euclid(16);
 
     let mut left_lines: Vec<String> = vec![
-        format!("Pomme ({}fps)", info.fps),
+        "Pomme".to_owned(),
         String::new(),
         format!("XYZ: {:.3} / {:.5} / {:.3}", pos.x, pos.y, pos.z),
         format!("Block: {} {} {}", bx, by, bz),
@@ -1674,7 +1832,7 @@ pub fn build_debug_overlay(
         left_lines.push(format!("Face: {:?}", face));
     }
 
-    push_debug_lines(elements, left_lines, pad, pad, fs, true, text_width_fn);
+    columns.left.extend(left_lines);
 
     let mut right_lines: Vec<String> = vec![
         info.vulkan_version.to_string(),
@@ -1699,47 +1857,23 @@ pub fn build_debug_overlay(
             right_lines.push(format!("  {name}: {ms:.2}ms"));
         }
     }
-    let right_x = info.screen_w as f32 - pad;
-    push_debug_lines(
-        elements,
-        right_lines,
-        right_x,
-        pad,
-        fs,
-        false,
-        text_width_fn,
-    );
+    columns.right.extend(right_lines);
+
+    // TODO: the "Debug charts" lines before it, once Pomme has the charts.
+    columns.left.push(String::new());
+    columns
+        .left
+        .push(format!("To edit: press {}", info.debug_options_key));
 }
 
-fn push_debug_lines(
-    elements: &mut Vec<MenuElement>,
-    lines: Vec<String>,
-    x: f32,
-    start_y: f32,
-    fs: f32,
-    left_align: bool,
-    text_width_fn: TextWidthFn,
-) {
-    let line_h = fs * 1.25;
-    for (i, line) in lines.into_iter().enumerate() {
-        if line.is_empty() {
-            continue;
-        }
-        let y = start_y + i as f32 * line_h;
-        let tx = if left_align {
-            x
-        } else {
-            x - text_width_fn(&line, fs)
-        };
-        elements.push(MenuElement::Text {
-            x: tx,
-            y,
-            text: line,
-            scale: fs,
-            color: WHITE,
-            centered: false,
-        });
-    }
+/// Vanilla `DebugScreenOverlay.formatKeybind`: `[F3+key]`, without the
+/// modifier when it's unbound.
+pub fn format_debug_keybind(bindings: &KeyBindings, action: Action) -> String {
+    let modifier = bindings
+        .inputs_for_action(Action::DebugModifier)
+        .next()
+        .map_or_else(String::new, |key| format!("{}+", key.display_name()));
+    format!("[{modifier}{}]", bindings.key_name(action))
 }
 
 /// Vanilla `DebugEntryPosition`: the direction, which way it points, and
@@ -1766,6 +1900,48 @@ fn facing(y_rot_deg: f32) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn heart_sprites(hardcore: bool, health: f32, absorption_halves: i32) -> Vec<SpriteId> {
+        let layout = heart_layout(20.0, health, absorption_halves);
+        let mut elements = Vec::new();
+        let mut rng = crate::util::JavaRandom::new(0);
+        build_hearts(
+            &mut elements,
+            0.0,
+            0.0,
+            &layout,
+            health,
+            absorption_halves,
+            hardcore,
+            &mut rng,
+            1.0,
+        );
+        elements
+            .into_iter()
+            .filter_map(|e| match e {
+                MenuElement::Image { sprite, .. } => Some(sprite),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hardcore_hearts_use_hardcore_sprites() {
+        let sprites = heart_sprites(true, 19.0, 2);
+        for expected in [
+            SpriteId::HeartContainerHardcore,
+            SpriteId::HeartHardcoreFull,
+            SpriteId::HeartHardcoreHalf,
+            SpriteId::HeartAbsorbingHardcoreFull,
+        ] {
+            assert!(sprites.contains(&expected), "{expected:?}");
+        }
+        assert!(!sprites.contains(&SpriteId::HeartContainer));
+        assert!(!sprites.contains(&SpriteId::HeartFull));
+        let normal = heart_sprites(false, 19.0, 2);
+        assert!(normal.contains(&SpriteId::HeartContainer));
+        assert!(!normal.contains(&SpriteId::HeartContainerHardcore));
+    }
 
     #[test]
     fn facing_angles_wrap_like_vanilla() {
@@ -1829,9 +2005,37 @@ mod tests {
             WHITE,
             None,
             rule,
-            true,
+            NameTagVisibility::Always,
+            TeamOptions {
+                see_friendly_invisibles: true,
+                ..Default::default()
+            },
             Some(members.iter().map(|m| (*m).into()).collect()),
         );
+    }
+
+    /// `Entity.doTeamsAllowDamage`: teammates are spared unless friendly
+    /// fire is on; anyone else may be hurt.
+    #[test]
+    fn teammates_are_spared_without_friendly_fire() {
+        let mut scoreboard = Scoreboard::default();
+        add_team(&mut scoreboard, "red", CollisionRule::Always, &["a", "b"]);
+        assert!(!scoreboard.teams_allow_damage("a", "b"));
+        assert!(scoreboard.teams_allow_damage("a", "c"));
+        assert!(scoreboard.teams_allow_damage("c", "a"));
+        scoreboard.set_team(
+            "red".into(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            WHITE,
+            None,
+            CollisionRule::Always,
+            NameTagVisibility::Always,
+            TeamOptions::unpack(1),
+            None,
+        );
+        assert!(scoreboard.teams_allow_damage("a", "b"));
     }
 
     #[test]
@@ -1887,10 +2091,52 @@ mod tests {
             WHITE,
             None,
             CollisionRule::Always,
-            false,
+            NameTagVisibility::Always,
+            TeamOptions {
+                see_friendly_invisibles: false,
+                ..Default::default()
+            },
             None,
         );
         assert!(!scoreboard.sees_friendly_invisible("viewer", "mate"));
+    }
+
+    #[test]
+    fn a_teams_name_tag_visibility_decides_who_sees_its_names() {
+        let shown = |visibility, viewer_team: Option<&str>, visible| {
+            let mut scoreboard = Scoreboard::default();
+            add_team(&mut scoreboard, "a", CollisionRule::Always, &["target"]);
+            scoreboard.teams.get_mut("a").unwrap().name_tag_visibility = visibility;
+            match viewer_team {
+                Some("a") => scoreboard
+                    .teams
+                    .get_mut("a")
+                    .unwrap()
+                    .members
+                    .insert("viewer".into()),
+                Some(team) => {
+                    add_team(&mut scoreboard, team, CollisionRule::Always, &["viewer"]);
+                    true
+                }
+                None => true,
+            };
+            scoreboard.name_tag_shown("viewer", "target", visible)
+        };
+        use NameTagVisibility::*;
+
+        assert_eq!(
+            Scoreboard::default().name_tag_shown("viewer", "target", true),
+            None
+        );
+        assert_eq!(shown(Always, Some("b"), true), Some(true));
+        assert_eq!(shown(Always, None, false), Some(false));
+        assert_eq!(shown(Never, Some("a"), true), Some(false));
+        assert_eq!(shown(HideForOtherTeams, Some("b"), true), Some(false));
+        assert_eq!(shown(HideForOtherTeams, None, true), Some(true));
+        // The team sees its own invisible members' names.
+        assert_eq!(shown(HideForOtherTeams, Some("a"), false), Some(true));
+        assert_eq!(shown(HideForOwnTeam, Some("a"), true), Some(false));
+        assert_eq!(shown(HideForOwnTeam, Some("b"), true), Some(true));
     }
 
     fn add_colored_team(scoreboard: &mut Scoreboard, name: &str, fill: Option<u32>) {
@@ -1902,7 +2148,11 @@ mod tests {
             WHITE,
             fill,
             CollisionRule::Always,
-            true,
+            NameTagVisibility::Always,
+            TeamOptions {
+                see_friendly_invisibles: true,
+                ..Default::default()
+            },
             Some(vec!["Player".into()]),
         );
     }

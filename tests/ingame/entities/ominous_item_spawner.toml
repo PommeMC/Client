@@ -1,0 +1,57 @@
+# An ominous item spawner spinning its item and pulling particles in, then one
+# dropping its own.
+
+# The ominous item spawner arrived in 1.20.5.
+min_version = "1.20.5"
+deterministic = false
+
+[[step]]
+option = { render_distance = 4 }
+
+[[step]]
+chat = "/tp @s 0.5 -60 0.5 0 0"
+
+[[step]]
+chat = "/fill -4 -60 1 4 -55 8 minecraft:air"
+
+[[step]]
+wait_ms = 11000
+
+[[step]]
+chat = "/summon minecraft:ominous_item_spawner 0.5 -58.5 2.5 {item:{id:'minecraft:diamond',count:1},spawn_item_after_ticks:100000L}"
+
+[[step]]
+expect = { entity = "ominous_item_spawner", item = "diamond" }
+
+[[step]]
+wait_ticks = 80
+
+[[step]]
+screenshot = "item"
+
+[[step]]
+chat = "/kill @e[type=minecraft:ominous_item_spawner]"
+
+[[step]]
+expect = { gone = "ominous_item_spawner" }
+
+[[step]]
+chat = "/summon minecraft:ominous_item_spawner 0.5 -58.5 2.5 {item:{id:'minecraft:diamond',count:1},spawn_item_after_ticks:40L}"
+
+[[step]]
+expect = { entity = "ominous_item_spawner", item = "diamond" }
+
+[[step]]
+expect = { gone = "ominous_item_spawner" }
+
+[[step]]
+expect = { item_entity = "diamond" }
+
+[[step]]
+wait_ticks = 4
+
+[[step]]
+screenshot = "dropped"
+
+[[step]]
+chat = "/kill @e[type=minecraft:item]"

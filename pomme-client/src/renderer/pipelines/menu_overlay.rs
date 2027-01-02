@@ -1,20 +1,32 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::io::{self, Read};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::assets::{AssetIndex, resolve_asset_path};
-use crate::renderer::{MAX_FRAMES_IN_FLIGHT, packing, rhi, shader, util};
-use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphAtlasPixels, GlyphInfo, GlyphMap};
-use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
+use pomme_protocol::map::DECORATION_TYPES;
 
-const FONT_BYTES: &[u8] = include_bytes!("../fonts/Montserrat-Medium.ttf");
-const ICON_FONT_BYTES: &[u8] = include_bytes!("../fonts/fa-solid-900.ttf");
+use crate::assets::load_resource_image;
+use crate::player::default_skin;
+use crate::renderer::pipelines::block_entity::{BANNER_PATTERN_DIR, entity_texture_ids};
+use crate::renderer::{MAX_FRAMES_IN_FLIGHT, packing, rhi, shader, util};
+use crate::resources::pack_resources::{POMME_ICON, POMME_ICONS_FONT, POMME_UI_FONT};
+use crate::resources::{ResourceError, ResourceId, ResourceManager, resource_id};
+use crate::ui::font::{FontSources, GLYPH_ATLAS_SIZE, GlyphInfo, GlyphMap};
+use crate::ui::text::{InlineObject, PREFIX_CODE, TextSpan, font_spans};
+use crate::world::block::item_model::ItemHolder;
+use crate::world::block::model::TextureId;
+use crate::world::map_data::MAP_SIZE;
+
 const ATLAS_SIZE: u32 = 512;
 const RASTER_PX: f32 = 48.0;
+const UNDERWATER_TEXTURE: ResourceId = resource_id!("minecraft:textures/misc/underwater.png");
+/// Pages the glyph atlas arrays start with, 1 MiB per array: enough for Latin,
+/// obfuscated and a few thousand CJK glyphs without growing.
+const INITIAL_GRAYSCALE_FONT_LAYERS: u32 = 16;
+const INITIAL_COLORED_FONT_LAYERS: u32 = 4;
 
 /// menu_overlay.frag's texture slots: slot `n` binds its texture at `n` and
 /// its sampler at `TEXTURE_SLOTS + n`.
-const TEXTURE_SLOTS: u32 = 9;
+const TEXTURE_SLOTS: u32 = 10;
 const TEXTURES: &[rhi::BindGroupLayoutEntry] = &{
     let stage = rhi::ShaderStages::FRAGMENT;
     let mut entries = [rhi::BindGroupLayoutEntry::texture(stage); 2 * TEXTURE_SLOTS as usize];
@@ -116,11 +128,87 @@ impl VertexSlot {
     }
 }
 
+/// One frame slot's host buffer for glyph uploads. Unlike [`VertexSlot`] it
+/// frees a replaced buffer at once: the slot's fence has passed, and a frame
+/// uploads glyphs only once.
+#[derive(Default)]
+struct GlyphStaging {
+    buffer: Option<rhi::backend::Buffer>,
+}
+
+impl GlyphStaging {
+    /// Copies `bytes` to the start of the buffer, growing it to fit.
+    fn fill(
+        &mut self,
+        device: &rhi::backend::Device,
+        bytes: &[u8],
+    ) -> Result<rhi::backend::BufferHandle, String> {
+        let size = bytes.len() as u64;
+        let buffer = match &mut self.buffer {
+            Some(buffer) if buffer.size() >= size => buffer,
+            slot => {
+                let grown = rhi::backend::Buffer::try_new(
+                    device,
+                    "mc_font_staging",
+                    size.next_power_of_two(),
+                    rhi::BufferUsages::COPY_SRC,
+                    rhi::MemoryLocation::Host,
+                )?;
+                if let Some(old) = slot.take() {
+                    old.destroy(device);
+                }
+                slot.insert(grown)
+            }
+        };
+        buffer.write(bytes);
+        Ok(buffer.handle())
+    }
+
+    fn destroy(self, device: &rhi::backend::Device) {
+        if let Some(buffer) = self.buffer {
+            buffer.destroy(device);
+        }
+    }
+}
+
+/// The blend a batch draws with, each its own pipeline over the same
+/// shaders.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OverlayBlend {
+    Over,
+    /// Vanilla `RenderPipelines.CROSSHAIR`.
+    Invert,
+    /// Vanilla `RenderPipelines.VIGNETTE`.
+    Vignette,
+}
+
+impl OverlayBlend {
+    const ALL: [Self; 3] = [Self::Over, Self::Invert, Self::Vignette];
+
+    fn of(elem: &MenuElement) -> Self {
+        match elem {
+            MenuElement::ImageInvert { .. } => Self::Invert,
+            MenuElement::Vignette { .. } | MenuElement::CreditsVignette { .. } => Self::Vignette,
+            _ => Self::Over,
+        }
+    }
+
+    fn state(self) -> rhi::BlendState {
+        match self {
+            Self::Over => rhi::BlendState::TRANSLUCENT_PREMULTIPLIED_ALPHA,
+            // Transparent texels output rgb 0 / alpha 0, so the blend's
+            // ONE_MINUS_SRC_COLOR keeps dst.
+            Self::Invert => rhi::BlendState::INVERT,
+            Self::Vignette => rhi::BlendState::VIGNETTE,
+        }
+    }
+}
+
 struct DrawOp {
     start: u32,
     count: u32,
     scissor: Option<[f32; 4]>,
-    invert: bool,
+    blend: OverlayBlend,
 }
 
 /// Ends the current batch (if non-empty) as a `DrawOp` and starts the next
@@ -130,14 +218,14 @@ fn flush_draw_op(
     cmd_start: &mut u32,
     end: u32,
     scissor: Option<[f32; 4]>,
-    invert: bool,
+    blend: OverlayBlend,
 ) {
     if end > *cmd_start {
         draw_ops.push(DrawOp {
             start: *cmd_start,
             count: end - *cmd_start,
             scissor,
-            invert,
+            blend,
         });
     }
     *cmd_start = end;
@@ -161,11 +249,49 @@ struct FontAtlas {
     glyphs: HashMap<char, GlyphEntry>,
 }
 
-fn build_font_atlas() -> (FontAtlas, AtlasImage) {
-    let font = fontdue::Font::from_bytes(FONT_BYTES, fontdue::FontSettings::default())
-        .expect("failed to parse Montserrat font");
-    let icon_font = fontdue::Font::from_bytes(ICON_FONT_BYTES, fontdue::FontSettings::default())
-        .expect("failed to parse Font Awesome font");
+/// Both selected UI fonts, decoded and rasterized before live activation.
+pub(crate) struct PreparedFontAtlas {
+    atlas: FontAtlas,
+    image: AtlasImage,
+}
+
+impl PreparedFontAtlas {
+    pub(crate) fn prepare(resources: &dyn ResourceManager) -> Result<Self, String> {
+        let (atlas, image) = build_font_atlas(resources)?;
+        Ok(Self { atlas, image })
+    }
+}
+
+fn build_font_atlas(resources: &dyn ResourceManager) -> Result<(FontAtlas, AtlasImage), String> {
+    let load_font = |id: &ResourceId| {
+        let resource = resources
+            .get_resource(id)
+            .map_err(|error| format!("failed to resolve UI font {id}: {error}"))?
+            .ok_or_else(|| format!("missing UI font {id}"))?;
+        let content = resource.content();
+        let mut bytes = Vec::new();
+        content
+            .open()
+            .map_err(|error| error.to_string())?
+            .read_to_end(&mut bytes)
+            .map_err(|source| {
+                ResourceError::Io {
+                    operation: "read UI font",
+                    id: Some(id.clone()),
+                    origin: content.origin().clone(),
+                    source,
+                }
+                .to_string()
+            })?;
+        fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).map_err(|error| {
+            format!(
+                "failed to parse UI font {id} from {:?}: {error}",
+                content.origin()
+            )
+        })
+    };
+    let font = load_font(&POMME_UI_FONT)?;
+    let icon_font = load_font(&POMME_ICONS_FONT)?;
 
     let mut glyphs = HashMap::new();
     let mut pixels = vec![0u8; (ATLAS_SIZE * ATLAS_SIZE * 4) as usize];
@@ -243,14 +369,14 @@ fn build_font_atlas() -> (FontAtlas, AtlasImage) {
         cursor_x += metrics.width as u32 + 1;
     }
 
-    (
+    Ok((
         FontAtlas { glyphs },
         AtlasImage {
             pixels,
             width: ATLAS_SIZE,
             height: ATLAS_SIZE,
         },
-    )
+    ))
 }
 
 /// Extract an 8x8 RGBA player face (front face at (8,8) with the hat layer at
@@ -266,7 +392,8 @@ pub(crate) fn extract_face_8x8_with_hat(
     sh: u32,
     hat: bool,
 ) -> Option<Vec<u8>> {
-    // Skins are 64x64 (or 64x32 legacy); both have the face/hat in the top-left.
+    // Skins are 64x64 (or 64x32 legacy); both have the face/hat in the
+    // top-left.
     if sw < 48 || sh < 16 {
         return None;
     }
@@ -277,7 +404,8 @@ pub(crate) fn extract_face_8x8_with_hat(
             let dst = ((y * 8 + x) * 4) as usize;
             out[dst..dst + 4].copy_from_slice(&rgba[face_off..face_off + 4]);
             if hat {
-                // Composite hat over face (ignore fully transparent hat pixels).
+                // Composite hat over face (ignore fully transparent hat
+                // pixels).
                 let hat_off = (((8 + y) * sw + (40 + x)) * 4) as usize;
                 let ha = rgba[hat_off + 3];
                 if ha > 0 {
@@ -302,48 +430,15 @@ struct AtlasImage {
     height: u32,
 }
 
-/// One Minecraft glyph atlas to upload: its square pages, or a single
-/// transparent texel when the fonts are unavailable.
-struct GlyphPages<'a> {
-    pixels: &'a [u8],
-    size: u32,
-    layers: u32,
-}
-
-/// The gray and color glyph atlases from `pixels`.
-fn glyph_pages(pixels: Option<&GlyphAtlasPixels>) -> [GlyphPages<'_>; 2] {
-    let pages = |pixels, layers| GlyphPages {
-        pixels,
-        size: GLYPH_ATLAS_SIZE,
-        layers,
-    };
-    let stand_in = |pixels| GlyphPages {
-        pixels,
-        size: 1,
-        layers: 1,
-    };
-    [
-        match pixels {
-            Some(p) => pages(&p.gray, p.gray_layers),
-            None => stand_in(&[0]),
-        },
-        match pixels {
-            Some(p) if p.color_layers > 0 => pages(&p.color, p.color_layers),
-            _ => stand_in(&[0; 4]),
-        },
-    ]
-}
-
 /// The pixel data [`MenuGeometry::new`] produces for the GPU side to upload.
 struct MenuAtlases {
     font: AtlasImage,
     sprites: AtlasImage,
-    glyphs: Option<GlyphAtlasPixels>,
     camera_overlay: AtlasImage,
 }
 
 /// One frame's menu vertices and the draw batches over them.
-struct MenuMesh {
+pub(crate) struct MenuMesh {
     vertices: Vec<Vertex>,
     ops: Vec<DrawOp>,
 }
@@ -356,34 +451,30 @@ pub struct MenuGeometry {
     mc_glyph_map: Option<GlyphMap>,
     obfuscation_rng: ObfuscationRng,
     favicon_regions: std::collections::HashMap<String, [f32; 4]>,
+    map_regions: HashMap<i32, [f32; 4]>,
     /// Inline objects drawn since the app last drained them, so the next
     /// frame's atlas holds what the text actually asked for.
     drawn_inline_objects: std::collections::HashMap<String, InlineObject>,
-    overlay_vignette_uv: [f32; 4],
-    overlay_pumpkin_uv: [f32; 4],
+    overlay_uvs: OverlayUvs,
 }
 
 impl MenuGeometry {
     fn new(
         font_sources: FontSources<'_>,
-        bedrock_ui_dir: Option<&Path>,
+        pomme_logo: Option<&image::RgbaImage>,
         font_layer_limit: u32,
-    ) -> (Self, MenuAtlases) {
-        let (atlas, font) = build_font_atlas();
-        let (sprite_atlas, sprites) = build_sprite_atlas(
-            font_sources.jar_assets_dir,
-            font_sources.asset_index,
-            bedrock_ui_dir,
-        );
-        let (mc_glyph_map, glyphs) = match GlyphMap::load(font_sources, font_layer_limit) {
-            Ok((map, pixels)) => (Some(map), Some(pixels)),
+    ) -> Result<(Self, MenuAtlases), String> {
+        let resources = font_sources.resources;
+        let (atlas, font) = build_font_atlas(resources)?;
+        let (sprite_atlas, sprites) = build_sprite_atlas(resources, pomme_logo);
+        let mc_glyph_map = match GlyphMap::load(font_sources, font_layer_limit) {
+            Ok(map) => Some(map),
             Err(error) => {
                 tracing::warn!("Minecraft fonts unavailable: {error}");
-                (None, None)
+                None
             }
         };
-        let (camera_overlay, overlay_vignette_uv, overlay_pumpkin_uv) =
-            build_camera_overlay_texture(font_sources.jar_assets_dir, font_sources.asset_index);
+        let (camera_overlay, overlay_uvs) = build_camera_overlay_texture(resources);
 
         let obfuscation_seed = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -396,17 +487,16 @@ impl MenuGeometry {
             mc_glyph_map,
             obfuscation_rng: ObfuscationRng::new(obfuscation_seed),
             favicon_regions: std::collections::HashMap::new(),
+            map_regions: HashMap::new(),
             drawn_inline_objects: std::collections::HashMap::new(),
-            overlay_vignette_uv,
-            overlay_pumpkin_uv,
+            overlay_uvs,
         };
         let atlases = MenuAtlases {
             font,
             sprites,
-            glyphs,
             camera_overlay,
         };
-        (geometry, atlases)
+        Ok((geometry, atlases))
     }
 
     /// Builds the vertices and draw batches for `elements`.
@@ -423,7 +513,7 @@ impl MenuGeometry {
         let mut draw_ops: Vec<DrawOp> = Vec::new();
         let mut scissor_stack: Vec<[f32; 4]> = Vec::new();
         let mut cmd_start: u32 = 0;
-        let mut cur_invert = false;
+        let mut cur_blend = OverlayBlend::Over;
         let mut obfuscation_rng = self.obfuscation_rng;
 
         for elem in elements {
@@ -445,10 +535,11 @@ impl MenuGeometry {
                     &mut cmd_start,
                     vertices.len() as u32,
                     scissor_stack.last().copied(),
-                    cur_invert,
+                    cur_blend,
                 );
                 if let MenuElement::ScissorPush { x, y, w, h } = elem {
-                    // Nested regions clip to the intersection with the enclosing one.
+                    // Nested regions clip to the intersection with the
+                    // enclosing one.
                     let rect = match scissor_stack.last() {
                         Some(outer) => {
                             let x0 = x.max(outer[0]);
@@ -465,18 +556,18 @@ impl MenuGeometry {
                 }
                 continue;
             }
-            // Invert-blended elements need their own pipeline, so they split the
-            // batch the same way a scissor change does.
-            let invert = matches!(elem, MenuElement::ImageInvert { .. });
-            if invert != cur_invert {
+            // An element with another blend needs its own pipeline, so it
+            // splits the batch the same way a scissor change does.
+            let blend = OverlayBlend::of(elem);
+            if blend != cur_blend {
                 flush_draw_op(
                     &mut draw_ops,
                     &mut cmd_start,
                     vertices.len() as u32,
                     scissor_stack.last().copied(),
-                    cur_invert,
+                    cur_blend,
                 );
-                cur_invert = invert;
+                cur_blend = blend;
             }
             match elem {
                 MenuElement::Rect {
@@ -589,6 +680,30 @@ impl MenuGeometry {
                 } => {
                     if let Some(region) = self.sprite_atlas.regions.get(sprite) {
                         push_textured_quad(&mut vertices, *x, *y, *w, *h, region, *tint, 2.0);
+                    }
+                }
+                MenuElement::SubImage {
+                    x,
+                    y,
+                    w,
+                    h,
+                    sprite,
+                    src_rect,
+                    tint,
+                } => {
+                    if let Some(region) = self.sprite_atlas.regions.get(sprite) {
+                        let u_span = region.u1 - region.u0;
+                        let v_span = region.v1 - region.v0;
+                        let sub = SpriteRegion {
+                            u0: region.u0 + src_rect[0] * u_span,
+                            v0: region.v0 + src_rect[1] * v_span,
+                            u1: region.u0 + src_rect[2] * u_span,
+                            v1: region.v0 + src_rect[3] * v_span,
+                            src_w: region.src_w * (src_rect[2] - src_rect[0]),
+                            src_h: region.src_h * (src_rect[3] - src_rect[1]),
+                            nine_slice_border: 0.0,
+                        };
+                        push_textured_quad(&mut vertices, *x, *y, *w, *h, &sub, *tint, 2.0);
                     }
                 }
                 MenuElement::NineSlice {
@@ -788,6 +903,57 @@ impl MenuGeometry {
                         [1.0, 1.0, 1.0, 1.0],
                     );
                 }
+                MenuElement::Map { x, y, size, id } => {
+                    if let Some(&[u0, v0, u1, v1]) = self.map_regions.get(id) {
+                        push_quad(
+                            &mut vertices,
+                            *x,
+                            *y,
+                            *size,
+                            *size,
+                            u0,
+                            v0,
+                            u1,
+                            v1,
+                            [1.0; 4],
+                            MAP_MODE,
+                            [*size, *size],
+                            0.0,
+                        );
+                    }
+                }
+                MenuElement::MapDecoration {
+                    kind,
+                    x,
+                    y,
+                    size,
+                    pivot,
+                    rotation,
+                } => {
+                    if let Some(r) = self
+                        .sprite_atlas
+                        .regions
+                        .get(&SpriteId::MapDecoration(*kind))
+                    {
+                        let start = vertices.len();
+                        push_quad(
+                            &mut vertices,
+                            *x,
+                            *y,
+                            *size,
+                            *size,
+                            r.u0,
+                            r.v1,
+                            r.u1,
+                            r.v0,
+                            [1.0; 4],
+                            2.0,
+                            [*size, *size],
+                            0.0,
+                        );
+                        rotate_verts(&mut vertices[start..], *pivot, *rotation);
+                    }
+                }
                 MenuElement::SkinFace {
                     x,
                     y,
@@ -800,22 +966,45 @@ impl MenuGeometry {
                         &self.favicon_regions,
                         &self.sprite_atlas,
                         uuid,
-                        SpriteId::SteveHead,
+                        SpriteId::DefaultHead(
+                            default_skin::for_profile(uuid.parse().ok(), None) as u8
+                        ),
                         *x,
                         *y,
                         *size,
                         *tint,
                     );
                 }
-                MenuElement::Vignette { w, h, brightness } => {
-                    // Clamp mirrors vanilla Hud.extractVignette.
+                MenuElement::Vignette {
+                    w,
+                    h,
+                    brightness,
+                    warning,
+                } => {
+                    // Clamps and colour mirror vanilla `Hud.extractVignette`:
+                    // nearing the border takes red out of what the vignette
+                    // subtracts and adds green and blue, so the edges redden.
                     let b = brightness.clamp(0.0, 1.0);
+                    let warning = warning.clamp(0.0, 1.0);
+                    let red = b * (1.0 - warning);
+                    let green_blue = b + (1.0 - b) * warning;
+                    let color = [red, green_blue, green_blue, 1.0];
                     push_fullscreen_quad(
                         &mut vertices,
                         *w,
                         *h,
-                        self.overlay_vignette_uv,
-                        [b, b, b, 1.0],
+                        self.overlay_uvs.vignette,
+                        color,
+                        8.0,
+                    );
+                }
+                MenuElement::CreditsVignette { w, h } => {
+                    push_fullscreen_quad(
+                        &mut vertices,
+                        *w,
+                        *h,
+                        self.overlay_uvs.credits_vignette,
+                        [1.0; 4],
                         8.0,
                     );
                 }
@@ -824,7 +1013,7 @@ impl MenuGeometry {
                         &mut vertices,
                         *w,
                         *h,
-                        self.overlay_pumpkin_uv,
+                        self.overlay_uvs.pumpkin,
                         [1.0; 4],
                         7.0,
                     );
@@ -858,15 +1047,15 @@ impl MenuGeometry {
         }
 
         // Deferred tooltips always draw with the normal pipeline.
-        if cur_invert {
+        if cur_blend != OverlayBlend::Over {
             flush_draw_op(
                 &mut draw_ops,
                 &mut cmd_start,
                 vertices.len() as u32,
                 scissor_stack.last().copied(),
-                true,
+                cur_blend,
             );
-            cur_invert = false;
+            cur_blend = OverlayBlend::Over;
         }
 
         for elem in &deferred_tooltips {
@@ -875,9 +1064,10 @@ impl MenuGeometry {
                 y,
                 title,
                 items,
-                item_tints,
+                item_icons,
                 selected,
                 weight,
+                footer,
                 scale,
                 screen_w,
                 screen_h,
@@ -889,6 +1079,7 @@ impl MenuGeometry {
                     scale: *scale,
                     screen_w: *screen_w,
                     screen_h: *screen_h,
+                    widget: None,
                 };
                 self.push_bundle_tooltip(
                     &mut vertices,
@@ -899,9 +1090,10 @@ impl MenuGeometry {
                     BundleImage {
                         title,
                         items,
-                        item_tints,
+                        item_icons,
                         selected: *selected,
                         weight: *weight,
+                        footer,
                     },
                 );
                 continue;
@@ -931,6 +1123,10 @@ impl MenuGeometry {
                 scale: *scale,
                 screen_w: *screen_w,
                 screen_h: *screen_h,
+                widget: match elem {
+                    MenuElement::Tooltip { widget, .. } => *widget,
+                    _ => None,
+                },
             };
             // A plain-text tooltip wraps to its own lines first.
             let wrapped;
@@ -963,7 +1159,7 @@ impl MenuGeometry {
             &mut cmd_start,
             vertices.len() as u32,
             scissor_stack.last().copied(),
-            cur_invert,
+            cur_blend,
         );
 
         MenuMesh {
@@ -1165,9 +1361,17 @@ impl MenuGeometry {
         } else {
             rows * 24
         };
-        // The name line is 10 tall and the image follows a 2px first-line gap.
-        let w = gui_width(self.spans_width(image.title, scale)).max(96);
-        let h = 10 + body_h + 21;
+        // The name line is 10 tall and the image follows a 2px first-line gap;
+        // each line after the image is 10 more.
+        let footer_w = image
+            .footer
+            .iter()
+            .map(|line| gui_width(self.spans_width(&line.spans, scale)));
+        let w = footer_w
+            .fold(gui_width(self.spans_width(image.title, scale)), i32::max)
+            .max(96);
+        let image_h = body_h + 21;
+        let h = 10 + image_h + 10 * image.footer.len() as i32;
         let layout = tooltip_box(draw, px, w as f32 * px, h as f32 * px);
         self.push_tooltip_frame(vertices, layout.bg, px);
         text(
@@ -1252,14 +1456,14 @@ impl MenuGeometry {
                         SpriteId::BundleSlotBackground
                     };
                     sprite(vertices, back, x, y, 24.0 * px);
-                    if let azalea_inventory::ItemStack::Present(data) = &shown_items[visual] {
+                    if let pomme_item::ItemStack::Present(data) = &shown_items[visual] {
                         self.push_tooltip_item(
                             vertices,
                             drawn_objects,
                             obfuscation_rng,
                             item_atlas_uvs,
                             data,
-                            image.item_tints.get(visual).map_or(&[], Vec::as_slice),
+                            image.item_icons.get(visual),
                             (x + 4.0 * px, y + 4.0 * px),
                             scale,
                             px,
@@ -1277,10 +1481,9 @@ impl MenuGeometry {
                     slot_number += 1;
                 }
             }
-            if let Some(azalea_inventory::ItemStack::Present(data)) =
-                usize::try_from(image.selected)
-                    .ok()
-                    .and_then(|i| items.get(i))
+            if let Some(pomme_item::ItemStack::Present(data)) = usize::try_from(image.selected)
+                .ok()
+                .and_then(|i| items.get(i))
             {
                 // `extractSelectedItemTooltip`: its own tooltip, centred above.
                 let name = crate::ui::common::styled_hover_name(data);
@@ -1357,6 +1560,17 @@ impl MenuGeometry {
                 bar_y + 3.0 * px,
             );
         }
+        for (i, line) in image.footer.iter().enumerate() {
+            let y = top + (image_h + 10 * i as i32) as f32 * px;
+            text(
+                vertices,
+                drawn_objects,
+                obfuscation_rng,
+                &line.spans,
+                layout.text_x,
+                y,
+            );
+        }
     }
 
     /// `GuiGraphicsExtractor.item` plus `itemDecorations` at `(x, y)`: the
@@ -1368,14 +1582,15 @@ impl MenuGeometry {
         drawn_objects: &mut std::collections::HashMap<String, InlineObject>,
         obfuscation_rng: &mut ObfuscationRng,
         item_atlas_uvs: &HashMap<String, [f32; 4]>,
-        data: &azalea_inventory::ItemStackData,
-        item_tints: &[u32],
+        data: &pomme_item::ItemStackData,
+        icon: Option<&ItemIcon>,
         (x, y): (f32, f32),
         scale: f32,
         px: f32,
     ) {
-        let name = crate::player::inventory::item_resource_name(data.kind);
-        if let Some(uv) = item_atlas_uvs.get(&item_icon_atlas_key(&name, item_tints)) {
+        if let Some(uv) =
+            icon.and_then(|(model, tints)| item_atlas_uvs.get(&item_icon_atlas_key(model, tints)))
+        {
             push_quad(
                 vertices,
                 x,
@@ -1492,9 +1707,9 @@ impl MenuGeometry {
 
 pub struct MenuOverlayPipeline {
     pub geometry: MenuGeometry,
-    pipeline: rhi::backend::RenderPipeline,
-    /// Vanilla `RenderPipelines.CROSSHAIR`: same shaders, INVERT blend.
-    invert_pipeline: rhi::backend::RenderPipeline,
+    pomme_logo: Option<image::RgbaImage>,
+    /// One per [`OverlayBlend`], in its order.
+    pipelines: [rhi::backend::RenderPipeline; 3],
     pipeline_layout: rhi::backend::PipelineLayout,
     globals_layout: rhi::backend::BindGroupLayout,
     tex_layout: rhi::backend::BindGroupLayout,
@@ -1507,24 +1722,45 @@ pub struct MenuOverlayPipeline {
     item_placeholder: TextureResources,
     mc_font: TextureResources,
     mc_font_color: TextureResources,
+    /// Layers in the glyph atlas arrays, which grow as stitching opens pages.
+    mc_font_layers: u32,
+    mc_font_color_layers: u32,
     /// Glyph atlas layer cap from the device, reused on reload.
     font_layer_limit: u32,
+    /// Per frame in flight: the glyph pixels uploaded that frame.
+    glyph_staging: Vec<GlyphStaging>,
+    /// The frame slot glyphs last flushed from: a slot's staging is filled
+    /// once per frame.
+    glyph_flush_slot: Option<usize>,
+    /// A failed growth of each atlas, grayscale then colour, was warned
+    /// about.
+    warned_font_growth: [bool; 2],
     vertex_slots: Vec<VertexSlot>,
     favicon: TextureResources,
     favicon_atlas_size: u32,
+    map_atlas: TextureResources,
     overlay: TextureResources,
     underwater: TextureResources,
 }
 
 impl MenuOverlayPipeline {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
+        resources: &dyn ResourceManager,
         font_sources: FontSources<'_>,
-        bedrock_ui_dir: Option<&Path>,
         font_layer_limit: u32,
     ) -> Result<Self, String> {
-        let (geometry, atlases) = MenuGeometry::new(font_sources, bedrock_ui_dir, font_layer_limit);
+        let pomme_logo = match load_pomme_logo(resources) {
+            Ok(logo) => logo,
+            Err(error) => {
+                tracing::warn!(%error, id = %POMME_ICON, "Failed to load Pomme logo; omitting the sprite");
+                None
+            }
+        };
+        let (geometry, atlases) =
+            MenuGeometry::new(font_sources, pomme_logo.as_ref(), font_layer_limit)?;
 
         let globals_layout =
             rhi::backend::create_bind_group_layout(device, util::VERTEX_FRAGMENT_UNIFORM);
@@ -1532,8 +1768,7 @@ impl MenuOverlayPipeline {
         let pipeline_layout =
             rhi::backend::create_pipeline_layout(device, &[globals_layout, tex_layout], None);
 
-        let pipeline = create_pipeline(device, targets, pipeline_layout, false);
-        let invert_pipeline = create_pipeline(device, targets, pipeline_layout, true);
+        let pipelines = create_pipelines(device, targets, pipeline_layout);
 
         let (globals_sets, globals_buffers) = util::create_uniform_sets(
             device,
@@ -1569,34 +1804,18 @@ impl MenuOverlayPipeline {
         };
 
         let sprite = TextureResources {
-            texture: sprite_texture(device, &atlases.sprites),
+            texture: atlas_texture(device, "sprite_atlas", &atlases.sprites),
             sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
         };
 
-        let item_placeholder = TextureResources {
-            texture: util::create_sampled_texture(
-                device,
-                "item_atlas_placeholder",
-                &[0u8, 0, 0, 0],
-                1,
-                1,
-            ),
-            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
-        };
+        let item_placeholder = placeholder_texture(device, "item_atlas_placeholder", [0; 4]);
 
-        crate::lang::load(font_sources.jar_assets_dir);
-        let (mc_font, mc_font_color) = create_font_textures(device, atlases.glyphs.as_ref())?;
+        let (mc_font, mc_font_color) =
+            create_font_textures(device, geometry.mc_glyph_map.is_some())?;
 
-        let favicon = TextureResources {
-            texture: util::create_sampled_texture(
-                device,
-                "favicon_placeholder",
-                &[255u8, 255, 255, 255],
-                1,
-                1,
-            ),
-            sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
-        };
+        let favicon = placeholder_texture(device, "favicon_placeholder", [255; 4]);
+
+        let map_atlas = placeholder_texture(device, "map_placeholder", [0; 4]);
 
         let overlay = TextureResources {
             texture: util::create_sampled_texture(
@@ -1610,11 +1829,7 @@ impl MenuOverlayPipeline {
             sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::LINEAR),
         };
 
-        let (pixels, w, h) = load_overlay_rgba(
-            font_sources.jar_assets_dir,
-            font_sources.asset_index,
-            "minecraft/textures/misc/underwater.png",
-        );
+        let (pixels, w, h) = load_overlay_rgba(resources, &UNDERWATER_TEXTURE);
         let underwater = TextureResources {
             texture: util::create_sampled_texture(device, "underwater_overlay", &pixels, w, h),
             // Repeat wrapping: the overlay tiles 4x and scrolls with the look
@@ -1634,6 +1849,7 @@ impl MenuOverlayPipeline {
             overlay.slot(),
             underwater.slot(),
             mc_font_color.slot(),
+            map_atlas.slot(),
         ];
         let tex_set = device.create_bind_group(tex_layout, &texture_slot_bindings(&slots));
 
@@ -1643,8 +1859,8 @@ impl MenuOverlayPipeline {
 
         Ok(Self {
             geometry,
-            pipeline,
-            invert_pipeline,
+            pomme_logo,
+            pipelines,
             pipeline_layout,
             globals_layout,
             tex_layout,
@@ -1657,10 +1873,18 @@ impl MenuOverlayPipeline {
             item_placeholder,
             mc_font,
             mc_font_color,
+            mc_font_layers: INITIAL_GRAYSCALE_FONT_LAYERS,
+            mc_font_color_layers: INITIAL_COLORED_FONT_LAYERS,
             font_layer_limit,
+            glyph_staging: (0..MAX_FRAMES_IN_FLIGHT)
+                .map(|_| GlyphStaging::default())
+                .collect(),
+            glyph_flush_slot: None,
+            warned_font_growth: [false; 2],
             vertex_slots,
             favicon,
             favicon_atlas_size: 1,
+            map_atlas,
             overlay,
             underwater,
         })
@@ -1673,8 +1897,8 @@ impl MenuOverlayPipeline {
         device: &rhi::backend::Device,
         font_sources: FontSources<'_>,
     ) -> Result<(), String> {
-        let (glyph_map, pixels) = GlyphMap::load(font_sources, self.font_layer_limit)?;
-        let (gray, color) = create_font_textures(device, Some(&pixels))?;
+        let glyph_map = GlyphMap::load(font_sources, self.font_layer_limit)?;
+        let (gray, color) = create_font_textures(device, true)?;
         self.tex_slots[3] = gray.slot();
         self.tex_slots[8] = color.slot();
         self.rebind_textures(device);
@@ -1684,47 +1908,181 @@ impl MenuOverlayPipeline {
             device,
             &mut std::mem::replace(&mut self.mc_font_color, color),
         );
+        self.mc_font_layers = INITIAL_GRAYSCALE_FONT_LAYERS;
+        self.mc_font_color_layers = INITIAL_COLORED_FONT_LAYERS;
         self.geometry.mc_glyph_map = Some(glyph_map);
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw(
-        &mut self,
-        device: &rhi::backend::Device,
-        pass: &mut rhi::backend::RenderPassEncoder,
-        frame: usize,
-        screen_w: f32,
-        screen_h: f32,
-        elements: &[MenuElement],
-        item_atlas_uvs: &HashMap<String, [f32; 4]>,
-    ) {
-        self.draw_from(
-            device,
-            pass,
-            frame,
-            screen_w,
-            screen_h,
-            elements,
-            item_atlas_uvs,
-            0,
-        );
+    pub fn mc_font_texture(&self) -> rhi::backend::TextureHandle {
+        self.mc_font.texture.handle()
     }
 
-    /// Like [`draw`], but writes vertices starting at `vertex_base` in the
-    /// frame's vertex buffer and returns the next free index, so it can be
-    /// called more than once per frame (e.g. a backdrop before the blur and
-    /// a dialog after).
+    pub fn mc_font_color_texture(&self) -> rhi::backend::TextureHandle {
+        self.mc_font_color.texture.handle()
+    }
+
+    pub fn mc_font_sampler(&self) -> rhi::backend::Sampler {
+        self.mc_font.sampler
+    }
+
+    #[cfg(feature = "test-harness")]
+    pub(crate) fn font_atlas_layers(&self) -> u32 {
+        self.mc_font_layers
+    }
+
+    pub fn mc_glyph_map(&self) -> Option<&GlyphMap> {
+        self.geometry.mc_glyph_map.as_ref()
+    }
+
+    /// Builds `elements`' vertices. That stitches the glyphs they use, so it
+    /// runs before [`Self::flush_glyph_uploads`] and the render pass.
+    pub(crate) fn prepare_mesh(
+        &mut self,
+        elements: &[MenuElement],
+        item_atlas_uvs: &HashMap<String, [f32; 4]>,
+    ) -> MenuMesh {
+        self.geometry.build(elements, item_atlas_uvs)
+    }
+
+    /// Records the upload of the glyphs stitched since the last call, first
+    /// growing the atlas arrays when stitching opened pages past them. Runs
+    /// outside a render pass. Returns whether the font textures were replaced,
+    /// so other pipelines sampling them must rebind.
+    pub(crate) fn flush_glyph_uploads(
+        &mut self,
+        device: &rhi::backend::Device,
+        encoder: &rhi::backend::CommandEncoder,
+        frame: usize,
+    ) -> bool {
+        let Some(gm) = &self.geometry.mc_glyph_map else {
+            return false;
+        };
+        debug_assert_ne!(
+            self.glyph_flush_slot.replace(frame),
+            Some(frame),
+            "glyphs flushed twice in one frame"
+        );
+        let [warned_gray, warned_color] = &mut self.warned_font_growth;
+        let atlases = [
+            (
+                &mut self.mc_font,
+                &mut self.mc_font_layers,
+                "mc_font_atlas",
+                rhi::TextureFormat::R8Unorm,
+                gm.wanted_layers(false),
+                warned_gray,
+            ),
+            (
+                &mut self.mc_font_color,
+                &mut self.mc_font_color_layers,
+                "mc_font_color_atlas",
+                rhi::TextureFormat::Rgba8Unorm,
+                gm.wanted_layers(true),
+                warned_color,
+            ),
+        ];
+        let mut grown = false;
+        for (font, layers, name, format, wanted, warned) in atlases {
+            if wanted <= *layers {
+                continue;
+            }
+            let desc = font_texture_desc(name, format, GLYPH_ATLAS_SIZE, wanted);
+            match grow_font_texture(device, &mut font.texture, &desc, *layers) {
+                Ok(()) => {
+                    tracing::info!("Grew {name} to {wanted} layers");
+                    *layers = wanted;
+                    grown = true;
+                }
+                Err(error) => {
+                    // The glyphs on the new pages stay queued for a later
+                    // frame's growth, and their text samples the last layer
+                    // meanwhile. The rest still upload.
+                    if !std::mem::replace(warned, true) {
+                        tracing::warn!("Failed to grow {name} to {wanted} layers: {error}");
+                    }
+                }
+            }
+        }
+        if grown {
+            self.tex_slots[3] = self.mc_font.slot();
+            self.tex_slots[8] = self.mc_font_color.slot();
+            self.rebind_textures(device);
+        }
+        self.upload_glyphs(device, encoder, frame);
+        grown
+    }
+
+    fn upload_glyphs(
+        &mut self,
+        device: &rhi::backend::Device,
+        encoder: &rhi::backend::CommandEncoder,
+        frame: usize,
+    ) {
+        let Some(gm) = self.geometry.mc_glyph_map.as_mut() else {
+            return;
+        };
+        let layers = [self.mc_font_layers, self.mc_font_color_layers];
+        let (bytes, uploads) = gm.pending_uploads();
+        if uploads.is_empty() {
+            return;
+        }
+        let staging = match self.glyph_staging[frame].fill(device, bytes) {
+            Ok(staging) => staging,
+            Err(error) => {
+                // The glyphs stay queued for the next frame.
+                tracing::warn!("Failed to stage glyph uploads: {error}");
+                return;
+            }
+        };
+        for (font, colored) in [(&self.mc_font, false), (&self.mc_font_color, true)] {
+            let copies: Vec<_> = uploads
+                .iter()
+                .filter(|upload| upload.colored == colored && upload.fits(layers))
+                .map(|upload| rhi::TexelCopy {
+                    buffer_offset: upload.offset as u64,
+                    mip_level: 0,
+                    layer: upload.layer,
+                    origin: [upload.x, upload.y],
+                    width: upload.width,
+                    height: upload.height,
+                })
+                .collect();
+            if copies.is_empty() {
+                continue;
+            }
+            let texture = font.texture.handle();
+            let pages = layers[usize::from(colored)];
+            encoder.transition_textures(&[pages_transition(
+                texture,
+                pages,
+                rhi::TextureUse::ShaderRead,
+                rhi::TextureUse::CopyDst,
+            )]);
+            encoder.copy_buffer_to_texture(staging, texture, &copies);
+            encoder.transition_textures(&[pages_transition(
+                texture,
+                pages,
+                rhi::TextureUse::CopyDst,
+                rhi::TextureUse::ShaderRead,
+            )]);
+        }
+        gm.clear_uploads(layers);
+    }
+
+    /// Draws `mesh` with its vertices written from `vertex_base` in the
+    /// frame's vertex buffer, returning the next free index, so it can run
+    /// more than once per frame (e.g. a backdrop before the blur and a dialog
+    /// after).
     #[allow(clippy::too_many_arguments)]
-    pub fn draw_from(
+    pub(crate) fn draw_prepared(
         &mut self,
         device: &rhi::backend::Device,
         pass: &mut rhi::backend::RenderPassEncoder,
         frame: usize,
         screen_w: f32,
         screen_h: f32,
-        elements: &[MenuElement],
-        item_atlas_uvs: &HashMap<String, [f32; 4]>,
+        mesh: MenuMesh,
         vertex_base: u32,
     ) -> u32 {
         let globals: [f32; 2] = [screen_w, screen_h];
@@ -1733,7 +2091,7 @@ impl MenuOverlayPipeline {
         let MenuMesh {
             vertices,
             ops: draw_ops,
-        } = self.geometry.build(elements, item_atlas_uvs);
+        } = mesh;
 
         if draw_ops.is_empty() {
             return vertex_base;
@@ -1763,23 +2121,17 @@ impl MenuOverlayPipeline {
             height: screen_h as u32,
         });
 
-        let pipeline_for = |invert: bool| {
-            if invert {
-                self.invert_pipeline
-            } else {
-                self.pipeline
-            }
-        };
+        let pipeline_for = |blend: OverlayBlend| self.pipelines[blend as usize];
         // Bind groups and vertex buffer stay valid across pipeline switches
-        // (both pipelines share the layout).
-        let mut bound_invert = draw_ops[0].invert;
-        pass.set_pipeline(&pipeline_for(bound_invert));
+        // (the pipelines share the layout).
+        let mut bound_blend = draw_ops[0].blend;
+        pass.set_pipeline(&pipeline_for(bound_blend));
         pass.set_bind_groups(0, &[self.globals_sets[frame], self.tex_set]);
         pass.set_vertex_buffer(0, vertex_buffer);
         for op in &draw_ops {
-            if bound_invert != op.invert {
-                pass.set_pipeline(&pipeline_for(op.invert));
-                bound_invert = op.invert;
+            if bound_blend != op.blend {
+                pass.set_pipeline(&pipeline_for(op.blend));
+                bound_blend = op.blend;
             }
             let rect = if let Some(s) = op.scissor {
                 rhi::Rect {
@@ -1827,6 +2179,23 @@ impl MenuOverlayPipeline {
         self.rebind_textures(device);
     }
 
+    /// Waits for the GPU, which may still be drawing with the old atlas.
+    fn replace_atlas(
+        &mut self,
+        device: &rhi::backend::Device,
+        slot: usize,
+        resources: fn(&mut Self) -> &mut TextureResources,
+        label: &str,
+        atlas: &AtlasImage,
+    ) {
+        device.wait_idle();
+        let resources = resources(self);
+        std::mem::replace(&mut resources.texture, atlas_texture(device, label, atlas))
+            .destroy(device);
+        let (texture, sampler) = resources.slot();
+        self.set_texture(device, slot, texture, sampler);
+    }
+
     fn rebind_textures(&mut self, device: &rhi::backend::Device) {
         self.tex_set.replace(
             device,
@@ -1835,26 +2204,81 @@ impl MenuOverlayPipeline {
         );
     }
 
-    pub fn has_sprite(&self, id: SpriteId) -> bool {
-        self.geometry.sprite_atlas.regions.contains_key(&id)
+    /// Consumes the fonts prepared before activation, without resolving them
+    /// again. Missing content clears the logo; I/O/decode errors retain the
+    /// last good pixels and atlas without rolling back the already-active
+    /// resource view.
+    pub(crate) fn reload_resource_images(
+        &mut self,
+        resources: &dyn ResourceManager,
+        device: &rhi::backend::Device,
+        prepared: PreparedFontAtlas,
+    ) {
+        let PreparedFontAtlas { atlas, image: font } = prepared;
+        device.wait_idle();
+        let font_texture = util::create_sampled_texture(
+            device,
+            "menu_font_atlas",
+            &font.pixels,
+            font.width,
+            font.height,
+        );
+        if self.tex_slots[4].0 == self.font.texture.handle() {
+            self.tex_slots[4] = (font_texture.handle(), self.font.sampler);
+        }
+        self.tex_slots[0] = (font_texture.handle(), self.font.sampler);
+        self.geometry.atlas = atlas;
+
+        let (overlay, overlay_uvs) = build_camera_overlay_texture(resources);
+        let overlay_texture = util::create_sampled_texture(
+            device,
+            "camera_overlay",
+            &overlay.pixels,
+            overlay.width,
+            overlay.height,
+        );
+        self.geometry.overlay_uvs = overlay_uvs;
+        self.tex_slots[6] = (overlay_texture.handle(), self.overlay.sampler);
+        let (pixels, width, height) = load_overlay_rgba(resources, &UNDERWATER_TEXTURE);
+        let underwater_texture =
+            util::create_sampled_texture(device, "underwater_overlay", &pixels, width, height);
+        self.tex_slots[7] = (underwater_texture.handle(), self.underwater.sampler);
+        self.rebind_textures(device);
+        std::mem::replace(&mut self.font.texture, font_texture).destroy(device);
+        std::mem::replace(&mut self.overlay.texture, overlay_texture).destroy(device);
+        std::mem::replace(&mut self.underwater.texture, underwater_texture).destroy(device);
+
+        let pomme_logo = match load_pomme_logo(resources) {
+            Ok(logo) => logo,
+            Err(error) => {
+                tracing::warn!(%error, id = %POMME_ICON, "Failed to load Pomme logo; retaining the last good image and atlas");
+                return;
+            }
+        };
+        let (atlas, sprites) = build_sprite_atlas(resources, pomme_logo.as_ref());
+        self.publish_sprite_atlas(device, atlas, sprites);
+        self.pomme_logo = pomme_logo;
     }
 
-    /// Rebuilds the sprite atlas, for sprites whose files arrived after it was
-    /// built.
-    pub fn reload_sprite_atlas(
+    /// Rebuilds the sprite atlas alone, keeping the current logo, for sprites
+    /// whose files a theme switch brought in.
+    pub(crate) fn reload_sprite_atlas(
+        &mut self,
+        resources: &dyn ResourceManager,
+        device: &rhi::backend::Device,
+    ) {
+        let (atlas, sprites) = build_sprite_atlas(resources, self.pomme_logo.as_ref());
+        self.publish_sprite_atlas(device, atlas, sprites);
+    }
+
+    fn publish_sprite_atlas(
         &mut self,
         device: &rhi::backend::Device,
-        jar_assets_dir: &Path,
-        asset_index: &Option<AssetIndex>,
-        bedrock_ui_dir: Option<&Path>,
+        atlas: SpriteAtlas,
+        sprites: AtlasImage,
     ) {
-        let (atlas, sprites) = build_sprite_atlas(jar_assets_dir, asset_index, bedrock_ui_dir);
-        device.wait_idle();
-        std::mem::replace(&mut self.sprite.texture, sprite_texture(device, &sprites))
-            .destroy(device);
+        self.replace_atlas(device, 1, |p| &mut p.sprite, "sprite_atlas", &sprites);
         self.geometry.sprite_atlas = atlas;
-        let (texture, sampler) = self.sprite.slot();
-        self.set_texture(device, 1, texture, sampler);
     }
 
     pub fn update_favicon_atlas(
@@ -1866,51 +2290,24 @@ impl MenuOverlayPipeline {
             return;
         }
 
-        let icon_size = 64u32;
-        let cols = (favicons.len() as f32).sqrt().ceil() as u32;
-        let rows = (favicons.len() as u32).div_ceil(cols);
-        let atlas_w = cols * icon_size;
-        let atlas_h = rows * icon_size;
-        let mut pixels = vec![0u8; (atlas_w * atlas_h * 4) as usize];
-        let mut regions = std::collections::HashMap::new();
-
-        for (i, (addr, rgba, src_size)) in favicons.iter().enumerate() {
-            let col = i as u32 % cols;
-            let row = i as u32 / cols;
-            let dst_x = col * icon_size;
-            let dst_y = row * icon_size;
-
-            for py in 0..icon_size {
-                for px in 0..icon_size {
-                    let sx = (px * src_size / icon_size).min(src_size - 1);
-                    let sy = (py * src_size / icon_size).min(src_size - 1);
-                    let src_off = ((sy * src_size + sx) * 4) as usize;
-                    let dst_off = (((dst_y + py) * atlas_w + dst_x + px) * 4) as usize;
-                    if src_off + 3 < rgba.len() && dst_off + 3 < pixels.len() {
-                        pixels[dst_off..dst_off + 4].copy_from_slice(&rgba[src_off..src_off + 4]);
-                    }
-                }
-            }
-
-            let u0 = dst_x as f32 / atlas_w as f32;
-            let v0 = dst_y as f32 / atlas_h as f32;
-            let u1 = (dst_x + icon_size) as f32 / atlas_w as f32;
-            let v1 = (dst_y + icon_size) as f32 / atlas_h as f32;
-            regions.insert(addr.clone(), [u0, v0, u1, v1]);
-        }
-
-        device.wait_idle();
-
-        std::mem::replace(
-            &mut self.favicon.texture,
-            util::create_sampled_texture(device, "favicon_atlas", &pixels, atlas_w, atlas_h),
-        )
-        .destroy(device);
+        let (atlas, regions) = pack_cells(favicons, 64);
+        self.replace_atlas(device, 5, |p| &mut p.favicon, "favicon_atlas", &atlas);
         self.geometry.favicon_regions = regions;
-        self.favicon_atlas_size = atlas_w;
+        self.favicon_atlas_size = atlas.width;
+    }
 
-        let (texture, sampler) = self.favicon.slot();
-        self.set_texture(device, 5, texture, sampler);
+    pub fn update_map_atlas(
+        &mut self,
+        device: &rhi::backend::Device,
+        maps: &[(i32, Vec<u8>, u32)],
+    ) {
+        if maps.is_empty() {
+            self.geometry.map_regions.clear();
+            return;
+        }
+        let (atlas, regions) = pack_cells(maps, MAP_SIZE as u32);
+        self.replace_atlas(device, 9, |p| &mut p.map_atlas, "map_atlas", &atlas);
+        self.geometry.map_regions = regions;
     }
 
     pub fn recreate_pipeline(
@@ -1918,10 +2315,10 @@ impl MenuOverlayPipeline {
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
     ) {
-        self.pipeline.destroy(device);
-        self.invert_pipeline.destroy(device);
-        self.pipeline = create_pipeline(device, targets, self.pipeline_layout, false);
-        self.invert_pipeline = create_pipeline(device, targets, self.pipeline_layout, true);
+        for pipeline in &mut self.pipelines {
+            pipeline.destroy(device);
+        }
+        self.pipelines = create_pipelines(device, targets, self.pipeline_layout);
     }
 
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
@@ -1930,12 +2327,16 @@ impl MenuOverlayPipeline {
         for slot in self.vertex_slots.drain(..) {
             slot.destroy(device);
         }
+        for staging in self.glyph_staging.drain(..) {
+            staging.destroy(device);
+        }
 
         for res in [
             &mut self.font,
             &mut self.sprite,
             &mut self.item_placeholder,
             &mut self.favicon,
+            &mut self.map_atlas,
             &mut self.overlay,
             &mut self.underwater,
             &mut self.mc_font,
@@ -1944,8 +2345,9 @@ impl MenuOverlayPipeline {
             destroy_texture_resources(device, res);
         }
 
-        self.pipeline.destroy(device);
-        self.invert_pipeline.destroy(device);
+        for pipeline in &mut self.pipelines {
+            pipeline.destroy(device);
+        }
         self.pipeline_layout.destroy(device);
         util::destroy_bind_groups(device, self.globals_sets.drain(..));
         self.tex_set.destroy(device);
@@ -1981,6 +2383,9 @@ impl TooltipLine {
         }
     }
 }
+
+/// An item's model key and tint palette, which together pick its GUI icon.
+pub type ItemIcon = (String, Vec<u32>);
 
 pub fn item_icon_atlas_key(item_name: &str, item_tints: &[u32]) -> String {
     use std::fmt::Write as _;
@@ -2055,6 +2460,17 @@ pub enum MenuElement {
         sprite: SpriteId,
         tint: [f32; 4],
     },
+    /// `src_rect` (`[u0, v0, u1, v1]`, fractions of the sprite) stretched
+    /// over the rect: `GuiGraphics.blit` of part of a texture.
+    SubImage {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        sprite: SpriteId,
+        src_rect: [f32; 4],
+        tint: [f32; 4],
+    },
     NineSlice {
         x: f32,
         y: f32,
@@ -2070,12 +2486,21 @@ pub enum MenuElement {
         w: f32,
         h: f32,
         item_name: String,
-        item_stack: Option<azalea_inventory::ItemStackData>,
-        /// Vanilla GUI `item(...)` supplies the local LivingEntity owner;
-        /// `fakeItem(...)` supplies none. Team tint evaluation depends on this.
-        use_player_team: bool,
+        item_stack: Option<pomme_item::ItemStackData>,
+        /// Vanilla GUI `item(...)` supplies the local player as owner;
+        /// `fakeItem(...)` supplies none. Its team tints and item model read
+        /// it.
+        owner: Option<ItemHolder>,
         item_tints: Vec<u32>,
         tint: [f32; 4],
+    },
+    /// Where `group`'s cooldown overlay goes in the 16-unit slot at `(x, y)`;
+    /// the game screen swaps it for the overlay (`resolve_item_cooldowns`).
+    ItemCooldown {
+        x: f32,
+        y: f32,
+        scale: f32,
+        group: crate::player::item_cooldowns::CooldownGroup,
     },
     McText {
         x: f32,
@@ -2122,17 +2547,22 @@ pub enum MenuElement {
         scale: f32,
         screen_w: f32,
         screen_h: f32,
+        /// The widget the tooltip belongs to, when it is one of
+        /// `WidgetTooltipHolder`'s and so keeps clear of it.
+        widget: Option<TooltipWidget>,
     },
     /// `ClientBundleTooltip` under the bundle's styled name.
     BundleTooltip {
         x: f32,
         y: f32,
         title: Vec<TextSpan>,
-        items: Vec<azalea_inventory::ItemStack>,
-        /// Per-item tint palettes, parallel to `items`; filled by the renderer.
-        item_tints: Vec<Vec<u32>>,
+        items: Vec<pomme_item::ItemStack>,
+        /// Per-item icons, parallel to `items`; filled by the renderer.
+        item_icons: Vec<ItemIcon>,
         selected: i32,
         weight: crate::ui::bundle::Frac,
+        /// The tooltip's lines after its name, which follow the image.
+        footer: Vec<TooltipLine>,
         scale: f32,
         screen_w: f32,
         screen_h: f32,
@@ -2159,8 +2589,26 @@ pub enum MenuElement {
         size: f32,
         address: String,
     },
+    /// A map's colours (`GuiGraphicsExtractor.map`), `size` pixels square.
+    Map {
+        x: f32,
+        y: f32,
+        size: f32,
+        id: i32,
+    },
+    /// A map decoration's sprite over `size` pixels square from `(x, y)`,
+    /// upside down as `GuiGraphicsExtractor.map` blits it, then turned about
+    /// `pivot` (radians, clockwise on screen).
+    MapDecoration {
+        kind: u8,
+        x: f32,
+        y: f32,
+        size: f32,
+        pivot: (f32, f32),
+        rotation: f32,
+    },
     /// A player's 8x8 skin face, looked up in the shared face/favicon atlas by
-    /// UUID; falls back to the default `SteveHead` sprite until it loads.
+    /// UUID; falls back to `DefaultPlayerSkin.get(uuid)`'s face until it loads.
     SkinFace {
         x: f32,
         y: f32,
@@ -2175,11 +2623,27 @@ pub enum MenuElement {
     /// Vanilla `blurBeforeThisStratum`: elements before it are blurred in
     /// place by the Menu Background Blur, and the rest drawn sharp on top.
     BlurBackground,
+    /// Vanilla `PictureInPictureRenderer.blitTexture`: the frame's 3D preview
+    /// (player model, enchanting book) draws here, under later elements.
+    PictureInPicture,
+    /// Vanilla `WinScreen.extractBackground` under the poem: the end portal
+    /// over the whole screen. Only as the first element.
+    EndPortalBackground,
+    /// Drawn by [`super::fire_overlay::FireOverlayPipeline`]. Only ahead of
+    /// every other element but `UnderwaterOverlay`.
+    FireOverlay,
     /// Full-screen vignette, multiplying the framebuffer down by `brightness`.
     Vignette {
         w: f32,
         h: f32,
         brightness: f32,
+        warning: f32,
+    },
+    /// Vanilla `WinScreen.extractVignette`: the credits vignette over the
+    /// whole screen, through the vignette blend.
+    CreditsVignette {
+        w: f32,
+        h: f32,
     },
     /// Full-screen pumpkin-blur camera overlay.
     PumpkinOverlay {
@@ -2214,6 +2678,11 @@ pub enum SpriteId {
     HeartHalf,
     HeartAbsorbingFull,
     HeartAbsorbingHalf,
+    HeartContainerHardcore,
+    HeartHardcoreFull,
+    HeartHardcoreHalf,
+    HeartAbsorbingHardcoreFull,
+    HeartAbsorbingHardcoreHalf,
     HeartVehicleContainer,
     HeartVehicleFull,
     HeartVehicleHalf,
@@ -2236,6 +2705,8 @@ pub enum SpriteId {
     HotbarAttackIndicatorProgress,
     EffectBackground,
     EffectBackgroundAmbient,
+    EffectInventoryBackground,
+    EffectInventoryBackgroundAmbient,
     /// Index into `mob_effect::MOB_EFFECTS`.
     MobEffect(u8),
     /// Boss bar sprites, indexed by the wire ordinals: color 0..=6 (pink,
@@ -2263,7 +2734,8 @@ pub enum SpriteId {
     LocatorDotDefault2,
     LocatorDotDefault3,
     LocatorDotBowtie,
-    LocatorDotMissing,
+    /// Stands in for a sprite the server names and no pack has.
+    Missing,
     LocatorArrowUp0,
     LocatorArrowUp1,
     LocatorArrowDown0,
@@ -2295,6 +2767,66 @@ pub enum SpriteId {
     AnvilTextField,
     AnvilTextFieldDisabled,
     AnvilError,
+    SmithingBackground,
+    SmithingError,
+    SpyglassScope,
+    BeaconBackground,
+    BeaconButton,
+    BeaconButtonDisabled,
+    BeaconButtonSelected,
+    BeaconButtonHighlighted,
+    BeaconConfirm,
+    BeaconCancel,
+    StonecutterBackground,
+    StonecutterScroller,
+    StonecutterScrollerDisabled,
+    StonecutterRecipe,
+    StonecutterRecipeHighlighted,
+    StonecutterRecipeSelected,
+    CartographyTableBackground,
+    CartographyTableScaledMap,
+    CartographyTableDuplicatedMap,
+    CartographyTableMap,
+    CartographyTableLocked,
+    CartographyTableError,
+    LoomBackground,
+    LoomError,
+    LoomPattern,
+    LoomPatternHighlighted,
+    LoomPatternSelected,
+    LoomScroller,
+    LoomScrollerDisabled,
+    LoomBannerSlot,
+    LoomDyeSlot,
+    LoomPatternSlot,
+    /// `entity/banner/banner_base`, the flag under its patterns.
+    BannerFlag,
+    BannerPattern(TextureId),
+    VillagerBackground,
+    VillagerOutOfStock,
+    VillagerXpBarBackground,
+    VillagerXpBarCurrent,
+    VillagerXpBarResult,
+    VillagerScroller,
+    VillagerScrollerDisabled,
+    VillagerTradeArrow,
+    VillagerTradeArrowOutOfStock,
+    VillagerDiscountStrikethrough,
+    EmptySmithingTemplateArmorTrim,
+    EmptySmithingTemplateNetheriteUpgrade,
+    EmptySword,
+    EmptyPickaxe,
+    EmptyAxe,
+    EmptyHoe,
+    EmptyShovel,
+    EmptySpear,
+    EmptyNautilusArmor,
+    EmptyIngot,
+    EmptyRedstoneDust,
+    EmptyQuartz,
+    EmptyDiamond,
+    EmptyEmerald,
+    EmptyAmethystShard,
     EnchantingTableBackground,
     EnchantmentSlot,
     EnchantmentSlotDisabled,
@@ -2424,6 +2956,8 @@ pub enum SpriteId {
     TabSelectedHighlighted,
     WorldJoin,
     WorldJoinHighlighted,
+    WorldError,
+    WorldErrorHighlighted,
     ServerMoveUp,
     ServerMoveUpHighlighted,
     ServerMoveDown,
@@ -2436,10 +2970,14 @@ pub enum SpriteId {
     Pinging5,
     Incompatible,
     Unreachable,
-    SteveHead,
+    /// `DefaultPlayerSkin`'s faces, by its index.
+    DefaultHead(u8),
     PommeLogo,
     MinecraftLogo,
+    /// Pomme's edition strip under the title screen's logo.
     MinecraftEdition,
+    /// Vanilla `LogoRenderer.MINECRAFT_EDITION`, for vanilla's own screens.
+    JavaEdition,
     BedrockTitle,
     BedrockButton,
     BedrockButtonHover,
@@ -2477,6 +3015,12 @@ pub enum SpriteId {
     SpectatorScrollRight,
     SpectatorTeleportToPlayer,
     SpectatorTeleportToTeam,
+    /// `textures/gui/signs/<wood>.png`, by `SIGN_WOOD_NAMES` index.
+    Sign(u8),
+    /// `textures/gui/hanging_signs/<wood>.png`.
+    HangingSign(u8),
+    /// `MapDecorationTypes`' sprites, by registry id.
+    MapDecoration(u8),
 }
 
 pub const CREATIVE_TAB_SPRITES: [[[SpriteId; 7]; 2]; 2] = [
@@ -2545,10 +3089,7 @@ const INV_TEX_H: u32 = 166;
 /// bakes the same symmetric one-texel pad at mip 0 (`Stitcher.registerSprite`).
 const SPRITE_PAD: u32 = 1;
 
-/// Vulkan's spec floor for `maxImageDimension2D`, so this is safe on every
-/// conformant device without querying it. The GUI sprites pack into a fraction
-/// of it, so the cap is never binding in practice.
-const MAX_SPRITE_ATLAS_SIZE: u32 = 4096;
+const MAP_MODE: f32 = 11.0;
 
 /// Spins already-built vertices about a screen-space pivot. Every quad the
 /// pipeline emits is axis-aligned, so rotation is applied after the fact
@@ -2638,968 +3179,1412 @@ const BEDROCK_SPRITES: [(SpriteId, &str); 17] = [
     (SpriteId::BedrockRadioOffHover, "radio_off_hover"),
 ];
 
+/// A Bedrock UI file's id: its name lowercased, since Bedrock's capitals
+/// (`Black.png`) aren't valid in an id.
+fn bedrock_ui_id(stem: &str, extension: &str) -> ResourceId {
+    ResourceId::from_parts(
+        "bedrock",
+        &format!("{}.{extension}", stem.to_ascii_lowercase()),
+    )
+    .expect("Bedrock sprite stems are valid once lowercased")
+}
+
+/// Aliases from each sprite's lowercase id to its file, and the `.json` with
+/// its nine-slice beside it, for the Bedrock UI mount.
+pub(crate) fn bedrock_ui_aliases() -> std::collections::BTreeMap<ResourceId, std::path::PathBuf> {
+    BEDROCK_SPRITES
+        .iter()
+        .flat_map(|(_, stem)| {
+            ["png", "json"].map(|extension| {
+                (
+                    bedrock_ui_id(stem, extension),
+                    std::path::PathBuf::from(format!("{stem}.{extension}")),
+                )
+            })
+        })
+        .collect()
+}
+
 /// The `nineslice_size` from the `.json` Bedrock keeps beside a texture, in
 /// texels. Only the single-number form is read; anything else is unsliced.
-fn bedrock_nine_slice(dir: &Path, stem: &str) -> f32 {
-    std::fs::read(dir.join(format!("{stem}.json")))
+fn bedrock_nine_slice(resources: &dyn ResourceManager, stem: &str) -> f32 {
+    let id = bedrock_ui_id(stem, "json");
+    crate::assets::resource_content(resources, &id)
         .ok()
-        .and_then(|json| serde_json::from_slice::<serde_json::Value>(&json).ok())
+        .and_then(|content| content.open().ok())
+        .and_then(|json| serde_json::from_reader::<_, serde_json::Value>(json).ok())
         .and_then(|meta| meta.get("nineslice_size")?.as_f64())
         .map_or(0.0, |size| size as f32)
 }
 
+fn load_pomme_logo(resources: &dyn ResourceManager) -> io::Result<Option<image::RgbaImage>> {
+    let Some(resource) = resources.get_resource(&POMME_ICON)? else {
+        return Ok(None);
+    };
+    let content = resource.content();
+    let bytes = content.read_all()?;
+    let image = image::load_from_memory(&bytes).map_err(|source| {
+        io::Error::new(
+            io::ErrorKind::InvalidData,
+            ResourceError::Io {
+                operation: "decode Pomme logo",
+                id: Some(content.id().clone()),
+                origin: content.origin().clone(),
+                source: io::Error::new(io::ErrorKind::InvalidData, source),
+            },
+        )
+    })?;
+
+    // The credits roll draws the mark at 44 GUI units, so 44 * gui_scale px:
+    // 176 at 1080p, 264 at 1440p, 396 at 4K on the default auto scale. The
+    // atlas sampler is NEAREST, so 256 is the size that straddles that range
+    // with the least resampling either way.
+    const POMME_LOGO_SIZE: u32 = 256;
+    Ok(Some(downscale_straight_alpha(
+        &image.to_rgba8(),
+        POMME_LOGO_SIZE,
+        POMME_LOGO_SIZE,
+    )))
+}
+
 fn build_sprite_atlas(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    bedrock_ui_dir: Option<&Path>,
+    resources: &dyn ResourceManager,
+    pomme_logo: Option<&image::RgbaImage>,
 ) -> (SpriteAtlas, AtlasImage) {
-    let sprites: &[(SpriteId, &str, f32)] = &[
+    let sprites = [
         (
             SpriteId::Hotbar,
-            "minecraft/textures/gui/sprites/hud/hotbar.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/hotbar.png"),
             0.0,
         ),
         (
             SpriteId::GameModeSwitcherBackground,
-            "minecraft/textures/gui/container/gamemode_switcher.png",
+            resource_id!("minecraft:textures/gui/container/gamemode_switcher.png"),
             0.0,
         ),
         (
             SpriteId::GameModeSwitcherSlot,
-            "minecraft/textures/gui/sprites/gamemode_switcher/slot.png",
+            resource_id!("minecraft:textures/gui/sprites/gamemode_switcher/slot.png"),
             0.0,
         ),
         (
             SpriteId::GameModeSwitcherSelection,
-            "minecraft/textures/gui/sprites/gamemode_switcher/selection.png",
+            resource_id!("minecraft:textures/gui/sprites/gamemode_switcher/selection.png"),
             0.0,
         ),
         (
             SpriteId::HotbarSelection,
-            "minecraft/textures/gui/sprites/hud/hotbar_selection.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/hotbar_selection.png"),
             0.0,
         ),
         (
             SpriteId::HotbarOffhandLeft,
-            "minecraft/textures/gui/sprites/hud/hotbar_offhand_left.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/hotbar_offhand_left.png"),
             0.0,
         ),
         (
             SpriteId::HotbarOffhandRight,
-            "minecraft/textures/gui/sprites/hud/hotbar_offhand_right.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/hotbar_offhand_right.png"),
             0.0,
         ),
         (
             SpriteId::EffectBackground,
-            "minecraft/textures/gui/sprites/hud/effect_background.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/effect_background.png"),
             0.0,
         ),
         (
             SpriteId::EffectBackgroundAmbient,
-            "minecraft/textures/gui/sprites/hud/effect_background_ambient.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/effect_background_ambient.png"),
             0.0,
         ),
         (
+            SpriteId::EffectInventoryBackground,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/inventory/effect_background.png"
+            ),
+            4.0,
+        ),
+        (
+            SpriteId::EffectInventoryBackgroundAmbient,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/inventory/effect_background_ambient.png"
+            ),
+            4.0,
+        ),
+        (
             SpriteId::SpectatorClose,
-            "minecraft/textures/gui/sprites/spectator/close.png",
+            resource_id!("minecraft:textures/gui/sprites/spectator/close.png"),
             0.0,
         ),
         (
             SpriteId::SpectatorScrollLeft,
-            "minecraft/textures/gui/sprites/spectator/scroll_left.png",
+            resource_id!("minecraft:textures/gui/sprites/spectator/scroll_left.png"),
             0.0,
         ),
         (
             SpriteId::SpectatorScrollRight,
-            "minecraft/textures/gui/sprites/spectator/scroll_right.png",
+            resource_id!("minecraft:textures/gui/sprites/spectator/scroll_right.png"),
             0.0,
         ),
         (
             SpriteId::SpectatorTeleportToPlayer,
-            "minecraft/textures/gui/sprites/spectator/teleport_to_player.png",
+            resource_id!("minecraft:textures/gui/sprites/spectator/teleport_to_player.png"),
             0.0,
         ),
         (
             SpriteId::SpectatorTeleportToTeam,
-            "minecraft/textures/gui/sprites/spectator/teleport_to_team.png",
+            resource_id!("minecraft:textures/gui/sprites/spectator/teleport_to_team.png"),
             0.0,
         ),
         (
             SpriteId::HeartContainer,
-            "minecraft/textures/gui/sprites/hud/heart/container.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/container.png"),
             0.0,
         ),
         (
             SpriteId::HeartFull,
-            "minecraft/textures/gui/sprites/hud/heart/full.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/full.png"),
             0.0,
         ),
         (
             SpriteId::HeartHalf,
-            "minecraft/textures/gui/sprites/hud/heart/half.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/half.png"),
             0.0,
         ),
         (
             SpriteId::HeartAbsorbingFull,
-            "minecraft/textures/gui/sprites/hud/heart/absorbing_full.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_full.png"),
             0.0,
         ),
         (
             SpriteId::HeartAbsorbingHalf,
-            "minecraft/textures/gui/sprites/hud/heart/absorbing_half.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_half.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartContainerHardcore,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/container_hardcore.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartHardcoreFull,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/hardcore_full.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartHardcoreHalf,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/hardcore_half.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartAbsorbingHardcoreFull,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_hardcore_full.png"),
+            0.0,
+        ),
+        (
+            SpriteId::HeartAbsorbingHardcoreHalf,
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/absorbing_hardcore_half.png"),
             0.0,
         ),
         (
             SpriteId::HeartVehicleContainer,
-            "minecraft/textures/gui/sprites/hud/heart/vehicle_container.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/vehicle_container.png"),
             0.0,
         ),
         (
             SpriteId::HeartVehicleFull,
-            "minecraft/textures/gui/sprites/hud/heart/vehicle_full.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/vehicle_full.png"),
             0.0,
         ),
         (
             SpriteId::HeartVehicleHalf,
-            "minecraft/textures/gui/sprites/hud/heart/vehicle_half.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/heart/vehicle_half.png"),
             0.0,
         ),
         (
             SpriteId::FoodEmpty,
-            "minecraft/textures/gui/sprites/hud/food_empty.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/food_empty.png"),
             0.0,
         ),
         (
             SpriteId::FoodFull,
-            "minecraft/textures/gui/sprites/hud/food_full.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/food_full.png"),
             0.0,
         ),
         (
             SpriteId::FoodHalf,
-            "minecraft/textures/gui/sprites/hud/food_half.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/food_half.png"),
             0.0,
         ),
         (
             SpriteId::AirFull,
-            "minecraft/textures/gui/sprites/hud/air.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/air.png"),
             0.0,
         ),
         (
             SpriteId::AirBursting,
-            "minecraft/textures/gui/sprites/hud/air_bursting.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/air_bursting.png"),
             0.0,
         ),
         (
             SpriteId::AirEmpty,
-            "minecraft/textures/gui/sprites/hud/air_empty.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/air_empty.png"),
             0.0,
         ),
         (
             SpriteId::ArmorEmpty,
-            "minecraft/textures/gui/sprites/hud/armor_empty.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/armor_empty.png"),
             0.0,
         ),
         (
             SpriteId::ArmorHalf,
-            "minecraft/textures/gui/sprites/hud/armor_half.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/armor_half.png"),
             0.0,
         ),
         (
             SpriteId::ArmorFull,
-            "minecraft/textures/gui/sprites/hud/armor_full.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/armor_full.png"),
             0.0,
         ),
         (
             SpriteId::ExperienceBarBackground,
-            "minecraft/textures/gui/sprites/hud/experience_bar_background.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/experience_bar_background.png"),
             0.0,
         ),
         (
             SpriteId::ExperienceBarProgress,
-            "minecraft/textures/gui/sprites/hud/experience_bar_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/experience_bar_progress.png"),
             0.0,
         ),
         (
             SpriteId::Crosshair,
-            "minecraft/textures/gui/sprites/hud/crosshair.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/crosshair.png"),
             0.0,
         ),
         (
             SpriteId::CrosshairAttackIndicatorFull,
-            "minecraft/textures/gui/sprites/hud/crosshair_attack_indicator_full.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/crosshair_attack_indicator_full.png"),
             0.0,
         ),
         (
             SpriteId::CrosshairAttackIndicatorBackground,
-            "minecraft/textures/gui/sprites/hud/crosshair_attack_indicator_background.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/hud/crosshair_attack_indicator_background.png"
+            ),
             0.0,
         ),
         (
             SpriteId::CrosshairAttackIndicatorProgress,
-            "minecraft/textures/gui/sprites/hud/crosshair_attack_indicator_progress.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/hud/crosshair_attack_indicator_progress.png"
+            ),
             0.0,
         ),
         (
             SpriteId::HotbarAttackIndicatorBackground,
-            "minecraft/textures/gui/sprites/hud/hotbar_attack_indicator_background.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/hud/hotbar_attack_indicator_background.png"
+            ),
             0.0,
         ),
         (
             SpriteId::HotbarAttackIndicatorProgress,
-            "minecraft/textures/gui/sprites/hud/hotbar_attack_indicator_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/hotbar_attack_indicator_progress.png"),
             0.0,
         ),
         (
             SpriteId::JumpBarBackground,
-            "minecraft/textures/gui/sprites/hud/jump_bar_background.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/jump_bar_background.png"),
             0.0,
         ),
         (
             SpriteId::JumpBarProgress,
-            "minecraft/textures/gui/sprites/hud/jump_bar_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/jump_bar_progress.png"),
             0.0,
         ),
         (
             SpriteId::LocatorDotDefault0,
-            "minecraft/textures/gui/sprites/hud/locator_bar_dot/default_0.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_dot/default_0.png"),
             0.0,
         ),
         (
             SpriteId::LocatorDotDefault1,
-            "minecraft/textures/gui/sprites/hud/locator_bar_dot/default_1.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_dot/default_1.png"),
             0.0,
         ),
         (
             SpriteId::LocatorDotDefault2,
-            "minecraft/textures/gui/sprites/hud/locator_bar_dot/default_2.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_dot/default_2.png"),
             0.0,
         ),
         (
             SpriteId::LocatorDotDefault3,
-            "minecraft/textures/gui/sprites/hud/locator_bar_dot/default_3.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_dot/default_3.png"),
             0.0,
         ),
         (
             SpriteId::LocatorDotBowtie,
-            "minecraft/textures/gui/sprites/hud/locator_bar_dot/bowtie.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_dot/bowtie.png"),
             0.0,
         ),
         (
             SpriteId::EmptyHelmet,
-            "minecraft/textures/gui/sprites/container/slot/helmet.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/helmet.png"),
             0.0,
         ),
         (
             SpriteId::EmptyChestplate,
-            "minecraft/textures/gui/sprites/container/slot/chestplate.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/chestplate.png"),
             0.0,
         ),
         (
             SpriteId::EmptyLeggings,
-            "minecraft/textures/gui/sprites/container/slot/leggings.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/leggings.png"),
             0.0,
         ),
         (
             SpriteId::EmptyBoots,
-            "minecraft/textures/gui/sprites/container/slot/boots.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/boots.png"),
             0.0,
         ),
         (
             SpriteId::EmptyShield,
-            "minecraft/textures/gui/sprites/container/slot/shield.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/shield.png"),
             0.0,
         ),
         (
             SpriteId::SlotHighlightBack,
-            "minecraft/textures/gui/sprites/container/slot_highlight_back.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot_highlight_back.png"),
             0.0,
         ),
         (
             SpriteId::SlotHighlightFront,
-            "minecraft/textures/gui/sprites/container/slot_highlight_front.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot_highlight_front.png"),
             0.0,
         ),
         (
             SpriteId::AnvilTextField,
-            "minecraft/textures/gui/sprites/container/anvil/text_field.png",
+            resource_id!("minecraft:textures/gui/sprites/container/anvil/text_field.png"),
             0.0,
         ),
         (
             SpriteId::AnvilTextFieldDisabled,
-            "minecraft/textures/gui/sprites/container/anvil/text_field_disabled.png",
+            resource_id!("minecraft:textures/gui/sprites/container/anvil/text_field_disabled.png"),
             0.0,
         ),
         (
             SpriteId::AnvilError,
-            "minecraft/textures/gui/sprites/container/anvil/error.png",
+            resource_id!("minecraft:textures/gui/sprites/container/anvil/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::SmithingError,
+            resource_id!("minecraft:textures/gui/sprites/container/smithing/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::SpyglassScope,
+            resource_id!("minecraft:textures/misc/spyglass_scope.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButton,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonSelected,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_selected.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconButtonHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/button_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconConfirm,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/confirm.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BeaconCancel,
+            resource_id!("minecraft:textures/gui/sprites/container/beacon/cancel.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomError,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPattern,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternSelected,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/pattern_selected.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomScrollerDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/loom/scroller_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomBannerSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/banner.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomDyeSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/dye.png"),
+            0.0,
+        ),
+        (
+            SpriteId::LoomPatternSlot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/banner_pattern.png"),
+            0.0,
+        ),
+        (
+            SpriteId::BannerFlag,
+            resource_id!("minecraft:textures/entity/banner/banner_base.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/stonecutter/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterScrollerDisabled,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/scroller_disabled.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipe,
+            resource_id!("minecraft:textures/gui/sprites/container/stonecutter/recipe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipeHighlighted,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/recipe_highlighted.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::StonecutterRecipeSelected,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/stonecutter/recipe_selected.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableScaledMap,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/cartography_table/scaled_map.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableDuplicatedMap,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/cartography_table/duplicated_map.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableMap,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/map.png"),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableLocked,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/locked.png"),
+            0.0,
+        ),
+        (
+            SpriteId::CartographyTableError,
+            resource_id!("minecraft:textures/gui/sprites/container/cartography_table/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerOutOfStock,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/out_of_stock.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerXpBarBackground,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/experience_bar_background.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerXpBarCurrent,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/experience_bar_current.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerXpBarResult,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/experience_bar_result.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerScroller,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/scroller.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerScrollerDisabled,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/scroller_disabled.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerTradeArrow,
+            resource_id!("minecraft:textures/gui/sprites/container/villager/trade_arrow.png"),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerTradeArrowOutOfStock,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/trade_arrow_out_of_stock.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::VillagerDiscountStrikethrough,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/villager/discount_strikethrough.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySmithingTemplateArmorTrim,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/slot/smithing_template_armor_trim.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySmithingTemplateNetheriteUpgrade,
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/slot/smithing_template_netherite_upgrade.png"
+            ),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySword,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/sword.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyPickaxe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/pickaxe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyAxe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/axe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyHoe,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/hoe.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyShovel,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/shovel.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptySpear,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/spear.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyNautilusArmor,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/nautilus_armor.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyIngot,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/ingot.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyRedstoneDust,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/redstone_dust.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyQuartz,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/quartz.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyDiamond,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/diamond.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyEmerald,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/emerald.png"),
+            0.0,
+        ),
+        (
+            SpriteId::EmptyAmethystShard,
+            resource_id!("minecraft:textures/gui/sprites/container/slot/amethyst_shard.png"),
             0.0,
         ),
         (
             SpriteId::EnchantmentSlot,
-            "minecraft/textures/gui/sprites/container/enchanting_table/enchantment_slot.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/enchanting_table/enchantment_slot.png"
+            ),
             0.0,
         ),
         (
             SpriteId::EnchantmentSlotDisabled,
-            "minecraft/textures/gui/sprites/container/enchanting_table/enchantment_slot_disabled.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/enchanting_table/enchantment_slot_disabled.png"
+            ),
             0.0,
         ),
         (
             SpriteId::EnchantmentSlotHighlighted,
-            "minecraft/textures/gui/sprites/container/enchanting_table/enchantment_slot_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/enchanting_table/enchantment_slot_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::EnchantmentLevel1,
-            "minecraft/textures/gui/sprites/container/enchanting_table/level_1.png",
+            resource_id!("minecraft:textures/gui/sprites/container/enchanting_table/level_1.png"),
             0.0,
         ),
         (
             SpriteId::EnchantmentLevel2,
-            "minecraft/textures/gui/sprites/container/enchanting_table/level_2.png",
+            resource_id!("minecraft:textures/gui/sprites/container/enchanting_table/level_2.png"),
             0.0,
         ),
         (
             SpriteId::EnchantmentLevel3,
-            "minecraft/textures/gui/sprites/container/enchanting_table/level_3.png",
+            resource_id!("minecraft:textures/gui/sprites/container/enchanting_table/level_3.png"),
             0.0,
         ),
         (
             SpriteId::EnchantmentLevel1Disabled,
-            "minecraft/textures/gui/sprites/container/enchanting_table/level_1_disabled.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/enchanting_table/level_1_disabled.png"
+            ),
             0.0,
         ),
         (
             SpriteId::EnchantmentLevel2Disabled,
-            "minecraft/textures/gui/sprites/container/enchanting_table/level_2_disabled.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/enchanting_table/level_2_disabled.png"
+            ),
             0.0,
         ),
         (
             SpriteId::EnchantmentLevel3Disabled,
-            "minecraft/textures/gui/sprites/container/enchanting_table/level_3_disabled.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/enchanting_table/level_3_disabled.png"
+            ),
             0.0,
         ),
         (
             SpriteId::EmptyLapisLazuli,
-            "minecraft/textures/gui/sprites/container/slot/lapis_lazuli.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/lapis_lazuli.png"),
             0.0,
         ),
         (
             SpriteId::EmptyPotion,
-            "minecraft/textures/gui/sprites/container/slot/potion.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/potion.png"),
             0.0,
         ),
         (
             SpriteId::EmptyBrewingFuel,
-            "minecraft/textures/gui/sprites/container/slot/brewing_fuel.png",
+            resource_id!("minecraft:textures/gui/sprites/container/slot/brewing_fuel.png"),
             0.0,
         ),
         (
             SpriteId::BrewingFuelLength,
-            "minecraft/textures/gui/sprites/container/brewing_stand/fuel_length.png",
+            resource_id!("minecraft:textures/gui/sprites/container/brewing_stand/fuel_length.png"),
             0.0,
         ),
         (
             SpriteId::BrewingProgress,
-            "minecraft/textures/gui/sprites/container/brewing_stand/brew_progress.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/brewing_stand/brew_progress.png"
+            ),
             0.0,
         ),
         (
             SpriteId::BrewingBubbles,
-            "minecraft/textures/gui/sprites/container/brewing_stand/bubbles.png",
+            resource_id!("minecraft:textures/gui/sprites/container/brewing_stand/bubbles.png"),
             0.0,
         ),
         (
             SpriteId::CrafterDisabledSlot,
-            "minecraft/textures/gui/sprites/container/crafter/disabled_slot.png",
+            resource_id!("minecraft:textures/gui/sprites/container/crafter/disabled_slot.png"),
             0.0,
         ),
         (
             SpriteId::CrafterPoweredRedstone,
-            "minecraft/textures/gui/sprites/container/crafter/powered_redstone.png",
+            resource_id!("minecraft:textures/gui/sprites/container/crafter/powered_redstone.png"),
             0.0,
         ),
         (
             SpriteId::CrafterUnpoweredRedstone,
-            "minecraft/textures/gui/sprites/container/crafter/unpowered_redstone.png",
+            resource_id!("minecraft:textures/gui/sprites/container/crafter/unpowered_redstone.png"),
             0.0,
         ),
         (
             SpriteId::FurnaceLitProgress,
-            "minecraft/textures/gui/sprites/container/furnace/lit_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/container/furnace/lit_progress.png"),
             0.0,
         ),
         (
             SpriteId::FurnaceBurnProgress,
-            "minecraft/textures/gui/sprites/container/furnace/burn_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/container/furnace/burn_progress.png"),
             0.0,
         ),
         (
             SpriteId::BlastFurnaceLitProgress,
-            "minecraft/textures/gui/sprites/container/blast_furnace/lit_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/container/blast_furnace/lit_progress.png"),
             0.0,
         ),
         (
             SpriteId::BlastFurnaceBurnProgress,
-            "minecraft/textures/gui/sprites/container/blast_furnace/burn_progress.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/blast_furnace/burn_progress.png"
+            ),
             0.0,
         ),
         (
             SpriteId::SmokerLitProgress,
-            "minecraft/textures/gui/sprites/container/smoker/lit_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/container/smoker/lit_progress.png"),
             0.0,
         ),
         (
             SpriteId::SmokerBurnProgress,
-            "minecraft/textures/gui/sprites/container/smoker/burn_progress.png",
+            resource_id!("minecraft:textures/gui/sprites/container/smoker/burn_progress.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookButton,
-            "minecraft/textures/gui/sprites/recipe_book/button.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/button.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookButtonHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/button_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/button_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::WidgetTextField,
-            "minecraft/textures/gui/sprites/widget/text_field.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/text_field.png"),
             1.0,
         ),
         (
             SpriteId::WidgetTextFieldHighlighted,
-            "minecraft/textures/gui/sprites/widget/text_field_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/text_field_highlighted.png"),
             1.0,
         ),
         (
             SpriteId::RecipeBookTab,
-            "minecraft/textures/gui/sprites/recipe_book/tab.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/tab.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookTabSelected,
-            "minecraft/textures/gui/sprites/recipe_book/tab_selected.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/tab_selected.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookFilterEnabled,
-            "minecraft/textures/gui/sprites/recipe_book/filter_enabled.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/filter_enabled.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookFilterDisabled,
-            "minecraft/textures/gui/sprites/recipe_book/filter_disabled.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/filter_disabled.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookFilterEnabledHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/filter_enabled_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/filter_enabled_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookFilterDisabledHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/filter_disabled_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/filter_disabled_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceFilterEnabled,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_filter_enabled.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/furnace_filter_enabled.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceFilterDisabled,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_filter_disabled.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/furnace_filter_disabled.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceFilterEnabledHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_filter_enabled_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/furnace_filter_enabled_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceFilterDisabledHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_filter_disabled_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/furnace_filter_disabled_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookSlotCraftable,
-            "minecraft/textures/gui/sprites/recipe_book/slot_craftable.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/slot_craftable.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookSlotUncraftable,
-            "minecraft/textures/gui/sprites/recipe_book/slot_uncraftable.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/slot_uncraftable.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookSlotManyCraftable,
-            "minecraft/textures/gui/sprites/recipe_book/slot_many_craftable.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/slot_many_craftable.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookSlotManyUncraftable,
-            "minecraft/textures/gui/sprites/recipe_book/slot_many_uncraftable.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/slot_many_uncraftable.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookPageForward,
-            "minecraft/textures/gui/sprites/recipe_book/page_forward.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/page_forward.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookPageForwardHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/page_forward_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/page_forward_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookPageBackward,
-            "minecraft/textures/gui/sprites/recipe_book/page_backward.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/page_backward.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookPageBackwardHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/page_backward_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/page_backward_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookOverlay,
-            "minecraft/textures/gui/sprites/recipe_book/overlay_recipe.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/overlay_recipe.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookCraftingOverlay,
-            "minecraft/textures/gui/sprites/recipe_book/crafting_overlay.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/crafting_overlay.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookCraftingOverlayHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/crafting_overlay_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/crafting_overlay_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookCraftingOverlayDisabled,
-            "minecraft/textures/gui/sprites/recipe_book/crafting_overlay_disabled.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/crafting_overlay_disabled.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookCraftingOverlayDisabledHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/crafting_overlay_disabled_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/crafting_overlay_disabled_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceOverlay,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_overlay.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/furnace_overlay.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceOverlayHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_overlay_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/furnace_overlay_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceOverlayDisabled,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_overlay_disabled.png",
+            resource_id!("minecraft:textures/gui/sprites/recipe_book/furnace_overlay_disabled.png"),
             0.0,
         ),
         (
             SpriteId::RecipeBookFurnaceOverlayDisabledHighlighted,
-            "minecraft/textures/gui/sprites/recipe_book/furnace_overlay_disabled_highlighted.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/recipe_book/furnace_overlay_disabled_highlighted.png"
+            ),
             0.0,
         ),
         (
             SpriteId::ButtonNormal,
-            "minecraft/textures/gui/sprites/widget/button.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/button.png"),
             3.0,
         ),
         (
             SpriteId::ButtonHover,
-            "minecraft/textures/gui/sprites/widget/button_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/button_highlighted.png"),
             3.0,
         ),
         (
             SpriteId::ButtonDisabled,
-            "minecraft/textures/gui/sprites/widget/button_disabled.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/button_disabled.png"),
             1.0,
         ),
         (
             SpriteId::SliderTrack,
-            "minecraft/textures/gui/sprites/widget/slider.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/slider.png"),
             1.0,
         ),
         (
             SpriteId::SliderTrackHover,
-            "minecraft/textures/gui/sprites/widget/slider_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/slider_highlighted.png"),
             1.0,
         ),
         (
             SpriteId::SliderHandle,
-            "minecraft/textures/gui/sprites/widget/slider_handle.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/slider_handle.png"),
             0.0,
         ),
         (
             SpriteId::SliderHandleHover,
-            "minecraft/textures/gui/sprites/widget/slider_handle_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/slider_handle_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::HeaderSeparator,
-            "minecraft/textures/gui/inworld_header_separator.png",
+            resource_id!("minecraft:textures/gui/inworld_header_separator.png"),
             0.0,
         ),
         (
             SpriteId::FooterSeparator,
-            "minecraft/textures/gui/inworld_footer_separator.png",
+            resource_id!("minecraft:textures/gui/inworld_footer_separator.png"),
             0.0,
         ),
         (
             SpriteId::MenuBackground,
-            "minecraft/textures/gui/inworld_menu_background.png",
+            resource_id!("minecraft:textures/gui/inworld_menu_background.png"),
             0.0,
         ),
         (
             SpriteId::BundleProgressBorder,
-            "minecraft/textures/gui/sprites/container/bundle/bundle_progressbar_border.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/bundle/bundle_progressbar_border.png"
+            ),
             2.0,
         ),
         (
             SpriteId::BundleProgressFill,
-            "minecraft/textures/gui/sprites/container/bundle/bundle_progressbar_fill.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/bundle/bundle_progressbar_fill.png"
+            ),
             2.0,
         ),
         (
             SpriteId::BundleProgressFull,
-            "minecraft/textures/gui/sprites/container/bundle/bundle_progressbar_full.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/bundle/bundle_progressbar_full.png"
+            ),
             2.0,
         ),
         (
             SpriteId::BundleSlotBackground,
-            "minecraft/textures/gui/sprites/container/bundle/slot_background.png",
+            resource_id!("minecraft:textures/gui/sprites/container/bundle/slot_background.png"),
             0.0,
         ),
         (
             SpriteId::BundleSlotHighlightBack,
-            "minecraft/textures/gui/sprites/container/bundle/slot_highlight_back.png",
+            resource_id!("minecraft:textures/gui/sprites/container/bundle/slot_highlight_back.png"),
             0.0,
         ),
         (
             SpriteId::BundleSlotHighlightFront,
-            "minecraft/textures/gui/sprites/container/bundle/slot_highlight_front.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/bundle/slot_highlight_front.png"
+            ),
             0.0,
         ),
         (
             SpriteId::TooltipBackground,
-            "minecraft/textures/gui/sprites/tooltip/background.png",
+            resource_id!("minecraft:textures/gui/sprites/tooltip/background.png"),
             9.0,
         ),
         (
             SpriteId::TooltipFrame,
-            "minecraft/textures/gui/sprites/tooltip/frame.png",
+            resource_id!("minecraft:textures/gui/sprites/tooltip/frame.png"),
             10.0,
         ),
         (
             SpriteId::Scroller,
-            "minecraft/textures/gui/sprites/widget/scroller.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/scroller.png"),
             1.0,
         ),
         (
             SpriteId::ScrollerBackground,
-            "minecraft/textures/gui/sprites/widget/scroller_background.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/scroller_background.png"),
             1.0,
         ),
         // `DialogScreen.WARNING_BUTTON_SPRITES` and `Checkbox`, all plain
         // 20x20 blits.
         (
             SpriteId::WarningButton,
-            "minecraft/textures/gui/sprites/dialog/warning_button.png",
+            resource_id!("minecraft:textures/gui/sprites/dialog/warning_button.png"),
             0.0,
         ),
         (
             SpriteId::WarningButtonHighlighted,
-            "minecraft/textures/gui/sprites/dialog/warning_button_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/dialog/warning_button_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::Checkbox,
-            "minecraft/textures/gui/sprites/widget/checkbox.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/checkbox.png"),
             0.0,
         ),
         (
             SpriteId::CheckboxHighlighted,
-            "minecraft/textures/gui/sprites/widget/checkbox_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/checkbox_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::CheckboxSelected,
-            "minecraft/textures/gui/sprites/widget/checkbox_selected.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/checkbox_selected.png"),
             0.0,
         ),
         (
             SpriteId::CheckboxSelectedHighlighted,
-            "minecraft/textures/gui/sprites/widget/checkbox_selected_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/checkbox_selected_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::FriendsBackground,
-            "minecraft/textures/gui/sprites/friends/background.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/background.png"),
             8.0,
         ),
         // `CommonButtons` icons for the title screen's bottom row.
         (
             SpriteId::IconFriends,
-            "minecraft/textures/gui/sprites/friends/friends.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/friends.png"),
             0.0,
         ),
         (
             SpriteId::IconLanguage,
-            "minecraft/textures/gui/sprites/icon/language.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/language.png"),
             0.0,
         ),
         (
             SpriteId::IconAccessibility,
-            "minecraft/textures/gui/sprites/icon/accessibility.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/accessibility.png"),
             0.0,
         ),
         (
             SpriteId::FriendsTab,
-            "minecraft/textures/gui/sprites/friends/button.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/button.png"),
             3.0,
         ),
         (
             SpriteId::FriendsTabDisabled,
-            "minecraft/textures/gui/sprites/friends/button_disabled.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/button_disabled.png"),
             1.0,
         ),
         (
             SpriteId::FriendsTabHighlighted,
-            "minecraft/textures/gui/sprites/friends/button_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/button_highlighted.png"),
             3.0,
         ),
         (
             SpriteId::FriendsIllustration,
-            "minecraft/textures/gui/sprites/friends/illustrations_00.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/illustrations_00.png"),
             0.0,
         ),
         (
             SpriteId::FriendsSend,
-            "minecraft/textures/gui/sprites/friends/send_request.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/send_request.png"),
             0.0,
         ),
         (
             SpriteId::FriendsRemove,
-            "minecraft/textures/gui/sprites/friends/remove.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/remove.png"),
             0.0,
         ),
         (
             SpriteId::FriendsAccept,
-            "minecraft/textures/gui/sprites/friends/accept.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/accept.png"),
             0.0,
         ),
         (
             SpriteId::FriendsReject,
-            "minecraft/textures/gui/sprites/friends/reject.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/reject.png"),
             0.0,
         ),
         (
             SpriteId::FriendsCancel,
-            "minecraft/textures/gui/sprites/friends/cancel.png",
+            resource_id!("minecraft:textures/gui/sprites/friends/cancel.png"),
             0.0,
         ),
         (
             SpriteId::Ping1,
-            "minecraft/textures/gui/sprites/icon/ping_1.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/ping_1.png"),
             0.0,
         ),
         (
             SpriteId::Ping2,
-            "minecraft/textures/gui/sprites/icon/ping_2.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/ping_2.png"),
             0.0,
         ),
         (
             SpriteId::Ping3,
-            "minecraft/textures/gui/sprites/icon/ping_3.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/ping_3.png"),
             0.0,
         ),
         (
             SpriteId::Ping4,
-            "minecraft/textures/gui/sprites/icon/ping_4.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/ping_4.png"),
             0.0,
         ),
         (
             SpriteId::Ping5,
-            "minecraft/textures/gui/sprites/icon/ping_5.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/ping_5.png"),
             0.0,
         ),
         (
             SpriteId::PingUnknown,
-            "minecraft/textures/gui/sprites/icon/ping_unknown.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/ping_unknown.png"),
             0.0,
         ),
         (
             SpriteId::ServerJoin,
-            "minecraft/textures/gui/sprites/server_list/join.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/join.png"),
             0.0,
         ),
         (
             SpriteId::Tab,
-            "minecraft/textures/gui/sprites/widget/tab.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/tab.png"),
             2.0,
         ),
         (
             SpriteId::TabHighlighted,
-            "minecraft/textures/gui/sprites/widget/tab_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/tab_highlighted.png"),
             2.0,
         ),
         (
             SpriteId::TabSelected,
-            "minecraft/textures/gui/sprites/widget/tab_selected.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/tab_selected.png"),
             2.0,
         ),
         (
             SpriteId::TabSelectedHighlighted,
-            "minecraft/textures/gui/sprites/widget/tab_selected_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/widget/tab_selected_highlighted.png"),
             2.0,
         ),
         (
             SpriteId::WorldJoin,
-            "minecraft/textures/gui/sprites/world_list/join.png",
+            resource_id!("minecraft:textures/gui/sprites/world_list/join.png"),
             0.0,
         ),
         (
             SpriteId::WorldJoinHighlighted,
-            "minecraft/textures/gui/sprites/world_list/join_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/world_list/join_highlighted.png"),
+            0.0,
+        ),
+        (
+            SpriteId::WorldError,
+            resource_id!("minecraft:textures/gui/sprites/world_list/error.png"),
+            0.0,
+        ),
+        (
+            SpriteId::WorldErrorHighlighted,
+            resource_id!("minecraft:textures/gui/sprites/world_list/error_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::ServerJoinHighlighted,
-            "minecraft/textures/gui/sprites/server_list/join_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/join_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::ServerMoveUp,
-            "minecraft/textures/gui/sprites/server_list/move_up.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/move_up.png"),
             0.0,
         ),
         (
             SpriteId::ServerMoveUpHighlighted,
-            "minecraft/textures/gui/sprites/server_list/move_up_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/move_up_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::ServerMoveDown,
-            "minecraft/textures/gui/sprites/server_list/move_down.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/move_down.png"),
             0.0,
         ),
         (
             SpriteId::ServerMoveDownHighlighted,
-            "minecraft/textures/gui/sprites/server_list/move_down_highlighted.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/move_down_highlighted.png"),
             0.0,
         ),
         (
             SpriteId::UnknownServer,
-            "minecraft/textures/misc/unknown_server.png",
+            resource_id!("minecraft:textures/misc/unknown_server.png"),
             0.0,
         ),
         (
             SpriteId::Pinging1,
-            "minecraft/textures/gui/sprites/server_list/pinging_1.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/pinging_1.png"),
             0.0,
         ),
         (
             SpriteId::Pinging2,
-            "minecraft/textures/gui/sprites/server_list/pinging_2.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/pinging_2.png"),
             0.0,
         ),
         (
             SpriteId::Pinging3,
-            "minecraft/textures/gui/sprites/server_list/pinging_3.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/pinging_3.png"),
             0.0,
         ),
         (
             SpriteId::Pinging4,
-            "minecraft/textures/gui/sprites/server_list/pinging_4.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/pinging_4.png"),
             0.0,
         ),
         (
             SpriteId::Pinging5,
-            "minecraft/textures/gui/sprites/server_list/pinging_5.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/pinging_5.png"),
             0.0,
         ),
         (
             SpriteId::Incompatible,
-            "minecraft/textures/gui/sprites/server_list/incompatible.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/incompatible.png"),
             0.0,
         ),
         (
             SpriteId::Unreachable,
-            "minecraft/textures/gui/sprites/server_list/unreachable.png",
+            resource_id!("minecraft:textures/gui/sprites/server_list/unreachable.png"),
             0.0,
         ),
         (
             SpriteId::CreativeScroller,
-            "minecraft/textures/gui/sprites/container/creative_inventory/scroller.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/creative_inventory/scroller.png"
+            ),
             0.0,
         ),
         (
             SpriteId::CreativeScrollerDisabled,
-            "minecraft/textures/gui/sprites/container/creative_inventory/scroller_disabled.png",
+            resource_id!(
+                "minecraft:textures/gui/sprites/container/creative_inventory/scroller_disabled.png"
+            ),
             0.0,
         ),
         (
             SpriteId::ChatModified,
-            "minecraft/textures/gui/sprites/icon/chat_modified.png",
+            resource_id!("minecraft:textures/gui/sprites/icon/chat_modified.png"),
             0.0,
         ),
         (
             SpriteId::ToastAdvancement,
-            "minecraft/textures/gui/sprites/toast/advancement.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/advancement.png"),
             0.0,
         ),
         (
             SpriteId::ToastRecipe,
-            "minecraft/textures/gui/sprites/toast/recipe.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/recipe.png"),
             0.0,
         ),
         (
             SpriteId::ToastTutorial,
-            "minecraft/textures/gui/sprites/toast/tutorial.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/tutorial.png"),
             3.0,
         ),
         (
             SpriteId::ToastMovementKeys,
-            "minecraft/textures/gui/sprites/toast/movement_keys.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/movement_keys.png"),
             0.0,
         ),
         (
             SpriteId::ToastMouse,
-            "minecraft/textures/gui/sprites/toast/mouse.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/mouse.png"),
             0.0,
         ),
         (
             SpriteId::ToastTree,
-            "minecraft/textures/gui/sprites/toast/tree.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/tree.png"),
             0.0,
         ),
         (
             SpriteId::ToastRecipeBook,
-            "minecraft/textures/gui/sprites/toast/recipe_book.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/recipe_book.png"),
             0.0,
         ),
         (
             SpriteId::ToastWoodenPlanks,
-            "minecraft/textures/gui/sprites/toast/wooden_planks.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/wooden_planks.png"),
             0.0,
         ),
         (
             SpriteId::ToastSocialInteractions,
-            "minecraft/textures/gui/sprites/toast/social_interactions.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/social_interactions.png"),
             0.0,
         ),
         (
             SpriteId::ToastRightClick,
-            "minecraft/textures/gui/sprites/toast/right_click.png",
+            resource_id!("minecraft:textures/gui/sprites/toast/right_click.png"),
             0.0,
         ),
     ];
@@ -3610,15 +4595,23 @@ fn build_sprite_atlas(
         .map(|(i, info)| {
             (
                 SpriteId::MobEffect(i as u8),
-                format!("minecraft/textures/mob_effect/{}.png", info.name),
+                ResourceId::from_parts(
+                    "minecraft",
+                    &format!("textures/mob_effect/{}.png", info.name),
+                )
+                .expect("valid effect icon resource ID"),
                 0.0,
             )
         });
-    let mut boss_bar_sprites: Vec<(SpriteId, String, f32)> = Vec::new();
+    let mut boss_bar_sprites: Vec<(SpriteId, ResourceId, f32)> = Vec::new();
     let mut boss_bar_sprite = |id: SpriteId, name: &str, kind: &str| {
         boss_bar_sprites.push((
             id,
-            format!("minecraft/textures/gui/sprites/boss_bar/{name}_{kind}.png"),
+            ResourceId::from_parts(
+                "minecraft",
+                &format!("textures/gui/sprites/boss_bar/{name}_{kind}.png"),
+            )
+            .expect("valid boss bar resource ID"),
             0.0,
         ));
     };
@@ -3637,14 +4630,51 @@ fn build_sprite_atlas(
         boss_bar_sprite(SpriteId::BossBarNotchedProgress(i as u8), name, "progress");
     }
     let mut images: Vec<(SpriteId, Vec<u8>, u32, u32, f32)> = Vec::new();
-    for (id, asset_key, border) in sprites
+    let sign_sprites = crate::world::block_entity::SIGN_WOOD_NAMES
         .iter()
-        .map(|&(id, key, border)| (id, key.to_string(), border))
+        .enumerate()
+        .flat_map(|(i, name)| {
+            [
+                (
+                    SpriteId::Sign(i as u8),
+                    ResourceId::from_parts("minecraft", &format!("textures/gui/signs/{name}.png"))
+                        .expect("valid sign resource ID"),
+                    0.0,
+                ),
+                (
+                    SpriteId::HangingSign(i as u8),
+                    ResourceId::from_parts(
+                        "minecraft",
+                        &format!("textures/gui/hanging_signs/{name}.png"),
+                    )
+                    .expect("valid hanging sign resource ID"),
+                    0.0,
+                ),
+            ]
+        });
+    let map_decoration_sprites = DECORATION_TYPES.iter().enumerate().map(|(i, kind)| {
+        (
+            SpriteId::MapDecoration(i as u8),
+            ResourceId::from_parts(
+                "minecraft",
+                &format!("textures/map/decorations/{}.png", kind.asset),
+            )
+            .expect("valid map decoration resource ID"),
+            0.0,
+        )
+    });
+    let banner_patterns = entity_texture_ids(resources, BANNER_PATTERN_DIR)
+        .into_iter()
+        .map(|(asset, id)| (SpriteId::BannerPattern(TextureId::intern(&asset)), id, 0.0));
+    for (id, asset_key, border) in sprites
+        .into_iter()
+        .chain(banner_patterns)
         .chain(effect_icons)
         .chain(boss_bar_sprites)
+        .chain(sign_sprites)
+        .chain(map_decoration_sprites)
     {
-        let path = resolve_asset_path(jar_assets_dir, asset_index, &asset_key);
-        match crate::assets::load_image(&path) {
+        match load_resource_image(resources, &asset_key) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
                 let w = rgba.width();
@@ -3658,37 +4688,32 @@ fn build_sprite_atlas(
         }
     }
 
-    // Steve head: 8x8 face composited with the 8x8 hat overlay from the wide skin.
-    let steve_path = resolve_asset_path(
-        jar_assets_dir,
-        asset_index,
-        "minecraft/textures/entity/player/wide/steve.png",
-    );
-    match crate::assets::load_image(&steve_path) {
-        Ok(img) => {
-            let rgba = img.to_rgba8();
-            match extract_face_8x8(rgba.as_raw(), rgba.width(), rgba.height()) {
-                Some(out) => images.push((SpriteId::SteveHead, out, 8, 8, 0.0)),
-                None => {
-                    tracing::warn!("Steve skin too small: {}x{}", rgba.width(), rgba.height());
-                    images.push((SpriteId::SteveHead, vec![255, 0, 255, 255], 1, 1, 0.0));
-                }
+    // `DefaultPlayerSkin`'s faces: each 8x8 face composited with its hat.
+    for (index, texture) in default_skin::TEXTURES.iter().enumerate() {
+        let id = SpriteId::DefaultHead(index as u8);
+        let face = load_resource_image(resources, &texture[0])
+            .map_err(|e| e.to_string())
+            .and_then(|img| {
+                let rgba = img.to_rgba8();
+                extract_face_8x8(rgba.as_raw(), rgba.width(), rgba.height())
+                    .ok_or_else(|| format!("too small: {}x{}", rgba.width(), rgba.height()))
+            });
+        match face {
+            Ok(face) => images.push((id, face, 8, 8, 0.0)),
+            Err(e) => {
+                tracing::warn!("Failed to load default skin {}: {e}", texture[0]);
+                images.push((id, vec![255, 0, 255, 255], 1, 1, 0.0));
             }
-        }
-        Err(e) => {
-            tracing::warn!("Failed to load Steve skin: {e}");
-            images.push((SpriteId::SteveHead, vec![255, 0, 255, 255], 1, 1, 0.0));
         }
     }
 
     // Locator bar background: pre-tile the 12x5 nine-slice (borders L/R 5,
     // 2px center repeated) to its fixed 182x5 draw size.
-    let locator_bg_path = resolve_asset_path(
-        jar_assets_dir,
-        asset_index,
-        "minecraft/textures/gui/sprites/hud/locator_bar_background.png",
+    let locator_bg_image = load_resource_image(
+        resources,
+        &resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_background.png"),
     );
-    match crate::assets::load_image(&locator_bg_path) {
+    match locator_bg_image {
         Ok(img) => {
             let rgba = img.to_rgba8();
             if rgba.width() == 12 && rgba.height() == 5 {
@@ -3733,16 +4758,15 @@ fn build_sprite_atlas(
         (
             SpriteId::LocatorArrowUp0,
             SpriteId::LocatorArrowUp1,
-            "minecraft/textures/gui/sprites/hud/locator_bar_arrow_up.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_arrow_up.png"),
         ),
         (
             SpriteId::LocatorArrowDown0,
             SpriteId::LocatorArrowDown1,
-            "minecraft/textures/gui/sprites/hud/locator_bar_arrow_down.png",
+            resource_id!("minecraft:textures/gui/sprites/hud/locator_bar_arrow_down.png"),
         ),
     ] {
-        let path = resolve_asset_path(jar_assets_dir, asset_index, asset_key);
-        let frames = match crate::assets::load_image(&path) {
+        let frames = match load_resource_image(resources, &asset_key) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
                 if rgba.width() == 7 && rgba.height() == 10 {
@@ -3776,140 +4800,175 @@ fn build_sprite_atlas(
         }
     }
 
-    // Placeholder for unknown waypoint styles (vanilla shows missingno).
-    images.push((
-        SpriteId::LocatorDotMissing,
-        vec![255, 0, 255, 255],
-        1,
-        1,
-        0.0,
-    ));
+    images.push((SpriteId::Missing, vec![255, 0, 255, 255], 1, 1, 0.0));
 
     // Container backgrounds live in a 256x256 atlas; crop out the used region
     // from texel `src` (vanilla's blit `u`, `v`).
     for (id, path, src, max_w, max_h) in [
         (
             SpriteId::RecipeBookBackground,
-            "minecraft/textures/gui/recipe_book.png",
+            resource_id!("minecraft:textures/gui/recipe_book.png"),
             (1, 1),
             147,
             166,
         ),
         (
             SpriteId::InventoryBackground,
-            "minecraft/textures/gui/container/inventory.png",
+            resource_id!("minecraft:textures/gui/container/inventory.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::CraftingTableBackground,
-            "minecraft/textures/gui/container/crafting_table.png",
+            resource_id!("minecraft:textures/gui/container/crafting_table.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::FurnaceBackground,
-            "minecraft/textures/gui/container/furnace.png",
+            resource_id!("minecraft:textures/gui/container/furnace.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::BlastFurnaceBackground,
-            "minecraft/textures/gui/container/blast_furnace.png",
+            resource_id!("minecraft:textures/gui/container/blast_furnace.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::SmokerBackground,
-            "minecraft/textures/gui/container/smoker.png",
+            resource_id!("minecraft:textures/gui/container/smoker.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::Generic54Top,
-            "minecraft/textures/gui/container/generic_54.png",
+            resource_id!("minecraft:textures/gui/container/generic_54.png"),
             (0, 0),
             INV_TEX_W,
             125,
         ),
         (
             SpriteId::Generic54Bottom,
-            "minecraft/textures/gui/container/generic_54.png",
+            resource_id!("minecraft:textures/gui/container/generic_54.png"),
             (0, 126),
             INV_TEX_W,
             96,
         ),
         (
+            SpriteId::BeaconBackground,
+            resource_id!("minecraft:textures/gui/container/beacon.png"),
+            (0, 0),
+            230,
+            219,
+        ),
+        (
             SpriteId::ShulkerBoxBackground,
-            "minecraft/textures/gui/container/shulker_box.png",
+            resource_id!("minecraft:textures/gui/container/shulker_box.png"),
             (0, 0),
             INV_TEX_W,
             167,
         ),
         (
             SpriteId::HopperBackground,
-            "minecraft/textures/gui/container/hopper.png",
+            resource_id!("minecraft:textures/gui/container/hopper.png"),
             (0, 0),
             INV_TEX_W,
             133,
         ),
         (
             SpriteId::DispenserBackground,
-            "minecraft/textures/gui/container/dispenser.png",
+            resource_id!("minecraft:textures/gui/container/dispenser.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::BrewingStandBackground,
-            "minecraft/textures/gui/container/brewing_stand.png",
+            resource_id!("minecraft:textures/gui/container/brewing_stand.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::CrafterBackground,
-            "minecraft/textures/gui/container/crafter.png",
+            resource_id!("minecraft:textures/gui/container/crafter.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::AnvilBackground,
-            "minecraft/textures/gui/container/anvil.png",
+            resource_id!("minecraft:textures/gui/container/anvil.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
+            SpriteId::SmithingBackground,
+            resource_id!("minecraft:textures/gui/container/smithing.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::StonecutterBackground,
+            resource_id!("minecraft:textures/gui/container/stonecutter.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::CartographyTableBackground,
+            resource_id!("minecraft:textures/gui/container/cartography_table.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::LoomBackground,
+            resource_id!("minecraft:textures/gui/container/loom.png"),
+            (0, 0),
+            INV_TEX_W,
+            INV_TEX_H,
+        ),
+        (
+            SpriteId::VillagerBackground,
+            resource_id!("minecraft:textures/gui/container/villager.png"),
+            (0, 0),
+            276,
+            166,
+        ),
+        (
             SpriteId::EnchantingTableBackground,
-            "minecraft/textures/gui/container/enchanting_table.png",
+            resource_id!("minecraft:textures/gui/container/enchanting_table.png"),
             (0, 0),
             INV_TEX_W,
             INV_TEX_H,
         ),
         (
             SpriteId::CreativeItemsBackground,
-            "minecraft/textures/gui/container/creative_inventory/tab_items.png",
+            resource_id!("minecraft:textures/gui/container/creative_inventory/tab_items.png"),
             (0, 0),
             195,
             136,
         ),
         (
             SpriteId::CreativeSearchBackground,
-            "minecraft/textures/gui/container/creative_inventory/tab_item_search.png",
+            resource_id!("minecraft:textures/gui/container/creative_inventory/tab_item_search.png"),
             (0, 0),
             195,
             136,
         ),
         (
             SpriteId::CreativeInventoryBackground,
-            "minecraft/textures/gui/container/creative_inventory/tab_inventory.png",
+            resource_id!("minecraft:textures/gui/container/creative_inventory/tab_inventory.png"),
             (0, 0),
             195,
             136,
@@ -3918,14 +4977,13 @@ fn build_sprite_atlas(
         // portal camera overlay. TODO: animate.
         (
             SpriteId::NetherPortal,
-            "minecraft/textures/block/nether_portal.png",
+            resource_id!("minecraft:textures/block/nether_portal.png"),
             (0, 0),
             16,
             16,
         ),
     ] {
-        let path = resolve_asset_path(jar_assets_dir, asset_index, path);
-        match crate::assets::load_image(&path) {
+        match load_resource_image(resources, &path) {
             Ok(img) => {
                 let rgba = img.to_rgba8();
                 let (src_x, src_y) = src;
@@ -3953,11 +5011,10 @@ fn build_sprite_atlas(
         for (state_idx, state_name) in ["unselected", "selected"].iter().enumerate() {
             for col in 1..=7u32 {
                 let id = CREATIVE_TAB_SPRITES[row_idx][state_idx][(col - 1) as usize];
-                let asset_key = format!(
-                    "minecraft/textures/gui/sprites/container/creative_inventory/tab_{row_name}_{state_name}_{col}.png"
-                );
-                let path = resolve_asset_path(jar_assets_dir, asset_index, &asset_key);
-                match crate::assets::load_image(&path) {
+                let asset_key = ResourceId::from_parts("minecraft", &format!(
+                    "textures/gui/sprites/container/creative_inventory/tab_{row_name}_{state_name}_{col}.png"
+                )).expect("valid creative tab resource ID");
+                match load_resource_image(resources, &asset_key) {
                     Ok(img) => {
                         let rgba = img.to_rgba8();
                         let w = rgba.width();
@@ -3979,17 +5036,25 @@ fn build_sprite_atlas(
     for (id, image, logical_h, used_h) in [
         (
             SpriteId::MinecraftLogo,
-            crate::assets::load_image(&resolve_asset_path(
-                jar_assets_dir,
-                asset_index,
-                "minecraft/textures/gui/title/minecraft.png",
-            )),
+            load_resource_image(
+                resources,
+                &resource_id!("minecraft:textures/gui/title/minecraft.png"),
+            ),
             64u32,
             44u32,
         ),
         (
             SpriteId::MinecraftEdition,
-            image::load_from_memory(crate::assets::POMME_EDITION_PNG),
+            load_resource_image(resources, &resource_id!("pomme:gui/title/edition.png")),
+            16,
+            14,
+        ),
+        (
+            SpriteId::JavaEdition,
+            load_resource_image(
+                resources,
+                &resource_id!("minecraft:textures/gui/title/edition.png"),
+            ),
             16,
             14,
         ),
@@ -4010,30 +5075,21 @@ fn build_sprite_atlas(
         }
     }
 
-    // The credits roll draws the mark at 44 GUI units, so 44 * gui_scale px:
-    // 176 at 1080p, 264 at 1440p, 396 at 4K on the default auto scale. The
-    // atlas sampler is NEAREST, so 256 is the size that straddles that range
-    // with the least resampling either way.
-    const POMME_LOGO_SIZE: u32 = 256;
-    match image::load_from_memory(crate::assets::POMME_ICON_PNG) {
-        Ok(img) => {
-            images.push((
-                SpriteId::PommeLogo,
-                downscale_straight_alpha(&img.to_rgba8(), POMME_LOGO_SIZE, POMME_LOGO_SIZE)
-                    .into_raw(),
-                POMME_LOGO_SIZE,
-                POMME_LOGO_SIZE,
-                0.0,
-            ));
-        }
-        Err(e) => tracing::warn!("Failed to load pomme logo: {e}"),
+    if let Some(logo) = pomme_logo {
+        images.push((
+            SpriteId::PommeLogo,
+            logo.as_raw().clone(),
+            logo.width(),
+            logo.height(),
+            0.0,
+        ));
     }
 
     // The Bedrock title draws at 55% of the screen width, 1056 px at 1080p, so
     // 1024 keeps the NEAREST sampler close to 1:1 there.
     const BEDROCK_TITLE_W: u32 = 1024;
-    if let Some(dir) = bedrock_ui_dir {
-        match crate::assets::load_image(&dir.join("title.png")) {
+    {
+        match load_resource_image(resources, &resource_id!("bedrock:title.png")) {
             Ok(img) => {
                 let h = (img.height() * BEDROCK_TITLE_W).div_ceil(img.width());
                 images.push((
@@ -4047,11 +5103,18 @@ fn build_sprite_atlas(
             Err(e) => tracing::debug!("No Bedrock title yet: {e}"),
         }
         for (id, stem) in BEDROCK_SPRITES {
-            match crate::assets::load_image(&dir.join(format!("{stem}.png"))) {
+            let resource_id = bedrock_ui_id(stem, "png");
+            match load_resource_image(resources, &resource_id) {
                 Ok(img) => {
                     let rgba = img.to_rgba8();
                     let (w, h) = (rgba.width(), rgba.height());
-                    images.push((id, rgba.into_raw(), w, h, bedrock_nine_slice(dir, stem)));
+                    images.push((
+                        id,
+                        rgba.into_raw(),
+                        w,
+                        h,
+                        bedrock_nine_slice(resources, stem),
+                    ));
                 }
                 Err(e) => tracing::debug!("No Bedrock sprite {stem} yet: {e}"),
             }
@@ -4059,8 +5122,8 @@ fn build_sprite_atlas(
     }
 
     let sizes: Vec<(u32, u32)> = images.iter().map(|sprite| (sprite.2, sprite.3)).collect();
-    let (atlas_size, placements, all_fit) =
-        packing::fit_atlas_size(&sizes, SPRITE_PAD, MAX_SPRITE_ATLAS_SIZE);
+    let max_size = util::max_texture_size();
+    let (atlas_size, placements, all_fit) = packing::fit_atlas_size(&sizes, SPRITE_PAD, max_size);
 
     if !all_fit {
         let dropped: Vec<SpriteId> = images
@@ -4073,14 +5136,14 @@ fn build_sprite_atlas(
         // report. A dropped sprite renders as nothing at all, which is far
         // harder to notice, so shout in release and hard-fail in dev.
         tracing::error!(
-            "Sprite atlas overflowed the {MAX_SPRITE_ATLAS_SIZE}px cap; {} sprites will not \
+            "Sprite atlas overflowed the {max_size}px cap; {} sprites will not \
              render: {dropped:?}",
             dropped.len()
         );
         debug_assert!(all_fit, "sprite atlas dropped {dropped:?}");
     }
 
-    let mut pixels = vec![0u8; atlas_size as usize * atlas_size as usize * 4];
+    let mut pixels = vec![0u8; util::rgba_len(atlas_size, atlas_size)];
     let mut regions = HashMap::new();
     let inv = 1.0 / atlas_size as f32;
 
@@ -4110,7 +5173,8 @@ fn build_sprite_atlas(
 
     // `upload_image` copies `atlas_size * atlas_size * 4` bytes regardless of
     // the staging buffer's length, so `pixels` has to stay sized off the packed
-    // `atlas_size` above; feeding the upload a size of its own would read past it.
+    // `atlas_size` above; feeding the upload a size of its own would read past
+    // it.
     (
         SpriteAtlas { regions },
         AtlasImage {
@@ -4122,12 +5186,10 @@ fn build_sprite_atlas(
 }
 
 fn load_overlay_rgba(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-    asset_key: &str,
+    resources: &dyn ResourceManager,
+    asset_key: &ResourceId,
 ) -> (Vec<u8>, u32, u32) {
-    let path = resolve_asset_path(jar_assets_dir, asset_index, asset_key);
-    match crate::assets::load_image(&path) {
+    match load_resource_image(resources, asset_key) {
         Ok(img) => {
             let rgba = img.to_rgba8();
             let (w, h) = (rgba.width(), rgba.height());
@@ -4140,85 +5202,91 @@ fn load_overlay_rgba(
     }
 }
 
-/// Compose the full-screen camera overlay textures (vignette + pumpkin blur)
-/// side by side into one linear-sampled image. Returns the image and each
-/// half's UV rect, inset half a texel so filtering never crosses the seam.
-fn build_camera_overlay_texture(
-    jar_assets_dir: &Path,
-    asset_index: &Option<AssetIndex>,
-) -> (AtlasImage, [f32; 4], [f32; 4]) {
-    let (vig, vw, vh) = load_overlay_rgba(
-        jar_assets_dir,
-        asset_index,
-        "minecraft/textures/misc/vignette.png",
-    );
-    let (pump, pw, ph) = load_overlay_rgba(
-        jar_assets_dir,
-        asset_index,
-        "minecraft/textures/misc/pumpkinblur.png",
-    );
+/// The full-screen overlays `build_camera_overlay_texture` composes, in
+/// [`OverlayUvs`]' order.
+const CAMERA_OVERLAYS: [ResourceId; 3] = [
+    resource_id!("minecraft:textures/misc/vignette.png"),
+    resource_id!("minecraft:textures/misc/pumpkinblur.png"),
+    resource_id!("minecraft:textures/misc/credits_vignette.png"),
+];
 
-    let w = vw + pw;
-    let h = vh.max(ph);
+/// Each full-screen overlay's UV rect in the image
+/// `build_camera_overlay_texture` composes.
+struct OverlayUvs {
+    vignette: [f32; 4],
+    pumpkin: [f32; 4],
+    credits_vignette: [f32; 4],
+}
+
+/// Compose the full-screen overlay textures side by side into one
+/// linear-sampled image. Returns the image and each one's UV rect, inset
+/// half a texel so filtering never crosses a seam.
+fn build_camera_overlay_texture(resources: &dyn ResourceManager) -> (AtlasImage, OverlayUvs) {
+    let images = CAMERA_OVERLAYS.map(|id| load_overlay_rgba(resources, &id));
+    let w: u32 = images.iter().map(|(_, w, _)| w).sum();
+    let h = images.iter().map(|(_, _, h)| *h).max().unwrap_or(1);
     let mut pixels = vec![0u8; (w * h * 4) as usize];
-    blit_image(&mut pixels, w, &vig, vw, 0, 0, vw, vh);
-    blit_image(&mut pixels, w, &pump, pw, vw, 0, pw, ph);
-
     let (iw, ih) = (w as f32, h as f32);
-    let vignette_uv = [
-        0.5 / iw,
-        0.5 / ih,
-        (vw as f32 - 0.5) / iw,
-        (vh as f32 - 0.5) / ih,
-    ];
-    let pumpkin_uv = [
-        (vw as f32 + 0.5) / iw,
-        0.5 / ih,
-        (iw - 0.5) / iw,
-        (ph as f32 - 0.5) / ih,
-    ];
+    let mut x = 0;
+    let [vignette, pumpkin, credits_vignette] = images.map(|(image, width, height)| {
+        blit_image(&mut pixels, w, &image, width, x, 0, width, height);
+        let uv = [
+            (x as f32 + 0.5) / iw,
+            0.5 / ih,
+            ((x + width) as f32 - 0.5) / iw,
+            (height as f32 - 0.5) / ih,
+        ];
+        x += width;
+        uv
+    });
     (
         AtlasImage {
             pixels,
             width: w,
             height: h,
         },
-        vignette_uv,
-        pumpkin_uv,
+        OverlayUvs {
+            vignette,
+            pumpkin,
+            credits_vignette,
+        },
     )
 }
 
-struct FontTextureUpload<'a> {
-    pixels: &'a [u8],
-    extent: util::ImageArrayExtent,
-    format: rhi::TextureFormat,
-    name: &'static str,
-}
-
-/// Uploads the gray (R8) and colored glyph atlases, with 1x1 placeholders when
-/// there are no fonts or no colored glyphs.
+/// The gray (R8) and colored glyph atlases' initial pages, one 1x1 page
+/// when there are no fonts. They start undefined: nothing samples a texel
+/// before a glyph is stitched into it.
 fn create_font_textures(
     device: &rhi::backend::Device,
-    pixels: Option<&GlyphAtlasPixels>,
+    fonts: bool,
 ) -> Result<(TextureResources, TextureResources), String> {
-    let [gray, color] = glyph_pages(pixels);
-    let upload = |pages: GlyphPages, format, name| {
-        create_font_texture(
-            device,
-            FontTextureUpload {
-                pixels: pages.pixels,
-                extent: util::ImageArrayExtent {
-                    width: pages.size,
-                    height: pages.size,
-                    layers: pages.layers,
-                },
-                format,
-                name,
-            },
+    let (size, gray_layers, color_layers) = if fonts {
+        (
+            GLYPH_ATLAS_SIZE,
+            INITIAL_GRAYSCALE_FONT_LAYERS,
+            INITIAL_COLORED_FONT_LAYERS,
         )
+    } else {
+        (1, 1, 1)
     };
-    let mut gray = upload(gray, rhi::TextureFormat::R8Unorm, "mc_font_atlas")?;
-    match upload(color, rhi::TextureFormat::Rgba8Unorm, "mc_font_color_atlas") {
+    let mut gray = create_font_texture(
+        device,
+        &font_texture_desc(
+            "mc_font_atlas",
+            rhi::TextureFormat::R8Unorm,
+            size,
+            gray_layers,
+        ),
+    )?;
+    match create_font_texture(
+        device,
+        &font_texture_desc(
+            "mc_font_color_atlas",
+            rhi::TextureFormat::Rgba8Unorm,
+            size,
+            color_layers,
+        ),
+    ) {
         Ok(color) => Ok((gray, color)),
         Err(error) => {
             destroy_texture_resources(device, &mut gray);
@@ -4229,44 +5297,120 @@ fn create_font_textures(
 
 fn create_font_texture(
     device: &rhi::backend::Device,
-    upload: FontTextureUpload<'_>,
+    desc: &rhi::TextureDesc<'_>,
 ) -> Result<TextureResources, String> {
     let sampler = rhi::backend::try_create_sampler(device, &rhi::SamplerDesc::NEAREST)?;
-    let desc = rhi::TextureDesc {
-        layers: upload.extent.layers,
-        format: upload.format,
-        dimension: rhi::TextureViewDimension::D2Array,
-        ..util::sampled_texture_desc(upload.name, upload.extent.width, upload.extent.height)
-    };
-    let mut texture = match rhi::backend::Texture::try_new(device, &desc) {
+    let mut texture = match rhi::backend::Texture::try_new(device, desc) {
         Ok(texture) => TextureResources { sampler, texture },
         Err(error) => {
             sampler.destroy(device);
             return Err(error);
         }
     };
-    let uploaded = rhi::backend::Buffer::try_with_data(
-        device,
-        upload.name,
-        upload.pixels,
-        rhi::BufferUsages::COPY_SRC,
-    )
-    .and_then(|staging| {
-        let result = util::upload_image_array(
-            device,
-            staging.handle(),
-            texture.texture.handle(),
-            upload.extent,
-            upload.format.texel_size().into(),
-        );
-        staging.destroy(device);
-        result
+    let handle = texture.texture.handle();
+    let ready = device.try_submit(|encoder| {
+        encoder.transition_textures(&[pages_transition(
+            handle,
+            desc.layers,
+            rhi::TextureUse::Undefined,
+            rhi::TextureUse::ShaderRead,
+        )]);
     });
-    if let Err(error) = uploaded {
+    if let Err(error) = ready {
         destroy_texture_resources(device, &mut texture);
         return Err(error);
     }
     Ok(texture)
+}
+
+/// A glyph atlas's first `layers` pages moving from one use to another.
+fn pages_transition(
+    texture: rhi::backend::TextureHandle,
+    layers: u32,
+    from: rhi::TextureUse,
+    to: rhi::TextureUse,
+) -> rhi::backend::TextureTransition {
+    rhi::backend::TextureTransition {
+        texture,
+        range: rhi::TextureRange {
+            layers,
+            ..rhi::TextureRange::BASE
+        },
+        from,
+        to,
+    }
+}
+
+/// A glyph atlas array of `size`px pages, copyable so it can grow.
+fn font_texture_desc(
+    name: &str,
+    format: rhi::TextureFormat,
+    size: u32,
+    layers: u32,
+) -> rhi::TextureDesc<'_> {
+    rhi::TextureDesc {
+        layers,
+        format,
+        dimension: rhi::TextureViewDimension::D2Array,
+        usage: rhi::TextureUsages::COPY_SRC
+            | rhi::TextureUsages::COPY_DST
+            | rhi::TextureUsages::TEXTURE_BINDING,
+        ..util::sampled_texture_desc(name, size, size)
+    }
+}
+
+/// Replaces a glyph atlas `texture` with one of `desc`, copying its `kept`
+/// pages. Arrays grow by doubling, so this rarely runs; it waits for the
+/// device and copies on its own submission, freeing the old texture at once.
+fn grow_font_texture(
+    device: &rhi::backend::Device,
+    texture: &mut rhi::backend::Texture,
+    desc: &rhi::TextureDesc<'_>,
+    kept: u32,
+) -> Result<(), String> {
+    let grown = rhi::backend::Texture::try_new(device, desc)?;
+    device.wait_idle();
+    let (old, new) = (texture.handle(), grown.handle());
+    let copied = device.try_submit(|encoder| {
+        encoder.transition_textures(&[
+            pages_transition(
+                old,
+                kept,
+                rhi::TextureUse::ShaderRead,
+                rhi::TextureUse::CopySrc,
+            ),
+            pages_transition(
+                new,
+                desc.layers,
+                rhi::TextureUse::Undefined,
+                rhi::TextureUse::CopyDst,
+            ),
+        ]);
+        let size = [desc.width, desc.height];
+        encoder.blit(
+            old,
+            new,
+            &rhi::Blit {
+                src_level: 0,
+                src_size: size,
+                dst_level: 0,
+                dst_size: size,
+                layers: kept,
+            },
+        );
+        encoder.transition_textures(&[pages_transition(
+            new,
+            desc.layers,
+            rhi::TextureUse::CopyDst,
+            rhi::TextureUse::ShaderRead,
+        )]);
+    });
+    if let Err(error) = copied {
+        grown.destroy(device);
+        return Err(error);
+    }
+    std::mem::replace(texture, grown).destroy(device);
+    Ok(())
 }
 
 struct TextureResources {
@@ -4281,19 +5425,70 @@ impl TextureResources {
     }
 }
 
-fn sprite_texture(device: &rhi::backend::Device, sprites: &AtlasImage) -> rhi::backend::Texture {
-    util::create_sampled_texture(
-        device,
-        "sprite_atlas",
-        &sprites.pixels,
-        sprites.width,
-        sprites.height,
-    )
+fn placeholder_texture(
+    device: &rhi::backend::Device,
+    label: &str,
+    pixel: [u8; 4],
+) -> TextureResources {
+    TextureResources {
+        texture: util::create_sampled_texture(device, label, &pixel, 1, 1),
+        sampler: rhi::backend::create_sampler(device, &rhi::SamplerDesc::NEAREST),
+    }
+}
+
+fn atlas_texture(
+    device: &rhi::backend::Device,
+    label: &str,
+    atlas: &AtlasImage,
+) -> rhi::backend::Texture {
+    util::create_sampled_texture(device, label, &atlas.pixels, atlas.width, atlas.height)
 }
 
 fn destroy_texture_resources(device: &rhi::backend::Device, res: &mut TextureResources) {
     res.sampler.destroy(device);
     std::mem::take(&mut res.texture).destroy(device);
+}
+
+/// Packs square RGBA images, each with its key and size, into a grid of `cell`
+/// pixel cells, and returns where each key's image landed in it.
+fn pack_cells<K: Clone + Eq + std::hash::Hash>(
+    images: &[(K, Vec<u8>, u32)],
+    cell: u32,
+) -> (AtlasImage, HashMap<K, [f32; 4]>) {
+    let cols = (images.len() as f32).sqrt().ceil() as u32;
+    let rows = (images.len() as u32).div_ceil(cols);
+    let (width, height) = (cols * cell, rows * cell);
+    let mut pixels = vec![0u8; (width * height * 4) as usize];
+    let mut regions = HashMap::new();
+    for (i, (key, rgba, src_size)) in images.iter().enumerate() {
+        let (dx, dy) = (i as u32 % cols * cell, i as u32 / cols * cell);
+        for py in 0..cell {
+            for px in 0..cell {
+                let sx = (px * src_size / cell).min(src_size - 1);
+                let sy = (py * src_size / cell).min(src_size - 1);
+                let src = util::rgba_offset(sx, sy, *src_size);
+                let dst = util::rgba_offset(dx + px, dy + py, width);
+                if let Some(pixel) = rgba.get(src..src + 4) {
+                    pixels[dst..dst + 4].copy_from_slice(pixel);
+                }
+            }
+        }
+        regions.insert(
+            key.clone(),
+            [
+                dx as f32 / width as f32,
+                dy as f32 / height as f32,
+                (dx + cell) as f32 / width as f32,
+                (dy + cell) as f32 / height as f32,
+            ],
+        );
+    }
+    let atlas = AtlasImage {
+        pixels,
+        width,
+        height,
+    };
+    (atlas, regions)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4309,8 +5504,8 @@ fn blit_image(
 ) {
     for py in 0..h {
         for px in 0..w {
-            let si = ((py * src_stride + px) * 4) as usize;
-            let di = (((dy + py) * dst_stride + dx + px) * 4) as usize;
+            let si = util::rgba_offset(px, py, src_stride);
+            let di = util::rgba_offset(dx + px, dy + py, dst_stride);
             if si + 4 <= src.len() && di + 4 <= dst.len() {
                 dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
             }
@@ -4766,6 +5961,18 @@ struct McTooltipDraw {
     scale: f32,
     screen_w: f32,
     screen_h: f32,
+    widget: Option<TooltipWidget>,
+}
+
+/// Which of `WidgetTooltipHolder`'s positioners places a widget's tooltip.
+#[derive(Clone, Copy, Debug)]
+pub enum TooltipWidget {
+    Hovered {
+        top: f32,
+        height: f32,
+    },
+    /// Focused from the keyboard and not hovered, at `[x, y, w, h]`.
+    Focused([f32; 4]),
 }
 
 /// A laid-out tooltip, in framebuffer pixels.
@@ -4779,29 +5986,96 @@ struct TooltipBox {
 /// The bundle half of a `BundleTooltip` element.
 struct BundleImage<'a> {
     title: &'a [TextSpan],
-    items: &'a [azalea_inventory::ItemStack],
-    item_tints: &'a [Vec<u32>],
+    items: &'a [pomme_item::ItemStack],
+    item_icons: &'a [ItemIcon],
     selected: i32,
     weight: crate::ui::bundle::Frac,
+    footer: &'a [TooltipLine],
 }
 
-/// `DefaultTooltipPositioner` then `TooltipRenderUtil.extractTooltipBackground`
-/// (PADDING 3, MARGIN 9) around a `content_w` x `content_h` box. Positioning
-/// runs in whole gui units of `px` framebuffer pixels, as vanilla's does.
-fn tooltip_box(draw: McTooltipDraw, px: f32, content_w: f32, content_h: f32) -> TooltipBox {
-    // `Window.guiScaledWidth` rounds up; the cursor's gui position truncates.
-    let screen_w = (draw.screen_w / px).ceil() as i32;
-    let screen_h = (draw.screen_h / px).ceil() as i32;
-    let w = (content_w / px).round() as i32;
-    let h = (content_h / px).round() as i32;
-    let mut x = (draw.x / px).floor() as i32 + 12;
-    let mut y = (draw.y / px).floor() as i32 - 12;
+/// `DefaultTooltipPositioner`, in gui units.
+fn default_tooltip_position(
+    cursor: (i32, i32),
+    (screen_w, screen_h): (i32, i32),
+    (w, h): (i32, i32),
+) -> (i32, i32) {
+    let (mut x, mut y) = (cursor.0 + 12, cursor.1 - 12);
     if x + w > screen_w {
         x = (x - 24 - w).max(4);
     }
     if y + h + 3 > screen_h {
         y = screen_h - h - 3;
     }
+    (x, y)
+}
+
+/// `MenuTooltipPositioner` for a widget `height` tall at `top`, in gui units:
+/// below the widget, or above it where there is no room below.
+fn menu_tooltip_position(
+    cursor: (i32, i32),
+    (screen_w, screen_h): (i32, i32),
+    (w, h): (i32, i32),
+    (top, height): (i32, i32),
+) -> (i32, i32) {
+    let offset = |y: i32, widget_y: i32| {
+        let distance = (y - widget_y).abs().min(height) as f32 / height as f32;
+        let from = (height - 3) as f32;
+        (from + distance * (5.0 - from)).round() as i32
+    };
+    let mut x = cursor.0 + 12;
+    if x + w > screen_w - 5 {
+        x = (cursor.0 - 12 - w).max(9);
+    }
+    let y = cursor.1 + 3;
+    let padded_h = h + 3 + 3;
+    let bottom = top + height;
+    let lowest = bottom + 3 + offset(0, 0);
+    let y = if lowest + padded_h <= screen_h - 5 {
+        y + offset(y, top)
+    } else {
+        y - (padded_h + offset(y, bottom))
+    };
+    (x, y)
+}
+
+/// `BelowOrAboveWidgetTooltipPositioner`, in gui units.
+fn below_or_above_tooltip_position(
+    (screen_w, screen_h): (i32, i32),
+    (w, h): (i32, i32),
+    [left, top, width, height]: [i32; 4],
+) -> (i32, i32) {
+    let mut x = left + 3;
+    let mut y = top + height + 3 + 1;
+    if y + h + 3 > screen_h {
+        y = top - h - 3 - 1;
+    }
+    if x + w > screen_w {
+        x = (left + width - w - 3).max(4);
+    }
+    (x, y)
+}
+
+/// The tooltip's positioner then `TooltipRenderUtil.extractTooltipBackground`
+/// (PADDING 3, MARGIN 9) around a `content_w` x `content_h` box. Positioning
+/// runs in whole gui units of `px` framebuffer pixels, as vanilla's does.
+fn tooltip_box(draw: McTooltipDraw, px: f32, content_w: f32, content_h: f32) -> TooltipBox {
+    let gui = |v: f32| (v / px).round() as i32;
+    // `Window.guiScaledWidth` rounds up; the cursor's gui position truncates.
+    let screen = (
+        (draw.screen_w / px).ceil() as i32,
+        (draw.screen_h / px).ceil() as i32,
+    );
+    let cursor = ((draw.x / px).floor() as i32, (draw.y / px).floor() as i32);
+    let size = (gui(content_w), gui(content_h));
+    let (x, y) = match draw.widget {
+        Some(TooltipWidget::Hovered { top, height }) => {
+            menu_tooltip_position(cursor, screen, size, (gui(top), gui(height)))
+        }
+        Some(TooltipWidget::Focused(rect)) => {
+            below_or_above_tooltip_position(screen, size, rect.map(gui))
+        }
+        None => default_tooltip_position(cursor, screen, size),
+    };
     let (text_x, text_y) = (x as f32 * px, y as f32 * px);
     let inset = (3.0 + 9.0) * px;
     TooltipBox {
@@ -4956,7 +6230,9 @@ fn push_mc_text(
                 let sy = (cy - px_scale).round();
                 let key = object.atlas_key();
                 let fallback = match object {
-                    InlineObject::Player { .. } => SpriteId::SteveHead,
+                    InlineObject::Player { uuid, name, .. } => SpriteId::DefaultHead(
+                        default_skin::for_profile(*uuid, name.as_deref()) as u8,
+                    ),
                     InlineObject::AtlasSprite { .. } => SpriteId::UnknownServer,
                 };
                 let mut draw_object = |dx: f32, color: [f32; 4]| {
@@ -4989,7 +6265,7 @@ fn push_mc_text(
                 } else {
                     gm.glyph_in(font_set, ch)
                 };
-                push_mc_glyph_quads(verts, gi, [cx, cy], px_scale, span, shadow_color);
+                push_mc_glyph_quads(verts, &gi, [cx, cy], px_scale, span, shadow_color);
                 (gi.advance + if span.bold { gi.bold_offset } else { 0.0 }) * px_scale
             };
 
@@ -5033,7 +6309,6 @@ fn push_mc_glyph_quads(
     if gi.pixel_w == 0 || gi.pixel_h == 0 {
         return;
     }
-    let inv = 1.0 / GLYPH_ATLAS_SIZE as f32;
     // `BakedSheetGlyph.render` shears each edge by 1 - 0.25 * its y.
     let shear = if span.italic {
         [
@@ -5047,12 +6322,7 @@ fn push_mc_glyph_quads(
         w: (gi.draw_w * px_scale).round(),
         h: (gi.draw_h * px_scale).round(),
         layer: gi.atlas_layer,
-        uv: [
-            gi.atlas_x as f32 * inv,
-            gi.atlas_y as f32 * inv,
-            (gi.atlas_x + gi.pixel_w) as f32 * inv,
-            (gi.atlas_y + gi.pixel_h) as f32 * inv,
-        ],
+        uv: gi.uv_bounds(),
         colored: gi.colored,
         shear,
     };
@@ -5155,29 +6425,24 @@ const VERTEX_BUFFERS: [rhi::VertexBufferLayout<'static>; 1] = [rhi::vertex_buffe
     [Float32x2, Float32x2, Float32x4, Float32, Float32x2, Float32]
 )];
 
-/// The overlay pipeline, with the INVERT blend when `invert`.
-fn create_pipeline(
+/// The overlay pipeline for each [`OverlayBlend`], in its order.
+fn create_pipelines(
     device: &rhi::backend::Device,
     targets: rhi::backend::PipelineTargets,
     layout: rhi::backend::PipelineLayout,
-    invert: bool,
-) -> rhi::backend::RenderPipeline {
-    let desc = rhi::RenderPipelineDesc {
-        // Transparent texels output rgb 0 / alpha 0, so INVERT's
-        // ONE_MINUS_SRC_COLOR keeps dst.
-        blend: Some(if invert {
-            rhi::BlendState::INVERT
-        } else {
-            rhi::BlendState::TRANSLUCENT_PREMULTIPLIED_ALPHA
-        }),
-        ..rhi::RenderPipelineDesc::new(
-            "menu overlay",
-            shader::include_shader!("menu_overlay.vert"),
-            shader::include_shader!("menu_overlay.frag"),
-            &VERTEX_BUFFERS,
-        )
-    };
-    rhi::backend::create_render_pipeline(device, targets, layout, &desc)
+) -> [rhi::backend::RenderPipeline; 3] {
+    OverlayBlend::ALL.map(|blend| {
+        let desc = rhi::RenderPipelineDesc {
+            blend: Some(blend.state()),
+            ..rhi::RenderPipelineDesc::new(
+                "menu overlay",
+                shader::include_shader!("menu_overlay.vert"),
+                shader::include_shader!("menu_overlay.frag"),
+                &VERTEX_BUFFERS,
+            )
+        };
+        rhi::backend::create_render_pipeline(device, targets, layout, &desc)
+    })
 }
 
 #[cfg(test)]
@@ -5192,6 +6457,7 @@ mod tests {
             scale: 8.0,
             screen_w: 1000.0,
             screen_h: 1000.0,
+            widget: None,
         }
     }
 
@@ -5221,6 +6487,38 @@ mod tests {
         };
         let layout = tooltip_box(draw, 3.0, 120.0, 24.0);
         assert_eq!((layout.text_x, layout.text_y), (99.0 + 36.0, 99.0 - 36.0));
+    }
+
+    #[test]
+    fn a_widget_tooltip_sits_below_the_widget() {
+        let draw = McTooltipDraw {
+            widget: Some(TooltipWidget::Hovered {
+                top: 40.0,
+                height: 20.0,
+            }),
+            ..unscaled_tooltip(100.0, 50.0)
+        };
+        let layout = tooltip_box(draw, 1.0, 40.0, 8.0);
+        assert_eq!((layout.text_x, layout.text_y), (112.0, 62.0));
+    }
+
+    #[test]
+    fn a_widget_tooltip_goes_above_a_widget_near_the_bottom() {
+        let position = menu_tooltip_position((100, 80), (1000, 100), (40, 8), (70, 20));
+        assert_eq!(position, (112, 56));
+    }
+
+    #[test]
+    fn a_focused_widget_tooltip_sits_under_or_over_its_widget() {
+        let at = |rect| below_or_above_tooltip_position((200, 100), (40, 8), rect);
+        assert_eq!(at([20, 30, 22, 22]), (23, 56));
+        assert_eq!(at([180, 76, 20, 20]), (157, 64));
+    }
+
+    #[test]
+    fn a_widget_tooltip_flips_left_of_the_cursor_at_the_right_edge() {
+        let position = menu_tooltip_position((990, 50), (1000, 1000), (40, 8), (40, 20));
+        assert_eq!(position.0, 990 - 12 - 40);
     }
 
     #[test]
@@ -5302,16 +6600,21 @@ mod tests {
     #[test]
     fn bedrock_nine_slice_reads_the_number_form_only() {
         let dir = std::env::temp_dir().join(format!("pomme-nine-slice-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(dir.join("assets/bedrock")).unwrap();
         for (stem, json) in [
             ("number", r#"{ "nineslice_size": 2, "base_size": [4, 4] }"#),
             ("array", r#"{ "nineslice_size": [1, 2, 1, 2] }"#),
         ] {
-            std::fs::write(dir.join(format!("{stem}.json")), json).unwrap();
+            std::fs::write(
+                dir.join("assets/bedrock").join(format!("{stem}.json")),
+                json,
+            )
+            .unwrap();
         }
-        assert_eq!(bedrock_nine_slice(&dir, "number"), 2.0);
-        assert_eq!(bedrock_nine_slice(&dir, "array"), 0.0);
-        assert_eq!(bedrock_nine_slice(&dir, "missing"), 0.0);
+        let resources = crate::test_util::test_resources(std::slice::from_ref(&dir));
+        assert_eq!(bedrock_nine_slice(&resources, "number"), 2.0);
+        assert_eq!(bedrock_nine_slice(&resources, "array"), 0.0);
+        assert_eq!(bedrock_nine_slice(&resources, "missing"), 0.0);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

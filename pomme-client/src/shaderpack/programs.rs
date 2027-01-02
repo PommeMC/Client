@@ -54,10 +54,29 @@ impl Gbuffers {
     }
 }
 
-/// A full-screen pass's program name: `deferred`, `deferred1`..., then
-/// `composite`, `composite1`..., in run order.
-pub fn full_screen_names(prefix: &str) -> impl Iterator<Item = String> + '_ {
-    std::iter::once(prefix.to_owned()).chain((1..100).map(move |i| format!("{prefix}{i}")))
+/// Iris's full-screen stages: `prepare*` before the gbuffers, `deferred*`
+/// after the opaque ones and `composite*` after them all.
+// TODO: Iris's `begin*`, after the clear, and `shadowcomp*`, after the
+// shadow pass.
+#[derive(Clone, Copy)]
+pub enum Stage {
+    Prepare,
+    Deferred,
+    Composite,
+}
+
+impl Stage {
+    pub const ALL: [Self; 3] = [Self::Prepare, Self::Deferred, Self::Composite];
+
+    /// The stage's program names, `deferred`, `deferred1`... in run order.
+    pub fn names(self) -> impl Iterator<Item = String> {
+        let prefix = match self {
+            Self::Prepare => "prepare",
+            Self::Deferred => "deferred",
+            Self::Composite => "composite",
+        };
+        std::iter::once(prefix.to_owned()).chain((1..100).map(move |i| format!("{prefix}{i}")))
+    }
 }
 
 #[cfg(test)]

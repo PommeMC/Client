@@ -4,6 +4,63 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+/// Java's `Math.signum` / `Mth.sign`: 0 stays 0, where Rust's `signum` gives
+/// 1.
+pub fn java_sign(value: f64) -> f64 {
+    if value == 0.0 { 0.0 } else { value.signum() }
+}
+
+/// [`java_sign`] per component.
+pub fn java_signum(v: glam::DVec3) -> glam::DVec3 {
+    v.map(java_sign)
+}
+
+/// Vanilla `Vec3.yRot`, in radians.
+pub fn y_rot(v: glam::DVec3, angle: impl Into<f64>) -> glam::DVec3 {
+    let (sin, cos) = angle.into().sin_cos();
+    glam::DVec3::new(v.x * cos + v.z * sin, v.y, v.z * cos - v.x * sin)
+}
+
+/// Vanilla `Vec3.normalize`: zero below a length of `1.0E-5f`.
+pub fn java_normalize(v: glam::DVec3) -> glam::DVec3 {
+    let length = v.length();
+    if length < f64::from(1.0e-5_f32) {
+        glam::DVec3::ZERO
+    } else {
+        v / length
+    }
+}
+
+/// `UUIDUtil.uuidFromIntArray`: four ints, most significant first.
+pub fn uuid_from_ints(ints: &[i32]) -> Option<uuid::Uuid> {
+    let [a, b, c, d] = <[i32; 4]>::try_from(ints).ok()?;
+    let bits = |high: i32, low: i32| (u64::from(high as u32) << 32) | u64::from(low as u32);
+    Some(uuid::Uuid::from_u64_pair(bits(a, b), bits(c, d)))
+}
+
+/// Vanilla `Mth.clamp(float)`. Unlike `f32::clamp`, it never panics when
+/// `min > max`; values below `min` give `min`, then `max` caps the rest.
+pub fn mth_clamp(value: f32, min: f32, max: f32) -> f32 {
+    if value < min {
+        min
+    } else if value > max {
+        max
+    } else {
+        value
+    }
+}
+
+/// Vanilla `Mth.clampedLerp`.
+pub fn clamped_lerp(factor: f32, min: f32, max: f32) -> f32 {
+    if factor < 0.0 {
+        min
+    } else if factor > 1.0 {
+        max
+    } else {
+        min + factor * (max - min)
+    }
+}
+
 /// Java `java.util.Random` (`LegacyRandomSource`) reimplementation: a 48-bit
 /// LCG matching the JVM bit-for-bit so seeded sequences line up with vanilla.
 ///
@@ -46,6 +103,11 @@ impl JavaRandom {
             .wrapping_add(Self::INCREMENT)
             & Self::MASK;
         (self.seed >> (48 - bits)) as i32
+    }
+
+    /// Matches `Random.nextLong`.
+    pub fn next_long(&mut self) -> i64 {
+        (i64::from(self.next(32)) << 32).wrapping_add(i64::from(self.next(32)))
     }
 
     /// Matches `Random.nextFloat`: `next(24) / 2^24`, in `[0, 1)`.
@@ -228,6 +290,13 @@ fn open_url_android(url: &str) -> jni::errors::Result<()> {
         )?;
         Ok(())
     })
+}
+
+/// The mean of the largest `1/per` of `sorted` (ascending), at least one
+/// value: the "1% low" of frame times when `per` is 100.
+pub fn slowest_mean(sorted: &[f32], per: usize) -> f32 {
+    let slowest = &sorted[sorted.len() - sorted.len().div_ceil(per)..];
+    slowest.iter().sum::<f32>() / slowest.len() as f32
 }
 
 #[cfg(test)]

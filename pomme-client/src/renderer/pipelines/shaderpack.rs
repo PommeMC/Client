@@ -1,8 +1,9 @@
 //! A loaded shader pack's render path, Iris's pipeline in milestone 1: the
 //! `shadow` program draws terrain into the shadow maps from the sun or moon,
 //! the `gbuffers_*` programs draw the sky, terrain, entities, block entities
-//! and particles into the pack's `colortex` targets, `deferred*` and
-//! `composite*` passes run over them, and `final` writes the swapchain.
+//! and particles into the pack's `colortex` targets, with `prepare*` passes
+//! before them and `deferred*` and `composite*` passes over them, and `final`
+//! writes the swapchain.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -27,7 +28,7 @@ use crate::shaderpack::directives::{
 use crate::shaderpack::expr::Value;
 use crate::shaderpack::glsl::translate::{SamplerKind, UniformType};
 use crate::shaderpack::prelude::Geometry;
-use crate::shaderpack::programs::{Gbuffers, full_screen_names};
+use crate::shaderpack::programs::{Gbuffers, Stage};
 use crate::shaderpack::uniforms::CustomUniforms;
 use crate::shaderpack::{self, CompiledProgram, PackError, ProgramText, ShaderPack};
 
@@ -128,9 +129,10 @@ impl PackGeometry {
     /// with Sodium's terrain keys).
     fn alpha_test(self) -> AlphaTest {
         match self {
-            // TODO: cutout terrain tests at half alpha (`SODIUM_TERRAIN_CUTOUT`),
-            // once its draws are told apart, and so does the sunrise fan
-            // (`SKY_BASIC_COLOR`, non-zero alpha), which shares the sky's program.
+            // TODO: cutout terrain tests at half alpha
+            // (`SODIUM_TERRAIN_CUTOUT`), once its draws are told apart, and so
+            // does the sunrise fan (`SKY_BASIC_COLOR`, non-zero alpha), which
+            // shares the sky's program.
             Self::ShadowTerrain | Self::Terrain | Self::SkyBasic | Self::SkyTextured => {
                 AlphaTest::OFF
             }
@@ -267,6 +269,23 @@ struct FrameUniform {
     fog_color: [f32; 4],
 }
 
+type SamplerBindings = Vec<(u32, rhi::backend::BindingResource)>;
+
+/// The set in `sets` made for `bindings`, or one `create` makes and `sets`
+/// keeps.
+fn cached_set(
+    sets: &mut Vec<(SamplerBindings, rhi::backend::BindGroup)>,
+    bindings: SamplerBindings,
+    create: impl FnOnce(&SamplerBindings) -> rhi::backend::BindGroup,
+) -> rhi::backend::BindGroup {
+    if let Some((_, set)) = sets.iter().find(|(b, _)| *b == bindings) {
+        return *set;
+    }
+    let set = create(&bindings);
+    sets.push((bindings, set));
+    set
+}
+
 /// One compiled program on the GPU.
 struct Program {
     pipeline: rhi::backend::RenderPipeline,
@@ -280,10 +299,20 @@ struct Program {
     sampler_layout: rhi::backend::BindGroupLayout,
     uniform_buffers: Vec<rhi::backend::Buffer>,
     uniform_sets: Vec<rhi::backend::BindGroup>,
-    sampler_sets: Vec<rhi::backend::BindGroup>,
+    /// A sampler set for each set of bindings the program has read, which
+    /// the ping-pong buffers keep to a few. A set never changes once
+    /// written, so every frame in flight shares it, and none is freed while
+    /// a frame may still use it.
+    sampler_sets: Vec<(SamplerBindings, rhi::backend::BindGroup)>,
     compiled: CompiledProgram,
     /// The colortex indices its outputs write, in output order.
     draw_buffers: Vec<u8>,
+}
+
+impl Program {
+    fn destroy_sampler_sets(&mut self, device: &rhi::backend::Device) {
+        util::destroy_bind_groups(device, self.sampler_sets.drain(..).map(|(_, set)| set));
+    }
 }
 
 /// The shadow pass's targets, when the pack has a `shadow` program.
@@ -351,8 +380,8 @@ pub struct PackRenderer {
     /// The atlas as a set-3 albedo group, for terrain.
     pub atlas_group: rhi::backend::BindGroup,
     geometry: BTreeMap<PackGeometry, Program>,
-    deferred: Vec<Program>,
-    composite: Vec<Program>,
+    /// Each stage's full-screen programs, by `Stage`.
+    full_screen: [Vec<Program>; Stage::ALL.len()],
     final_pass: Option<Program>,
     lightmap: (rhi::backend::TextureHandle, rhi::backend::Sampler),
     shadow_settings: ShadowSettings,
@@ -376,8 +405,7 @@ pub struct PackRenderer {
 #[derive(Clone, Copy)]
 enum ProgramRef {
     Geometry(PackGeometry),
-    Deferred(usize),
-    Composite(usize),
+    FullScreen(Stage, usize),
     Final,
 }
 
@@ -444,15 +472,17 @@ impl PackRenderer {
         })
         .collect::<Result<_, _>>()
         .map_err(|e| e.to_string())?;
-        let screen = |prefix: &str, geometry| -> Result<Vec<CompiledProgram>, String> {
-            full_screen_names(prefix)
+        let mut full_screen: [Vec<CompiledProgram>; Stage::ALL.len()] = Default::default();
+        for stage in Stage::ALL {
+            full_screen[stage as usize] = stage
+                .names()
                 .filter_map(|name| pack.program(dimension, &name).transpose())
-                .map(|t| t.and_then(|t| shaderpack::compile(&t, geometry, AlphaTest::OFF)))
+                .map(|t| {
+                    t.and_then(|t| shaderpack::compile(&t, Geometry::FullScreen, AlphaTest::OFF))
+                })
                 .collect::<Result<_, _>>()
-                .map_err(|e| e.to_string())
-        };
-        let deferred = screen("deferred", Geometry::FullScreen)?;
-        let composite = screen("composite", Geometry::FullScreen)?;
+                .map_err(|e| e.to_string())?;
+        }
         let final_pass = pack
             .program(dimension, "final")
             .map(|t| t.unwrap_or_else(shaderpack::copy_program))
@@ -465,9 +495,9 @@ impl PackRenderer {
         let mut used: Vec<u8> = Vec::new();
         let mut used_shadow: Vec<u8> = Vec::new();
         for (geometry, c) in gbuffers.iter().map(|(g, c)| (Some(*g), c)).chain(
-            deferred
+            full_screen
                 .iter()
-                .chain(&composite)
+                .flatten()
                 .chain([&final_pass])
                 .map(|c| (None, c)),
         ) {
@@ -575,8 +605,7 @@ impl PackRenderer {
             albedo_layout,
             atlas_group,
             geometry: BTreeMap::new(),
-            deferred: Vec::new(),
-            composite: Vec::new(),
+            full_screen: Default::default(),
             final_pass: None,
             lightmap: lightmap.texture(),
             shadow_settings: settings.shadow.clone(),
@@ -615,7 +644,7 @@ impl PackRenderer {
             );
         }
 
-        match this.build_programs(device, gbuffers, deferred, composite, final_pass) {
+        match this.build_programs(device, gbuffers, full_screen, final_pass) {
             Ok(()) => Ok(this),
             Err(e) => {
                 this.destroy(device);
@@ -628,21 +657,18 @@ impl PackRenderer {
         &mut self,
         device: &rhi::backend::Device,
         gbuffers: Vec<(PackGeometry, CompiledProgram)>,
-        deferred: Vec<CompiledProgram>,
-        composite: Vec<CompiledProgram>,
+        full_screen: [Vec<CompiledProgram>; Stage::ALL.len()],
         final_pass: CompiledProgram,
     ) -> Result<(), String> {
         for (geometry, compiled) in gbuffers {
             let program = self.program(device, compiled, Some(geometry))?;
             self.geometry.insert(geometry, program);
         }
-        for compiled in deferred {
-            let program = self.program(device, compiled, None)?;
-            self.deferred.push(program);
-        }
-        for compiled in composite {
-            let program = self.program(device, compiled, None)?;
-            self.composite.push(program);
+        for (stage, programs) in full_screen.into_iter().enumerate() {
+            for compiled in programs {
+                let program = self.program(device, compiled, None)?;
+                self.full_screen[stage].push(program);
+            }
         }
         self.final_pass =
             Some(self.build(device, final_pass, self.swapchain_targets, None, vec![0])?);
@@ -685,7 +711,8 @@ impl PackRenderer {
             .collect::<Result<Vec<_>, _>>()?;
         let mut targets = match formats.split_first() {
             Some((&first, _)) => rhi::backend::PipelineTargets::new(first, geometry.is_some()),
-            // Iris draws a shadow program that writes no buffers into depth alone.
+            // Iris draws a shadow program that writes no buffers into depth
+            // alone.
             None if shadow => rhi::backend::PipelineTargets::depth_only(),
             None => return Err(format!("{}: writes no buffers", compiled.path)),
         };
@@ -875,11 +902,6 @@ impl PackRenderer {
                 )
             })
             .collect();
-        let sampler_sets = (0..MAX_FRAMES_IN_FLIGHT)
-            .map(|_| {
-                device.create_bind_group(sampler_layout, &self.sampler_bindings(&compiled, false))
-            })
-            .collect();
         Ok(Program {
             pipeline,
             variant,
@@ -888,18 +910,14 @@ impl PackRenderer {
             sampler_layout,
             uniform_buffers,
             uniform_sets,
-            sampler_sets,
+            sampler_sets: Vec::new(),
             compiled,
             draw_buffers,
         })
     }
 
     /// What each of a program's samplers reads, by Iris's names.
-    fn sampler_bindings(
-        &self,
-        compiled: &CompiledProgram,
-        full_screen: bool,
-    ) -> Vec<(u32, rhi::backend::BindingResource)> {
+    fn sampler_bindings(&self, compiled: &CompiledProgram, full_screen: bool) -> SamplerBindings {
         use rhi::backend::BindingResource as R;
         let mut bindings = Vec::new();
         let watershadow = compiled
@@ -1058,8 +1076,7 @@ impl PackRenderer {
         for program in self
             .geometry
             .values_mut()
-            .chain(&mut self.deferred)
-            .chain(&mut self.composite)
+            .chain(self.full_screen.iter_mut().flatten())
             .chain(&mut self.final_pass)
         {
             let bytes = values.block(&program.compiled, &self.custom);
@@ -1069,26 +1086,28 @@ impl PackRenderer {
         self.frame_counter = self.frame_counter.wrapping_add(1);
     }
 
-    /// Points `program`'s sampler set for `frame` at what its samplers read
-    /// now, returning the set.
+    /// The sampler set of `program` for what its samplers read now, made
+    /// the first time those bindings come up.
     fn bind_samplers(
         &mut self,
         device: &rhi::backend::Device,
-        frame: usize,
         program: ProgramRef,
         full_screen: bool,
     ) -> Option<rhi::backend::BindGroup> {
         let bindings = self.sampler_bindings(&self.program_ref(program)?.compiled, full_screen);
         let program = self.program_mut(program)?;
-        program.sampler_sets[frame].replace(device, program.sampler_layout, &bindings);
-        Some(program.sampler_sets[frame])
+        let layout = program.sampler_layout;
+        Some(cached_set(
+            &mut program.sampler_sets,
+            bindings,
+            |bindings| device.create_bind_group(layout, bindings),
+        ))
     }
 
     fn program_ref(&self, program: ProgramRef) -> Option<&Program> {
         match program {
             ProgramRef::Geometry(g) => self.geometry.get(&g),
-            ProgramRef::Deferred(i) => self.deferred.get(i),
-            ProgramRef::Composite(i) => self.composite.get(i),
+            ProgramRef::FullScreen(stage, i) => self.full_screen[stage as usize].get(i),
             ProgramRef::Final => self.final_pass.as_ref(),
         }
     }
@@ -1096,8 +1115,7 @@ impl PackRenderer {
     fn program_mut(&mut self, program: ProgramRef) -> Option<&mut Program> {
         match program {
             ProgramRef::Geometry(g) => self.geometry.get_mut(&g),
-            ProgramRef::Deferred(i) => self.deferred.get_mut(i),
-            ProgramRef::Composite(i) => self.composite.get_mut(i),
+            ProgramRef::FullScreen(stage, i) => self.full_screen[stage as usize].get_mut(i),
             ProgramRef::Final => self.final_pass.as_mut(),
         }
     }
@@ -1285,8 +1303,7 @@ impl PackRenderer {
         frame: usize,
         geometry: PackGeometry,
     ) -> Option<(rhi::backend::RenderPassEncoder, PackBinding)> {
-        let sampler_set =
-            self.bind_samplers(device, frame, ProgramRef::Geometry(geometry), false)?;
+        let sampler_set = self.bind_samplers(device, ProgramRef::Geometry(geometry), false)?;
         let program = self.program_ref(ProgramRef::Geometry(geometry))?;
         let resources = if geometry.terrain() {
             self.sprite_group
@@ -1349,26 +1366,17 @@ impl PackRenderer {
         }
     }
 
-    /// Runs the `deferred*` passes, or the `composite*` ones.
+    /// Runs `stage`'s passes.
     pub fn run_full_screen(
         &mut self,
         device: &rhi::backend::Device,
         encoder: &rhi::backend::CommandEncoder,
         frame: usize,
-        deferred: bool,
+        stage: Stage,
     ) {
-        let count = if deferred {
-            self.deferred.len()
-        } else {
-            self.composite.len()
-        };
-        for i in 0..count {
-            let program = if deferred {
-                ProgramRef::Deferred(i)
-            } else {
-                ProgramRef::Composite(i)
-            };
-            let Some(sampler_set) = self.bind_samplers(device, frame, program, true) else {
+        for i in 0..self.full_screen[stage as usize].len() {
+            let program = ProgramRef::FullScreen(stage, i);
+            let Some(sampler_set) = self.bind_samplers(device, program, true) else {
                 continue;
             };
             let Some(p) = self.program_ref(program) else {
@@ -1404,7 +1412,7 @@ impl PackRenderer {
         pass: &mut rhi::backend::RenderPassEncoder,
         frame: usize,
     ) {
-        let Some(sampler_set) = self.bind_samplers(device, frame, ProgramRef::Final, true) else {
+        let Some(sampler_set) = self.bind_samplers(device, ProgramRef::Final, true) else {
             return;
         };
         let Some(program) = self.program_ref(ProgramRef::Final) else {
@@ -1440,12 +1448,21 @@ impl PackRenderer {
             buffer.current = 0;
         }
         self.previous = None;
+        // The sets point at the textures just replaced.
+        for program in self
+            .geometry
+            .values_mut()
+            .chain(self.full_screen.iter_mut().flatten())
+            .chain(&mut self.final_pass)
+        {
+            program.destroy_sampler_sets(device);
+        }
     }
 
     pub fn destroy(&mut self, device: &rhi::backend::Device) {
-        let programs: Vec<Program> = std::mem::take(&mut self.deferred)
+        let programs: Vec<Program> = std::mem::take(&mut self.full_screen)
             .into_iter()
-            .chain(std::mem::take(&mut self.composite))
+            .flatten()
             .chain(self.final_pass.take())
             .chain(std::mem::take(&mut self.geometry).into_values())
             .collect();
@@ -1457,7 +1474,7 @@ impl PackRenderer {
             program.layout.destroy(device);
             util::destroy_buffers(device, &mut program.uniform_buffers);
             util::destroy_bind_groups(device, program.uniform_sets.drain(..));
-            util::destroy_bind_groups(device, program.sampler_sets.drain(..));
+            program.destroy_sampler_sets(device);
             program.uniform_layout.destroy(device);
             program.sampler_layout.destroy(device);
         }
@@ -1936,6 +1953,23 @@ impl UniformValues {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sampler_set_is_made_once_per_set_of_bindings() {
+        use rhi::backend::{BindGroup, BindingResource, TextureHandle};
+        let bindings =
+            |binding| vec![(binding, BindingResource::Texture(TextureHandle::default()))];
+        let mut sets = Vec::new();
+        let mut made = 0;
+        for binding in [0, 1, 0, 1, 0] {
+            cached_set(&mut sets, bindings(binding), |_| {
+                made += 1;
+                BindGroup::default()
+            });
+        }
+        assert_eq!(made, 2);
+        assert_eq!(sets.len(), 2);
+    }
 
     fn close(a: Vec3, b: Vec3) {
         assert!(a.abs_diff_eq(b, 1e-4), "{a} != {b}");

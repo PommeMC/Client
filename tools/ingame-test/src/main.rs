@@ -9,12 +9,17 @@
 //! world, against the native version unless `--version` or `--versions all`
 //! picks others; `ingame-test --server-only` starts a server for live socket
 //! sessions. `--capture` also records each script's clientbound frames into
-//! its `wire-fixtures/` corpus entry.
+//! its `wire-fixtures/` corpus entry. A script with a `server_resource_pack`
+//! runs on a server of its own that pushes that pack, a fixture served over
+//! HTTP from here or a URL as given.
 
+use std::fmt::Display;
 use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, ExitCode, Stdio};
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use md5::Digest as _;
@@ -27,11 +32,17 @@ const SERVER_START_TIMEOUT: Duration = Duration::from_secs(180);
 const SERVER_STOP_TIMEOUT: Duration = Duration::from_secs(30);
 const PLAYER_LEAVE_TIMEOUT: Duration = Duration::from_secs(15);
 const DEFAULT_JOBS: usize = 6;
+/// The client's frame in pixels, as the vanilla harness sizes its window.
+const WINDOW_SIZE: [&str; 2] = ["1280", "720"];
 
 const OUT_DIR: &str = "target/ingame";
 const SCRIPT_DIR: &str = "tests/ingame";
 /// Shader packs the scripts select, copied into each client's game dir.
 const SHADER_PACKS: &str = "fixtures/shaderpacks";
+/// Resource packs the scripts select, copied the same way.
+const RESOURCE_PACKS: &str = "fixtures/resourcepacks";
+/// Singleplayer saves the scripts open, copied in for that script alone.
+const SAVES: &str = "fixtures/saves";
 const FIXTURE_DIR: &str = "pomme-client/src/net/wire-fixtures";
 /// Game packets kept per packet id in a fixture, so repeats (chunks above all)
 /// don't bloat it.
@@ -132,7 +143,17 @@ fn run(
         let version = versions[0];
         let server = server_jar(&version)?;
         let java = java(server.java_major)?;
-        let mut server = Server::start(&java, &server.jar, &server.dir)?;
+        // With no scripts named, `scripts` is all of them: none sets the
+        // properties then.
+        let extra = if names.is_empty() {
+            String::new()
+        } else {
+            scripts
+                .iter()
+                .map(|script| script_properties(script))
+                .collect::<Result<String, _>>()?
+        };
+        let mut server = Server::start(&java, &server.jar, &server.dir, &extra)?;
         println!(
             "Vanilla {} server ready on {HOST}:{}",
             version.name, server.port
@@ -195,6 +216,19 @@ fn run_version(
     };
     let failed = Mutex::new(Vec::new());
     let run = |script: &Path, server: &mut Server, game_dir: &Path| -> Result<(), String> {
+        let pack = ServerPack::start(script)?;
+        let extra = pack
+            .as_ref()
+            .map(ServerPack::properties)
+            .unwrap_or_default()
+            + &script_properties(script)?;
+        let mut own = (!extra.is_empty())
+            .then(|| {
+                let dir = server.dir.join("server-pack");
+                Server::start(&java, &jar.jar, &dir, &extra)
+            })
+            .transpose()?;
+        let server = own.as_mut().unwrap_or(server);
         if !run_script(script, version, server.port, game_dir, capture)? {
             let name = script_name(Path::new(SCRIPT_DIR), script);
             failed
@@ -208,7 +242,7 @@ fn run_version(
     // The first client installs the version's assets into the shared
     // folders, so it runs alone rather than racing the others' installs.
     let dir = worker_dir(0);
-    let mut server = Server::start(&java, &jar.jar, &dir)?;
+    let mut server = Server::start(&java, &jar.jar, &dir, "")?;
     run(first, &mut server, &client_dir(&dir)?)?;
 
     let queue = Mutex::new(rest.iter());
@@ -223,7 +257,7 @@ fn run_version(
                     let dir = worker_dir(n);
                     let (mut server, game_dir) = match server {
                         Some(server) => (server, dir.join("client")),
-                        None => (Server::start(java, jar, &dir)?, client_dir(&dir)?),
+                        None => (Server::start(java, jar, &dir, "")?, client_dir(&dir)?),
                     };
                     loop {
                         let next = queue.lock().unwrap().next();
@@ -287,14 +321,54 @@ fn script_name(root: &Path, script: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// A script's `server_properties`: a table of server.properties keys and
+/// their values, as lines.
+fn script_properties(script: &Path) -> Result<String, String> {
+    let invalid = || {
+        format!(
+            "{}: server_properties must be a table of strings, booleans or integers",
+            script.display()
+        )
+    };
+    let Some(value) = script_table(script)?.remove("server_properties") else {
+        return Ok(String::new());
+    };
+    let toml::Value::Table(table) = value else {
+        return Err(invalid());
+    };
+    table
+        .into_iter()
+        .map(|(key, value)| {
+            let value = match value {
+                toml::Value::String(value) => value,
+                toml::Value::Boolean(value) => value.to_string(),
+                toml::Value::Integer(value) => value.to_string(),
+                _ => return Err(invalid()),
+            };
+            Ok(format!("{key}={value}\n"))
+        })
+        .collect()
+}
+
+/// A script's `save`: the name of the `fixtures/saves` world it opens.
+fn script_save(script: &Path) -> Result<Option<String>, String> {
+    match script_table(script)?.remove("save") {
+        None => Ok(None),
+        Some(toml::Value::String(name)) => Ok(Some(name)),
+        Some(_) => Err(format!("{}: save must be a string", script.display())),
+    }
+}
+
 /// Whether `script` runs on `version`: its optional top-level `min_version`
 /// and `max_version` bound the versions it's valid on.
 fn script_runs_on(script: &Path, version: &ProtocolVersion) -> Result<bool, String> {
+    in_range(&script_table(script)?, version).map_err(|e| format!("{}: {e}", script.display()))
+}
+
+fn script_table(script: &Path) -> Result<toml::Table, String> {
     let text = std::fs::read_to_string(script).map_err(|e| format!("{}: {e}", script.display()))?;
-    let table: toml::Table = text
-        .parse()
-        .map_err(|e| format!("{}: {e}", script.display()))?;
-    in_range(&table, version).map_err(|e| format!("{}: {e}", script.display()))
+    text.parse()
+        .map_err(|e| format!("{}: {e}", script.display()))
 }
 
 /// Whether `version` lies within `table`'s `min_version`/`max_version`.
@@ -436,8 +510,9 @@ fn client_dir(dir: &Path) -> Result<PathBuf, String> {
     Ok(client)
 }
 
-/// A fresh flat world, offline, with the test player opped.
-fn prepare_server(dir: &Path, port: u16) -> Result<(), String> {
+/// A fresh flat world, offline, with the test player opped, plus `extra`
+/// server properties.
+fn prepare_server(dir: &Path, port: u16, extra: &str) -> Result<(), String> {
     let world = dir.join("world");
     if world.exists() {
         std::fs::remove_dir_all(&world).map_err(|e| format!("{}: {e}", world.display()))?;
@@ -452,7 +527,8 @@ fn prepare_server(dir: &Path, port: u16) -> Result<(), String> {
          spawn-protection=0\n\
          view-distance=4\n\
          simulation-distance=4\n\
-         motd=pomme in-game tests\n"
+         motd=pomme in-game tests\n\
+         {extra}"
     );
     let uuid = offline_uuid(PLAYER);
     let ops = serde_json::json!([{
@@ -475,7 +551,13 @@ fn offline_uuid(name: &str) -> uuid::Uuid {
     uuid::Builder::from_md5_bytes(digest.into()).into_uuid()
 }
 
+/// Set to run the `target/debug` client as it is, e.g. one built elsewhere.
+const NOBUILD_VAR: &str = "INGAME_TEST_NOBUILD";
+
 fn build_client() -> Result<(), String> {
+    if std::env::var_os(NOBUILD_VAR).is_some() {
+        return Ok(());
+    }
     let status = Command::new(env!("CARGO"))
         .args(["build", "-p", "pomme-client", "--features", "test-harness"])
         .status()
@@ -503,11 +585,23 @@ fn run_script(
         &Path::new(SCRIPT_DIR).join(SHADER_PACKS),
         &game_dir.join("shaderpacks"),
     )?;
+    copy_dir(
+        &Path::new(SCRIPT_DIR).join(RESOURCE_PACKS),
+        &game_dir.join("resourcepacks"),
+    )?;
+    // Options a script saved would otherwise start the next one.
+    let _ = std::fs::remove_file(game_dir.join("options.json"));
     let log_path = out.join("client.log");
     let log = std::fs::File::create(&log_path).map_err(|e| e.to_string())?;
     let client =
         Path::new("target/debug").join(format!("pomme-client{}", std::env::consts::EXE_SUFFIX));
     let frames = out.join("frames.bin");
+    let save = script_save(script)?
+        .map(|name| {
+            let to = game_dir.join("saves").join(&name);
+            copy_dir(&Path::new(SCRIPT_DIR).join(SAVES).join(name), &to).map(|()| to)
+        })
+        .transpose()?;
     let started = Instant::now();
     let mut command = Command::new(&client);
     command
@@ -517,7 +611,8 @@ fn run_script(
         .arg("--harness-script")
         .arg(script)
         .arg("--harness-out")
-        .arg(&out);
+        .arg(&out)
+        .args(["--width", WINDOW_SIZE[0], "--height", WINDOW_SIZE[1]]);
     if capture {
         command.arg("--capture-frames").arg(&frames);
     }
@@ -525,7 +620,11 @@ fn run_script(
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log)
         .status()
-        .map_err(|e| format!("starting {}: {e}", client.display()))?;
+        .map_err(|e| format!("starting {}: {e}", client.display()));
+    if let Some(save) = &save {
+        std::fs::remove_dir_all(save).map_err(|e| format!("{}: {e}", save.display()))?;
+    }
+    let status = status?;
     let secs = started.elapsed().as_secs_f32();
     let passed = status.success();
     let v = version.name;
@@ -602,11 +701,12 @@ struct Server {
 }
 
 impl Server {
-    /// Starts the server in `dir` on a fresh world and a free port.
-    fn start(java: &Path, jar: &Path, dir: &Path) -> Result<Self, String> {
+    /// Starts the server in `dir` on a fresh world and a free port, with
+    /// `extra` server properties.
+    fn start(java: &Path, jar: &Path, dir: &Path, extra: &str) -> Result<Self, String> {
         let port = free_port()?;
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        prepare_server(dir, port)?;
+        prepare_server(dir, port, extra)?;
         let jar = std::path::absolute(jar).map_err(|e| e.to_string())?;
         let mut child = Command::new(java)
             .args(["-Xmx2G", "-jar"])
@@ -673,7 +773,7 @@ impl Server {
 
     /// Sets a game rule by its 26.x and older names; each version rejects
     /// the name it lacks.
-    fn gamerule(&mut self, names: [&str; 2], value: bool) {
+    fn gamerule(&mut self, names: [&str; 2], value: impl Display) {
         for name in names {
             self.command(&format!("gamerule {name} {value}"));
         }
@@ -705,10 +805,13 @@ impl Server {
         Ok(())
     }
 
-    /// Noon, clear and ticking, so a script that doesn't set the time or
-    /// weather sees the same sky whether it runs first or after others.
+    /// Noon, clear and frozen, with no random ticks or mob loot (killed mobs'
+    /// drops would lie in later shots), so a script that doesn't set them
+    /// sees the same world whether it runs first or after others.
     fn reset_world(&mut self) {
-        self.gamerule(["advance_time", "doDaylightCycle"], true);
+        self.gamerule(["advance_time", "doDaylightCycle"], false);
+        self.gamerule(["random_tick_speed", "randomTickSpeed"], 0);
+        self.gamerule(["mob_drops", "doMobLoot"], false);
         self.command("time set 6000");
         self.command("weather clear");
     }
@@ -732,6 +835,147 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// A script's `server_resource_pack`: a fixture pack's name, or a table with
+/// that `name` or a `url` to push as is, and `required` (true by default).
+struct ServerPack {
+    url: String,
+    sha1: Option<String>,
+    required: bool,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl ServerPack {
+    fn start(script: &Path) -> Result<Option<Self>, String> {
+        let invalid = || {
+            format!(
+                "{}: server_resource_pack must be a fixture pack's name, or a table with a name or url",
+                script.display()
+            )
+        };
+        let (name, url, required) = match script_table(script)?.remove("server_resource_pack") {
+            None => return Ok(None),
+            Some(toml::Value::String(name)) => (Some(name), None, true),
+            Some(toml::Value::Table(mut table)) => {
+                let mut text = |key| match table.remove(key) {
+                    None => Ok(None),
+                    Some(toml::Value::String(value)) => Ok(Some(value)),
+                    Some(_) => Err(invalid()),
+                };
+                let (name, url) = (text("name")?, text("url")?);
+                let required = match table.remove("required") {
+                    None => true,
+                    Some(toml::Value::Boolean(required)) => required,
+                    Some(_) => return Err(invalid()),
+                };
+                (name, url, required)
+            }
+            Some(_) => return Err(invalid()),
+        };
+        match (name, url) {
+            (Some(name), None) => Self::serve(&name, required).map(Some),
+            (None, Some(url)) => Ok(Some(Self {
+                url,
+                sha1: None,
+                required,
+                stop: None,
+            })),
+            _ => Err(invalid()),
+        }
+    }
+
+    fn serve(name: &str, required: bool) -> Result<Self, String> {
+        let zip = zip_dir(&Path::new(SCRIPT_DIR).join(RESOURCE_PACKS).join(name))?;
+        let listener = TcpListener::bind((HOST, 0)).map_err(|e| e.to_string())?;
+        listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+        let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let sha1 = sha1(&zip);
+        std::thread::spawn(move || {
+            while !stopped.load(Ordering::Relaxed) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        let _ = respond(stream, &zip);
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    Err(_) => return,
+                }
+            }
+        });
+        Ok(Self {
+            url: format!("http://{HOST}:{port}/pack.zip"),
+            sha1: Some(sha1),
+            required,
+            stop: Some(stop),
+        })
+    }
+
+    fn properties(&self) -> String {
+        let mut properties = format!(
+            "resource-pack={}\nrequire-resource-pack={}\n",
+            self.url.replace(':', "\\:"),
+            self.required
+        );
+        if let Some(sha1) = &self.sha1 {
+            properties += &format!("resource-pack-sha1={sha1}\n");
+        }
+        properties
+    }
+}
+
+impl Drop for ServerPack {
+    fn drop(&mut self) {
+        if let Some(stop) = &self.stop {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Answers any request with `body` as a ZIP.
+fn respond(mut stream: TcpStream, body: &[u8]) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    let mut request = BufReader::new(stream.try_clone()?);
+    let mut line = String::new();
+    // Up to the blank line that ends the headers.
+    while request.read_line(&mut line)? > 2 {
+        line.clear();
+    }
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/zip\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n",
+        body.len()
+    )?;
+    stream.write_all(body)
+}
+
+/// `dir`'s files as a ZIP, named by their paths below it.
+fn zip_dir(dir: &Path) -> Result<Vec<u8>, String> {
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let mut pending = vec![dir.to_owned()];
+    while let Some(next) = pending.pop() {
+        let entries = std::fs::read_dir(&next).map_err(|e| format!("{}: {e}", next.display()))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            let name = path.strip_prefix(dir).expect("below dir").to_string_lossy();
+            zip.start_file(
+                name.replace('\\', "/"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .map_err(|e| e.to_string())?;
+            let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(zip.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
 /// Copies `from`'s files into `to`, keeping what's already there; a missing

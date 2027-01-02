@@ -107,7 +107,7 @@ impl KnownPackTable {
     }
 
     /// Every registry with its elements, for cross-checks against a consumer's
-    /// deserializers (see pomme-client's `azalea_compat`).
+    /// deserializers (see pomme-client's `wire_tests`).
     pub fn registries(
         &self,
     ) -> impl Iterator<Item = (&str, impl Iterator<Item = (&str, &serde_json::Value)>)> {
@@ -134,16 +134,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn native_claims_core_and_the_feature_packs() {
+    fn every_embedded_table_claims_its_own_versions_core() {
+        let mut tables = 0;
+        for version in EMBEDDED.iter().map(|e| e.version) {
+            let Some(table) = KnownPackTable::for_protocol(version.protocol) else {
+                continue;
+            };
+            tables += 1;
+            assert_eq!(
+                table.packs().first(),
+                Some(&KnownPack {
+                    namespace: "minecraft".to_owned(),
+                    id: "core".to_owned(),
+                    version: version.name.to_owned(),
+                })
+            );
+        }
+        // 26.4, the native 26.3 and 26.2.
+        assert_eq!(tables, 3);
+    }
+
+    /// 26.3 synchronizes three registries 26.2 didn't
+    /// (`RegistryDataLoader.SYNCHRONIZED_REGISTRIES`).
+    #[test]
+    fn a_table_carries_the_registries_its_version_synchronizes() {
+        let added = [
+            ("minecraft:decorated_pot_pattern", "minecraft:angler"),
+            ("minecraft:block_transformer", "minecraft:axe"),
+            (
+                "minecraft:worldgen/block_state_provider",
+                "minecraft:flower_plain",
+            ),
+        ];
+        let older = KnownPackTable::for_protocol(776).expect("26.2 table");
+        for (registry, id) in added {
+            assert!(
+                KnownPackTable::native().element(registry, id).is_some(),
+                "{registry}/{id}"
+            );
+            assert!(older.element(registry, id).is_none());
+        }
+    }
+
+    #[test]
+    fn native_claims_the_feature_packs() {
         let table = KnownPackTable::native();
-        assert_eq!(
-            table.packs().first(),
-            Some(&KnownPack {
-                namespace: "minecraft".to_owned(),
-                id: "core".to_owned(),
-                version: NATIVE.name.to_owned(),
-            })
-        );
         // The packs under `data/minecraft/datapacks/`, which vanilla's trusted
         // repository also knows.
         for id in [
@@ -196,9 +231,9 @@ mod tests {
 
     #[test]
     fn every_synchronized_registry_is_present() {
-        // `RegistryDataLoader.SYNCHRONIZED_REGISTRIES` for 26.2.
-        let expected: [(&str, usize); 29] = [
-            ("worldgen/biome", 66),
+        // `RegistryDataLoader.SYNCHRONIZED_REGISTRIES` for 26.3.
+        let expected: [(&str, usize); 32] = [
+            ("worldgen/biome", 67),
             ("chat_type", 7),
             ("trim_pattern", 18),
             ("trim_material", 11),
@@ -227,6 +262,9 @@ mod tests {
             ("dialog", 3),
             ("world_clock", 2),
             ("timeline", 4),
+            ("decorated_pot_pattern", 23),
+            ("block_transformer", 3),
+            ("worldgen/block_state_provider", 8),
         ];
         let table = KnownPackTable::native();
         assert_eq!(table.registries().count(), expected.len());

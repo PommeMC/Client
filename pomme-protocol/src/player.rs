@@ -76,6 +76,24 @@ pub enum PlayerPacket {
         /// The death message, a text component as NBT.
         message: Box<[u8]>,
     },
+    Cooldown {
+        group: String,
+        duration: i32,
+    },
+    /// The entity the camera follows; the player's own id puts it back.
+    Camera {
+        entity: i32,
+    },
+    /// The server's correction of the vehicle the player steers.
+    MoveVehicle {
+        position: glam::DVec3,
+        y_rot: f32,
+        x_rot: f32,
+    },
+    OpenSignEditor {
+        pos: (i32, i32, i32),
+        is_front_text: bool,
+    },
 }
 
 /// Decodes packet `name`, or `None` if it isn't a player-state packet.
@@ -145,6 +163,34 @@ pub fn read(name: &str, r: &mut Reader) -> Option<DecodeResult<PlayerPacket>> {
                 message: r.nbt()?.into(),
             })
         },
+        // ClientboundCooldownPacket.java:17
+        "cooldown" => |r| {
+            Ok(PlayerPacket::Cooldown {
+                group: r.identifier()?.to_owned(),
+                duration: r.var_i32()?,
+            })
+        },
+        // ClientboundSetCameraPacket.java:28-30
+        "set_camera" => |r| {
+            Ok(PlayerPacket::Camera {
+                entity: r.var_i32()?,
+            })
+        },
+        // ClientboundMoveVehiclePacket.java:18
+        "move_vehicle" => |r| {
+            Ok(PlayerPacket::MoveVehicle {
+                position: r.vec3()?,
+                y_rot: r.f32()?,
+                x_rot: r.f32()?,
+            })
+        },
+        // ClientboundOpenSignEditorPacket.java:25-28
+        "open_sign_editor" => |r| {
+            Ok(PlayerPacket::OpenSignEditor {
+                pos: r.block_pos()?,
+                is_front_text: r.bool()?,
+            })
+        },
         _ => return None,
     };
     Some(read(r))
@@ -179,6 +225,27 @@ mod tests {
     #[test]
     fn other_packets_are_not_read() {
         assert!(read("add_entity", &mut Reader::new(&[])).is_none());
+    }
+
+    #[test]
+    fn vehicle_and_sign_editor_read_as_vanilla_writes_them() {
+        use crate::vanilla_fixtures::case;
+
+        assert_eq!(
+            decode("move_vehicle", &case("move_vehicle/clientbound")),
+            PlayerPacket::MoveVehicle {
+                position: glam::DVec3::new(1.5, 64.0, -2.25),
+                y_rot: 90.0,
+                x_rot: -10.0,
+            }
+        );
+        assert_eq!(
+            decode("open_sign_editor", &case("open_sign_editor/back")),
+            PlayerPacket::OpenSignEditor {
+                pos: (-12, 70, 345),
+                is_front_text: false,
+            }
+        );
     }
 
     #[test]
@@ -281,5 +348,103 @@ mod tests {
                 message: message.into()
             }
         );
+    }
+
+    #[test]
+    fn cooldown_matches_vanilla_encoder() {
+        assert_eq!(
+            decode(
+                "cooldown",
+                &crate::vanilla_fixtures::case("cooldown/shield")
+            ),
+            PlayerPacket::Cooldown {
+                group: "minecraft:shield".into(),
+                duration: 100
+            }
+        );
+    }
+
+    /// Vanilla's own encoding of the player-state packets
+    /// (`CodecOracle.player`).
+    #[test]
+    fn matches_vanilla_encoder() {
+        use crate::vanilla_fixtures::{assert_decoded, nbt_string, registry_id};
+
+        let haste = registry_id("mob_effect", "minecraft:haste");
+        let cases = [
+            (
+                "set_health/hungry",
+                PlayerPacket::Health {
+                    health: 15.5,
+                    food: 18,
+                    saturation: 2.0,
+                },
+            ),
+            (
+                "set_experience/level_30",
+                PlayerPacket::Experience {
+                    progress: 0.25,
+                    level: 30,
+                    total: 1395,
+                },
+            ),
+            (
+                "update_attributes/max_health",
+                PlayerPacket::Attributes {
+                    entity: 9,
+                    snapshots: vec![AttributeSnapshot {
+                        attribute: registry_id("attribute", "minecraft:max_health"),
+                        base: 20.0,
+                        modifiers: vec![AttributeModifier {
+                            id: "minecraft:test".into(),
+                            amount: 4.0,
+                            operation: 2,
+                        }],
+                    }],
+                },
+            ),
+            (
+                "update_mob_effect/haste",
+                PlayerPacket::UpdateEffect {
+                    entity: 1,
+                    effect: haste,
+                    amplifier: 1,
+                    duration: 200,
+                    flags: EFFECT_AMBIENT | EFFECT_SHOW_ICON,
+                },
+            ),
+            (
+                "remove_mob_effect/haste",
+                PlayerPacket::RemoveEffect {
+                    entity: 1,
+                    effect: haste,
+                },
+            ),
+            ("set_held_slot/fifth", PlayerPacket::HeldSlot { slot: 4 }),
+            (
+                "player_abilities/flying",
+                PlayerPacket::Abilities {
+                    flags: ABILITY_FLYING | ABILITY_CAN_FLY,
+                    flying_speed: 0.05,
+                    walking_speed: 0.1,
+                },
+            ),
+            (
+                "game_event/thunder",
+                PlayerPacket::GameEvent {
+                    event: 8,
+                    param: 0.5,
+                },
+            ),
+            (
+                "player_combat_kill/fell",
+                PlayerPacket::CombatKill {
+                    player: 3,
+                    message: nbt_string("Tester fell"),
+                },
+            ),
+            ("set_camera/other", PlayerPacket::Camera { entity: 300 }),
+        ];
+        assert_decoded(read, cases);
     }
 }

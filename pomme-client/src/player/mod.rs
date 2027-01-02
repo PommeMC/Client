@@ -1,17 +1,24 @@
+pub mod click;
+pub mod default_skin;
+pub mod entity_interact;
 pub mod interaction;
 pub mod inventory;
+pub mod item_cooldowns;
 pub mod menu_click;
+pub mod skin;
 pub mod tab_list;
 
 use glam::{dvec2, dvec3};
 use inventory::Inventory;
 
-use crate::attribute::AttributeMap;
+use crate::attribute::{AttributeKind, AttributeMap};
 use crate::entity::HURT_DURATION;
 use crate::entity::components::{LookDirection, Position, Velocity};
+use crate::net::DAMAGE_TYPE_REGISTRY;
+use crate::net::registry_holder::RegistryHolder;
 use crate::physics::aabb::Aabb;
 use crate::world::block::model::Direction;
-use crate::world::block::{BlockStateTable, Fluid, FluidKind};
+use crate::world::block::{BlockStateTable, BlockTags, Fluid, FluidKind, fluid_flow};
 
 pub const MAX_AIR_SUPPLY: i32 = 300;
 // Vanilla stores player dimensions/eye heights as floats and only widens them
@@ -26,9 +33,6 @@ pub const SWIMMING_EYE_HEIGHT: f32 = 0.4;
 const SLEEPING_EYE_HEIGHT: f32 = 0.2;
 // Entity.checkInsideBlocks passes the float literal through AABB's double API.
 const INSIDE_BLOCK_MARGIN: f64 = 1.0e-5_f32 as f64;
-const DROWN_DAMAGE_THRESHOLD: i32 = -20;
-const DROWN_DAMAGE: f32 = 2.0;
-const AIR_RECOVERY_RATE: i32 = 4;
 
 // TODO: migrate the remaining raw `game_mode == N` checks to shared constants
 // or an enum.
@@ -37,9 +41,14 @@ pub fn is_survival(game_mode: u8) -> bool {
     game_mode == 0 || game_mode == 2
 }
 
+/// `GameType.CREATIVE`'s id.
+pub const CREATIVE: u8 = 1;
+/// `GameType.SPECTATOR`'s id, the last.
+pub const SPECTATOR: u8 = 3;
+
 /// Matches vanilla GameType.isCreative(): Creative (1).
 pub fn is_creative(game_mode: u8) -> bool {
-    game_mode == 1
+    game_mode == CREATIVE
 }
 
 /// `StringUtil.isValidPlayerName`, which `ExtraCodecs.PLAYER_NAME` enforces
@@ -49,105 +58,173 @@ pub fn valid_player_name(name: &str) -> bool {
 }
 
 /// Spectator (3).
+/// `Permissions.COMMANDS_GAMEMASTER`'s level.
+const GAMEMASTER_PERMISSION_LEVEL: u8 = 2;
+
 pub fn is_spectator(game_mode: u8) -> bool {
-    game_mode == 3
+    game_mode == SPECTATOR
 }
 
-fn is_water_block(state: azalea_block::BlockState, block_state_table: BlockStateTable) -> bool {
+pub(crate) fn is_water_block(
+    state: pomme_block::BlockState,
+    block_state_table: BlockStateTable,
+) -> bool {
     block_state_table.block_state_data(state).fluid().kind == FluidKind::Water
 }
 
-#[inline]
-fn vanilla_vec3_normalize(v: glam::DVec3) -> glam::DVec3 {
-    let length = v.length();
-    if length < f64::from(1.0e-5_f32) {
-        glam::DVec3::ZERO
-    } else {
-        v / length
+/// Vanilla `EntityFluidInteraction.update`'s eye test for water: `eye` is in
+/// its block's water, below `FluidState.getHeightForCamera`, which a source
+/// under a sturdy face fills.
+// TODO: the local player's `eyes_in_water` still reads `getHeight`.
+pub(crate) fn eye_in_water(
+    chunks: &crate::world::chunk::ChunkStore,
+    block_state_table: BlockStateTable,
+    eye: glam::DVec3,
+) -> bool {
+    let block = eye.floor().as_ivec3();
+    let fluid = block_state_table
+        .block_state_data(chunks.get_block_state(block.x, block.y, block.z))
+        .fluid();
+    if fluid.kind != FluidKind::Water {
+        return false;
     }
+    let above =
+        block_state_table.block_state_data(chunks.get_block_state(block.x, block.y + 1, block.z));
+    let source = fluid.amount == 8 && !fluid.falling;
+    let height = if source && above.is_full_face_sturdy(Direction::Down) {
+        1.0
+    } else {
+        water_height(chunks, block_state_table, block.x, block.y, block.z, fluid)
+    };
+    eye.y <= f64::from(block.y) + height
 }
 
-/// `Direction.Plane.HORIZONTAL` order.
-const HORIZONTAL: [Direction; 4] = [
-    Direction::North,
-    Direction::East,
-    Direction::South,
-    Direction::West,
-];
-
-#[inline]
-fn affects_water_flow(f: Fluid) -> bool {
-    matches!(f.kind, FluidKind::Empty | FluidKind::Water)
-}
-
-/// Calculate vanilla water flow from neighboring fluid heights and sturdy
-/// faces.
-fn water_flow_at(
+/// Vanilla `FluidState.getHeight` for water: `amount / 9` of a block (in
+/// float math), or the whole block under more water.
+fn water_height(
     chunks: &crate::world::chunk::ChunkStore,
     block_state_table: BlockStateTable,
     x: i32,
     y: i32,
     z: i32,
-    state_fluid: Fluid,
-) -> glam::DVec3 {
-    debug_assert_eq!(state_fluid.kind, FluidKind::Water);
-    let own_height = state_fluid.height();
-    let mut flow_x = 0.0_f64;
-    let mut flow_z = 0.0_f64;
+    fluid: Fluid,
+) -> f64 {
+    if is_water_block(chunks.get_block_state(x, y + 1, z), block_state_table) {
+        1.0
+    } else {
+        f64::from(fluid.height())
+    }
+}
 
-    for direction in HORIZONTAL {
-        let [dx, _, dz] = direction.offset();
-        let nx = x + dx;
-        let nz = z + dz;
-        let neighbor_state = chunks.get_block_state(nx, y, nz);
-        let neighbor_block_state_data = block_state_table.block_state_data(neighbor_state);
-        let neighbor_fluid = neighbor_block_state_data.fluid();
-        if !affects_water_flow(neighbor_fluid) {
-            continue;
-        }
+/// Vanilla `EntityFluidInteraction.update` for water over `bounds`, a
+/// bounding box (scanned deflated by 0.001): how high the water reaches above
+/// its bottom, and the current it gathered.
+pub(crate) fn water_contact(
+    chunks: &crate::world::chunk::ChunkStore,
+    block_state_table: BlockStateTable,
+    tags: &BlockTags,
+    bounds: &crate::physics::aabb::Aabb,
+) -> WaterContact {
+    const MARGIN: f64 = 0.001;
+    let feet_y = bounds.min.y;
+    let x0 = (bounds.min.x + MARGIN).floor() as i32;
+    let x1 = (bounds.max.x - MARGIN).ceil() as i32 - 1;
+    let y0 = (bounds.min.y + MARGIN).floor() as i32;
+    let y1 = (bounds.max.y - MARGIN).ceil() as i32 - 1;
+    let z0 = (bounds.min.z + MARGIN).floor() as i32;
+    let z1 = (bounds.max.z - MARGIN).ceil() as i32 - 1;
 
-        let mut neighbor_height = neighbor_fluid.height();
-        let mut distance = 0.0_f32;
-        if neighbor_height == 0.0 {
-            let below_fluid = block_state_table
-                .block_state_data(chunks.get_block_state(nx, y - 1, nz))
-                .fluid();
-            if !neighbor_block_state_data.blocks_motion() && affects_water_flow(below_fluid) && {
-                neighbor_height = below_fluid.height();
-                neighbor_height > 0.0
-            } {
-                distance = own_height - (neighbor_height - 0.888_888_9_f32);
+    let mut contact = WaterContact::default();
+    for bx in x0..=x1 {
+        for by in y0..=y1 {
+            for bz in z0..=z1 {
+                let f = block_state_table
+                    .block_state_data(chunks.get_block_state(bx, by, bz))
+                    .fluid();
+                if f.kind != FluidKind::Water {
+                    continue;
+                }
+                let fluid_top =
+                    f64::from(by) + water_height(chunks, block_state_table, bx, by, bz, f);
+                if fluid_top < feet_y + MARGIN {
+                    continue;
+                }
+
+                contact.height = contact.height.max(fluid_top - feet_y);
+                let mut flow = fluid_flow(
+                    |x, y, z| chunks.get_block_state(x, y, z),
+                    block_state_table,
+                    tags,
+                    f,
+                    [bx, by, bz],
+                );
+                // Shallow contact scales the flow by the height so far.
+                if contact.height < 0.4 {
+                    flow *= contact.height;
+                }
+                contact.current += flow;
+                contact.count += 1;
             }
-        } else if neighbor_height > 0.0 {
-            distance = own_height - neighbor_height;
-        }
-        if distance != 0.0 {
-            flow_x += f64::from((dx as f32) * distance);
-            flow_z += f64::from((dz as f32) * distance);
         }
     }
+    contact
+}
 
-    let mut flow = dvec3(flow_x, 0.0, flow_z);
-    if state_fluid.falling {
-        for direction in HORIZONTAL {
-            let [dx, _, dz] = direction.offset();
-            let nx = x + dx;
-            let nz = z + dz;
-            let solid_face = |by| {
-                let state = chunks.get_block_state(nx, by, nz);
-                let block_state_data = block_state_table.block_state_data(state);
-                let same_water = block_state_data.fluid().kind == FluidKind::Water;
-                !same_water
-                    && !matches!(block_state_data.id(), "ice" | "frosted_ice")
-                    && block_state_data.is_full_face_sturdy(direction)
-            };
-            if solid_face(y) || solid_face(y + 1) {
-                flow = vanilla_vec3_normalize(flow) + dvec3(0.0, -6.0, 0.0);
-                break;
-            }
+/// [`water_contact`]'s result.
+#[derive(Default)]
+pub(crate) struct WaterContact {
+    pub height: f64,
+    current: glam::DVec3,
+    count: u32,
+}
+
+impl WaterContact {
+    /// `CurrentAccumulator.applyTo` at water's 0.014: players average the
+    /// currents (`average`), other entities normalize them.
+    pub(crate) fn current_impulse(&self, velocity: glam::DVec3, average: bool) -> glam::DVec3 {
+        if self.count == 0 || self.current.length_squared() < f64::from(1.0e-5_f32) {
+            return glam::DVec3::ZERO;
         }
+        let mut impulse = if average {
+            self.current * (1.0 / f64::from(self.count))
+        } else {
+            crate::util::java_normalize(self.current)
+        };
+        impulse *= 0.014;
+        if velocity.x.abs() < 0.003
+            && velocity.z.abs() < 0.003
+            && impulse.length() < 0.004_500_000_000_000_000_5
+        {
+            impulse = crate::util::java_normalize(impulse) * 0.004_500_000_000_000_000_5;
+        }
+        impulse
     }
-    vanilla_vec3_normalize(flow)
+}
+
+/// Vanilla `PlayerModelPart`, in mask-bit order.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerModelPart {
+    Cape,
+    Jacket,
+    LeftSleeve,
+    RightSleeve,
+    LeftPantsLeg,
+    RightPantsLeg,
+    Hat,
+}
+
+impl PlayerModelPart {
+    pub fn mask(self) -> u8 {
+        1 << self as u8
+    }
+
+    /// Whether the mask `parts` shows this part.
+    pub fn shown_in(self, parts: u8) -> bool {
+        parts & self.mask() != 0
+    }
 }
 
 pub struct LocalPlayer {
@@ -156,6 +233,8 @@ pub struct LocalPlayer {
     pub velocity: Velocity,
     pub look_dir: LookDirection,
     pub prev_look_dir: LookDirection,
+    pub body_y_rot: f32,
+    pub prev_body_y_rot: f32,
     pub on_ground: bool,
     /// Vanilla `Entity.fallDistance`.
     pub fall_distance: f64,
@@ -187,6 +266,15 @@ pub struct LocalPlayer {
     pub jump_trigger_time: u32,
     pub no_jump_delay: u32,
     pub was_jump_pressed: bool,
+    /// Vanilla `autoJumpEnabled`: the Auto-Jump option as of the last
+    /// position sent, and on until the first.
+    pub auto_jump_enabled: bool,
+    /// Vanilla `autoJumpTime`: ticks left of the jump an obstacle started.
+    pub auto_jump_time: u32,
+    /// The last tick jumped for `auto_jump_time` (`ClientInput.makeJump`).
+    pub auto_jumping: bool,
+    /// The Sprint Window option, read as a double tap starts.
+    pub sprint_window: u32,
     /// Vanilla `jumpRidingTicks`: ride-jump charge ticks; negative counts up
     /// through the post-jump refractory window.
     pub jump_riding_ticks: i32,
@@ -235,7 +323,27 @@ pub struct LocalPlayer {
     pub invisible: bool,
     /// The physical SWIMMING pose, chosen by `Player.updatePlayerPose`.
     pub swimming_pose: bool,
+    /// The shared fall-flying flag: gliding on an elytra.
+    pub fall_flying: bool,
+    /// `LivingEntity.fallFlyTicks`.
+    pub fall_fly_ticks: u32,
+    pub elytra: crate::entity::elytra::ElytraAnimationState,
+    /// `ClientAvatarState.deltaMovementOnPreviousTick`.
+    pub prev_velocity: Velocity,
+    /// The physical FALL_FLYING pose, chosen by `Player.updatePlayerPose`.
+    pub fall_flying_pose: bool,
+    /// `LocalPlayer.aiStep` started gliding this tick, so its
+    /// `START_FALL_FLYING` command is still to go out.
+    pub start_fall_flying: bool,
+    /// `LocalPlayer.wasFallFlying`, as of the last tick's start check.
+    pub was_fall_flying: bool,
+    /// A glide began since the last tick, so its elytra wind is still to start.
+    pub start_elytra_wind: bool,
+    /// `Entity.DATA_AIR_SUPPLY_ID`, as the server last sent it.
     pub air_supply: i32,
+    /// `Avatar.DATA_PLAYER_MODE_CUSTOMISATION`, as the server last sent it:
+    /// the `PlayerModelPart` mask the model and hand draw.
+    pub skin_parts: u8,
     /// Vanilla LocalPlayer.portalEffectIntensity: drives the full-screen
     /// portal overlay while standing in a nether portal.
     pub portal_effect_intensity: f32,
@@ -245,6 +353,9 @@ pub struct LocalPlayer {
     /// Vanilla Player.sleepCounter: drives the sleep overlay fade.
     pub sleep_counter: u32,
     pub game_mode: u8,
+    /// Vanilla `permissions()` as its level, 0 to 4, which the server sends
+    /// to each new `LocalPlayer`.
+    pub permission_level: u8,
     pub score: i32,
     pub entity_id: i32,
     pub experience_level: i32,
@@ -278,6 +389,34 @@ impl DropThrottle {
 }
 
 impl LocalPlayer {
+    /// Vanilla `LivingEntity.setSprinting`: the flag, and the sprint speed
+    /// modifier taken off and put back on with it. A server's attribute
+    /// update replaces the modifiers, so the two can disagree until the next
+    /// call, as in vanilla.
+    pub fn set_sprinting(&mut self, sprinting: bool) {
+        // `SPEED_MODIFIER_SPRINTING`: 0.3f, widened into the attribute's
+        // double.
+        const AMOUNT: f64 = 0.3_f32 as f64;
+        self.sprinting = sprinting;
+        self.attributes.set_modifier(
+            AttributeKind::MovementSpeed,
+            "minecraft:sprinting",
+            sprinting.then_some(AMOUNT),
+        );
+    }
+
+    /// An attribute's value; the player's supplier has every one read here.
+    /// `Player.canUseGameMasterBlocks`.
+    pub fn can_use_game_master_blocks(&self) -> bool {
+        is_creative(self.game_mode) && self.permission_level >= GAMEMASTER_PERMISSION_LEVEL
+    }
+
+    pub fn attribute(&self, attribute: AttributeKind) -> f64 {
+        self.attributes
+            .value(attribute)
+            .expect("the player's supplier has the attribute")
+    }
+
     pub fn new() -> Self {
         Self {
             position: Position::default(),
@@ -285,6 +424,8 @@ impl LocalPlayer {
             velocity: Velocity::default(),
             look_dir: LookDirection::default(),
             prev_look_dir: LookDirection::default(),
+            body_y_rot: 0.0,
+            prev_body_y_rot: 0.0,
             on_ground: false,
             fall_distance: 0.0,
             health: 20.0,
@@ -310,6 +451,10 @@ impl LocalPlayer {
             jump_trigger_time: 0,
             no_jump_delay: 0,
             was_jump_pressed: false,
+            auto_jump_enabled: true,
+            auto_jump_time: 0,
+            auto_jumping: false,
+            sprint_window: u32::from(crate::app::input::ControlOptions::default().sprint_window),
             jump_riding_ticks: 0,
             jump_riding_scale: 0.0,
             abilities_dirty: false,
@@ -339,12 +484,22 @@ impl LocalPlayer {
             on_fire: false,
             invisible: false,
             swimming_pose: false,
+            fall_flying: false,
+            fall_fly_ticks: 0,
+            elytra: Default::default(),
+            prev_velocity: Velocity::new(0.0, 0.0, 0.0),
+            fall_flying_pose: false,
+            start_fall_flying: false,
+            was_fall_flying: false,
+            start_elytra_wind: false,
             air_supply: MAX_AIR_SUPPLY,
+            skin_parts: 0,
             portal_effect_intensity: 0.0,
             prev_portal_effect_intensity: 0.0,
             sleeping_pos: None,
             sleep_counter: 0,
             game_mode: 0,
+            permission_level: 0,
             score: 0,
             entity_id: -1,
             experience_level: 0,
@@ -373,7 +528,10 @@ impl LocalPlayer {
         let kept_swimming = self.swimming;
         let kept_crouching = self.crouching;
         let kept_swimming_pose = self.swimming_pose;
+        let kept_fall_flying = self.fall_flying;
+        let kept_fall_flying_pose = self.fall_flying_pose;
         let kept_air_supply = self.air_supply;
+        let kept_skin_parts = self.skin_parts;
         let kept_sleeping_pos = self.sleeping_pos;
 
         self.death_time = 0;
@@ -392,8 +550,15 @@ impl LocalPlayer {
         self.jump_trigger_time = 0;
         self.no_jump_delay = 0;
         self.was_jump_pressed = false;
+        self.auto_jump_enabled = true;
+        self.auto_jump_time = 0;
+        self.auto_jumping = false;
+        self.permission_level = 0;
         self.jump_riding_ticks = 0;
         self.jump_riding_scale = 0.0;
+        // Vanilla's new `LocalPlayer` starts with `yBodyRot` 0.
+        self.body_y_rot = 0.0;
+        self.prev_body_y_rot = 0.0;
         self.abilities_dirty = false;
         self.eye_height = STANDING_EYE_HEIGHT;
         self.prev_eye_height = STANDING_EYE_HEIGHT;
@@ -417,6 +582,13 @@ impl LocalPlayer {
         self.under_water = false;
         self.swimming = false;
         self.swimming_pose = false;
+        self.fall_flying = false;
+        self.fall_fly_ticks = 0;
+        self.elytra = Default::default();
+        self.fall_flying_pose = false;
+        self.start_fall_flying = false;
+        self.was_fall_flying = false;
+        self.start_elytra_wind = false;
         self.sleep_counter = 0;
         self.on_ground = false;
 
@@ -433,7 +605,10 @@ impl LocalPlayer {
             self.swimming = kept_swimming;
             self.crouching = kept_crouching;
             self.swimming_pose = kept_swimming_pose;
+            self.fall_flying = kept_fall_flying;
+            self.fall_flying_pose = kept_fall_flying_pose;
             self.air_supply = kept_air_supply;
+            self.skin_parts = kept_skin_parts;
             self.sleeping_pos = kept_sleeping_pos;
         } else {
             self.health = 20.0;
@@ -442,16 +617,18 @@ impl LocalPlayer {
             self.velocity = Velocity::default();
             self.look_dir = LookDirection::new(-180.0, 0.0);
             self.prev_look_dir = self.look_dir;
+            self.on_fire = false;
             self.sprinting = false;
             self.crouching = false;
             self.air_supply = MAX_AIR_SUPPLY;
+            self.skin_parts = 0;
             self.sleeping_pos = None;
         }
     }
 
     /// The shared entity flags (bit 0 on fire, bit 3 sprinting, bit 4
-    /// swimming, bit 5 invisible, bit 6 glowing) the server sets on the local
-    /// player.
+    /// swimming, bit 5 invisible, bit 6 glowing, bit 7 fall flying) the server
+    /// sets on the local player.
     // TODO: vanilla's sprint speed modifier only follows a local
     // `setSprinting`; this server flag also drives pomme's movement speed.
     pub fn sync_shared_flags(&mut self, flags: u8) {
@@ -460,12 +637,23 @@ impl LocalPlayer {
         self.swimming = flags & 0x10 != 0;
         self.glowing = crate::entity::shared_flags_glowing(flags);
         self.invisible = crate::entity::shared_flags_invisible(flags);
+        self.set_fall_flying(flags & 0x80 != 0);
+    }
+
+    /// The shared fall-flying flag set, and `LocalPlayer.onSyncedDataUpdated`:
+    /// gliding when it wasn't last tick starts the elytra wind.
+    pub fn set_fall_flying(&mut self, fall_flying: bool) {
+        self.fall_flying = fall_flying;
+        if fall_flying && !self.was_fall_flying {
+            self.start_elytra_wind = true;
+        }
     }
 
     pub fn snapshot_render_state(&mut self) {
         self.prev_position = self.position;
         self.prev_look_dir = self.look_dir;
         self.prev_eye_height = self.eye_height;
+        self.prev_body_y_rot = self.body_y_rot;
     }
 
     pub fn tick_death(&mut self) {
@@ -512,8 +700,54 @@ impl LocalPlayer {
         !self.flying
     }
 
+    /// `FireworkRocketEntity.tick`'s push on the glider it's attached to.
+    pub fn firework_boost(&mut self) {
+        if !self.fall_flying {
+            return;
+        }
+        let look = crate::physics::movement::view_vector(
+            self.look_dir.x_rot_deg(),
+            self.look_dir.y_rot_deg(),
+        );
+        let movement = *self.velocity;
+        *self.velocity = movement + (look * 0.1 + (look * 1.5 - movement) * 0.5);
+    }
+
+    /// `Player.canGlide`: off the ground, not riding, levitating or flying,
+    /// and wearing a glider in the slot it equips to
+    /// (`LivingEntity.canGlideUsing`) that the next damage won't break.
+    pub fn can_glide(&self, is_passenger: bool, selected: u8) -> bool {
+        use pomme_item::components::{EquipmentSlot, Equippable};
+        use pomme_registry::builtin::DataComponentKind;
+        if self.flying || self.on_ground || is_passenger || self.effects.has("levitation") {
+            return false;
+        }
+        EquipmentSlot::ALL.iter().any(|&slot| {
+            self.inventory
+                .equipped(slot, selected)
+                .is_some_and(|stack| {
+                    stack.has_component(DataComponentKind::Glider)
+                        && stack
+                            .component::<Equippable>()
+                            .is_some_and(|equippable| equippable.slot == slot)
+                        && !stack.next_damage_will_break()
+                })
+        })
+    }
+
+    /// FALL_FLYING is sized as SWIMMING is.
+    fn swimming_sized_pose(&self) -> bool {
+        self.swimming_pose || self.fall_flying_pose
+    }
+
+    /// `LivingEntity.isVisuallySwimming`: the SWIMMING pose, or FALL_FLYING
+    /// held after gliding stops.
+    pub fn is_visually_swimming(&self) -> bool {
+        self.swimming_pose || (!self.fall_flying && self.fall_flying_pose)
+    }
+
     pub fn height(&self) -> f64 {
-        if self.swimming_pose {
+        if self.swimming_sized_pose() {
             SWIMMING_HEIGHT
         } else if self.crouching {
             CROUCH_HEIGHT
@@ -529,7 +763,7 @@ impl LocalPlayer {
     pub fn target_eye_height(&self) -> f32 {
         if self.is_sleeping() {
             SLEEPING_EYE_HEIGHT
-        } else if self.swimming_pose {
+        } else if self.swimming_sized_pose() {
             SWIMMING_EYE_HEIGHT
         } else if self.crouching {
             CROUCH_EYE_HEIGHT
@@ -541,6 +775,12 @@ impl LocalPlayer {
     pub fn tick_eye_height(&mut self) {
         self.prev_eye_height = self.eye_height;
         self.eye_height += (self.target_eye_height() - self.eye_height) * 0.5;
+    }
+
+    /// [`crate::entity::turn_body`] for this tick's move of (`dx`, `dz`).
+    pub fn tick_body_rotation(&mut self, dx: f64, dz: f64, swinging: bool) {
+        self.body_y_rot =
+            crate::entity::turn_body(self.body_y_rot, self.look_dir.y_rot_deg(), dx, dz, swinging);
     }
 
     /// Accumulates walk distance and a smoothed bob amplitude for view bobbing,
@@ -567,26 +807,14 @@ impl LocalPlayer {
         self.position + dvec3(0.0, f64::from(self.eye_height), 0.0)
     }
 
-    // TODO: OXYGEN_BONUS attribute - chance to skip air loss per tick
-    pub fn tick_air_supply(&mut self) {
-        if self.eyes_in_water {
-            self.air_supply -= 1;
-            if self.air_supply <= DROWN_DAMAGE_THRESHOLD {
-                self.air_supply = 0;
-                self.health = (self.health - DROWN_DAMAGE).max(0.0);
-            }
-        } else if self.air_supply < MAX_AIR_SUPPLY {
-            self.air_supply = (self.air_supply + AIR_RECOVERY_RATE).min(MAX_AIR_SUPPLY);
-        }
-    }
-
     pub fn update_water_state(
         &mut self,
         chunks: &crate::world::chunk::ChunkStore,
         block_state_table: BlockStateTable,
+        tags: &BlockTags,
         is_passenger: bool,
     ) {
-        self.refresh_water_interaction(chunks, block_state_table);
+        self.refresh_water_interaction(chunks, block_state_table, tags);
         self.update_swimming_state(chunks, block_state_table, is_passenger);
     }
 
@@ -596,76 +824,27 @@ impl LocalPlayer {
         &mut self,
         chunks: &crate::world::chunk::ChunkStore,
         block_state_table: BlockStateTable,
+        tags: &BlockTags,
     ) {
         let half_w = PLAYER_HALF_WIDTH;
         let height = self.height();
         let eye_height = f64::from(self.target_eye_height());
-        // Vanilla `EntityFluidInteraction.update`: scan the bounding box
-        // deflated by 0.001; a block's fluid column is `amount / 9` of a
-        // block, or a full block when more water sits directly above.
-        const MARGIN: f64 = 0.001;
         let velocity_before_current = *self.velocity;
         let feet_y = self.position.y;
-        let x0 = (self.position.x - half_w + MARGIN).floor() as i32;
-        let x1 = (self.position.x + half_w - MARGIN).ceil() as i32 - 1;
-        let y0 = (feet_y + MARGIN).floor() as i32;
-        let y1 = (feet_y + height - MARGIN).ceil() as i32 - 1;
-        let z0 = (self.position.z - half_w + MARGIN).floor() as i32;
-        let z1 = (self.position.z + half_w - MARGIN).ceil() as i32 - 1;
-
-        let mut fluid_height = 0.0f64;
-        let mut accumulated_current = glam::DVec3::ZERO;
-        let mut current_count = 0_u32;
-        for bx in x0..=x1 {
-            for by in y0..=y1 {
-                for bz in z0..=z1 {
-                    let f = block_state_table
-                        .block_state_data(chunks.get_block_state(bx, by, bz))
-                        .fluid();
-                    if f.kind != FluidKind::Water {
-                        continue;
-                    }
-                    let block_height = if is_water_block(
-                        chunks.get_block_state(bx, by + 1, bz),
-                        block_state_table,
-                    ) {
-                        1.0
-                    } else {
-                        // f32 to match vanilla's float math.
-                        f64::from(f.amount as f32 / 9.0)
-                    };
-                    let fluid_top = f64::from(by) + block_height;
-                    if fluid_top < feet_y + MARGIN {
-                        continue;
-                    }
-
-                    fluid_height = fluid_height.max(fluid_top - feet_y);
-                    let mut flow = water_flow_at(chunks, block_state_table, bx, by, bz, f);
-                    // Shallow contact scales the flow by the height so far.
-                    if fluid_height < 0.4 {
-                        flow *= fluid_height;
-                    }
-                    accumulated_current += flow;
-                    current_count += 1;
-                }
-            }
-        }
-
-        if !self.flying
-            && current_count != 0
-            && accumulated_current.length_squared() >= f64::from(1.0e-5_f32)
-        {
-            // Players average the currents; other entities normalize.
-            let mut impulse = accumulated_current * (1.0 / f64::from(current_count));
-            impulse *= 0.014;
-            if self.velocity.x.abs() < 0.003
-                && self.velocity.z.abs() < 0.003
-                && impulse.length() < 0.004_500_000_000_000_000_5
-            {
-                impulse = vanilla_vec3_normalize(impulse) * 0.004_500_000_000_000_000_5;
-            }
+        let bounds = crate::physics::aabb::Aabb::new(
+            glam::dvec3(self.position.x - half_w, feet_y, self.position.z - half_w),
+            glam::dvec3(
+                self.position.x + half_w,
+                feet_y + height,
+                self.position.z + half_w,
+            ),
+        );
+        let water = water_contact(chunks, block_state_table, tags, &bounds);
+        if !self.flying {
+            let impulse = water.current_impulse(*self.velocity, true);
             *self.velocity += impulse;
         }
+        let fluid_height = water.height;
 
         let eye_y = self.position.y + eye_height;
         let eye_block_x = self.position.x.floor() as i32;
@@ -827,9 +1006,40 @@ impl LocalPlayer {
     }
 }
 
+/// `Player.getHurtSound`: the sound of the damage type's `DamageEffects`.
+pub fn hurt_sound(registries: &RegistryHolder, damage_type: u32, protocol: i32) -> &'static str {
+    let effects = registries
+        .entry(&DAMAGE_TYPE_REGISTRY.into(), damage_type)
+        .and_then(|(_, nbt)| nbt.string("effects").map(|s| s.to_str()));
+    match effects.as_deref() {
+        // From 1.21.5 the server sends the thorns sound itself.
+        Some("thorns") if protocol < 770 => "enchant.thorns.hit",
+        Some("drowning") => "entity.player.hurt_drown",
+        Some("burning") => "entity.player.hurt_on_fire",
+        Some("poking") => "entity.player.hurt_sweet_berry_bush",
+        Some("freezing") => "entity.player.hurt_freeze",
+        _ => "entity.player.hurt",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use pomme_registry::Identifier;
+    use simdnbt::owned::{NbtCompound, NbtTag};
+
     use super::*;
+
+    #[test]
+    fn game_master_blocks_need_creative_and_permission_level_two() {
+        let mut player = LocalPlayer::new();
+        player.game_mode = 1;
+        player.permission_level = 1;
+        assert!(!player.can_use_game_master_blocks());
+        player.permission_level = 2;
+        assert!(player.can_use_game_master_blocks());
+        player.game_mode = 0;
+        assert!(!player.can_use_game_master_blocks());
+    }
 
     #[test]
     fn local_player_is_removed_at_vanilla_death_tick() {
@@ -868,14 +1078,15 @@ mod tests {
         player.experience_progress = 0.75;
         player.inventory.set_slot(
             crate::player::inventory::HOTBAR_START,
-            azalea_inventory::ItemStack::Present(azalea_inventory::ItemStackData::new(
-                azalea_registry::builtin::ItemKind::Stone,
+            pomme_item::ItemStack::Present(pomme_item::ItemStackData::new(
+                pomme_registry::builtin::ItemKind::Stone,
                 4,
             )),
         );
         player.food = 3;
         player.saturation = 0.0;
         player.velocity = Velocity::new(0.3, -0.4, 0.2);
+        player.on_fire = true;
         player.sprinting = true;
         player.crouching = true;
         player.swimming_pose = true;
@@ -908,11 +1119,12 @@ mod tests {
             player
                 .inventory
                 .slot(crate::player::inventory::HOTBAR_START),
-            azalea_inventory::ItemStack::Empty
+            pomme_item::ItemStack::Empty
         ));
         assert_eq!(player.food, 20);
         assert_eq!(player.saturation, 5.0);
         assert_eq!(player.velocity, Velocity::default());
+        assert!(!player.on_fire);
         assert!(!player.sprinting);
         assert!(!player.crouching);
         assert!(!player.flying);
@@ -945,14 +1157,15 @@ mod tests {
         player.crouching = true;
         player.swimming_pose = true;
         player.air_supply = 87;
+        player.skin_parts = 0x7f;
         player.sleeping_pos = Some(crate::position::BlockPos::new(1, 64, 1));
         player.food = 4;
         player.experience_level = 17;
         player.experience_progress = 0.75;
         player.inventory.set_slot(
             crate::player::inventory::HOTBAR_START,
-            azalea_inventory::ItemStack::Present(azalea_inventory::ItemStackData::new(
-                azalea_registry::builtin::ItemKind::Stone,
+            pomme_item::ItemStack::Present(pomme_item::ItemStackData::new(
+                pomme_registry::builtin::ItemKind::Stone,
                 4,
             )),
         );
@@ -971,6 +1184,7 @@ mod tests {
         assert!(player.crouching);
         assert!(player.swimming_pose);
         assert_eq!(player.air_supply, 87);
+        assert_eq!(player.skin_parts, 0x7f);
         assert_eq!(
             player.sleeping_pos,
             Some(crate::position::BlockPos::new(1, 64, 1))
@@ -982,7 +1196,7 @@ mod tests {
             player
                 .inventory
                 .slot(crate::player::inventory::HOTBAR_START),
-            azalea_inventory::ItemStack::Empty
+            pomme_item::ItemStack::Empty
         ));
         assert!(!player.flying);
         assert!(!player.in_water);
@@ -1119,14 +1333,24 @@ mod tests {
 
         let mut player = LocalPlayer::new();
         player.position = Position::new(8.5, 64.2, 8.5);
-        player.update_water_state(&chunks, BlockStateTable::native(), false);
+        player.update_water_state(
+            &chunks,
+            BlockStateTable::native(),
+            BlockTags::empty(),
+            false,
+        );
         assert!(
             !player.in_water,
             "level-7 water is only 1/9 block high; feet above its surface are not in water"
         );
 
         player.position = Position::new(8.5, 64.05, 8.5);
-        player.update_water_state(&chunks, BlockStateTable::native(), false);
+        player.update_water_state(
+            &chunks,
+            BlockStateTable::native(),
+            BlockTags::empty(),
+            false,
+        );
         assert!(
             player.in_water,
             "feet below the level-7 surface must still register water contact"
@@ -1145,78 +1369,43 @@ mod tests {
         unmounted.position = Position::new(8.5, 64.0, 8.5);
         unmounted.sprinting = true;
         unmounted.swimming = true;
-        unmounted.update_water_state(&chunks, BlockStateTable::native(), false);
+        unmounted.update_water_state(
+            &chunks,
+            BlockStateTable::native(),
+            BlockTags::empty(),
+            false,
+        );
         assert!(unmounted.swimming);
 
         let mut mounted = LocalPlayer::new();
         mounted.position = Position::new(8.5, 64.0, 8.5);
         mounted.sprinting = true;
         mounted.swimming = true;
-        mounted.update_water_state(&chunks, BlockStateTable::native(), true);
+        mounted.update_water_state(&chunks, BlockStateTable::native(), BlockTags::empty(), true);
         assert!(
             !mounted.swimming,
             "Entity.updateSwimming clears the shared swimming flag while passenger"
         );
     }
 
+    /// The eye counts up to `getHeightForCamera`: the water's height, or the
+    /// whole block for a source under a sturdy face.
     #[test]
-    fn water_flow_is_zero_across_equal_source_levels() {
+    fn eyes_are_in_water_below_its_camera_height() {
         let chunks = crate::world::chunk::ChunkStore::with_origin_chunk();
-        let source = BlockStateTable::native().find_state("water", &[("level", "0")]);
-        for (x, z) in [(8, 8), (8, 7), (9, 8), (8, 9), (7, 8)] {
-            chunks.set_block_state(x, 64, z, source, BlockStateTable::native());
-        }
+        let table = BlockStateTable::native();
+        let flowing = table.find_state("water", &[("level", "4")]);
+        chunks.set_block_state(8, 64, 8, flowing, table);
+        // Level 4 is 4/9 of a block.
+        assert!(eye_in_water(&chunks, table, glam::dvec3(8.5, 64.4, 8.5)));
+        assert!(!eye_in_water(&chunks, table, glam::dvec3(8.5, 64.5, 8.5)));
 
-        let flow = water_flow_at(
-            &chunks,
-            BlockStateTable::native(),
-            8,
-            64,
-            8,
-            BlockStateTable::native().block_state_data(source).fluid(),
-        );
-        assert_eq!(flow, glam::DVec3::ZERO);
-    }
-
-    #[test]
-    fn water_flow_points_toward_lower_neighbor() {
-        let chunks = crate::world::chunk::ChunkStore::with_origin_chunk();
-        let source = BlockStateTable::native().find_state("water", &[("level", "0")]);
-        let lower = BlockStateTable::native().find_state("water", &[("level", "1")]);
-        chunks.set_block_state(8, 64, 8, source, BlockStateTable::native());
-        chunks.set_block_state(8, 64, 7, source, BlockStateTable::native());
-        chunks.set_block_state(9, 64, 8, lower, BlockStateTable::native());
-        chunks.set_block_state(8, 64, 9, source, BlockStateTable::native());
-        chunks.set_block_state(7, 64, 8, source, BlockStateTable::native());
-
-        let flow = water_flow_at(
-            &chunks,
-            BlockStateTable::native(),
-            8,
-            64,
-            8,
-            BlockStateTable::native().block_state_data(source).fluid(),
-        );
-        assert_eq!(flow, glam::DVec3::X);
-    }
-
-    #[test]
-    fn falling_water_next_to_sturdy_wall_pulls_downward() {
-        let chunks = crate::world::chunk::ChunkStore::with_origin_chunk();
-        let falling = BlockStateTable::native().find_state("water", &[("level", "8")]);
-        let stone = BlockStateTable::native().find_state("stone", &[]);
-        chunks.set_block_state(8, 64, 8, falling, BlockStateTable::native());
-        chunks.set_block_state(9, 64, 8, stone, BlockStateTable::native());
-
-        let flow = water_flow_at(
-            &chunks,
-            BlockStateTable::native(),
-            8,
-            64,
-            8,
-            BlockStateTable::native().block_state_data(falling).fluid(),
-        );
-        assert_eq!(flow, glam::DVec3::NEG_Y);
+        let source = table.find_state("water", &[("level", "0")]);
+        let stone = table.find_state("stone", &[]);
+        chunks.set_block_state(9, 64, 8, source, table);
+        assert!(!eye_in_water(&chunks, table, glam::dvec3(9.5, 64.95, 8.5)));
+        chunks.set_block_state(9, 65, 8, stone, table);
+        assert!(eye_in_water(&chunks, table, glam::dvec3(9.5, 64.95, 8.5)));
     }
 
     #[test]
@@ -1344,5 +1533,50 @@ mod tests {
             player.hurt_time, HURT_DURATION,
             "later decreases in the new life should trigger hurt feedback"
         );
+    }
+
+    fn damage_types(effects: &[Option<&str>]) -> RegistryHolder {
+        let entries = effects
+            .iter()
+            .enumerate()
+            .map(|(i, effects)| {
+                let mut nbt = NbtCompound::new();
+                if let Some(effects) = effects {
+                    nbt.insert("effects", NbtTag::String((*effects).into()));
+                }
+                (Identifier::new(format!("minecraft:type_{i}")), Some(nbt))
+            })
+            .collect();
+        let mut holder = RegistryHolder::default();
+        holder.append(DAMAGE_TYPE_REGISTRY.into(), entries);
+        holder
+    }
+
+    #[test]
+    fn the_player_hurt_sound_follows_the_damage_type_effects() {
+        let holder = damage_types(&[
+            None,
+            Some("hurt"),
+            Some("thorns"),
+            Some("drowning"),
+            Some("burning"),
+            Some("poking"),
+            Some("freezing"),
+        ]);
+        let sounds: Vec<_> = (0..8).map(|i| hurt_sound(&holder, i, 770)).collect();
+        assert_eq!(
+            sounds,
+            [
+                "entity.player.hurt",
+                "entity.player.hurt",
+                "entity.player.hurt",
+                "entity.player.hurt_drown",
+                "entity.player.hurt_on_fire",
+                "entity.player.hurt_sweet_berry_bush",
+                "entity.player.hurt_freeze",
+                "entity.player.hurt",
+            ]
+        );
+        assert_eq!(hurt_sound(&holder, 2, 769), "enchant.thorns.hit");
     }
 }

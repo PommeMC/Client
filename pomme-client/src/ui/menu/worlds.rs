@@ -22,6 +22,12 @@ const FOOTER_COL_GAP: f32 = 8.0;
 const COL_GREY: [f32; 4] = [0.502, 0.502, 0.502, 1.0];
 /// Vanilla's `0xFF0000` for a hardcore world.
 const COL_HARDCORE: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+/// Vanilla `ChatFormatting.RED`, for a world that can't be opened.
+const COL_INCOMPATIBLE: [f32; 4] = [1.0, 0.333, 0.333, 1.0];
+/// Vanilla `WorldSelectionList.INCOMPATIBLE_VERSION_TOOLTIP`, split at 175.
+const INCOMPATIBLE_TOOLTIP: &str =
+    "This world cannot be opened because it was created by an incompatible version.";
+const INCOMPATIBLE_TOOLTIP_WIDTH: f32 = 175.0;
 
 impl MainMenu {
     pub(super) fn open_world_list(
@@ -80,10 +86,11 @@ impl MainMenu {
         let mut elements = vec![MenuElement::BlurBackground];
         let mut any_hovered = false;
         let mut action = MenuAction::None;
+        let mut incompatible_tooltip = false;
         let playable = crate::singleplayer::AVAILABLE;
 
         elements.push(MenuElement::Text {
-            x: screen_w / 2.0,
+            x: common::gui_half_width(screen_w, gs),
             y: 8.0 * gs,
             text: "Select World".into(),
             scale: fs,
@@ -92,7 +99,7 @@ impl MainMenu {
         });
 
         let search_w = SEARCH_W * gs;
-        let search_x = screen_w / 2.0 - search_w / 2.0;
+        let search_x = common::gui_centered(screen_w, SEARCH_W, gs);
         let search_y = 21.0 * gs;
         let field_h = FIELD_H * gs;
         self.text_field(
@@ -146,7 +153,7 @@ impl MainMenu {
         let total_content = list_pad * 2.0 + visible.len() as f32 * entry_h;
         self.scroll_region(input, [0.0, list_top, screen_w, list_h], total_content, gs);
 
-        let list_left = screen_w / 2.0 - row_w / 2.0;
+        let list_left = common::gui_row_left(screen_w, WORLD_ROW_W, gs);
 
         elements.push(MenuElement::ScissorPush {
             x: 0.0,
@@ -207,19 +214,18 @@ impl MainMenu {
                     corner_radius: 0.0,
                     color: crate::ui::text::argb32(ICON_HOVER_FILL),
                 });
-                push_icon(
-                    &mut elements,
-                    icon,
-                    if on_icon {
-                        SpriteId::WorldJoinHighlighted
-                    } else {
-                        SpriteId::WorldJoin
-                    },
-                );
+                let sprite = match (world.incompatible, on_icon) {
+                    (true, true) => SpriteId::WorldErrorHighlighted,
+                    (true, false) => SpriteId::WorldError,
+                    (false, true) => SpriteId::WorldJoinHighlighted,
+                    (false, false) => SpriteId::WorldJoin,
+                };
+                push_icon(&mut elements, icon, sprite);
+                incompatible_tooltip |= world.incompatible && on_icon;
             }
 
-            // TODO: clip the three lines to the row's text width with an ellipsis
-            // (vanilla `StringWidget::setMaxWidth`).
+            // TODO: clip the three lines to the row's text width with an
+            // ellipsis (vanilla `StringWidget::setMaxWidth`).
             elements.push(MenuElement::Text {
                 x: text_x,
                 y: icon_y + 1.0 * gs,
@@ -253,7 +259,7 @@ impl MainMenu {
                 // so the second click may land on a different row.
                 let double = self.last_click_time.elapsed().as_millis() < DOUBLE_CLICK_MS;
 
-                if playable && (on_icon || double) {
+                if playable && !world.incompatible && (on_icon || double) {
                     action = MenuAction::PlayWorld { folder };
                 } else {
                     self.selected_world = Some(folder);
@@ -263,6 +269,19 @@ impl MainMenu {
         }
 
         elements.push(MenuElement::ScissorPop);
+        if incompatible_tooltip {
+            common::push_wrapped_tooltip(
+                &mut elements,
+                cursor,
+                screen_w,
+                screen_h,
+                gs,
+                INCOMPATIBLE_TOOLTIP.into(),
+                COL_INCOMPATIBLE,
+                INCOMPATIBLE_TOOLTIP_WIDTH,
+                text_width_fn,
+            );
+        }
         push_list_scrollbar(
             &mut elements,
             screen_w,
@@ -277,7 +296,7 @@ impl MainMenu {
         let narrow_w = NARROW_BTN_W * gs;
         let col_gap = FOOTER_COL_GAP * gs;
         let grid_w = narrow_w * 4.0 + col_gap * 3.0;
-        let grid_x = (screen_w - grid_w) / 2.0;
+        let grid_x = common::gui_centered(screen_w, grid_w / gs, gs);
         let row1_y = list_bottom + (footer_h - (btn_h * 2.0 + gap)) / 2.0;
         let row2_y = row1_y + btn_h + gap;
         let col = |n: f32| grid_x + (narrow_w + col_gap) * n;
@@ -286,6 +305,12 @@ impl MainMenu {
         let mut ctx = self.make_focus_ctx(input);
 
         let has_sel = self.selected_world.is_some();
+        // Vanilla `LevelSummary::primaryActionActive` and `canEdit`.
+        let can_open = self
+            .selected_world
+            .as_deref()
+            .and_then(|folder| self.world_list.get(folder))
+            .is_some_and(|world| !world.incompatible);
         let tipped = |elements: &mut Vec<MenuElement>,
                       ctx: &mut FocusCtx,
                       hov: &mut bool,
@@ -309,7 +334,7 @@ impl MainMenu {
             &mut any_hovered,
             [grid_x, row1_y, wide_w, btn_h],
             "Play Selected World",
-            has_sel && playable,
+            can_open && playable,
             (!playable).then_some(crate::singleplayer::UNAVAILABLE_MESSAGE),
         ) && let Some(folder) = self.selected_world.clone()
         {
@@ -343,7 +368,7 @@ impl MainMenu {
             btn_h,
             gs,
             "Edit",
-            has_sel,
+            can_open,
         ) && let Some(folder) = self.selected_world.clone()
         {
             self.open_edit_world(folder, gs, &|t: &str| text_width_fn(t, fs), key_bindings);
@@ -428,9 +453,15 @@ fn push_icon(elements: &mut Vec<MenuElement>, rect: [f32; 4], sprite: SpriteId) 
     });
 }
 
-/// Vanilla `LevelSummary::createInfo`, minus the version-compatibility states
-/// pomme has no model for.
+/// Vanilla `LevelSummary::createInfo`, minus the lock, conversion and backup
+/// states pomme has no model for.
 fn info_line(world: &WorldSummary) -> Vec<TextSpan> {
+    if world.incompatible {
+        return vec![TextSpan::new(
+            format!("Incompatible version: {}", world.version),
+            COL_INCOMPATIBLE,
+        )];
+    }
     let grey = |text: String| TextSpan::new(text, COL_GREY);
 
     let mut spans = Vec::new();
@@ -612,7 +643,7 @@ impl MainMenu {
         let row_gap = ROW_GAP * gs;
         let cursor = input.cursor;
         let clicked = input.clicked;
-        let cx = screen_w / 2.0;
+        let cx = common::gui_half_width(screen_w, gs);
 
         if input.escape {
             self.leave_create_world(key_bindings);
@@ -656,17 +687,20 @@ impl MainMenu {
 
         // Tab bar across the top.
         let tab_h = TAB_BAR_H * gs;
-        let bar_w = screen_w.min(TAB_BAR_MAX_W * gs) - TAB_BAR_MARGIN * gs;
-        let tab_w = bar_w / 3.0;
-        let bar_x = (screen_w - bar_w) / 2.0;
-        for (i, (tab, label)) in [
+        // Vanilla `MenuTabBar.arrangeElements`, rounding with
+        // `Mth.roundToward(.., 2)`.
+        let tabs = [
             (CreateTab::Game, "Game"),
             (CreateTab::World, "World"),
             (CreateTab::More, "More"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        ];
+        let even = |v: f32| (v.floor() / 2.0).ceil() * 2.0 * gs;
+        let gui_w = common::gui_size(screen_w, gs);
+        let tabs_w = gui_w.min(TAB_BAR_MAX_W) - TAB_BAR_MARGIN;
+        let tab_w = even(tabs_w / tabs.len() as f32);
+        let bar_x = even((gui_w - tabs_w) / 2.0);
+        let tabs_end = bar_x + tabs.len() as f32 * tab_w;
+        for (i, (tab, label)) in tabs.into_iter().enumerate() {
             let x = bar_x + tab_w * i as f32;
             let active = self.create.tab == tab;
             let hovered = common::hit_test(cursor, [x, 0.0, tab_w, tab_h]);
@@ -718,7 +752,7 @@ impl MainMenu {
             }
         }
         // The header separator runs either side of the tabs, not under them.
-        for (x, w) in [(0.0, bar_x), (bar_x + bar_w, screen_w - bar_x - bar_w)] {
+        for (x, w) in [(0.0, bar_x), (tabs_end, screen_w - tabs_end)] {
             elements.push(MenuElement::Image {
                 x,
                 y: tab_h - SEP_H * gs,
@@ -993,6 +1027,7 @@ impl MainMenu {
             difficulty: self.create.difficulty(),
             seed: self.world_seed.value().trim().to_owned(),
             version: self.version.clone(),
+            incompatible: false,
             extra: Default::default(),
         };
         if let Err(e) = self.world_list.create(summary) {
@@ -1063,7 +1098,7 @@ impl MainMenu {
         let mut elements = vec![MenuElement::BlurBackground];
         let mut any_hovered = false;
 
-        let cx = screen_w / 2.0;
+        let cx = common::gui_half_width(screen_w, gs);
         let form_x = cx - form_w / 2.0;
         let button = |elements: &mut Vec<MenuElement>,
                       hovered: &mut bool,
@@ -1088,7 +1123,7 @@ impl MainMenu {
 
         // Spacer, label, field, five buttons, spacer, Save row.
         let column_h = spacer * 2.0 + fs + field_h + btn_h * 6.0 + spacing * 8.0;
-        let mut y = (screen_h - column_h) / 2.0 + spacer + spacing;
+        let mut y = common::gui_centered(screen_h, column_h / gs, gs) + spacer + spacing;
 
         self.labelled_field(
             &mut elements,
@@ -1230,7 +1265,8 @@ impl MainMenu {
         );
         if choice == Some(true) {
             // TODO: blocking. Fine while a world is one small file; the layer
-            // that fills them with terrain should move this off the frame thread.
+            // that fills them with terrain should move this off the frame
+            // thread.
             if let Err(e) = self.world_list.delete(&folder) {
                 tracing::error!("Failed to delete world: {e}");
             }

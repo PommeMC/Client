@@ -1,6 +1,5 @@
-//! Pomme-owned outbound packet encoding, sent through the connection's raw
-//! write path (which still handles framing/compression/encryption). Grows as
-//! packets migrate off azalea's serializers.
+//! Wire primitives, and the outbound game packets encoded as free functions;
+//! the rest are [`crate::serverbound::GamePacket`]s.
 
 use glam::DVec3;
 
@@ -24,9 +23,7 @@ pub fn encode_interact(entity_id: i32, hand: u32, location: DVec3, sneaking: boo
     buf
 }
 
-/// Vanilla `ServerboundAttackPacket`: left-click on an entity. Encoded here
-/// because azalea serializes the entity id as a fixed i32 instead of a
-/// varint.
+/// Vanilla `ServerboundAttackPacket`: left-click on an entity.
 pub fn encode_attack(entity_id: i32) -> Vec<u8> {
     let mut buf = Vec::new();
     write_varint(&mut buf, game_serverbound_id("attack"));
@@ -34,20 +31,26 @@ pub fn encode_attack(entity_id: i32) -> Vec<u8> {
     buf
 }
 
-/// Vanilla 26.2 `ServerboundPickItemFromBlockPacket`: packed BlockPos then
+/// Vanilla 26.3 `ServerboundPickItemFromBlockPacket`: packed BlockPos then
 /// whether Ctrl requested block-entity/component data.
 pub fn encode_pick_item_from_block(x: i32, y: i32, z: i32, include_data: bool) -> Vec<u8> {
     let mut buf = Vec::new();
     write_varint(&mut buf, game_serverbound_id("pick_item_from_block"));
-    let packed = ((i64::from(x) & 0x3ff_ffff) << 38)
-        | ((i64::from(z) & 0x3ff_ffff) << 12)
-        | (i64::from(y) & 0xfff);
-    buf.extend_from_slice(&packed.to_be_bytes());
+    write_block_pos(&mut buf, (x, y, z));
     buf.push(include_data as u8);
     buf
 }
 
-/// Vanilla 26.2 `ServerboundPickItemFromEntityPacket`: entity VarInt then
+/// `FriendlyByteBuf.writeBlockPos`: `BlockPos.asLong`, x and z in 26 bits
+/// each above y's 12.
+pub fn write_block_pos(buf: &mut Vec<u8>, (x, y, z): (i32, i32, i32)) {
+    let packed = ((i64::from(x) & 0x3ff_ffff) << 38)
+        | ((i64::from(z) & 0x3ff_ffff) << 12)
+        | (i64::from(y) & 0xfff);
+    buf.extend_from_slice(&packed.to_be_bytes());
+}
+
+/// Vanilla 26.3 `ServerboundPickItemFromEntityPacket`: entity VarInt then
 /// the Ctrl/include-data flag.
 pub fn encode_pick_item_from_entity(entity_id: i32, include_data: bool) -> Vec<u8> {
     let mut buf = Vec::new();
@@ -57,7 +60,7 @@ pub fn encode_pick_item_from_entity(entity_id: i32, include_data: bool) -> Vec<u
     buf
 }
 
-/// Vanilla 26.2 `ServerboundPlaceRecipePacket`: container id, recipe display
+/// Vanilla 26.3 `ServerboundPlaceRecipePacket`: container id, recipe display
 /// id, then whether Shift requested the maximum craftable amount.
 pub fn encode_place_recipe(
     container_id: i32,
@@ -82,7 +85,7 @@ pub enum RecipeBookType {
     Smoker = 3,
 }
 
-/// Vanilla 26.2 `ServerboundRecipeBookChangeSettingsPacket`.
+/// Vanilla 26.3 `ServerboundRecipeBookChangeSettingsPacket`.
 pub fn encode_recipe_book_change_settings(
     kind: RecipeBookType,
     open: bool,
@@ -96,7 +99,7 @@ pub fn encode_recipe_book_change_settings(
     buf
 }
 
-/// Vanilla 26.2 `ServerboundRecipeBookSeenRecipePacket`.
+/// Vanilla 26.3 `ServerboundRecipeBookSeenRecipePacket`.
 pub fn encode_recipe_book_seen_recipe(recipe_display_id: u32) -> Vec<u8> {
     let mut buf = Vec::new();
     write_varint(&mut buf, game_serverbound_id("recipe_book_seen_recipe"));
@@ -104,14 +107,26 @@ pub fn encode_recipe_book_seen_recipe(recipe_display_id: u32) -> Vec<u8> {
     buf
 }
 
-/// Vanilla 26.2 `ServerboundSetCreativeModeSlotPacket`: the slot, then
-/// `ItemStack.OPTIONAL_UNTRUSTED_STREAM_CODEC`, whose patch length-prefixes
-/// each component value.
-pub fn encode_set_creative_mode_slot(slot: i16, stack: Option<&crate::item::ItemStack>) -> Vec<u8> {
-    let mut buf = Vec::new();
-    write_varint(&mut buf, game_serverbound_id("set_creative_mode_slot"));
-    buf.extend(slot.to_be_bytes());
-    crate::item::write_stack(&mut buf, stack, true);
+/// `ServerboundMoveVehiclePacket`: the vehicle's position and rotation
+/// (`PositionAndRotation`), then whether it's on the ground.
+pub fn encode_move_vehicle(pos: DVec3, y_rot: f32, x_rot: f32, on_ground: bool) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(34);
+    write_varint(&mut buf, game_serverbound_id("move_vehicle"));
+    buf.extend_from_slice(&pos.x.to_be_bytes());
+    buf.extend_from_slice(&pos.y.to_be_bytes());
+    buf.extend_from_slice(&pos.z.to_be_bytes());
+    buf.extend_from_slice(&y_rot.to_be_bytes());
+    buf.extend_from_slice(&x_rot.to_be_bytes());
+    buf.push(on_ground as u8);
+    buf
+}
+
+/// `ServerboundPaddleBoatPacket`: which paddles are stroking.
+pub fn encode_paddle_boat(left: bool, right: bool) -> Vec<u8> {
+    let mut buf = Vec::with_capacity(3);
+    write_varint(&mut buf, game_serverbound_id("paddle_boat"));
+    buf.push(left as u8);
+    buf.push(right as u8);
     buf
 }
 
@@ -234,9 +249,6 @@ pub fn read_lp_vec3(bytes: &[u8], pos: &mut usize) -> Option<DVec3> {
 mod tests {
     use super::*;
 
-    // The azalea LpVec3 round-trip cross-check lives in pomme-client's
-    // net::azalea_compat (this crate stays azalea-free).
-
     #[test]
     fn interact_packet_layout() {
         // id 0x1A, entity id 42, hand, LpVec3 zero byte, sneaking.
@@ -247,6 +259,48 @@ mod tests {
         assert_eq!(
             encode_interact(42, 1, DVec3::ZERO, false),
             [0x1A, 42, 1, 0, 0]
+        );
+    }
+
+    #[test]
+    fn move_vehicle_packet_layout() {
+        // `PositionAndRotation`: three big-endian doubles and two floats,
+        // then the on-ground byte.
+        let mut expected = vec![game_serverbound_id("move_vehicle") as u8];
+        for v in [1.5f64, 64.0, -2.25] {
+            expected.extend_from_slice(&v.to_be_bytes());
+        }
+        expected.extend_from_slice(&90.0f32.to_be_bytes());
+        expected.extend_from_slice(&10.0f32.to_be_bytes());
+        expected.push(1);
+        assert_eq!(
+            encode_move_vehicle(DVec3::new(1.5, 64.0, -2.25), 90.0, 10.0, true),
+            expected
+        );
+        assert_eq!(expected[0], 34);
+    }
+
+    #[test]
+    fn vehicle_packets_match_vanilla_encoder() {
+        use crate::vanilla_fixtures::case;
+        let move_vehicle = encode_move_vehicle(DVec3::new(1.5, 64.0, -2.25), 90.0, 10.0, true);
+        assert_eq!(move_vehicle[1..], case("move_vehicle"));
+        assert_eq!(encode_paddle_boat(true, false)[1..], case("paddle_boat"));
+        assert_eq!(
+            encode_recipe_book_change_settings(RecipeBookType::BlastFurnace, true, false)[1..],
+            case("serverbound/recipe_book_change_settings")
+        );
+    }
+
+    #[test]
+    fn paddle_boat_packet_layout() {
+        assert_eq!(
+            encode_paddle_boat(true, false),
+            [game_serverbound_id("paddle_boat") as u8, 1, 0]
+        );
+        assert_eq!(
+            encode_paddle_boat(false, true),
+            [game_serverbound_id("paddle_boat") as u8, 0, 1]
         );
     }
 
@@ -275,13 +329,35 @@ mod tests {
 
     #[test]
     fn recipe_book_packet_layouts() {
-        // Packet ids come from the native 26.2 serverbound table.
+        // Packet ids come from the native 26.3 serverbound table.
         assert_eq!(encode_place_recipe(7, 300, true), [0x27, 7, 0xac, 0x02, 1]);
         assert_eq!(
             encode_recipe_book_change_settings(RecipeBookType::BlastFurnace, true, false),
-            [0x2e, 2, 1, 0]
+            [0x2f, 2, 1, 0]
         );
-        assert_eq!(encode_recipe_book_seen_recipe(300), [0x2f, 0xac, 0x02]);
+        assert_eq!(encode_recipe_book_seen_recipe(300), [0x30, 0xac, 0x02]);
+    }
+
+    /// The vectors vanilla's encoder wrote into the entity fixtures
+    /// (`CodecOracle.entities`) come out of `write_lp_vec3` as the same bytes.
+    #[test]
+    fn lp_vec3_writes_what_vanilla_writes() {
+        use crate::vanilla_fixtures::case;
+
+        // After the entity id.
+        let motion = case("set_entity_motion/fast");
+        assert_eq!(lp_vec3(DVec3::new(6.0, -1.0, 0.0)), motion[1..]);
+        // After the entity id, uuid, two-byte entity type and position;
+        // before the three rotations and the one-byte data.
+        let add = case("add_entity/zombie");
+        let movement = 1 + 16 + 2 + 3 * 8..add.len() - 4;
+        assert_eq!(lp_vec3(DVec3::new(0.5, 0.25, -0.75)), add[movement]);
+    }
+
+    fn lp_vec3(v: DVec3) -> Vec<u8> {
+        let mut buf = Vec::new();
+        write_lp_vec3(&mut buf, v);
+        buf
     }
 
     #[test]
@@ -292,8 +368,7 @@ mod tests {
             DVec3::new(1.5, -2.0, 3.25),
             DVec3::new(100.0, -250.5, 0.125),
         ] {
-            let mut buf = Vec::new();
-            write_lp_vec3(&mut buf, v);
+            let buf = lp_vec3(v);
             let mut pos = 0;
             let read = read_lp_vec3(&buf, &mut pos).unwrap();
             assert_eq!(pos, buf.len());

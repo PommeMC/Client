@@ -90,9 +90,9 @@ impl Swapchain {
         };
 
         // Prefer the surface's reported drawable size: when `current_extent` is
-        // defined (not u32::MAX, as on macOS/MoltenVK), the Vulkan spec requires
-        // using it. Falling back to the window size here is what letterboxed the
-        // image in native fullscreen.
+        // defined (not u32::MAX, as on macOS/MoltenVK), the Vulkan spec
+        // requires using it. Falling back to the window size here is what
+        // letterboxed the image in native fullscreen.
         let extent = if caps.current_extent.width != u32::MAX {
             caps.current_extent
         } else {
@@ -244,6 +244,16 @@ impl Swapchain {
         self.present_mode == vk::PresentModeKHR::Fifo
     }
 
+    pub fn present_mode(&self) -> Option<rhi::PresentMode> {
+        match self.present_mode {
+            vk::PresentModeKHR::Immediate => Some(rhi::PresentMode::Immediate),
+            vk::PresentModeKHR::Mailbox => Some(rhi::PresentMode::Mailbox),
+            vk::PresentModeKHR::Fifo => Some(rhi::PresentMode::Fifo),
+            vk::PresentModeKHR::FifoRelaxed => Some(rhi::PresentMode::FifoRelaxed),
+            _ => None,
+        }
+    }
+
     /// Whether a suboptimal swapchain needs rebuilding: only once the surface's
     /// size changed. A phone held sideways is suboptimal on every frame (see
     /// `choose_pre_transform`), and a same-size rebuild each frame stalls it.
@@ -252,7 +262,8 @@ impl Swapchain {
             .get_surface_capabilities(ctx.surface)
             .is_ok_and(|caps| {
                 let extent = caps.current_extent;
-                // Undefined (the window decides) or minimised: nothing to match.
+                // Undefined (the window decides) or minimised: nothing to
+                // match.
                 extent.width != u32::MAX
                     && extent.width > 0
                     && (extent.width, extent.height) != (self.extent.width, self.extent.height)

@@ -1,0 +1,40 @@
+# Lit TNT draws its block: TNT by default, or the block it was given, and
+# flashes white for every other 5 ticks, so two shots 5 ticks apart catch
+# both. The plain one hangs a block up, to show its shadow; the long fuses
+# keep them from exploding first.
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode creative"
+
+[[step]]
+chat = "/tp @s 1471 -60 4.5 180 10"
+
+[[step]]
+expect = { block = "grass_block", at = [1471, -61, 0] }
+
+[[step]]
+chat = "/summon tnt 1470.5 -59 0.5 {fuse:2000s,NoGravity:1b,Tags:[\"lit_tnt\"]}"
+
+[[step]]
+chat = "/summon tnt 1472.5 -60 0.5 {fuse:2000s,block_state:\"minecraft:diamond_block\",Tags:[\"lit_tnt\"]}"
+
+[[step]]
+expect = { entity = "tnt" }
+
+[[step]]
+wait_ms = 500
+
+[[step]]
+screenshot = "first"
+
+[[step]]
+wait_ms = 250
+
+[[step]]
+screenshot = "five_ticks_later"
+
+[[step]]
+chat = "/kill @e[tag=lit_tnt]"

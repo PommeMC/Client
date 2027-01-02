@@ -42,11 +42,13 @@ fn death_fov_divisor(death_time: f32) -> f32 {
 /// Vanilla mouse sensitivity curve from `MouseHandler.turnPlayer`, including
 /// the 0.15 turn scale applied by `Entity.turn`.
 ///
-/// TODO: `turnPlayer`'s other branches are unmodelled — `smoothCamera` and
-/// scoping (`sensitivityMod` without the `* 8.0`).
-fn mouse_sensitivity_multiplier(sensitivity: f32) -> f32 {
+/// `scoping` is first person through a spyglass, which drops the `* 8.0`.
+///
+/// TODO: `turnPlayer`'s `smoothCamera` branch is unmodelled.
+fn mouse_sensitivity_multiplier(sensitivity: f32, scoping: bool) -> f32 {
     let scaled = sensitivity * 0.6 + 0.2;
-    scaled * scaled * scaled * 8.0 * 0.15
+    let boost = if scoping { 1.0 } else { 8.0 };
+    scaled * scaled * scaled * boost * 0.15
 }
 
 /// `turnPlayer`'s `invertMouseX`/`Y` negation.
@@ -120,6 +122,9 @@ pub struct Camera {
     pub look_dir: LookDirection,
     /// The first-person view along the bed while asleep; render-only.
     sleeping_look_dir: Option<LookDirection>,
+    /// How much of this tick's turn by the player's vehicle the view hasn't
+    /// reached yet (vanilla lerps `yRotO` to `yRot`); render-only.
+    yaw_ease: f32,
     /// A spectated entity's view rotation, which the view takes in every mode
     /// (vanilla `Camera.setup` reads the camera entity's); render-only.
     entity_look_dir: Option<LookDirection>,
@@ -154,6 +159,7 @@ impl Camera {
             position: Position::default(),
             look_dir: LookDirection::default(),
             sleeping_look_dir: None,
+            yaw_ease: 0.0,
             entity_look_dir: None,
             mode: CameraMode::FirstPerson,
             third_person_dist: THIRD_PERSON_DISTANCE,
@@ -234,7 +240,8 @@ impl Camera {
             return Mat4::IDENTITY;
         }
         use std::f32::consts::PI;
-        // Vanilla's `backwardsInterpolatedWalkDistance` is the negated walk distance.
+        // Vanilla's `backwardsInterpolatedWalkDistance` is the negated walk
+        // distance.
         let f = -self.bob_walk_dist;
         let bob = self.bob_amount;
         let tx = (f * PI).sin() * bob * 0.5;
@@ -253,6 +260,7 @@ impl Camera {
         sensitivity: f32,
         invert_x: bool,
         invert_y: bool,
+        scoping: bool,
     ) {
         if let Some(look_vec) = input.get_gamepad_right_analog() {
             self.update_gamepad_look(look_vec, dt, invert_x, invert_y);
@@ -260,7 +268,7 @@ impl Camera {
 
         if input.is_cursor_captured() {
             let (dx, dy) = input.consume_mouse_delta();
-            let mouse_sensitivity = mouse_sensitivity_multiplier(sensitivity);
+            let mouse_sensitivity = mouse_sensitivity_multiplier(sensitivity, scoping);
             self.turn(
                 dx as f32 * mouse_sensitivity * invert_sign(invert_x),
                 dy as f32 * mouse_sensitivity * invert_sign(invert_y),
@@ -296,13 +304,18 @@ impl Camera {
         self.look_dir = look_dir;
     }
 
+    pub fn set_look_dir(&mut self, look_dir: LookDirection) {
+        self.look_dir = look_dir;
+    }
+
     pub fn sync_pos(&mut self, position: Position) {
         self.position = position
     }
 
     pub fn set_sleeping_look(&mut self, yaw_deg: Option<f32>) {
         self.sleeping_look_dir = yaw_deg.map(|yaw| {
-            // `LivingEntity.tick` zeroes xRot while sleeping; yaw stays the entity's.
+            // `LivingEntity.tick` zeroes xRot while sleeping; yaw stays the
+            // entity's.
             self.look_dir = LookDirection::new(self.look_dir.y_rot_deg(), 0.0);
             LookDirection::new(yaw, 0.0)
         });
@@ -312,14 +325,22 @@ impl Camera {
         self.entity_look_dir = look_dir;
     }
 
+    pub fn set_yaw_ease(&mut self, yaw_ease: f32) {
+        self.yaw_ease = yaw_ease;
+    }
+
     pub fn render_look_dir(&self) -> LookDirection {
         if let Some(look_dir) = self.entity_look_dir {
             return look_dir;
         }
+        let look_dir = LookDirection::new(
+            self.look_dir.y_rot_deg() - self.yaw_ease,
+            self.look_dir.x_rot_deg(),
+        );
         if self.mode == CameraMode::FirstPerson {
-            self.sleeping_look_dir.unwrap_or(self.look_dir)
+            self.sleeping_look_dir.unwrap_or(look_dir)
         } else {
-            self.look_dir
+            look_dir
         }
     }
 
@@ -385,16 +406,16 @@ impl Camera {
 
     fn culling_fov(&self) -> f32 {
         // Vanilla createProjectionMatrixForCulling never culls narrower than
-        // the configured base FOV, even when death/fluid effects narrow render FOV.
+        // the configured base FOV, even when death/fluid effects narrow render
+        // FOV.
         self.fov_radians(self.render_partial_tick)
             .max(self.base_fov_degrees.to_radians())
     }
 
     fn culling_view_projection(&self, fov: f32) -> Mat4 {
-        let offset = self.third_person_offset();
         let (forward, up) = self.view_basis();
         // Vanilla prepares the cull frustum before bobHurt/bobView are applied.
-        let view = view::look_to_mat4(offset, forward, up);
+        let view = view::look_to_mat4(Vec3::ZERO, forward, up);
         let mut proj = proj::directx::perspective(fov, self.aspect_ratio, NEAR, self.depth_far);
         proj.y_axis.y *= -1.0;
         proj * view
@@ -453,6 +474,24 @@ impl Camera {
         }
     }
 
+    /// Vanilla `Camera.rotation`, which billboards face the camera with:
+    /// local +X to the camera's right, +Y up and +Z back toward it.
+    pub fn orientation(&self) -> glam::Mat3 {
+        let (right, up) = self.billboard_axes();
+        glam::Mat3::from_cols(right, up, right.cross(up))
+    }
+
+    /// Vanilla `Camera.yRot` and `xRot` in degrees: in front of the player
+    /// it turns around and its pitch flips.
+    pub fn rotation_deg(&self) -> (f32, f32) {
+        let look = self.render_look_dir();
+        if self.mode == CameraMode::ThirdPersonFront {
+            (look.y_rot_deg() + 180.0, -look.x_rot_deg())
+        } else {
+            (look.y_rot_deg(), look.x_rot_deg())
+        }
+    }
+
     /// The way the camera looks (vanilla `Camera.forwardVector`).
     pub fn forward(&self) -> Vec3 {
         self.view_basis().0
@@ -462,7 +501,8 @@ impl Camera {
     /// override and front-facing third person.
     fn view_basis(&self) -> (Vec3, Vec3) {
         if self.top_down.is_some() {
-            // Looking straight down Y; Y can't be the up hint, so use -Z (north up).
+            // Looking straight down Y; Y can't be the up hint, so use -Z (north
+            // up).
             return (Vec3::NEG_Y, Vec3::NEG_Z);
         }
         let look_dir = self.render_look_dir().as_vec();
@@ -601,9 +641,8 @@ impl Camera {
     }
 
     fn view_projection_with_planes(&self, fov: f32, near: f32, far: f32) -> Mat4 {
-        let offset = self.third_person_offset();
         let (forward, up) = self.view_basis();
-        let view = self.view_effect_matrix() * view::look_to_mat4(offset, forward, up);
+        let view = self.view_effect_matrix() * view::look_to_mat4(Vec3::ZERO, forward, up);
         let mut proj = proj::directx::perspective(fov, self.aspect_ratio, near, far);
         proj.y_axis.y *= -1.0; // Vulkan NDC has +Y down
         proj * view
@@ -621,7 +660,8 @@ pub struct CameraUniform {
     fog_color: [f32; 4],
     /// xyz: the anchor as integers (vanilla `CameraBlockPos`); chunk.vert
     /// subtracts it from the absolute integer section origins. w: 1 under
-    /// the nether's directional light (`light.glsl`).
+    /// the nether's directional light, 2 under the GUI entity light
+    /// (`light.glsl`).
     camera_block: [i32; 4],
     /// xy: the environmental fog band (vanilla `environmentalStart/End`,
     /// spherical), layered by max() over the render-distance band in the .w
@@ -701,6 +741,13 @@ impl CameraUniform {
         self
     }
 
+    /// Lights directional shading (`light.glsl`) as an entity in a GUI box;
+    /// only the world-lit item shader reads it.
+    pub fn with_entity_in_ui_light(mut self) -> Self {
+        self.camera_block[3] = 2;
+        self
+    }
+
     /// Unfogged camera: both bands at `f32::MAX` like vanilla's empty fog
     /// buffer (a zero band reads as "everything past 0 is fogged").
     pub fn with_view_proj(view_proj: Mat4) -> Self {
@@ -727,6 +774,16 @@ mod tests {
                 "{context}: matrix element {index} was {actual}, expected {expected}"
             );
         }
+    }
+
+    /// In front of the player the camera turns around and its pitch flips.
+    #[test]
+    fn the_front_camera_faces_back() {
+        let mut camera = Camera::new(16.0 / 9.0);
+        camera.set_look_dir(LookDirection::new(30.0, 20.0));
+        assert_eq!(camera.rotation_deg(), (30.0, 20.0));
+        camera.mode = CameraMode::ThirdPersonFront;
+        assert_eq!(camera.rotation_deg(), (210.0, -20.0));
     }
 
     #[test]
@@ -888,7 +945,10 @@ mod tests {
     #[test]
     fn mouse_sensitivity_curve_matches_vanilla() {
         for (sensitivity, expected) in [(0.0, 0.0096), (0.5, 0.15), (1.0, 0.6144)] {
-            assert!((mouse_sensitivity_multiplier(sensitivity) - expected).abs() < 1e-6);
+            assert!((mouse_sensitivity_multiplier(sensitivity, false) - expected).abs() < 1e-6);
+            assert!(
+                (mouse_sensitivity_multiplier(sensitivity, true) - expected / 8.0).abs() < 1e-6
+            );
         }
     }
 

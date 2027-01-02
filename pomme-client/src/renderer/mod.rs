@@ -23,10 +23,9 @@ const AMBIENT_HAZE_END: f32 = 1024.0;
 const KEEPS_SURFACE_WHEN_SUSPENDED: bool = cfg!(target_os = "ios");
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
-use azalea_block::BlockState;
 pub use camera::CloudMode;
 use camera::{Camera, CameraUniform};
 use chunk::atlas::{AtlasUVMap, TextureAtlas};
@@ -34,43 +33,64 @@ use chunk::buffer::{ChunkBufferStore, Layer, View};
 use chunk::mesh_source::MeshSource;
 use chunk::mesher::{ChunkMeshData, TerrainFormat};
 use chunk::moving_blocks::{MovingBlockBuffers, MovingBlockRender};
-use glam::dvec3;
+use glam::{Mat4, Vec3, dvec3};
 use pipelines::block_entity::BlockEntityPipeline;
-pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo};
+pub use pipelines::block_entity::{BlockEntityList, BlockEntityRenderInfo, ConduitRender};
 use pipelines::block_outline::BlockOutlinePipeline;
 use pipelines::block_overlay::BlockOverlayPipeline;
 use pipelines::book_preview::BookPreviewPipeline;
 use pipelines::chunk::ChunkPipeline;
 use pipelines::clouds::CloudPipeline;
 use pipelines::entity_outline::EntityOutline;
-use pipelines::entity_renderer::{ArmorRenderInfo, EntityRenderInfo, EntityRenderer};
+use pipelines::entity_renderer::{ArmorRenderInfo, DrawTarget, EntityRenderInfo, EntityRenderer};
 use pipelines::entity_shadow::{EntityShadowPipeline, ShadowScene};
 use pipelines::hand::HandPipeline;
 use pipelines::lightmap::{Lightmap, LightmapInfo};
-use pipelines::menu_overlay::{MenuElement, MenuOverlayPipeline, SpriteId};
+use pipelines::menu_overlay::{
+    MenuElement, MenuMesh, MenuOverlayPipeline, PreparedFontAtlas, SpriteId,
+};
+use pipelines::nameplate::NameplateRenderInfo;
 use pipelines::panorama::PanoramaPipeline;
 pub use pipelines::particle::{ParticlePipeline, ParticleQuad};
 use pipelines::post_effect::{PostEffect, PostEffects};
+use pipelines::sign_text::SignRenderInfo;
 use pipelines::skin_preview::SkinPreviewPipeline;
 pub use pipelines::sky::{SkyPipeline, SkyState};
 pub use pipelines::weather::{WeatherColumn, WeatherPipeline};
+use pipelines::world_text::{WorldTextPipeline, WorldTextVertices};
+use pomme_block::BlockState;
+use pomme_registry::Identifier;
 use thiserror::Error;
 use winit::dpi::PhysicalSize;
 use winit::window::Window;
 
 use crate::app::input::InputState;
-use crate::assets::AssetIndex;
 use crate::entity::components::{LookDirection, Position};
 use crate::physics::block_shape::LocalBox;
+use crate::player::PlayerModelPart;
+use crate::player::skin::{SkinData, fetch_skin_texture};
 use crate::position::{BlockPos, ChunkPos};
 use crate::renderer::chunk::block_lighter::LightLevels;
+use crate::renderer::entity_model::HumanoidArmPose;
 use crate::renderer::pipelines::chunk_borders::ChunkBorderPipeline;
-use crate::renderer::pipelines::held_item::{HandRenderSelection, HeldHand};
+use crate::renderer::pipelines::held_item::{HandRenderSelection, HeldHand, PreviewHand, UseAnim};
 use crate::renderer::pipelines::item_entity::ItemEntityPipeline;
+use crate::resources::ResourceManager;
 use crate::ui::font::{FontOptions, FontSources};
+use crate::world::block::item_model::{DisplayContext, ItemContext, ItemHolder, ItemUse};
 use crate::world::block::render_assets::{
     BlockRenderAssets, BlockRenderView, LoadProgress, LoadStage,
 };
+use crate::world::map_data::{MAP_SIZE, MapStore};
+
+/// CPU data prepared against a candidate view before it is published, so the
+/// GPU half of a reload has nothing left that can fail.
+pub(crate) struct PreparedResources {
+    menu_fonts: PreparedFontAtlas,
+    render_assets: BlockRenderAssets,
+    model_inputs: crate::world::block::model::ModelInputs,
+    atlas: chunk::atlas::AtlasCpu,
+}
 
 /// The live atlas's layout, so meshes bake in UVs that match it.
 impl MeshSource for Renderer {
@@ -80,14 +100,6 @@ impl MeshSource for Renderer {
 
     fn uv_map(&self) -> &AtlasUVMap {
         &self.atlas.uv_map
-    }
-
-    fn jar_assets_dir(&self) -> &Path {
-        &self.jar_assets_dir
-    }
-
-    fn asset_index(&self) -> &Option<AssetIndex> {
-        &self.asset_index
     }
 }
 
@@ -104,6 +116,69 @@ pub enum RendererError {
 
     #[error("failed to build the texture atlas: {0}")]
     Atlas(String),
+}
+
+/// A frame's overlay meshes, built before its render pass: building stitches
+/// glyphs, whose pixels upload first.
+struct PreparedMenu {
+    /// A leading `EndPortalBackground`, drawn before the rest.
+    portal: bool,
+    /// The leading `ScreenEffectRenderer` overlays, which go under the entity
+    /// outlines, unlike the rest.
+    water: MenuMesh,
+    fire: bool,
+    /// The elements before the first blur marker, and whether it blurs in
+    /// place.
+    pre_blur: Option<(MenuMesh, bool)>,
+    /// The rest, below and above the picture-in-picture.
+    below: MenuMesh,
+    above: MenuMesh,
+}
+
+impl PreparedMenu {
+    fn new(
+        menu: &mut MenuOverlayPipeline,
+        elements: &[MenuElement],
+        item_atlas_uvs: &HashMap<String, [f32; 4]>,
+    ) -> Self {
+        let (portal, elements) = match elements.split_first() {
+            Some((MenuElement::EndPortalBackground, rest)) => (true, rest),
+            _ => (false, elements),
+        };
+        let (effects, elements) = elements.split_at(
+            elements
+                .iter()
+                .take_while(|e| {
+                    matches!(
+                        e,
+                        MenuElement::UnderwaterOverlay { .. } | MenuElement::FireOverlay
+                    )
+                })
+                .count(),
+        );
+        let blur = elements
+            .iter()
+            .position(|e| matches!(e, MenuElement::BlurBackground | MenuElement::BlurBackdrop));
+        let (pre_blur, rest) = match blur {
+            Some(split) => {
+                let in_place = matches!(elements[split], MenuElement::BlurBackground);
+                let mesh = menu.prepare_mesh(&elements[..split], item_atlas_uvs);
+                (Some((mesh, in_place)), &elements[split + 1..])
+            }
+            None => (None, elements),
+        };
+        let mut halves = rest.splitn(2, |e| matches!(e, MenuElement::PictureInPicture));
+        Self {
+            portal,
+            water: menu.prepare_mesh(effects, item_atlas_uvs),
+            fire: effects
+                .iter()
+                .any(|e| matches!(e, MenuElement::FireOverlay)),
+            pre_blur,
+            below: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
+            above: menu.prepare_mesh(halves.next().unwrap_or_default(), item_atlas_uvs),
+        }
+    }
 }
 
 /// The loading splash: logo, progress bar and status line.
@@ -174,6 +249,33 @@ pub struct BookPreview {
     pub flip: f32,
 }
 
+/// An entity drawn in a GUI box (vanilla `GuiGraphicsExtractor.entity`).
+pub struct EntityPreview {
+    /// The box, `[x, y, w, h]` in framebuffer pixels, the entity clipped to
+    /// it.
+    pub rect: [f32; 4],
+    /// The entity, posed in the box by its `gui_pose`.
+    pub info: EntityRenderInfo,
+}
+
+/// An [`EntityPreview`] with its held items resolved: each one's item, arm
+/// (right first) and hand transform in the box's space.
+struct EntityPreviewDraw {
+    preview: EntityPreview,
+    hands: Vec<(pipelines::held_item::HeldItemInfo, bool, glam::Mat4)>,
+}
+
+/// `PictureInPictureRenderer`'s orthographic box over the whole framebuffer:
+/// pixels with y down, z from -1000 to 1000 toward the viewer.
+fn gui_view_proj(sw: f32, sh: f32) -> glam::Mat4 {
+    glam::Mat4::from_cols(
+        glam::Vec4::new(2.0 / sw, 0.0, 0.0, 0.0),
+        glam::Vec4::new(0.0, 2.0 / sh, 0.0, 0.0),
+        glam::Vec4::new(0.0, 0.0, -1.0 / 2000.0, 0.0),
+        glam::Vec4::new(-1.0, -1.0, 0.5, 1.0),
+    )
+}
+
 /// A GUI preview box's `[x, y, w, h]` clamped to the swapchain, as the scissor
 /// rect its 3D content draws within; None when fully off screen.
 fn preview_box_rect(rect: [f32; 4], extent: rhi::Extent) -> Option<rhi::Rect> {
@@ -197,9 +299,14 @@ enum RenderMode<'a> {
         overlay: Vec<MenuElement>,
         /// The main hand's then the offhand's, as for `held_items`.
         swing_progress: [f32; 2],
-        use_anim: [Option<pipelines::held_item::UseAnim>; 2],
+        use_anim: [Option<UseAnim>; 2],
         /// The main hand's then the offhand's item.
         held_items: [Option<pipelines::held_item::HeldItemInfo>; 2],
+        /// The same items as the inventory's player preview holds them.
+        preview_items: Option<[Option<pipelines::held_item::HeldItemInfo>; 2]>,
+        /// Whether each hand holds a stack, which shows no arm even when it
+        /// draws nothing.
+        hands_held: [bool; 2],
         main_hand_right: bool,
         /// The local player's light, for the first-person arm (vanilla
         /// `renderHandsWithItems`).
@@ -218,13 +325,17 @@ enum RenderMode<'a> {
         item_entities: &'a [pipelines::item_entity::ItemRenderInfo],
         block_entities: BlockEntityList<'a>,
         particles: &'a [ParticleQuad],
+        nameplates: &'a [NameplateRenderInfo],
+        signs: &'a [SignRenderInfo],
         weather: &'a [WeatherColumn],
+        world_border: &'a crate::world::border::BorderRenderState,
         cloud_mode: CloudMode,
         render_distance: u32,
         /// How far distant terrain draws, in chunks; 0 for none.
         distant_terrain: u32,
         player_preview: Option<PlayerPreview>,
         book_preview: Option<BookPreview>,
+        entity_preview: Option<EntityPreviewDraw>,
         eyes_in_water: bool,
     },
     MainMenu {
@@ -261,18 +372,27 @@ pub struct RenderTimings {
     pub present_ms: f32,
 }
 
+/// Distant terrain's GPU state, there only while the option draws: its
+/// arenas and pipelines run to several hundred megabytes.
+struct Distant {
+    buffers: distant::gpu::DistantBuffers,
+    pipeline: pipelines::distant::DistantPipeline,
+}
+
 pub struct Renderer {
     ctx: rhi::backend::Context,
     swapchain: rhi::backend::Swapchain,
     camera: Camera,
 
     render_assets: Arc<BlockRenderAssets>,
-    jar_assets_dir: PathBuf,
-    asset_index: Option<AssetIndex>,
 
     chunk_pipeline: ChunkPipeline,
     lightmap: Lightmap,
+    /// The map atlas's map ids and colour revisions.
+    map_atlas_keys: Vec<(i32, u64)>,
     hand_pipeline: HandPipeline,
+    /// The local player's `PlayerModelPart` mask, for the first-person sleeve.
+    skin_parts: u8,
     block_overlay_pipeline: BlockOverlayPipeline,
     block_outline_pipeline: BlockOutlinePipeline,
     sky_pipeline: SkyPipeline,
@@ -288,8 +408,17 @@ pub struct Renderer {
     item_entity_pipeline: ItemEntityPipeline,
     held_item_pipeline: pipelines::held_item::HeldItemPipeline,
     weather_pipeline: WeatherPipeline,
+    world_border_pipeline: pipelines::world_border::WorldBorderPipeline,
+    custom_geometry_pipeline: pipelines::custom_geometry::CustomGeometryPipeline,
+    fire_overlay_pipeline: pipelines::fire_overlay::FireOverlayPipeline,
+    /// The next frame's custom geometry and `GameTime`
+    /// (`set_custom_geometry`).
+    custom_quads: (Vec<pipelines::custom_geometry::CustomQuad>, f32),
+    /// The text displays the next world frame draws.
+    text_displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
     particle_pipeline: ParticlePipeline,
     cloud_pipeline: CloudPipeline,
+    world_text_pipeline: WorldTextPipeline,
     gui_item_pipeline: pipelines::gui_item::GuiItemPipeline,
     gui_item_atlas: pipelines::gui_item_atlas::GuiItemAtlas,
     /// Force Unicode Font also evens the Auto GUI scale the item atlas is sized
@@ -312,8 +441,12 @@ pub struct Renderer {
     /// What the selected pack reads about the player's surroundings.
     pack_world: pipelines::shaderpack::PackWorld,
     chunk_buffers: ChunkBufferStore,
-    distant_buffers: distant::gpu::DistantBuffers,
-    distant_pipeline: pipelines::distant::DistantPipeline,
+    distant: Option<Distant>,
+    /// Each drawn column's compiled sections and bottom section, and what the
+    /// occlusion graph last showed: the bounds distant terrain starts from
+    /// when it turns on.
+    distant_columns: HashMap<ChunkPos, (u32, i32)>,
+    chunk_visibility: Arc<HashMap<ChunkPos, u32>>,
     frames: rhi::backend::Frames,
     gpu_timer: Option<rhi::backend::GpuTimer>,
     screenshot: screenshot::ScreenshotCapture,
@@ -325,6 +458,9 @@ pub struct Renderer {
     width: u32,
     height: u32,
     last_timings: RenderTimings,
+    /// The local player's `DefaultPlayerSkin` index, drawn until their own
+    /// skin arrives, and for good without one.
+    default_skin: usize,
     /// The player's skin still downloading, applied by the frame it arrives
     /// in.
     pending_skin: Option<(
@@ -343,6 +479,7 @@ const LOADING_SHARE: f32 = 0.5;
 pub struct RendererBoot {
     screen: boot::BootScreen,
     loaded: std::thread::JoinHandle<(BlockRenderAssets, chunk::atlas::AtlasCpu)>,
+    model_inputs: Arc<crate::world::block::model::ModelInputs>,
     progress: Arc<LoadProgress>,
     /// The bar as drawn, eased towards `progress` each frame.
     shown: f32,
@@ -370,48 +507,73 @@ impl RendererBoot {
     }
 }
 
+/// The local player's held stacks and what their item models read.
+struct PlayerHands<'a> {
+    stacks: &'a [Option<pomme_item::ItemStackData>; 2],
+    uses: [Option<ItemUse>; 2],
+    main_hand_right: bool,
+    team_color: Option<u32>,
+}
+
+/// A stack in a living entity's hand, seen in third person.
+// TODO: the holder's use.
+fn third_person_context(right_arm: bool) -> ItemContext {
+    let holder = Some(ItemHolder::RIGHT_HANDED);
+    ItemContext::new(DisplayContext::hand(false, right_arm), holder)
+}
+
+/// The item model the chest block display borrows.
+const CHEST_MESH: &str = "chest";
+
 impl Renderer {
     /// Brings up the GPU and the splash, and starts loading the block models
     /// and atlas images on another thread; [`Self::finish`] builds the rest.
     pub fn begin(
         window: &Window,
+        resources: &dyn ResourceManager,
         font_sources: FontSources<'_>,
+        use_vanilla_cache: bool,
         cache_dir: &Path,
         vsync: bool,
-        bedrock_ui_dir: &Path,
     ) -> Result<RendererBoot, RendererError> {
+        // The first frame goes up before the resource scans below.
+        let mut screen = boot::BootScreen::new(window, resources, font_sources, vsync)?;
+        let _ = screen.draw(0.0, "Loading block models...");
+        let model_inputs = Arc::new(
+            crate::world::block::model::ModelInputs::prepare(resources).map_err(|error| {
+                RendererError::Atlas(format!("prepare model resources: {error}"))
+            })?,
+        );
+        let atlas_inputs = chunk::atlas::AtlasInputs::prepare(resources)
+            .map_err(|error| RendererError::Atlas(format!("prepare texture resources: {error}")))?;
         let progress = Arc::new(LoadProgress::default());
         let loaded = {
-            let jar_assets_dir = font_sources.jar_assets_dir.to_path_buf();
-            let asset_index = font_sources.asset_index.clone();
+            let model_inputs = Arc::clone(&model_inputs);
             let cache_dir = cache_dir.to_path_buf();
             let progress = Arc::clone(&progress);
             std::thread::spawn(move || {
                 let render_assets = BlockRenderAssets::load(
-                    &jar_assets_dir,
-                    &asset_index,
+                    &model_inputs,
                     Some(&cache_dir),
-                    None,
+                    use_vanilla_cache,
                     Some(&progress),
                 );
                 let (texture_names, generated_item_textures) =
                     chunk::atlas::atlas_texture_names(&render_assets);
                 let atlas = TextureAtlas::build_cpu(
-                    &jar_assets_dir,
-                    &asset_index,
+                    &atlas_inputs,
                     &texture_names,
                     &generated_item_textures,
-                    None,
                     Some(&progress),
                 );
                 (render_assets, atlas)
             })
         };
 
-        let screen = boot::BootScreen::new(window, font_sources, Some(bedrock_ui_dir), vsync)?;
         let mut boot = RendererBoot {
             screen,
             loaded,
+            model_inputs,
             progress,
             shown: 0.0,
         };
@@ -425,15 +587,17 @@ impl Renderer {
         boot: RendererBoot,
         font_sources: FontSources<'_>,
         game_dir: &Path,
-        panorama_dir: &Path,
     ) -> Result<Self, RendererError> {
         let FontSources {
-            jar_assets_dir,
-            asset_index,
-            packs,
+            resources,
             options: font_options,
         } = font_sources;
-        let RendererBoot { screen, loaded, .. } = boot;
+        let RendererBoot {
+            screen,
+            loaded,
+            model_inputs,
+            ..
+        } = boot;
         let vsync = screen.vsync();
         let boot::BootParts {
             ctx,
@@ -472,54 +636,47 @@ impl Renderer {
         let chunk_pipeline =
             ChunkPipeline::new(&ctx.device, swapchain_state.targets(), &atlas, &lightmap);
 
-        let hand_pipeline = HandPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-            &lightmap,
-        );
+        let hand_pipeline =
+            HandPipeline::new(&ctx.device, swapchain_state.targets(), resources, &lightmap);
 
-        let block_overlay_pipeline = BlockOverlayPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-        );
+        let block_overlay_pipeline =
+            BlockOverlayPipeline::new(&ctx.device, swapchain_state.targets(), resources);
         let block_outline_pipeline =
             BlockOutlinePipeline::new(&ctx.device, swapchain_state.targets());
 
         splash(&mut menu_pipeline, 0.7, "Loading sky and panorama...");
 
-        let sky_pipeline = SkyPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-        );
+        let sky_pipeline = SkyPipeline::new(&ctx.device, swapchain_state.targets(), resources);
 
-        let weather_pipeline = WeatherPipeline::new(
+        let weather_pipeline =
+            WeatherPipeline::new(&ctx.device, swapchain_state.targets(), resources, &lightmap);
+        let world_border_pipeline = pipelines::world_border::WorldBorderPipeline::new(
             &ctx.device,
             swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
+            resources,
+        );
+        let custom_geometry_pipeline = pipelines::custom_geometry::CustomGeometryPipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            resources,
+            &atlas,
             &lightmap,
+        );
+        let fire_overlay_pipeline = pipelines::fire_overlay::FireOverlayPipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            &atlas,
         );
 
         let particle_pipeline =
             ParticlePipeline::new(&ctx.device, swapchain_state.targets(), &atlas, &lightmap);
 
-        let cloud_pipeline = CloudPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-        );
+        let cloud_pipeline = CloudPipeline::new(&ctx.device, swapchain_state.targets(), resources);
 
         let panorama_pipeline = PanoramaPipeline::new(
             &ctx.device,
             swapchain_state.targets(),
-            pipelines::panorama::resolve_panorama_faces(panorama_dir, jar_assets_dir, asset_index),
+            pipelines::panorama::resolve_panorama_faces(resources),
         );
 
         splash(&mut menu_pipeline, 0.9, "Finalizing...");
@@ -533,12 +690,8 @@ impl Renderer {
             false,
         );
 
-        let book_preview = BookPreviewPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-        );
+        let book_preview =
+            BookPreviewPipeline::new(&ctx.device, swapchain_state.targets(), resources);
 
         let entity_outline =
             EntityOutline::new(&ctx.device, swapchain_state.targets(), swapchain_extent);
@@ -550,31 +703,16 @@ impl Renderer {
             post_effects.blurred_sampler(),
         );
 
-        let entity_renderer = EntityRenderer::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-            packs,
-            &lightmap,
-        );
+        let entity_renderer =
+            EntityRenderer::new(&ctx.device, swapchain_state.targets(), resources, &lightmap);
 
         let moving_block_buffers = MovingBlockBuffers::new(&ctx.device);
 
-        let entity_shadow_pipeline = EntityShadowPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-        );
+        let entity_shadow_pipeline =
+            EntityShadowPipeline::new(&ctx.device, swapchain_state.targets(), resources);
 
-        let block_entity_pipeline = BlockEntityPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            jar_assets_dir,
-            asset_index,
-            &lightmap,
-        );
+        let block_entity_pipeline =
+            BlockEntityPipeline::new(&ctx.device, swapchain_state.targets(), resources, &lightmap);
 
         let chunk_border_pipeline = pipelines::chunk_borders::ChunkBorderPipeline::new(
             &ctx.device,
@@ -582,14 +720,6 @@ impl Renderer {
         );
 
         let chunk_buffers = ChunkBufferStore::new(&ctx.device, ctx.indirect_draw);
-        let distant_buffers = distant::gpu::DistantBuffers::new(&ctx.device, ctx.indirect_draw);
-        let distant_pipeline = pipelines::distant::DistantPipeline::new(
-            &ctx.device,
-            swapchain_state.targets(),
-            &lightmap,
-            &distant_buffers,
-            ctx.indirect_draw.fragment_stores,
-        );
 
         let mut item_entity_pipeline = pipelines::item_entity::ItemEntityPipeline::new(
             &ctx.device,
@@ -602,11 +732,20 @@ impl Renderer {
             &ctx.device,
             swapchain_state.targets(),
             &atlas,
-            jar_assets_dir,
+            &model_inputs,
             &lightmap,
         );
 
         splash(&mut menu_pipeline, 0.95, "Caching item meshes...");
+        // After the last splash, which may grow the glyph atlases it binds.
+        let world_text_pipeline = WorldTextPipeline::new(
+            &ctx.device,
+            swapchain_state.targets(),
+            menu_pipeline.mc_font_texture(),
+            menu_pipeline.mc_font_color_texture(),
+            menu_pipeline.mc_font_sampler(),
+            &lightmap,
+        );
 
         let initial_slot_px =
             pipelines::gui_item_atlas::slot_px_for_screen(sw, sh, font_options.uniform);
@@ -633,12 +772,12 @@ impl Renderer {
             swapchain: swapchain_state,
             camera,
             render_assets,
-            jar_assets_dir: jar_assets_dir.to_path_buf(),
-            asset_index: asset_index.clone(),
             atlas,
             chunk_pipeline,
             lightmap,
+            map_atlas_keys: Vec::new(),
             hand_pipeline,
+            skin_parts: 0,
             block_overlay_pipeline,
             block_outline_pipeline,
             sky_pipeline,
@@ -660,14 +799,21 @@ impl Renderer {
             item_entity_pipeline,
             held_item_pipeline,
             weather_pipeline,
+            world_border_pipeline,
+            custom_geometry_pipeline,
+            fire_overlay_pipeline,
+            custom_quads: (Vec::new(), 0.0),
+            text_displays: Vec::new(),
             particle_pipeline,
             cloud_pipeline,
+            world_text_pipeline,
             gui_item_pipeline,
             gui_item_atlas,
             font_options,
             chunk_buffers,
-            distant_buffers,
-            distant_pipeline,
+            distant: None,
+            distant_columns: HashMap::new(),
+            chunk_visibility: Arc::default(),
             frames,
             gpu_timer,
             screenshot: screenshot::ScreenshotCapture::new(game_dir.to_path_buf()),
@@ -677,6 +823,7 @@ impl Renderer {
             width: swapchain_extent.width,
             height: swapchain_extent.height,
             last_timings: RenderTimings::default(),
+            default_skin: crate::player::default_skin::STEVE,
             pending_skin: None,
         })
     }
@@ -693,6 +840,7 @@ impl Renderer {
         status: &str,
     ) -> Result<(), RendererError> {
         let elements = splash_elements(sw, sh, progress, status);
+        let mesh = menu.prepare_mesh(&elements, &HashMap::new());
 
         frames.wait(&ctx.device)?;
         let Ok(rhi::Acquired::Image {
@@ -702,14 +850,14 @@ impl Renderer {
             return Ok(());
         };
         let encoder = frames.begin(&ctx.device)?;
+        let frame = frames.index();
+        menu.flush_glyph_uploads(&ctx.device, &encoder, frame);
 
         let mut pass = encoder.begin_render_pass(
             &ctx.device,
             &swapchain.pass(image_index, rhi::LoadOp::Clear([0.0, 0.0, 0.0, 1.0])),
         );
-        let empty_uvs: HashMap<String, [f32; 4]> = HashMap::new();
-        let frame = frames.index();
-        menu.draw(&ctx.device, &mut pass, frame, sw, sh, &elements, &empty_uvs);
+        menu.draw_prepared(&ctx.device, &mut pass, frame, sw, sh, mesh, 0);
         pass.end();
         swapchain.ready_to_present(&encoder, image_index);
         frames.submit_and_present(encoder, ctx, swapchain, image_index)?;
@@ -786,38 +934,37 @@ impl Renderer {
         self.menu_blur_radius = radius;
     }
 
-    /// Vanilla `GuiRenderer.draw`: draws `elements` up to the first blur
+    pub fn set_chunk_fade_ms(&mut self, fade_ms: u32) {
+        self.chunk_buffers.set_fade_ms(fade_ms);
+    }
+
+    /// Vanilla `GuiRenderer.draw`: draws the elements before the first blur
     /// marker, then blurs the frame there (`processBlurEffect`). The blur is
     /// written back over the frame for `BlurBackground`, and only kept as the
-    /// frosted panels' texture for `BlurBackdrop`. Returns the reopened pass,
-    /// the next vertex base and the elements still to draw.
-    fn draw_until_blur<'e>(
+    /// frosted panels' texture for `BlurBackdrop`. Returns the reopened pass
+    /// and the next vertex base.
+    fn draw_until_blur(
         &mut self,
         encoder: &rhi::backend::CommandEncoder,
         image_index: u32,
         frame: usize,
         mut pass: rhi::backend::RenderPassEncoder,
-        elements: &'e [MenuElement],
-        item_atlas_uvs: &HashMap<String, [f32; 4]>,
-    ) -> (rhi::backend::RenderPassEncoder, u32, &'e [MenuElement]) {
-        let Some(split) = elements
-            .iter()
-            .position(|e| matches!(e, MenuElement::BlurBackground | MenuElement::BlurBackdrop))
-        else {
-            return (pass, 0, elements);
+        pre_blur: Option<(MenuMesh, bool)>,
+        vertex_base: u32,
+    ) -> (rhi::backend::RenderPassEncoder, u32) {
+        let Some((mesh, in_place)) = pre_blur else {
+            return (pass, vertex_base);
         };
         let extent = self.swapchain.extent;
-        let vbase = self.menu_pipeline.draw_from(
+        let vbase = self.menu_pipeline.draw_prepared(
             &self.ctx.device,
             &mut pass,
             frame,
             extent.width as f32,
             extent.height as f32,
-            &elements[..split],
-            item_atlas_uvs,
-            0,
+            mesh,
+            vertex_base,
         );
-        let in_place = matches!(elements[split], MenuElement::BlurBackground);
         // Vanilla `extractBlurredBackground` skips a radius under 1.
         if !in_place || self.menu_blur_radius > 0 {
             pass.end();
@@ -832,7 +979,7 @@ impl Renderer {
                 self.post_effects.finish(&mut pass);
             }
         }
-        (pass, vbase, &elements[split + 1..])
+        (pass, vbase)
     }
 
     fn resume_frame_pass(
@@ -881,6 +1028,8 @@ impl Renderer {
     ) -> bool {
         use pipelines::entity_renderer::PackLayer;
         use pipelines::shaderpack::{PackFrame, PackGeometry, PackRenderer};
+
+        use crate::shaderpack::programs::Stage;
         let RenderMode::World {
             sky,
             moving_blocks,
@@ -981,9 +1130,9 @@ impl Renderer {
         let terrain = |pack: &mut PackRenderer, geometry, view| {
             if let Some((pass, _)) = pack.begin_geometry(device, encoder, frame, geometry) {
                 pass.set_bind_group(3, pack.atlas_group);
-                for (layer, cutout) in [(Layer::Solid, false), (Layer::Cutout, true)] {
+                for layer in [Layer::Solid, Layer::Cutout] {
                     chunks.draw_indirect(&pass, frame, layer, view);
-                    moving_blocks.draw(&pass, frame, cutout);
+                    moving_blocks.draw(&pass, frame, layer);
                 }
                 pack.end_geometry(encoder, pass, geometry);
             }
@@ -991,7 +1140,8 @@ impl Renderer {
         let water = |pack: &mut PackRenderer, geometry, view| {
             if let Some((pass, _)) = pack.begin_geometry(device, encoder, frame, geometry) {
                 pass.set_bind_group(3, pack.atlas_group);
-                chunks.draw_indirect(&pass, frame, Layer::Water, view);
+                chunks.draw_indirect(&pass, frame, Layer::Translucent, view);
+                moving_blocks.draw(&pass, frame, Layer::Translucent);
                 pack.end_geometry(encoder, pass, geometry);
             }
         };
@@ -1054,12 +1204,13 @@ impl Renderer {
         // TODO: `shadowDistanceRenderMul` and `entityShadowDistanceMul`.
         if let Some(planes) = shadow_planes {
             terrain(&mut pack, PackGeometry::ShadowTerrain, View::Shadow);
-            let casters = Some(pack.shadow_casters);
+            let casters = DrawTarget::Shadow(pack.shadow_casters);
             draw_entities(&mut pack, PackGeometry::ShadowEntities, &planes, casters);
             draw_block_entities(&mut pack, PackGeometry::ShadowBlockEntities);
             pack.copy_opaque_depth(encoder, true);
             water(&mut pack, PackGeometry::ShadowWater, View::Shadow);
         }
+        pack.run_full_screen(device, encoder, frame, Stage::Prepare);
         // Drawn underwater too, as Iris does; the pack fogs it.
         // TODO: skipped in lava and powder snow, or under an effect that
         // blocks the sky (`LevelRenderer.addSkyPass`).
@@ -1077,7 +1228,12 @@ impl Renderer {
 
         let frustum = self.camera.frustum_planes();
         terrain(&mut pack, PackGeometry::Terrain, View::Camera);
-        draw_entities(&mut pack, PackGeometry::Entities, &frustum, None);
+        draw_entities(
+            &mut pack,
+            PackGeometry::Entities,
+            &frustum,
+            DrawTarget::Camera,
+        );
         draw_block_entities(&mut pack, PackGeometry::BlockEntities);
         // TODO: `separateEntityDraws`, which draws these after translucent
         // terrain instead.
@@ -1096,13 +1252,16 @@ impl Renderer {
         }
         draw_particles(&mut pack, false);
         pack.copy_opaque_depth(encoder, false);
-        pack.run_full_screen(device, encoder, frame, true);
+        pack.run_full_screen(device, encoder, frame, Stage::Deferred);
         water(&mut pack, PackGeometry::Water, View::Camera);
         draw_particles(&mut pack, true);
-        pack.run_full_screen(device, encoder, frame, false);
-        // TODO: weather, clouds, dropped items, the block-break
+        pack.run_full_screen(device, encoder, frame, Stage::Composite);
+        // TODO: weather, clouds, dropped items, thrown items, item frames,
+        // paintings, XP orbs, a burning entity's flames, the block-break
         // overlay and entity shadows through their `gbuffers_*` programs; the
-        // block outline and chunk borders over the pack's depth.
+        // block outline and chunk borders over the pack's depth; name tags
+        // and sign text through `gbuffers_entities_translucent` (Iris's `TEXT`
+        // and `TEXT_BG`), which needs the glyph atlas as an RGBA 2D texture.
         if let Some((_, slot)) = &mut self.shader_pack {
             *slot = Some(pack);
         }
@@ -1121,11 +1280,14 @@ impl Renderer {
             self.vsync,
         )?;
         // Its targets read the old swapchain's depth.
-        self.distant_pipeline.drop_targets(&self.ctx.device);
+        if let Some(distant) = &mut self.distant {
+            distant.pipeline.drop_targets(&self.ctx.device);
+        }
 
         // Adopt the swapchain's actual extent (may differ from the requested
-        // window size, e.g. macOS fullscreen) so the viewport, menu layout, blur,
-        // and camera aspect all agree — otherwise the image stretches/letterboxes.
+        // window size, e.g. macOS fullscreen) so the viewport, menu layout,
+        // blur, and camera aspect all agree — otherwise the image
+        // stretches/letterboxes.
         self.width = self.swapchain.extent.width;
         self.height = self.swapchain.extent.height;
         self.camera
@@ -1137,7 +1299,9 @@ impl Renderer {
             self.chunk_pipeline.destroy(&self.ctx.device);
             self.chunk_pipeline =
                 ChunkPipeline::new(&self.ctx.device, targets, &self.atlas, &self.lightmap);
-            self.distant_pipeline.rebuild(&self.ctx.device, targets);
+            if let Some(distant) = &mut self.distant {
+                distant.pipeline.rebuild(&self.ctx.device, targets);
+            }
 
             self.hand_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
@@ -1171,7 +1335,15 @@ impl Renderer {
                 .recreate_pipeline(&self.ctx.device, targets);
             self.weather_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
+            self.world_border_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
+            self.custom_geometry_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
+            self.fire_overlay_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
             self.particle_pipeline
+                .recreate_pipeline(&self.ctx.device, targets);
+            self.world_text_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
             self.cloud_pipeline
                 .recreate_pipeline(&self.ctx.device, targets);
@@ -1234,9 +1406,10 @@ impl Renderer {
         sensitivity: f32,
         invert_x: bool,
         invert_y: bool,
+        scoping: bool,
     ) {
         self.camera
-            .update_look(input, dt, sensitivity, invert_x, invert_y);
+            .update_look(input, dt, sensitivity, invert_x, invert_y, scoping);
     }
 
     pub fn sync_camera_pos(&mut self, position: Position) {
@@ -1249,10 +1422,12 @@ impl Renderer {
 
     pub fn tick_texture_animations(&mut self) {
         self.atlas.tick_animations();
+        self.block_entity_pipeline.tick_animations();
     }
 
     pub fn hold_texture_animations(&mut self) {
         self.atlas.hold_animations();
+        self.block_entity_pipeline.hold_animations();
     }
 
     /// Redraws the lightmap with `info` on the next frame, as vanilla does
@@ -1283,6 +1458,15 @@ impl Renderer {
         self.camera.reset(position, look_dir);
     }
 
+    pub fn set_camera_look_dir(&mut self, look_dir: LookDirection) {
+        self.camera.set_look_dir(look_dir);
+    }
+
+    /// The part of this tick's vehicle turn the view eases into this frame.
+    pub fn set_camera_yaw_ease(&mut self, yaw_ease: f32) {
+        self.camera.set_yaw_ease(yaw_ease);
+    }
+
     pub fn set_top_down_radius(&mut self, radius_blocks: f32) {
         self.camera.frame_top_down(radius_blocks);
     }
@@ -1303,7 +1487,8 @@ impl Renderer {
         }
         // TODO: vanilla `Camera.getMaxZoom` clips 8 rays offset by 0.1 against
         // visual shapes with no minimum; this marches 0.2 steps against full
-        // cubes with a 0.4 pad and a 0.5 floor, so a distance of 0 sits 0.5 back.
+        // cubes with a 0.4 pad and a 0.5 floor, so a distance of 0 sits 0.5
+        // back.
         let max = max_distance as f64;
         let fwd = self.camera.render_look_dir().as_vec().as_dvec3();
         let dir = if self.camera.mode == camera::CameraMode::ThirdPersonFront {
@@ -1396,25 +1581,19 @@ impl Renderer {
         *self.camera.position + self.camera.third_person_offset().as_dvec3()
     }
 
+    /// `CameraRenderState.orientation`.
+    pub fn camera_orientation(&self) -> glam::Mat3 {
+        self.camera.orientation()
+    }
+
+    pub fn camera_rotation_deg(&self) -> (f32, f32) {
+        self.camera.rotation_deg()
+    }
+
     /// The render anchor (camera block position); world-space data uploaded
     /// to the GPU is rebased against this in f64 first (see `Camera::anchor`).
     pub fn camera_anchor(&self) -> glam::DVec3 {
         self.camera.anchor()
-    }
-
-    pub fn project_world_to_screen(&self, position: glam::DVec3) -> Option<(f32, f32)> {
-        let clip = self.camera.view_rotation_projection()
-            * (position - self.camera_render_position())
-                .as_vec3()
-                .extend(1.0);
-        if clip.w <= 0.0 {
-            return None;
-        }
-        let ndc = clip.truncate() / clip.w;
-        (ndc.x.abs() <= 1.0 && ndc.y.abs() <= 1.0 && ndc.z.abs() <= 1.0).then_some((
-            (ndc.x + 1.0) * self.width as f32 * 0.5,
-            (1.0 - ndc.y) * self.height as f32 * 0.5,
-        ))
     }
 
     /// Six normalized frustum planes (camera-relative, same convention as the
@@ -1443,6 +1622,10 @@ impl Renderer {
 
     pub fn api_version(&self) -> &str {
         &self.ctx.api_version
+    }
+
+    pub fn present_mode(&self) -> Option<rhi::PresentMode> {
+        self.swapchain.present_mode()
     }
 
     pub fn loaded_chunk_count(&self) -> u32 {
@@ -1497,7 +1680,10 @@ impl Renderer {
     /// chunk buffer store, which omits occluded sections from the GPU cull,
     /// and to the distant bounds, which follow what it draws.
     pub fn set_chunk_visibility(&mut self, vis: Arc<HashMap<ChunkPos, u32>>) {
-        self.distant_buffers.set_visibility(&self.ctx.device, &vis);
+        if let Some(distant) = &mut self.distant {
+            distant.buffers.set_visibility(&self.ctx.device, &vis);
+        }
+        self.chunk_visibility = vis.clone();
         self.chunk_buffers.set_chunk_visibility(vis);
     }
 
@@ -1549,7 +1735,9 @@ impl Renderer {
         &mut self,
         updates: impl IntoIterator<Item = distant::worker::DistantUpdate>,
     ) {
-        self.distant_buffers.upload(updates);
+        if let Some(distant) = &mut self.distant {
+            distant.buffers.upload(updates);
+        }
     }
 
     /// The distant sections the last frame's traversal asked for, and those
@@ -1560,42 +1748,105 @@ impl Renderer {
         Vec<distant::section::SectionKey>,
         Vec<distant::section::SectionKey>,
     ) {
-        self.distant_buffers.take_requests()
+        self.distant
+            .as_mut()
+            .map(|distant| distant.buffers.take_requests())
+            .unwrap_or_default()
     }
 
-    /// Where distant terrain draws from and how far; `None` for not at all.
+    /// Where distant terrain draws from and how far; `None` for not at all,
+    /// which frees its GPU state until it next draws.
     pub(crate) fn set_distant_view(&mut self, view: Option<distant::gpu::View>) {
-        self.distant_buffers.set_view(view);
+        let Some(view) = view else {
+            if self.distant.is_some() {
+                self.wait_for_all_frames();
+                self.destroy_distant();
+            }
+            return;
+        };
+        let distant = match self.distant.take() {
+            Some(distant) => distant,
+            None => self.create_distant(),
+        };
+        self.distant.insert(distant).buffers.set_view(Some(view));
+    }
+
+    fn create_distant(&self) -> Distant {
+        let device = &self.ctx.device;
+        let mut buffers = distant::gpu::DistantBuffers::new(device, self.ctx.indirect_draw);
+        let pipeline = pipelines::distant::DistantPipeline::new(
+            device,
+            self.swapchain.targets(),
+            &self.lightmap,
+            &buffers,
+            self.ctx.indirect_draw.fragment_stores,
+        );
+        for (&pos, &(sections, min_section)) in &self.distant_columns {
+            buffers.set_column_sections(device, pos, sections, min_section);
+        }
+        buffers.set_visibility(device, &self.chunk_visibility);
+        Distant { buffers, pipeline }
+    }
+
+    fn destroy_distant(&mut self) {
+        if let Some(mut distant) = self.distant.take() {
+            distant.buffers.destroy(&self.ctx.device);
+            distant.pipeline.destroy(&self.ctx.device);
+        }
     }
 
     /// Which of column `pos`'s sections draw (a bit per section from
     /// `min_section` up), where distant terrain gives way to them.
     pub fn set_distant_column_sections(&mut self, pos: ChunkPos, sections: u32, min_section: i32) {
-        self.distant_buffers
-            .set_column_sections(&self.ctx.device, pos, sections, min_section);
+        if sections == 0 {
+            self.distant_columns.remove(&pos);
+        } else {
+            self.distant_columns.insert(pos, (sections, min_section));
+        }
+        if let Some(distant) = &mut self.distant {
+            distant
+                .buffers
+                .set_column_sections(&self.ctx.device, pos, sections, min_section);
+        }
     }
 
     /// Drops all distant terrain and forgets every loaded chunk, for a new
     /// level.
     pub fn reset_distant(&mut self) {
-        self.wait_for_all_frames();
-        self.distant_buffers.clear();
-        self.distant_buffers.clear_bounds();
+        self.distant_columns.clear();
+        if let Some(distant) = &mut self.distant {
+            self.frames.wait_all(&self.ctx.device);
+            distant.buffers.clear();
+            distant.buffers.clear_bounds();
+        }
     }
 
     /// Whether distant terrain is uploaded at block column `x`/`z`.
     #[cfg(feature = "test-harness")]
     pub fn has_distant_column(&self, x: i32, z: i32) -> bool {
-        self.distant_buffers.has_column(x, z)
+        self.distant
+            .as_ref()
+            .is_some_and(|distant| distant.buffers.has_column(x, z))
     }
 
-    /// Whether distant terrain out to `chunks` draws this frame: on, and
-    /// the vanilla terrain path drawing (not a shader pack's, nor the
-    /// top-down benchmark view).
+    /// Pages in the grayscale glyph atlas.
+    #[cfg(feature = "test-harness")]
+    pub fn font_atlas_layers(&self) -> u32 {
+        self.menu_pipeline.font_atlas_layers()
+    }
+
+    /// Whether the vanilla terrain path draws, not a shader pack's: distant
+    /// terrain's GPU state is only worth holding while it does.
+    pub fn distant_terrain_path(&self) -> bool {
+        self.shader_pack.is_none() && self.chunk_buffers.format() == TerrainFormat::Vanilla
+    }
+
+    /// Whether distant terrain out to `chunks` draws this frame: on, the
+    /// vanilla terrain path drawing, and not the top-down benchmark view.
     fn distant_draws(&self, chunks: u32) -> bool {
         chunks > 0
-            && self.shader_pack.is_none()
-            && self.chunk_buffers.format() == TerrainFormat::Vanilla
+            && self.distant.is_some()
+            && self.distant_terrain_path()
             && self.camera.top_down().is_none()
     }
 
@@ -1649,8 +1900,9 @@ impl Renderer {
         hide_cursor: bool,
         overlay: Vec<MenuElement>,
         swing_progress: [f32; 2],
-        use_anim: [Option<pipelines::held_item::UseAnim>; 2],
-        held_items: [Option<(String, azalea_inventory::ItemStackData)>; 2],
+        use_anim: [Option<UseAnim>; 2],
+        held_items: [Option<pomme_item::ItemStackData>; 2],
+        item_uses: [Option<ItemUse>; 2],
         main_hand_right: bool,
         hand_light: LightLevels,
         shown_hands: HandRenderSelection,
@@ -1666,32 +1918,33 @@ impl Renderer {
         item_entities: &[pipelines::item_entity::ItemRenderInfo],
         block_entities: BlockEntityList<'_>,
         particles: &[ParticleQuad],
+        nameplates: &[NameplateRenderInfo],
+        signs: &[SignRenderInfo],
         weather: &[WeatherColumn],
+        world_border: &crate::world::border::BorderRenderState,
         cloud_mode: CloudMode,
         render_distance: u32,
         distant_terrain: u32,
         player_preview: Option<PlayerPreview>,
         book_preview: Option<BookPreview>,
+        entity_preview: Option<EntityPreview>,
         eyes_in_water: bool,
     ) -> Result<(), RendererError> {
         // Refresh the far plane before this frame's view/projection and fog.
         self.camera.set_render_distance(render_distance);
-        let held_items = held_items.map(|held| {
-            held.map(|(name, stack)| {
-                let model = self.render_assets.stack_model_key(&name, &stack);
-                let item_tints =
-                    self.render_assets
-                        .item_tint_palette(&model, Some(&stack), player_team_color);
-                let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
-                pipelines::held_item::HeldItemInfo {
-                    name,
-                    model,
-                    item_tints,
-                    has_3d_model,
-                    charged_crossbow: crate::player::interaction::is_charged_crossbow(&stack),
-                }
-            })
-        });
+        let hands_held = held_items.each_ref().map(Option::is_some);
+        let hands = PlayerHands {
+            stacks: &held_items,
+            uses: item_uses,
+            main_hand_right,
+            team_color: player_team_color,
+        };
+        let preview_items = player_preview
+            .is_some()
+            .then(|| self.player_hand_items(&hands, false));
+        let held_items = self.player_hand_items(&hands, true);
+        let item_entities = &*self.with_mob_layers(block_render, item_entities, entities);
+        let entity_preview = entity_preview.map(|preview| self.with_preview_hands(preview));
         sky.fog_color = fog::fog_color(&sky, self.camera.forward(), render_distance);
         // Vanilla clears to the fog colour, which shows below the sky disc's
         // rim; underwater, the water fog colour.
@@ -1710,6 +1963,8 @@ impl Renderer {
                 swing_progress,
                 use_anim,
                 held_items,
+                preview_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -1725,15 +1980,41 @@ impl Renderer {
                 item_entities,
                 block_entities,
                 particles,
+                nameplates,
+                signs,
                 weather,
+                world_border,
                 cloud_mode,
                 render_distance,
                 distant_terrain,
                 player_preview,
                 book_preview,
+                entity_preview,
                 eyes_in_water,
             },
         )
+    }
+
+    /// `preview` with the items its entity holds (`ItemInHandLayer`), posed
+    /// in the box.
+    fn with_preview_hands(&mut self, preview: EntityPreview) -> EntityPreviewDraw {
+        let poses = self
+            .entity_renderer
+            .hand_poses(&preview.info, glam::DVec3::ZERO);
+        let hands = poses
+            .into_iter()
+            .flat_map(|poses| poses.into_iter().zip(preview.info.held_items.iter()))
+            .enumerate()
+            .filter_map(|(arm, (hand, held))| {
+                let context = third_person_context(arm == 0);
+                Some((
+                    self.held_item(held.as_ref()?, &context, None)?,
+                    arm == 0,
+                    hand,
+                ))
+            })
+            .collect();
+        EntityPreviewDraw { preview, hands }
     }
 
     pub fn render_menu(
@@ -1757,34 +2038,57 @@ impl Renderer {
         )
     }
 
-    pub fn reload_assets(
+    pub(crate) fn prepare_resources(
+        resources: &dyn ResourceManager,
+    ) -> std::io::Result<PreparedResources> {
+        let menu_fonts = PreparedFontAtlas::prepare(resources).map_err(std::io::Error::other)?;
+        let model_inputs = crate::world::block::model::ModelInputs::prepare(resources)
+            .map_err(|error| std::io::Error::other(format!("prepare model resources: {error}")))?;
+        let atlas_inputs = chunk::atlas::AtlasInputs::prepare(resources).map_err(|error| {
+            std::io::Error::other(format!("prepare texture resources: {error}"))
+        })?;
+        let render_assets = BlockRenderAssets::load(&model_inputs, None, false, None);
+        let (texture_names, generated_item_textures) =
+            chunk::atlas::atlas_texture_names(&render_assets);
+        let atlas = TextureAtlas::build_cpu(
+            &atlas_inputs,
+            &texture_names,
+            &generated_item_textures,
+            None,
+        );
+        Ok(PreparedResources {
+            menu_fonts,
+            render_assets,
+            model_inputs,
+            atlas,
+        })
+    }
+
+    /// Can't fail, so a caller that already retired chunk geometry always gets
+    /// it rebuilt.
+    pub(crate) fn reload_assets(
         &mut self,
-        packs: &crate::resource_pack::ResourcePackManager,
-        font_options: FontOptions,
+        font_sources: FontSources<'_>,
+        prepared: PreparedResources,
     ) {
+        let resources = font_sources.resources;
+        let PreparedResources {
+            menu_fonts,
+            render_assets,
+            model_inputs,
+            atlas,
+        } = prepared;
         self.ctx.device.wait_idle();
 
-        self.render_assets = Arc::new(BlockRenderAssets::load(
-            &self.jar_assets_dir,
-            &self.asset_index,
-            None,
-            Some(packs),
-            None,
-        ));
+        render_assets.set_banner_assets(self.render_assets.banner_assets().clone());
+        self.render_assets = Arc::new(render_assets);
 
         self.item_entity_pipeline.clear_meshes(&self.ctx.device);
         self.atlas.destroy(&self.ctx.device);
-        let (texture_names, generated_item_textures) =
-            chunk::atlas::atlas_texture_names(&self.render_assets);
-        self.atlas = TextureAtlas::build(
-            &self.ctx.device,
-            &self.jar_assets_dir,
-            &self.asset_index,
-            &texture_names,
-            &generated_item_textures,
-            Some(packs),
-        )
-        .expect("failed to rebuild atlas");
+        // TODO: a failed reload rolls back to the default packs, as
+        // `Minecraft.clearResourcePacksOnError` does, instead of panicking.
+        self.atlas =
+            TextureAtlas::upload(&self.ctx.device, atlas).expect("failed to rebuild atlas");
 
         self.chunk_pipeline
             .rebind_atlas(&self.ctx.device, &self.atlas);
@@ -1794,7 +2098,12 @@ impl Renderer {
             .rebind_atlas(&self.ctx.device, &self.atlas);
         self.held_item_pipeline
             .rebind_atlas(&self.ctx.device, &self.atlas);
+        self.held_item_pipeline.reload_display(&model_inputs);
         self.particle_pipeline
+            .rebind_atlas(&self.ctx.device, &self.atlas);
+        self.custom_geometry_pipeline
+            .rebind_atlas(&self.ctx.device, &self.atlas);
+        self.fire_overlay_pipeline
             .rebind_atlas(&self.ctx.device, &self.atlas);
         // The pack binds the old atlas; it rebuilds on the next frame.
         if let Some((_, pack)) = &mut self.shader_pack
@@ -1802,14 +2111,12 @@ impl Renderer {
         {
             pack.destroy(&self.ctx.device);
         }
-        self.entity_renderer.reload_armor_assets(
-            &self.ctx.device,
-            &self.jar_assets_dir,
-            &self.asset_index,
-            packs,
-        );
+        self.entity_renderer
+            .reload_armor_assets(&self.ctx.device, resources);
 
-        self.reload_fonts(packs, font_options);
+        self.reload_fixed_assets(resources, menu_fonts);
+
+        self.reload_fonts(font_sources);
 
         warm_item_meshes(
             &self.ctx.device,
@@ -1825,64 +2132,133 @@ impl Renderer {
         tracing::info!("Assets reloaded");
     }
 
-    /// Vanilla `FontManager.updateOptions`: only the font sets change.
-    pub fn reload_fonts(
+    /// The caller has made the device idle and retired atlas-dependent draws.
+    fn reload_fixed_assets(
         &mut self,
-        packs: &crate::resource_pack::ResourcePackManager,
-        font_options: FontOptions,
+        resources: &dyn ResourceManager,
+        menu_fonts: PreparedFontAtlas,
     ) {
-        self.font_options = font_options;
+        let device = &self.ctx.device;
+        let targets = self.swapchain.targets();
+        self.sky_pipeline.destroy(device);
+        self.sky_pipeline = SkyPipeline::new(device, targets, resources);
+        self.weather_pipeline.destroy(device);
+        self.weather_pipeline = WeatherPipeline::new(device, targets, resources, &self.lightmap);
+        self.world_border_pipeline.destroy(device);
+        self.world_border_pipeline =
+            pipelines::world_border::WorldBorderPipeline::new(device, targets, resources);
+        self.custom_geometry_pipeline
+            .reload_textures(device, resources);
+        self.cloud_pipeline.destroy(device);
+        self.cloud_pipeline = CloudPipeline::new(device, targets, resources);
+        self.block_overlay_pipeline.destroy(device);
+        self.block_overlay_pipeline = BlockOverlayPipeline::new(device, targets, resources);
+        self.block_entity_pipeline.destroy(device);
+        self.block_entity_pipeline =
+            BlockEntityPipeline::new(device, targets, resources, &self.lightmap);
+        self.entity_shadow_pipeline.destroy(device);
+        self.entity_shadow_pipeline = EntityShadowPipeline::new(device, targets, resources);
+        self.book_preview.destroy(device);
+        self.book_preview = BookPreviewPipeline::new(device, targets, resources);
+        self.entity_renderer.reload_textures(device, resources);
+        self.panorama_pipeline.reload_cubemap(
+            device,
+            pipelines::panorama::resolve_panorama_faces(resources),
+        );
+        self.menu_pipeline
+            .reload_resource_images(resources, device, menu_fonts);
+        if !self.hand_pipeline.has_profile_skin() {
+            self.show_default_skin(resources);
+        }
+    }
+
+    /// A theme switch: theme packs only alias the panorama faces, and the
+    /// Bedrock title sprites may have arrived with it, so nothing else that was
+    /// built from the view changes.
+    pub(crate) fn reload_theme_assets(&mut self, resources: &dyn ResourceManager) {
+        let device = &self.ctx.device;
+        self.panorama_pipeline.reload_cubemap(
+            device,
+            pipelines::panorama::resolve_panorama_faces(resources),
+        );
+        self.menu_pipeline.reload_sprite_atlas(resources, device);
+    }
+
+    /// Vanilla `FontManager.updateOptions`: only the font sets change.
+    pub fn reload_fonts(&mut self, font_sources: FontSources<'_>) {
+        self.font_options = font_sources.options;
         self.ctx.device.wait_idle();
-        if let Err(error) = self.menu_pipeline.reload_minecraft_fonts(
-            &self.ctx.device,
-            FontSources {
-                jar_assets_dir: &self.jar_assets_dir,
-                asset_index: &self.asset_index,
-                packs,
-                options: font_options,
-            },
-        ) {
+        if let Err(error) = self
+            .menu_pipeline
+            .reload_minecraft_fonts(&self.ctx.device, font_sources)
+        {
             tracing::warn!("Keeping previous Minecraft fonts after reload failure: {error}");
         }
-    }
-
-    pub fn reload_panorama(&mut self, panorama_dir: &Path) {
-        let faces = pipelines::panorama::resolve_panorama_faces(
-            panorama_dir,
-            &self.jar_assets_dir,
-            &self.asset_index,
-        );
-        self.panorama_pipeline
-            .reload_cubemap(&self.ctx.device, faces);
-    }
-
-    /// Brings the Bedrock title and button sprites into the menu atlas when
-    /// their files arrived after the atlas was built.
-    pub fn load_bedrock_sprites(&mut self, bedrock_ui_dir: &Path) {
-        if self.menu_pipeline.has_sprite(SpriteId::BedrockTitle) {
-            return;
-        }
-        self.menu_pipeline.reload_sprite_atlas(
+        self.world_text_pipeline.rebind_font(
             &self.ctx.device,
-            &self.jar_assets_dir,
-            &self.asset_index,
-            Some(bedrock_ui_dir),
+            self.menu_pipeline.mc_font_texture(),
+            self.menu_pipeline.mc_font_color_texture(),
+            self.menu_pipeline.mc_font_sampler(),
         );
+    }
+
+    pub fn set_skin_parts(&mut self, parts: u8) {
+        self.skin_parts = parts;
     }
 
     pub fn trigger_skin_swing(&mut self) {
         self.skin_preview.trigger_swing();
     }
 
-    /// Starts downloading the player's skin; vanilla `SkinManager` fetches
-    /// skins asynchronously too, drawing the default one until then.
-    pub fn load_player_skin(&mut self, uuid: &uuid::Uuid, rt: &tokio::runtime::Runtime) {
+    /// Shows the local player's default skin, then starts downloading their
+    /// own when they have a profile: vanilla `SkinManager` fetches skins
+    /// asynchronously too, drawing `DefaultPlayerSkin.get(uuid)` until then.
+    // TODO: vanilla draws the skin of the profile the server sent, so an
+    // offline-mode server shows the default skin of its offline uuid; this
+    // shows the account's own skin everywhere.
+    // TODO: the app should start this lookup and hand the result over, as it
+    // does for other players' skins, so the renderer needs no runtime.
+    pub fn load_player_skin(
+        &mut self,
+        user: &crate::user::UserData,
+        resources: &dyn ResourceManager,
+        rt: &tokio::runtime::Runtime,
+    ) {
+        self.default_skin = crate::player::default_skin::index(&user.uuid);
+        self.pending_skin = None;
+        self.ctx.device.wait_idle();
+        self.show_default_skin(resources);
+        if !user.has_profile {
+            return;
+        }
+        let uuid = user.uuid;
         let uuid_str = uuid.to_string().replace('-', "");
         let (tx, rx) = std::sync::mpsc::channel();
         rt.spawn(async move {
             let _ = tx.send(fetch_skin_texture(&uuid_str).await);
         });
-        self.pending_skin = Some((*uuid, rx));
+        self.pending_skin = Some((uuid, rx));
+    }
+
+    /// The caller has made the device idle.
+    fn show_default_skin(&mut self, resources: &dyn ResourceManager) {
+        let slim =
+            self.hand_pipeline
+                .reload_default_skin(&self.ctx.device, resources, self.default_skin);
+        self.rebuild_skin_preview(slim);
+    }
+
+    /// Points the skin preview at the hand's skin, with its arm model. The
+    /// caller has made the device idle.
+    fn rebuild_skin_preview(&mut self, slim: bool) {
+        self.skin_preview.destroy(&self.ctx.device);
+        self.skin_preview = SkinPreviewPipeline::new(
+            &self.ctx.device,
+            self.swapchain.targets(),
+            self.hand_pipeline.skin_texture(),
+            self.hand_pipeline.skin_sampler(),
+            slim,
+        );
     }
 
     fn apply_fetched_skin(&mut self) {
@@ -1904,14 +2280,7 @@ impl Renderer {
                 // hand mesh, and preview pipeline about to be destroyed.
                 self.ctx.device.wait_idle();
                 self.hand_pipeline.reload_skin(&self.ctx.device, &skin);
-                self.skin_preview.destroy(&self.ctx.device);
-                self.skin_preview = SkinPreviewPipeline::new(
-                    &self.ctx.device,
-                    self.swapchain.targets(),
-                    self.hand_pipeline.skin_texture(),
-                    self.hand_pipeline.skin_sampler(),
-                    skin.slim,
-                );
+                self.rebuild_skin_preview(skin.slim);
                 self.update_player_entity_skin(&uuid, &skin);
             }
             Err(e) => tracing::warn!("Failed to load player skin: {e}"),
@@ -1932,9 +2301,53 @@ impl Renderer {
         self.entity_renderer.clear_player_skins(&self.ctx.device);
     }
 
+    /// Loads the maps `elements` draw into the map atlas, again whenever their
+    /// colours change (`MapTextureManager.prepareMapTexture`).
+    pub fn sync_map_atlas(&mut self, elements: &[MenuElement], maps: &MapStore) {
+        let mut drawn: Vec<(i32, u64)> = elements
+            .iter()
+            .filter_map(|element| match element {
+                MenuElement::Map { id, .. } => Some((*id, maps.get(*id)?.revision())),
+                _ => None,
+            })
+            .collect();
+        drawn.sort_unstable();
+        drawn.dedup();
+        if drawn == self.map_atlas_keys {
+            return;
+        }
+        let images: Vec<(i32, Vec<u8>, u32)> = drawn
+            .iter()
+            .filter_map(|&(id, _)| Some((id, maps.get(id)?.rgba(), MAP_SIZE as u32)))
+            .collect();
+        self.menu_pipeline
+            .update_map_atlas(&self.ctx.device, &images);
+        self.map_atlas_keys = drawn;
+    }
+
     pub fn update_favicon_atlas(&mut self, favicons: &[(String, Vec<u8>, u32)]) {
         self.menu_pipeline
             .update_favicon_atlas(&self.ctx.device, favicons);
+    }
+
+    pub fn has_block_entity_head_skin(&self, key: &str) -> bool {
+        self.block_entity_pipeline.has_head_skin(key)
+    }
+
+    /// Holds the skins player heads are drawn with, by head key.
+    pub fn sync_head_skins<'a>(
+        &mut self,
+        heads: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+        invalidate_cached_items: bool,
+    ) {
+        let heads: Vec<_> = heads.into_iter().collect();
+        self.gui_item_pipeline
+            .sync_head_skins(&self.ctx.device, heads.iter().copied());
+        self.block_entity_pipeline
+            .sync_head_skins(&self.ctx.device, heads);
+        if invalidate_cached_items {
+            self.gui_item_atlas.invalidate_all();
+        }
     }
 
     /// Player faces reuse the string-keyed favicon atlas, which holds only
@@ -1962,6 +2375,106 @@ impl Renderer {
         self.menu_pipeline.geometry.text_width(text, scale)
     }
 
+    /// The local player's main and offhand stacks, drawn in first or third
+    /// person.
+    fn player_hand_items(
+        &mut self,
+        hands: &PlayerHands<'_>,
+        first_person: bool,
+    ) -> [Option<pipelines::held_item::HeldItemInfo>; 2] {
+        [0, 1].map(|hand| {
+            let main = hand == 0;
+            let holder = ItemHolder {
+                using: hands.uses[hand],
+                selected: main,
+                right_handed: hands.main_hand_right,
+            };
+            let display = DisplayContext::hand(first_person, hands.main_hand_right == main);
+            let context = ItemContext::new(display, Some(holder));
+            self.held_item(hands.stacks[hand].as_ref()?, &context, hands.team_color)
+        })
+    }
+
+    /// A stack to draw in `context`, its mesh loaded, or none for a stack
+    /// that draws nothing; `team_color` is its holder's, for `team` tints.
+    fn held_item(
+        &mut self,
+        stack: &pomme_item::ItemStackData,
+        context: &ItemContext,
+        team_color: Option<u32>,
+    ) -> Option<pipelines::held_item::HeldItemInfo> {
+        let resolved = self.render_assets.resolve_item(stack, context)?;
+        let model = resolved.model;
+        let item_tints = self
+            .render_assets
+            .item_tint_palette(&model, Some(stack), team_color);
+        let has_3d_model = self.ensure_item_mesh(&model).is_block_model;
+        Some(pipelines::held_item::HeldItemInfo {
+            display: resolved.display,
+            model,
+            item_tints,
+            has_3d_model,
+            charged_crossbow: crate::player::interaction::is_charged_crossbow(stack),
+            shield: stack.kind == pomme_registry::builtin::ItemKind::Shield,
+        })
+    }
+
+    /// `item_entities` plus the items `entities` hold (vanilla
+    /// `ItemInHandLayer`) and their block layers, which draw with them.
+    // TODO: the holder's team colour for `team` tints.
+    fn with_mob_layers<'a>(
+        &mut self,
+        block_render: BlockRenderView<'_>,
+        item_entities: &'a [pipelines::item_entity::ItemRenderInfo],
+        entities: &[EntityRenderInfo],
+    ) -> std::borrow::Cow<'a, [pipelines::item_entity::ItemRenderInfo]> {
+        let anchor = self.camera_anchor();
+        let mut items = std::borrow::Cow::Borrowed(item_entities);
+        for info in entities {
+            let Some(block) = info
+                .layer_block
+                .and_then(|state| self.block_model(block_render, state))
+            else {
+                continue;
+            };
+            let (poses, overlay) = self.entity_renderer.block_layer_poses(info, anchor);
+            for pose in poses {
+                items
+                    .to_mut()
+                    .push(block.submit(pose, info.light, overlay, info.outline_color));
+            }
+        }
+        let holders = entities
+            .iter()
+            .filter(|info| info.held_items.iter().any(Option::is_some));
+        for info in holders {
+            let Some(hands) = self.entity_renderer.hand_poses(info, anchor) else {
+                continue;
+            };
+            for (arm, held) in info.held_items.iter().enumerate() {
+                let Some(stack) = held else {
+                    continue;
+                };
+                let Some(item) = self.held_item(stack, &third_person_context(arm == 0), None)
+                else {
+                    continue;
+                };
+                let display = self
+                    .held_item_pipeline
+                    .third_person_display(&item, arm == 0);
+                items.to_mut().push(pipelines::item_entity::ItemRenderInfo {
+                    item_name: item.model.into(),
+                    outline_color: info.outline_color,
+                    tints: item.item_tints.into(),
+                    model_matrix: hands[arm] * display.to_matrix(),
+                    light: info.light,
+                    overlay: pipelines::entity_renderer::NO_OVERLAY,
+                });
+            }
+        }
+        items
+    }
+
     /// Menu text width in the SGA (`minecraft:alt`) glyphs.
     pub fn menu_text_width_sga(&self, text: &str, scale: f32) -> f32 {
         self.menu_pipeline.geometry.mc_text_width_sga(text, scale)
@@ -1971,9 +2484,125 @@ impl Renderer {
         self.menu_pipeline.geometry.spans_width(spans, scale)
     }
 
+    /// The custom geometry the next world frame draws, and its
+    /// `Globals.GameTime`.
+    pub fn set_custom_geometry(
+        &mut self,
+        quads: Vec<pipelines::custom_geometry::CustomQuad>,
+        game_time: f32,
+    ) {
+        self.custom_quads = (quads, game_time);
+    }
+
+    /// Hands the next world frame its text displays.
+    pub fn set_text_displays(
+        &mut self,
+        displays: Vec<pipelines::text_display::TextDisplayRenderInfo>,
+    ) {
+        self.text_displays = displays;
+    }
+
+    pub fn has_custom_texture(&self, texture: &pipelines::custom_geometry::CustomTexture) -> bool {
+        self.custom_geometry_pipeline.has_texture(texture)
+    }
+
+    /// `stack`'s mesh key, tints and display transform in `context`; none
+    /// when it draws nothing.
+    pub fn item_context_draw(
+        &mut self,
+        stack: &pomme_item::ItemStackData,
+        context: DisplayContext,
+    ) -> Option<(std::sync::Arc<str>, std::sync::Arc<[u32]>, glam::Mat4)> {
+        let item = self.held_item(stack, &ItemContext::new(context, None), None)?;
+        let display = self.held_item_pipeline.context_display(&item, context);
+        Some((
+            item.model.into(),
+            item.item_tints.into(),
+            display.to_matrix(),
+        ))
+    }
+
     /// Local item-mesh classification and bounds used by dropped-item layout.
     pub fn item_mesh_info(&self, name: &str) -> Option<pipelines::item_entity::ItemMeshInfo> {
         self.item_entity_pipeline.mesh_info(name)
+    }
+
+    /// `BlockModelResolver.update`: `state`'s model as an entity draws it,
+    /// picked as from seed 42, or its `BuiltInBlockModels` one; `None` for a
+    /// state without one.
+    // TODO: the other built-in models: the trapped, ender and copper chests,
+    // a double chest's halves, shulker boxes, beds, banners, signs, heads,
+    // conduits and decorated pots draw nothing.
+    pub fn block_model(
+        &mut self,
+        view: BlockRenderView<'_>,
+        state: pomme_block::BlockState,
+    ) -> Option<pipelines::item_entity::BlockModel> {
+        let table = view.block_state_table();
+        let data = table.block_state_data(state);
+        if data.id() == "chest" && data.properties().get("type") == Some("single") {
+            let y_rot = pipelines::block_entity::yaw_for_block(
+                pomme_registry::builtin::BlockEntityKind::Chest,
+                data.properties(),
+            );
+            return Some(self.chest_model(y_rot));
+        }
+        let mesh: Arc<str> = format!("block_state/{}/{}", table.version(), state.id()).into();
+        let seed = crate::world::block::render_assets::ModelSeed::Fixed(42);
+        let quads = view.model_quads(state, seed)?;
+        self.item_entity_pipeline.ensure_quads_mesh(
+            &self.ctx.device,
+            &mesh,
+            quads.iter().copied(),
+            &self.atlas.uv_map,
+        );
+        let tints = view.display_tints(state, &quads).into();
+        let emitted = if data.render().emissive_rendering {
+            LightLevels::FULL_BRIGHT
+        } else {
+            LightLevels::new(0, data.light_props().emission)
+        };
+        Some(pipelines::item_entity::BlockModel {
+            mesh,
+            emitted,
+            tints,
+            transform: Mat4::IDENTITY,
+        })
+    }
+
+    /// `BuiltInBlockModels.createChest` for a single chest facing `y_rot`:
+    /// the chest item's mesh (`ChestSpecialRenderer`, latch to the south),
+    /// turned by `ChestRenderer.modelTransformation`.
+    fn chest_model(&mut self, y_rot: f32) -> pipelines::item_entity::BlockModel {
+        self.ensure_item_mesh(CHEST_MESH);
+        let center = Vec3::new(0.5, 0.0, 0.5);
+        pipelines::item_entity::BlockModel {
+            mesh: CHEST_MESH.into(),
+            emitted: LightLevels::new(0, 0),
+            tints: Arc::from([]),
+            transform: Mat4::from_translation(center)
+                * Mat4::from_rotation_y((-y_rot).to_radians())
+                * Mat4::from_translation(-center),
+        }
+    }
+
+    /// `BlockModelResolver.updateForItemFrame`: the frame's model, from its
+    /// fake block state's `map=false` variant.
+    // TODO: `map=true` once the client keeps maps.
+    pub fn item_frame_model(&mut self, glow: bool) -> pipelines::item_entity::BlockModel {
+        let mesh = crate::world::block::model::item_frame_model_key(glow);
+        self.ensure_item_mesh(mesh);
+        pipelines::item_entity::BlockModel {
+            mesh: mesh.into(),
+            emitted: LightLevels::new(0, 0),
+            tints: Arc::from([]),
+            transform: Mat4::IDENTITY,
+        }
+    }
+
+    /// The server's banner patterns, which banner items name by protocol id.
+    pub fn set_banner_assets(&mut self, assets: Vec<Identifier>) {
+        self.render_assets.set_banner_assets(assets);
     }
 
     pub fn ensure_item_mesh(&mut self, name: &str) -> pipelines::item_entity::ItemMeshInfo {
@@ -1984,7 +2613,7 @@ impl Renderer {
             self.item_entity_pipeline.ensure_mesh(
                 &self.ctx.device,
                 name,
-                model,
+                &model,
                 &self.atlas.uv_map,
             );
             true
@@ -1997,8 +2626,8 @@ impl Renderer {
             );
             false
         };
-        // Read back the real bounds; fall back to full-cube / flat defaults if the
-        // mesh baked empty (missing asset) — nothing renders for it anyway.
+        // Read back the real bounds; fall back to full-cube / flat defaults if
+        // the mesh baked empty (missing asset) — nothing renders for it anyway.
         self.item_entity_pipeline
             .mesh_info(name)
             .unwrap_or(pipelines::item_entity::ItemMeshInfo {
@@ -2042,10 +2671,13 @@ impl Renderer {
             .map(|timer| timer.read(&self.ctx.device, frame))
             .unwrap_or_default();
 
-        // Fence signalled: reclaim chunk slices the GPU is now provably done with,
-        // and read back any screenshot copy recorded for this frame index.
+        // Fence signalled: reclaim chunk slices the GPU is now provably done
+        // with, and read back any screenshot copy recorded for this frame
+        // index.
         self.chunk_buffers.begin_frame(&self.ctx.device);
-        self.distant_buffers.begin_frame(&self.ctx.device, frame);
+        if let Some(distant) = &mut self.distant {
+            distant.buffers.begin_frame(&self.ctx.device, frame);
+        }
         self.screenshot.collect_ready(frame, &self.ctx.device);
 
         let t_acquire = std::time::Instant::now();
@@ -2071,7 +2703,9 @@ impl Renderer {
             let (fog_distance, haze_scale) = self.distant_fog(render_distance, distant_terrain);
             let uniform =
                 CameraUniform::new(&self.camera, sky, fog_distance, eyes_in_water, haze_scale);
-            self.distant_pipeline.update_camera(frame, &uniform);
+            if let Some(distant) = &mut self.distant {
+                distant.pipeline.update_camera(frame, &uniform);
+            }
             self.chunk_pipeline.update_camera(frame, &uniform);
             self.block_overlay_pipeline.update_camera(frame, &uniform);
             self.block_outline_pipeline.update_camera(frame, &uniform);
@@ -2081,7 +2715,10 @@ impl Renderer {
             self.chunk_border_pipeline.update_camera(frame, &uniform);
             self.item_entity_pipeline.update_camera(frame, &uniform);
             self.weather_pipeline.update_camera(frame, &uniform);
+            self.world_border_pipeline.update_camera(frame, &uniform);
+            self.custom_geometry_pipeline.update_camera(frame, &uniform);
             self.particle_pipeline.update_camera(frame, &uniform);
+            self.world_text_pipeline.update_camera(frame, &uniform);
             self.cloud_pipeline.update_camera(frame, &uniform);
         }
 
@@ -2094,8 +2731,10 @@ impl Renderer {
             timer.begin_frame(&encoder, frame);
         }
         self.atlas.record_animation_upload(&encoder, frame);
-        self.distant_buffers.record_model_upload(&encoder, frame);
-        self.distant_buffers.record_uploads(&encoder, frame);
+        if let Some(distant) = &mut self.distant {
+            distant.buffers.record_model_upload(&encoder, frame);
+            distant.buffers.record_uploads(&encoder, frame);
+        }
         self.lightmap.record(&self.ctx.device, &encoder);
         self.gpu_stamp(&encoder, frame, "uploads");
 
@@ -2103,8 +2742,9 @@ impl Renderer {
 
         if matches!(&mode, RenderMode::World { .. }) {
             let frustum = self.camera.frustum_planes();
-            // The eye (including the third-person offset) is the origin the chunk
-            // vertex shader renders relative to, so the cull must use it too.
+            // The eye (including the third-person offset) is the origin the
+            // chunk vertex shader renders relative to, so the cull must use it
+            // too.
             self.chunk_buffers.dispatch_cull(
                 &encoder,
                 frame,
@@ -2127,7 +2767,7 @@ impl Renderer {
             RenderMode::World { overlay, .. } => overlay.as_mut_slice(),
             RenderMode::MainMenu { elements, .. } => elements.as_mut_slice(),
         };
-        let mut unique_items: HashMap<String, (String, Vec<u32>)> = HashMap::new();
+        let mut unique_items: HashMap<String, pipelines::menu_overlay::ItemIcon> = HashMap::new();
         let mut add_item = |name: &str, tints: &[u32]| {
             unique_items
                 .entry(pipelines::menu_overlay::item_icon_atlas_key(name, tints))
@@ -2138,44 +2778,65 @@ impl Renderer {
                 MenuElement::ItemIcon {
                     item_name,
                     item_stack,
-                    use_player_team,
+                    owner,
                     item_tints,
                     ..
                 } => {
-                    let owner_team_color = if *use_player_team {
-                        player_team_color
-                    } else {
-                        None
+                    let owner_team_color = owner.and(player_team_color);
+                    let Some(model) = self.render_assets.model_key(
+                        item_name,
+                        item_stack.as_ref(),
+                        &ItemContext::new(DisplayContext::Gui, *owner),
+                    ) else {
+                        item_name.clear();
+                        continue;
                     };
-                    if let Some(stack) = item_stack {
-                        *item_name = self.render_assets.stack_model_key(item_name, stack);
-                    }
+                    *item_name = model;
                     *item_tints = self.render_assets.item_tint_palette(
                         item_name,
                         item_stack.as_ref(),
                         owner_team_color,
                     );
+                    // A profiled player head bakes with the first of its skins
+                    // that has arrived.
+                    if let Some(profile) = item_stack
+                        .as_ref()
+                        .and_then(crate::ui::common::HeadProfile::of_stack)
+                        && let Some(key) = profile
+                            .skin_keys()
+                            .find(|key| self.gui_item_pipeline.has_head_skin(key))
+                    {
+                        *item_name = format!("{HEAD_SKIN_ITEM_PREFIX}{key}");
+                    }
                     add_item(item_name, item_tints);
                 }
                 // Vanilla `ClientBundleTooltip` draws its contents with the
                 // player as owner.
                 MenuElement::BundleTooltip {
-                    items, item_tints, ..
+                    items, item_icons, ..
                 } => {
-                    *item_tints = items
+                    *item_icons = items
                         .iter()
                         .map(|item| {
-                            let azalea_inventory::ItemStack::Present(data) = item else {
-                                return Vec::new();
+                            let pomme_item::ItemStack::Present(data) = item else {
+                                return (String::new(), Vec::new());
                             };
-                            let name = crate::player::inventory::item_resource_name(data.kind);
+                            let Some(model) = self.render_assets.stack_model_key(
+                                data,
+                                &ItemContext::new(
+                                    DisplayContext::Gui,
+                                    Some(ItemHolder::RIGHT_HANDED),
+                                ),
+                            ) else {
+                                return (String::new(), Vec::new());
+                            };
                             let tints = self.render_assets.item_tint_palette(
-                                &name,
+                                &model,
                                 Some(data),
                                 player_team_color,
                             );
-                            add_item(&name, &tints);
-                            tints
+                            add_item(&model, &tints);
+                            (model, tints)
                         })
                         .collect();
                 }
@@ -2225,11 +2886,20 @@ impl Renderer {
             if let Some((slot, state)) = self.gui_item_atlas.get_or_allocate(key, discard) {
                 item_atlas_uvs.insert(key.clone(), self.gui_item_atlas.slot_uv(&slot));
                 if !matches!(state, pipelines::gui_item_atlas::SlotState::Ready) {
+                    if !name.starts_with(HEAD_SKIN_ITEM_PREFIX) {
+                        self.ensure_item_mesh(name);
+                    }
                     bake_list.push(BakeJob {
                         slot,
                         name: name.clone(),
                         item_tints: item_tints.clone(),
-                        display: self.render_assets.get_item_gui_transform(name),
+                        display: self.render_assets.get_item_gui_transform(
+                            if name.starts_with(HEAD_SKIN_ITEM_PREFIX) {
+                                "player_head"
+                            } else {
+                                name
+                            },
+                        ),
                         needs_clear: matches!(state, pipelines::gui_item_atlas::SlotState::Stale),
                     });
                 }
@@ -2253,25 +2923,96 @@ impl Renderer {
                 }
                 bake.set_scissor_rect(self.gui_item_atlas.scissor_rect(&job.slot));
                 let (sx, sy) = self.gui_item_atlas.slot_origin_pixels(&job.slot);
-                self.gui_item_pipeline.bake_to_slot(
-                    &bake,
-                    frame,
-                    &self.item_entity_pipeline,
-                    sx,
-                    sy,
-                    self.gui_item_atlas.slot_px(),
-                    &job.name,
-                    job.display,
-                    &job.item_tints,
-                );
+                if let Some(key) = job.name.strip_prefix(HEAD_SKIN_ITEM_PREFIX) {
+                    self.gui_item_pipeline.bake_head_to_slot(
+                        &bake,
+                        frame,
+                        &self.item_entity_pipeline,
+                        sx,
+                        sy,
+                        self.gui_item_atlas.slot_px(),
+                        key,
+                        job.display,
+                    );
+                } else {
+                    self.gui_item_pipeline.bake_to_slot(
+                        &bake,
+                        frame,
+                        &self.item_entity_pipeline,
+                        sx,
+                        sy,
+                        self.gui_item_atlas.slot_px(),
+                        &job.name,
+                        job.display,
+                        &job.item_tints,
+                    );
+                }
             }
             self.gui_item_atlas.end_bake_pass(&encoder, bake);
         }
 
         let frame_start = std::time::Instant::now();
-        if let RenderMode::World { particles, .. } = &mode {
+        if let RenderMode::World {
+            particles,
+            nameplates,
+            signs,
+            ..
+        } = &mode
+        {
             self.particle_pipeline
                 .prepare(frame, &self.camera, particles);
+            let camera = (self.camera_render_position() - self.camera.anchor()).as_vec3();
+            let (custom, game_time) = std::mem::take(&mut self.custom_quads);
+            self.custom_geometry_pipeline.prepare(
+                &self.ctx.device,
+                frame,
+                camera,
+                &custom,
+                game_time,
+            );
+            let mut text = WorldTextVertices::default();
+            if let Some(glyph_map) = self.menu_pipeline.mc_glyph_map() {
+                let anchor = self.camera.anchor();
+                pipelines::nameplate::push_nameplates(
+                    &mut text,
+                    &self.camera,
+                    self.camera_render_position(),
+                    anchor,
+                    glyph_map,
+                    nameplates,
+                );
+                pipelines::sign_text::push_signs(&mut text, anchor, glyph_map, signs);
+                pipelines::text_display::push_text_displays(
+                    &mut text,
+                    camera,
+                    glyph_map,
+                    &std::mem::take(&mut self.text_displays),
+                );
+            }
+            self.world_text_pipeline.prepare(frame, text);
+        }
+        let menu_elements: &[MenuElement] = match &mode {
+            RenderMode::World { overlay, .. } => overlay,
+            RenderMode::MainMenu { elements, .. } => elements,
+        };
+        let PreparedMenu {
+            portal,
+            water,
+            fire,
+            pre_blur,
+            below,
+            above,
+        } = PreparedMenu::new(&mut self.menu_pipeline, menu_elements, &item_atlas_uvs);
+        if self
+            .menu_pipeline
+            .flush_glyph_uploads(&self.ctx.device, &encoder, frame)
+        {
+            self.world_text_pipeline.rebind_font(
+                &self.ctx.device,
+                self.menu_pipeline.mc_font_texture(),
+                self.menu_pipeline.mc_font_color_texture(),
+                self.menu_pipeline.mc_font_sampler(),
+            );
         }
         let pack_drawn = self.render_pack_world(&encoder, frame, &mode);
 
@@ -2292,10 +3033,12 @@ impl Renderer {
         match &mode {
             RenderMode::World {
                 block_render,
-                overlay,
+                overlay: _,
                 swing_progress,
                 use_anim,
                 held_items,
+                preview_items,
+                hands_held,
                 main_hand_right,
                 hand_light,
                 shown_hands,
@@ -2311,12 +3054,16 @@ impl Renderer {
                 item_entities,
                 block_entities,
                 particles: _,
+                nameplates: _,
+                signs: _,
                 weather,
+                world_border,
                 cloud_mode,
                 render_distance,
                 distant_terrain,
                 player_preview,
                 book_preview,
+                entity_preview,
                 eyes_in_water,
             } => {
                 let cull_ms = if pack_drawn {
@@ -2327,9 +3074,10 @@ impl Renderer {
                     }
                     0.0
                 } else {
-                    // Vanilla water fog hides the sky dome and clouds; the framebuffer
-                    // is cleared to the water fog color, so skipping them tints the view
-                    // when looking up out of geometry.
+                    // Vanilla water fog hides the sky dome and clouds; the
+                    // framebuffer is cleared to the water fog color, so
+                    // skipping them tints the view when looking up out of
+                    // geometry.
                     let (fog_distance, _) = self.distant_fog(*render_distance, *distant_terrain);
                     if !*eyes_in_water {
                         self.sky_pipeline.update_and_draw(
@@ -2342,44 +3090,45 @@ impl Renderer {
                     }
                     self.gpu_stamp(&encoder, frame, "sky");
                     let t_cull = std::time::Instant::now();
-                    // A pack that failed to build leaves its vertex format until
-                    // the next frame remeshes; skip those.
+                    // A pack that failed to build leaves its vertex format
+                    // until the next frame remeshes; skip those.
                     let vanilla_terrain = self.chunk_buffers.format() == TerrainFormat::Vanilla;
                     if vanilla_terrain {
-                        // Solid (no discard) first so it lays down depth and early-Z
-                        // lets the front-to-back order reject occluded fragments;
-                        // cutout after.
+                        // Solid (no discard) first so it lays down depth and
+                        // early-Z lets the front-to-back order reject occluded
+                        // fragments; cutout after.
                         self.moving_block_buffers
                             .upload(&self.ctx.device, frame, moving_blocks);
                         self.chunk_pipeline.bind(&mut pass, frame, false);
                         self.chunk_buffers
                             .draw_indirect(&pass, frame, Layer::Solid, View::Camera);
-                        self.moving_block_buffers.draw(&pass, frame, false);
+                        self.moving_block_buffers.draw(&pass, frame, Layer::Solid);
                         self.chunk_pipeline.bind(&mut pass, frame, true);
                         self.chunk_buffers
                             .draw_indirect(&pass, frame, Layer::Cutout, View::Camera);
-                        self.moving_block_buffers.draw(&pass, frame, true);
+                        self.moving_block_buffers.draw(&pass, frame, Layer::Cutout);
                     }
                     let cull_ms = t_cull.elapsed().as_secs_f32() * 1000.0;
                     self.gpu_stamp(&encoder, frame, "terrain");
 
                     let eye = self.camera_render_position();
-                    let distant = self.distant_draws(*distant_terrain);
-                    if distant {
-                        self.distant_buffers.update_roots(eye);
+                    let draws = self.distant_draws(*distant_terrain);
+                    let mut distant = self.distant.as_mut().filter(|_| draws);
+                    if let Some(distant) = &mut distant {
+                        distant.buffers.update_roots(eye);
                     }
                     // Distant terrain draws after the chunks' solid and cutout
                     // passes: bounded by their depth, into its own image, then
                     // laid into the frame. Nothing to traverse means nothing
                     // to draw or request.
-                    if distant && self.distant_buffers.top_count() > 0 {
+                    if let Some(distant) = distant.filter(|d| d.buffers.top_count() > 0) {
                         let extent = self.swapchain.extent;
                         pass.end();
-                        self.distant_pipeline.render(
+                        distant.pipeline.render(
                             &self.ctx.device,
                             &encoder,
                             frame,
-                            &mut self.distant_buffers,
+                            &mut distant.buffers,
                             &self.camera,
                             eye,
                             *render_distance,
@@ -2395,7 +3144,7 @@ impl Renderer {
                                 rhi::LoadOp::Load,
                             ),
                         );
-                        self.distant_pipeline.composite(
+                        distant.pipeline.composite(
                             &mut pass,
                             frame,
                             &self.camera,
@@ -2408,17 +3157,6 @@ impl Renderer {
 
                     let anchor = self.camera.anchor();
 
-                    if let Some((block_pos, stage, state)) = destroy_info {
-                        self.block_overlay_pipeline.draw(
-                            &mut pass,
-                            frame,
-                            *block_render,
-                            *state,
-                            block_pos,
-                            anchor,
-                            *stage,
-                        );
-                    }
                     let ent_frustum = self.camera.frustum_planes();
                     let ent_cull_dist = entity_cull_distance(*render_distance);
 
@@ -2433,7 +3171,7 @@ impl Renderer {
                         anchor,
                         eye,
                         ent_cull_dist,
-                        None,
+                        DrawTarget::Camera,
                     );
 
                     self.block_entity_pipeline.draw(
@@ -2443,6 +3181,27 @@ impl Renderer {
                         block_entities.camera(),
                     );
 
+                    if let Some((block_pos, stage, state)) = destroy_info {
+                        let block_entity = block_entities
+                            .camera()
+                            .iter()
+                            .find(|info| info.pos == *block_pos);
+                        let block_entity_vertices = block_entity
+                            .map(|info| pipelines::block_entity::crumbling(info, anchor))
+                            .unwrap_or_default();
+                        self.block_overlay_pipeline.draw(
+                            &mut pass,
+                            frame,
+                            *block_render,
+                            *state,
+                            block_pos,
+                            anchor,
+                            *stage,
+                            block_entity_vertices,
+                            block_entity.is_some_and(pipelines::block_entity::cracks_block_model),
+                        );
+                    }
+
                     self.item_entity_pipeline.draw(
                         &self.ctx.device,
                         &mut pass,
@@ -2450,11 +3209,13 @@ impl Renderer {
                         item_entities,
                     );
 
-                    // Break particles draw after entities but before translucent
-                    // water: they write depth, and pomme's water doesn't, so this
-                    // lets water blend over particles behind it (vanilla draws
-                    // particles after all translucents into a depth-sharing
-                    // target).
+                    self.custom_geometry_pipeline.draw(&mut pass, frame);
+
+                    // Break particles draw after entities but before
+                    // translucent water: they write depth, and pomme's water
+                    // doesn't, so this lets water blend over particles behind
+                    // it (vanilla draws particles after all translucents into a
+                    // depth-sharing target).
                     self.particle_pipeline.draw(&mut pass, frame);
 
                     // After entities, block entities and particles, as
@@ -2468,18 +3229,29 @@ impl Renderer {
 
                     self.gpu_stamp(&encoder, frame, "entities");
 
-                    // Translucent water draws after opaque terrain and entities so it
-                    // blends over them; depth-tested (occluded by geometry in front)
-                    // but doesn't write depth.
-                    if vanilla_terrain {
-                        self.chunk_pipeline.bind_water(&mut pass, frame);
-                        self.chunk_buffers
-                            .draw_indirect(&pass, frame, Layer::Water, View::Camera);
-                    }
-                    self.gpu_stamp(&encoder, frame, "water");
+                    self.entity_renderer.draw_water_masks(&mut pass, frame);
 
-                    // Clouds draw after opaque world geometry (so terrain occludes
-                    // them) and before weather, depth-tested against the scene.
+                    // Translucent terrain draws after opaque terrain and
+                    // entities so it blends over them; depth-tested (occluded
+                    // by geometry in front) but doesn't write depth.
+                    // TODO: vanilla writes depth here and sorts its translucent
+                    // quads back to front.
+                    if vanilla_terrain {
+                        self.chunk_pipeline.bind_translucent(&mut pass, frame);
+                        self.chunk_buffers.draw_indirect(
+                            &pass,
+                            frame,
+                            Layer::Translucent,
+                            View::Camera,
+                        );
+                        self.moving_block_buffers
+                            .draw(&pass, frame, Layer::Translucent);
+                    }
+                    self.gpu_stamp(&encoder, frame, "translucent");
+
+                    // Clouds draw after opaque world geometry (so terrain
+                    // occludes them) and before weather, depth-tested against
+                    // the scene.
                     if !*eyes_in_water {
                         self.cloud_pipeline.update_and_draw(
                             &mut pass,
@@ -2490,8 +3262,9 @@ impl Renderer {
                         );
                     }
 
-                    // Weather draws after opaque world geometry (depth-tested against
-                    // terrain) but before the depth clear for the hand pass.
+                    // Weather draws after opaque world geometry (depth-tested
+                    // against terrain) but before the depth clear for the hand
+                    // pass.
                     self.weather_pipeline.update_and_draw(
                         &mut pass,
                         frame,
@@ -2503,18 +3276,28 @@ impl Renderer {
                     if *show_chunk_borders {
                         self.chunk_border_pipeline.draw(&mut pass, frame);
                     }
+                    self.world_text_pipeline.draw(&mut pass, frame);
+                    // Last in the pass, as in vanilla: the walls write depth,
+                    // which would cut off anything drawn behind them after.
+                    self.world_border_pipeline.update_and_draw(
+                        &mut pass,
+                        frame,
+                        &self.camera,
+                        world_border,
+                        *render_distance as f32 * 16.0,
+                    );
                     self.gpu_stamp(&encoder, frame, "clouds");
                     cull_ms
                 };
 
                 pass.clear_depth(scissor);
 
+                let aspect = sw / sh.max(1.0);
+                let hud_fov = self.camera.hud_fov_radians();
                 if *render_first_person_hand
                     && self.camera.mode == camera::CameraMode::FirstPerson
                     && self.camera.top_down().is_none()
                 {
-                    let aspect = sw / sh.max(1.0);
-                    let hud_fov = self.camera.hud_fov_radians();
                     // Vanilla applies bobHurt (death + hurt) and bobView to the
                     // first-person arm/item pose stack as well as the world.
                     let view_effect = self.camera.view_effect_matrix();
@@ -2526,7 +3309,7 @@ impl Renderer {
                     // TODO: map (`renderOneHandedMap`/`renderTwoHandedMap`)
                     // and the crossbow loading pose, once crossbow use is
                     // tracked.
-                    if shown_hands.main && held_items[0].is_none() {
+                    if shown_hands.main && !hands_held[0] {
                         self.hand_pipeline.update_and_draw(
                             &mut pass,
                             frame,
@@ -2534,6 +3317,14 @@ impl Renderer {
                             hud_fov,
                             swing_progress[0],
                             *main_hand_right,
+                            // `FirstPersonHandsAndItemsRenderer`: the sleeve of
+                            // the arm drawn.
+                            if *main_hand_right {
+                                PlayerModelPart::RightSleeve
+                            } else {
+                                PlayerModelPart::LeftSleeve
+                            }
+                            .shown_in(self.skin_parts),
                             view_effect,
                             hand_pose,
                             *hand_light,
@@ -2570,6 +3361,20 @@ impl Renderer {
                     }
                 }
 
+                let vbase = self.menu_pipeline.draw_prepared(
+                    &self.ctx.device,
+                    &mut pass,
+                    frame,
+                    sw,
+                    sh,
+                    water,
+                    0,
+                );
+                if fire {
+                    self.fire_overlay_pipeline
+                        .draw(&mut pass, &self.atlas, aspect, hud_fov);
+                }
+
                 self.gpu_stamp(&encoder, frame, "hand");
 
                 // Vanilla blits the outline after the hand, before the GUI.
@@ -2598,23 +3403,19 @@ impl Renderer {
 
                 self.gpu_stamp(&encoder, frame, "post");
 
-                let (blurred_pass, vbase, overlay) = self.draw_until_blur(
-                    &encoder,
-                    image_index,
-                    frame,
-                    pass,
-                    overlay,
-                    &item_atlas_uvs,
-                );
+                if portal {
+                    self.custom_geometry_pipeline.draw_screen_portal(&mut pass);
+                }
+                let (blurred_pass, vbase) =
+                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur, vbase);
                 pass = blurred_pass;
-                self.menu_pipeline.draw_from(
+                let vbase = self.menu_pipeline.draw_prepared(
                     &self.ctx.device,
                     &mut pass,
                     frame,
                     sw,
                     sh,
-                    overlay,
-                    &item_atlas_uvs,
+                    below,
                     vbase,
                 );
 
@@ -2625,14 +3426,45 @@ impl Renderer {
                 {
                     pass.clear_depth(rect);
                     pass.set_scissor_rect(rect);
-                    self.skin_preview.draw_in_box(
+                    // Hands are main then off; arms are right then left.
+                    let arm_hand = |arm: usize| usize::from(*main_hand_right != (arm == 0));
+                    let arm_poses = [0, 1].map(|arm| {
+                        let hand = arm_hand(arm);
+                        HumanoidArmPose::for_hand(
+                            hands_held[hand],
+                            matches!(use_anim[hand], Some(UseAnim::Block)),
+                        )
+                    });
+                    let preview = self.skin_preview.draw_in_box(
                         &mut pass,
                         frame,
                         p,
                         sw,
                         sh,
                         &self.entity_renderer,
+                        arm_poses,
                     );
+                    let hands: Vec<_> = (0..2)
+                        .filter_map(|arm| {
+                            let hand = arm_hand(arm);
+                            Some(PreviewHand {
+                                item: preview_items.as_ref()?[hand].as_ref()?,
+                                right_arm: arm == 0,
+                                hand: preview.hands[arm],
+                            })
+                        })
+                        .collect();
+                    if !hands.is_empty() {
+                        self.held_item_pipeline.draw_preview(
+                            &self.ctx.device,
+                            &mut pass,
+                            frame,
+                            preview.view_proj,
+                            preview.normal_basis,
+                            &hands,
+                            &self.item_entity_pipeline,
+                        );
+                    }
                     pass.set_scissor_rect(scissor);
                 }
 
@@ -2645,12 +3477,59 @@ impl Renderer {
                     pass.set_scissor_rect(scissor);
                 }
 
+                if let Some(draw) = entity_preview
+                    && let Some(rect) = preview_box_rect(draw.preview.rect, self.swapchain.extent)
+                {
+                    pass.clear_depth(rect);
+                    pass.set_scissor_rect(rect);
+                    let view_proj = gui_view_proj(sw, sh);
+                    self.entity_renderer.draw_in_gui(
+                        &mut pass,
+                        frame,
+                        &draw.preview.info,
+                        view_proj,
+                    );
+                    let hands: Vec<_> = draw
+                        .hands
+                        .iter()
+                        .map(|(item, right_arm, hand)| PreviewHand {
+                            item,
+                            right_arm: *right_arm,
+                            hand: *hand,
+                        })
+                        .collect();
+                    if !hands.is_empty() {
+                        // Already in the box's view space, where its items
+                        // are lit.
+                        self.held_item_pipeline.draw_preview(
+                            &self.ctx.device,
+                            &mut pass,
+                            frame,
+                            view_proj,
+                            glam::Mat3::IDENTITY,
+                            &hands,
+                            &self.item_entity_pipeline,
+                        );
+                    }
+                    pass.set_scissor_rect(scissor);
+                }
+
+                self.menu_pipeline.draw_prepared(
+                    &self.ctx.device,
+                    &mut pass,
+                    frame,
+                    sw,
+                    sh,
+                    above,
+                    vbase,
+                );
+
                 self.last_timings.cull_ms = cull_ms;
                 self.last_timings.frame_ms = frame_start.elapsed().as_secs_f32() * 1000.0;
             }
             RenderMode::MainMenu {
                 scroll,
-                elements,
+                elements: _,
                 cursor,
                 skin,
             } => {
@@ -2658,14 +3537,8 @@ impl Renderer {
                 self.panorama_pipeline
                     .draw(&mut pass, frame, *scroll, aspect, 0.0);
 
-                let (blurred_pass, vbase, fg) = self.draw_until_blur(
-                    &encoder,
-                    image_index,
-                    frame,
-                    pass,
-                    elements,
-                    &item_atlas_uvs,
-                );
+                let (blurred_pass, vbase) =
+                    self.draw_until_blur(&encoder, image_index, frame, pass, pre_blur, 0);
                 pass = blurred_pass;
 
                 if let Some(skin) = *skin {
@@ -2675,14 +3548,22 @@ impl Renderer {
                     );
                 }
 
-                self.menu_pipeline.draw_from(
+                let vbase = self.menu_pipeline.draw_prepared(
                     &self.ctx.device,
                     &mut pass,
                     frame,
                     sw,
                     sh,
-                    fg,
-                    &item_atlas_uvs,
+                    below,
+                    vbase,
+                );
+                self.menu_pipeline.draw_prepared(
+                    &self.ctx.device,
+                    &mut pass,
+                    frame,
+                    sw,
+                    sh,
+                    above,
                     vbase,
                 );
             }
@@ -2708,6 +3589,7 @@ impl Renderer {
         let presented =
             self.frames
                 .submit_and_present(encoder, &self.ctx, &self.swapchain, image_index)?;
+        self.item_entity_pipeline.trim_variants(&self.ctx.device);
         if let Some(timer) = &mut self.gpu_timer {
             timer.submitted(frame);
         }
@@ -2742,9 +3624,20 @@ fn warm_item_meshes(
     uv_map: &chunk::atlas::AtlasUVMap,
     render_assets: &BlockRenderAssets,
 ) {
-    for name in render_assets.item_names() {
+    if let Some(model) = render_assets.get_item_model("player_head") {
+        item_entity_pipeline.ensure_skin_mesh(
+            device,
+            pipelines::gui_item::PLAYER_HEAD_SKIN_MESH,
+            &model,
+        );
+    }
+    // A pack's own namespaces build on first draw.
+    for name in render_assets
+        .item_names()
+        .filter(|name| !name.contains(':'))
+    {
         if let Some(model) = render_assets.get_item_model(name) {
-            item_entity_pipeline.ensure_mesh(device, name, model, uv_map);
+            item_entity_pipeline.ensure_mesh(device, name, &model, uv_map);
         } else {
             item_entity_pipeline.ensure_flat_mesh(
                 device,
@@ -2756,309 +3649,9 @@ fn warm_item_meshes(
     }
 }
 
-/// Decoded skin ready for upload: always a 64x64 RGBA sheet (legacy 64x32
-/// skins are converted), plus the profile's arm model.
-pub(crate) struct SkinData {
-    pub pixels: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-    pub slim: bool,
-}
-
-pub(crate) async fn fetch_skin_texture_by_name(name: &str) -> Result<SkinData, String> {
-    #[derive(serde::Deserialize)]
-    struct NamedProfile {
-        id: String,
-    }
-
-    // The name goes in a path segment, so it is checked and encoded rather
-    // than pasted into the URL.
-    if !crate::player::valid_player_name(name) {
-        return Err(format!("invalid player name {name:?}"));
-    }
-    let mut url = reqwest::Url::parse("https://api.mojang.com/users/profiles/minecraft/")
-        .map_err(|e| e.to_string())?;
-    url.path_segments_mut()
-        .map_err(|()| "profile url cannot take a path".to_owned())?
-        .pop_if_empty()
-        .push(name);
-    let response = crate::net::http::get(url)
-        .await
-        .map_err(pomme_auth::error_chain)?;
-    if matches!(
-        response.status(),
-        reqwest::StatusCode::NO_CONTENT | reqwest::StatusCode::NOT_FOUND
-    ) {
-        return Err(format!("no profile for {name}"));
-    }
-    let profile: NamedProfile = response
-        .error_for_status()
-        .map_err(pomme_auth::error_chain)?
-        .json()
-        .await
-        .map_err(pomme_auth::error_chain)?;
-    fetch_skin_texture(&profile.id).await
-}
-
-pub(crate) async fn fetch_skin_texture(uuid: &str) -> Result<SkinData, String> {
-    #[derive(serde::Deserialize)]
-    struct SessionProfile {
-        properties: Vec<ProfileProperty>,
-    }
-    #[derive(serde::Deserialize)]
-    struct ProfileProperty {
-        name: Option<String>,
-        value: String,
-    }
-
-    let url = format!("https://sessionserver.mojang.com/session/minecraft/profile/{uuid}");
-    let response = crate::net::http::get(&url)
-        .await
-        .map_err(pomme_auth::error_chain)?;
-    if matches!(
-        response.status(),
-        reqwest::StatusCode::NO_CONTENT | reqwest::StatusCode::NOT_FOUND
-    ) {
-        return Err(format!("no profile for {uuid}"));
-    }
-    let profile: SessionProfile = response
-        .error_for_status()
-        .map_err(pomme_auth::error_chain)?
-        .json()
-        .await
-        .map_err(pomme_auth::error_chain)?;
-
-    let value = &profile
-        .properties
-        .iter()
-        .find(|p| p.name.as_deref() == Some("textures"))
-        // TODO: authlib reads only the `textures` property; drop this fallback.
-        .or_else(|| profile.properties.first())
-        .ok_or("No properties")?
-        .value;
-
-    fetch_skin_texture_from_profile_property(value).await
-}
-
-pub(crate) async fn fetch_skin_texture_from_profile_property(
-    value: &str,
-) -> Result<SkinData, String> {
-    let (skin_url, slim) = skin_url_from_texture_property(value)?;
-    let (pixels, width, height) = fetch_skin_image(&skin_url).await?;
-    Ok(SkinData {
-        pixels,
-        width,
-        height,
-        slim,
-    })
-}
-
-fn skin_url_from_texture_property(value: &str) -> Result<(String, bool), String> {
-    #[derive(serde::Deserialize)]
-    struct TexturesPayload {
-        textures: Textures,
-    }
-    struct Textures(Vec<(String, Texture)>);
-    #[derive(serde::Deserialize)]
-    struct Texture {
-        url: Option<String>,
-        metadata: Option<SkinMetadata>,
-    }
-    #[derive(serde::Deserialize)]
-    struct SkinMetadata {
-        model: Option<String>,
-    }
-
-    /// Gson's map adapter fails on a repeated key. Keys are authlib's texture
-    /// `Type`, so unknown names all collide as `null`.
-    impl<'de> serde::Deserialize<'de> for Textures {
-        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            struct Visitor;
-            impl<'de> serde::de::Visitor<'de> for Visitor {
-                type Value = Textures;
-
-                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                    f.write_str("a textures map")
-                }
-
-                fn visit_map<A: serde::de::MapAccess<'de>>(
-                    self,
-                    mut map: A,
-                ) -> Result<Textures, A::Error> {
-                    fn slot(key: &str) -> Option<&str> {
-                        matches!(key, "SKIN" | "CAPE" | "ELYTRA").then_some(key)
-                    }
-                    let mut entries: Vec<(String, Texture)> = Vec::new();
-                    while let Some((key, texture)) = map.next_entry::<String, Texture>()? {
-                        if entries.iter().any(|(k, _)| slot(k) == slot(&key)) {
-                            return Err(serde::de::Error::custom(format!("duplicate key: {key}")));
-                        }
-                        entries.push((key, texture));
-                    }
-                    Ok(Textures(entries))
-                }
-            }
-            deserializer.deserialize_map(Visitor)
-        }
-    }
-
-    use base64::Engine;
-    let decoded = base64::engine::general_purpose::STANDARD
-        .decode(value)
-        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(value))
-        .map_err(pomme_auth::error_chain)?;
-    let payload: TexturesPayload =
-        serde_json::from_slice(&decoded).map_err(pomme_auth::error_chain)?;
-
-    // authlib `unpackTextures`: one bad url empties the whole payload.
-    // TODO: vanilla also shows the default skin for other players whose
-    // textures property isn't SIGNED (`PlayerInfo.createSkinLookup`); pomme
-    // doesn't verify the signature yet.
-    let mut skin = None;
-    for (key, texture) in payload.textures.0 {
-        match texture.url {
-            Some(url) if is_allowed_texture_url(&url) => {
-                if key == "SKIN" {
-                    let slim = texture.metadata.and_then(|m| m.model).as_deref() == Some("slim");
-                    skin = Some((url, slim));
-                }
-            }
-            url => return Err(format!("texture url not allowed: {url:?}")),
-        }
-    }
-    skin.ok_or_else(|| "No skin texture".to_string())
-}
-
-/// authlib's `TextureUrlChecker.isAllowedTextureDomain`: a `java.net.URI`
-/// (`parse_untrusted_url`'s rules) with a case-sensitive http(s) scheme and a
-/// host of exactly `textures.minecraft.net`.
-fn is_allowed_texture_url(url: &str) -> bool {
-    const HOST: &str = "textures.minecraft.net";
-    if crate::chat_component::parse_untrusted_url(url.to_owned()).is_err() {
-        return false;
-    }
-    let Some((scheme, rest)) = url.split_once("://") else {
-        return false;
-    };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let (host, port) = host_port.split_once(':').unwrap_or((host_port, ""));
-    // `URI` scans the port as digits, then `Integer.parseInt`; an overflow
-    // leaves no host.
-    let port_ok = port.is_empty()
-        || (port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<i32>().is_ok());
-    matches!(scheme, "http" | "https") && host == HOST && port_ok
-}
-
-async fn fetch_skin_image(skin_url: &str) -> Result<(Vec<u8>, u32, u32), String> {
-    let skin_bytes = crate::net::http::get(skin_url)
-        .await
-        .map_err(pomme_auth::error_chain)?
-        .error_for_status()
-        .map_err(pomme_auth::error_chain)?
-        .bytes()
-        .await
-        .map_err(pomme_auth::error_chain)?;
-
-    let img = image::load_from_memory(&skin_bytes).map_err(pomme_auth::error_chain)?;
-    let rgba = img.to_rgba8();
-    let w = rgba.width();
-    let h = rgba.height();
-    process_legacy_skin(rgba.into_raw(), w, h)
-}
-
-const SKIN_W: u32 = 64;
-
-fn skin_px(x: u32, y: u32) -> usize {
-    ((y * SKIN_W + x) * 4) as usize
-}
-
-/// `SkinTextureDownloader.processLegacySkin`: rejects bad sizes, upgrades
-/// legacy 64x32 sheets to 64x64 by mirroring the right limbs into the modern
-/// left-limb slots, and applies the alpha fixups.
-fn process_legacy_skin(
-    pixels: Vec<u8>,
-    width: u32,
-    height: u32,
-) -> Result<(Vec<u8>, u32, u32), String> {
-    if width != 64 || (height != 32 && height != 64) {
-        return Err(format!(
-            "Discarding incorrectly sized ({width}x{height}) skin texture"
-        ));
-    }
-    let legacy = height == 32;
-    let mut img = if legacy {
-        let mut full = vec![0u8; (SKIN_W * SKIN_W * 4) as usize];
-        full[..pixels.len()].copy_from_slice(&pixels);
-        full
-    } else {
-        pixels
-    };
-
-    if legacy {
-        // (x, y, dx, dy, w, h): mirror the right leg/arm into the left slots.
-        const COPIES: [(u32, u32, i32, i32, u32, u32); 12] = [
-            (4, 16, 16, 32, 4, 4),
-            (8, 16, 16, 32, 4, 4),
-            (0, 20, 24, 32, 4, 12),
-            (4, 20, 16, 32, 4, 12),
-            (8, 20, 8, 32, 4, 12),
-            (12, 20, 16, 32, 4, 12),
-            (44, 16, -8, 32, 4, 4),
-            (48, 16, -8, 32, 4, 4),
-            (40, 20, 0, 32, 4, 12),
-            (44, 20, -8, 32, 4, 12),
-            (48, 20, -16, 32, 4, 12),
-            (52, 20, -8, 32, 4, 12),
-        ];
-        for (x, y, dx, dy, w, h) in COPIES {
-            copy_rect_mirrored(&mut img, x, y, dx, dy, w, h);
-        }
-    }
-    set_no_alpha(&mut img, 0, 0, 32, 16);
-    if legacy {
-        strip_alpha_if_opaque(&mut img, 32, 0, 64, 32);
-    }
-    set_no_alpha(&mut img, 0, 16, 64, 32);
-    set_no_alpha(&mut img, 16, 48, 48, 64);
-    Ok((img, SKIN_W, SKIN_W))
-}
-
-/// `NativeImage.copyRect(x, y, dx, dy, w, h, true, false)`: copies the rect at
-/// (x, y) to (x + dx, y + dy) with each row written right-to-left.
-fn copy_rect_mirrored(img: &mut [u8], x: u32, y: u32, dx: i32, dy: i32, w: u32, h: u32) {
-    for row in 0..h {
-        for col in 0..w {
-            let src = skin_px(x + col, y + row);
-            let dst_x = (x as i32 + dx) as u32 + (w - 1 - col);
-            let dst_y = (y as i32 + dy) as u32 + row;
-            let dst = skin_px(dst_x, dst_y);
-            img.copy_within(src..src + 4, dst);
-        }
-    }
-}
-
-/// Forces the rect fully opaque (base layer regions never carry transparency).
-fn set_no_alpha(img: &mut [u8], x0: u32, y0: u32, x1: u32, y1: u32) {
-    for y in y0..y1 {
-        for x in x0..x1 {
-            img[skin_px(x, y) + 3] = 0xFF;
-        }
-    }
-}
-
-/// The "Notch transparency hack": a fully opaque hat region predates hat
-/// transparency, so strip its alpha entirely instead of drawing a solid box.
-fn strip_alpha_if_opaque(img: &mut [u8], x0: u32, y0: u32, x1: u32, y1: u32) {
-    let all_opaque = (y0..y1).all(|y| (x0..x1).all(|x| img[skin_px(x, y) + 3] >= 128));
-    if all_opaque {
-        for y in y0..y1 {
-            for x in x0..x1 {
-                img[skin_px(x, y) + 3] = 0;
-            }
-        }
-    }
-}
+/// The GUI item name a player head with an uploaded skin bakes under,
+/// followed by its head key.
+const HEAD_SKIN_ITEM_PREFIX: &str = "player_head#skin:";
 
 impl Drop for Renderer {
     fn drop(&mut self) {
@@ -3070,8 +3663,7 @@ impl Drop for Renderer {
         }
         self.chunk_buffers.destroy(&self.ctx.device);
         self.chunk_pipeline.destroy(&self.ctx.device);
-        self.distant_buffers.destroy(&self.ctx.device);
-        self.distant_pipeline.destroy(&self.ctx.device);
+        self.destroy_distant();
         self.lightmap.destroy(&self.ctx.device);
         self.hand_pipeline.destroy(&self.ctx.device);
         self.block_overlay_pipeline.destroy(&self.ctx.device);
@@ -3092,7 +3684,11 @@ impl Drop for Renderer {
         self.item_entity_pipeline.destroy(&self.ctx.device);
         self.held_item_pipeline.destroy(&self.ctx.device);
         self.weather_pipeline.destroy(&self.ctx.device);
+        self.world_border_pipeline.destroy(&self.ctx.device);
+        self.custom_geometry_pipeline.destroy(&self.ctx.device);
+        self.fire_overlay_pipeline.destroy(&self.ctx.device);
         self.particle_pipeline.destroy(&self.ctx.device);
+        self.world_text_pipeline.destroy(&self.ctx.device);
         self.cloud_pipeline.destroy(&self.ctx.device);
         self.gui_item_pipeline.destroy(&self.ctx.device);
         self.gui_item_atlas.destroy(&self.ctx.device);
@@ -3114,135 +3710,15 @@ fn entity_cull_distance(render_distance: u32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
+mod gui_view_proj_tests {
     #[test]
-    fn decodes_skin_url_from_textures_property() {
-        let classic = textures_property(
-            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/testskin"}}}"#,
-        );
-        let slim = textures_property(
-            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/testskin","metadata":{"model":"slim"}}}}"#,
-        );
-        for (value, is_slim) in [
-            (classic.as_str(), false),
-            (classic.trim_end_matches('='), false),
-            (slim.as_str(), true),
-        ] {
-            assert_eq!(
-                skin_url_from_texture_property(value).unwrap(),
-                (
-                    "https://textures.minecraft.net/texture/testskin".to_owned(),
-                    is_slim
-                ),
-                "{value}"
-            );
-        }
-    }
-
-    fn textures_property(payload: &str) -> String {
-        use base64::Engine;
-        base64::engine::general_purpose::STANDARD.encode(payload)
-    }
-
-    #[test]
-    fn texture_urls_follow_authlib_allow_list() {
-        for ok in [
-            "https://textures.minecraft.net/texture/abc",
-            "http://textures.minecraft.net/texture/abc",
-            "https://textures.minecraft.net:443/texture/abc",
-        ] {
-            assert!(is_allowed_texture_url(ok), "{ok}");
-        }
-        for bad in [
-            "https://example.com/texture/abc",
-            "https://textures.minecraft.net.evil.com/abc",
-            "https://evil.com/textures.minecraft.net",
-            "https://textures.minecraft.net@evil.com/abc",
-            "https://evil.com#@textures.minecraft.net",
-            "https://TEXTURES.minecraft.net/texture/abc",
-            "HTTPS://textures.minecraft.net/texture/abc",
-            "ftp://textures.minecraft.net/texture/abc",
-            "file:///etc/passwd",
-            "http://192.168.0.1/skin.png",
-            "https://textures.minecraft.net/texture/a b",
-            "https://textures.minecraft.net/texture/a|b",
-            r"https://textures.minecraft.net\@evil.com/abc",
-            "https://textures.minecraft.net:abc/texture/abc",
-            "https://textures.minecraft.net:99999999999/texture/abc",
-            "not a url",
-            "",
-        ] {
-            assert!(!is_allowed_texture_url(bad), "{bad}");
-        }
-    }
-
-    #[test]
-    fn foreign_urls_and_duplicate_keys_reject_the_whole_payload() {
-        for payload in [
-            r#"{"textures":{"SKIN":{"url":"http://192.168.0.1/skin.png"}}}"#,
-            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/a"},"CAPE":{"url":"http://192.168.0.1/cape.png"}}}"#,
-            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/a"},"ELYTRA":{}}}"#,
-            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/a"},"SKIN":{"url":"https://textures.minecraft.net/texture/b"}}}"#,
-            r#"{"textures":{"SKIN":{"url":"https://textures.minecraft.net/texture/a"},"FOO":{"url":"https://textures.minecraft.net/texture/b"},"BAR":{"url":"https://textures.minecraft.net/texture/c"}}}"#,
-        ] {
-            let value = textures_property(payload);
-            assert!(skin_url_from_texture_property(&value).is_err(), "{payload}");
-        }
-    }
-
-    fn set_px(img: &mut [u8], x: u32, y: u32, rgba: [u8; 4]) {
-        img[skin_px(x, y)..skin_px(x, y) + 4].copy_from_slice(&rgba);
-    }
-
-    fn get_px(img: &[u8], x: u32, y: u32) -> [u8; 4] {
-        img[skin_px(x, y)..skin_px(x, y) + 4].try_into().unwrap()
-    }
-
-    #[test]
-    fn rejects_incorrectly_sized_skins() {
-        assert!(process_legacy_skin(vec![0; 128 * 128 * 4], 128, 128).is_err());
-        assert!(process_legacy_skin(vec![0; 64 * 16 * 4], 64, 16).is_err());
-    }
-
-    #[test]
-    fn passes_64x64_skins_through() {
-        let mut img = vec![0u8; 64 * 64 * 4];
-        set_px(&mut img, 20, 50, [1, 2, 3, 200]);
-        let (out, w, h) = process_legacy_skin(img, 64, 64).unwrap();
-        assert_eq!((w, h), (64, 64));
-        // Base region alpha is forced opaque, rgb untouched.
-        assert_eq!(get_px(&out, 20, 50), [1, 2, 3, 255]);
-    }
-
-    #[test]
-    fn converts_legacy_skins_to_64x64() {
-        let mut img = vec![0u8; 64 * 32 * 4];
-        // Right leg front, top-left pixel: (4, 20).
-        set_px(&mut img, 4, 20, [10, 20, 30, 255]);
-        // Right arm front, top-left pixel: (44, 20).
-        set_px(&mut img, 44, 20, [40, 50, 60, 255]);
-        let (out, w, h) = process_legacy_skin(img, 64, 32).unwrap();
-        assert_eq!((w, h), (64, 64));
-
-        // copyRect(4, 20, 16, 32, 4, 12, mirrored): left leg front spans
-        // x 20..24, and mirroring puts the source's left edge on the right.
-        assert_eq!(get_px(&out, 23, 52), [10, 20, 30, 255]);
-        // copyRect(44, 20, -8, 32, 4, 12, mirrored): left arm front x 36..40.
-        assert_eq!(get_px(&out, 39, 52), [40, 50, 60, 255]);
-    }
-
-    #[test]
-    fn strips_alpha_of_fully_opaque_legacy_hat() {
-        let mut img = vec![0u8; 64 * 32 * 4];
-        for y in 0..32 {
-            for x in 32..64 {
-                set_px(&mut img, x, y, [9, 9, 9, 255]);
-            }
-        }
-        let (out, _, _) = process_legacy_skin(img, 64, 32).unwrap();
-        // A fully opaque hat region predates hat transparency: alpha stripped.
-        assert_eq!(get_px(&out, 40, 8)[3], 0);
+    fn the_gui_box_maps_pixels_to_clip_space_with_the_viewer_nearest() {
+        let view_proj = super::gui_view_proj(800.0, 600.0);
+        let clip = |x, y, z| view_proj.project_point3(glam::Vec3::new(x, y, z));
+        assert_eq!(clip(0.0, 0.0, 0.0), glam::Vec3::new(-1.0, -1.0, 0.5));
+        assert_eq!(clip(800.0, 600.0, 0.0), glam::Vec3::new(1.0, 1.0, 0.5));
+        // Toward the viewer (+z) is nearer: a smaller depth.
+        assert_eq!(clip(400.0, 300.0, 1000.0).z, 0.0);
+        assert_eq!(clip(400.0, 300.0, -1000.0).z, 1.0);
     }
 }

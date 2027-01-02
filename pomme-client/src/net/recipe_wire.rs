@@ -1,13 +1,13 @@
 use std::io::Cursor;
 use std::sync::OnceLock;
 
-use azalea_protocol::common::tags::TagMap;
-use azalea_registry::Registry;
-use azalea_registry::builtin::{DataComponentKind, ItemKind};
 use crossbeam_channel::Sender;
 use pomme_protocol::codec::{DecodeResult, Reader};
 use pomme_protocol::item::ItemCodec;
+use pomme_protocol::tags::Tags;
 use pomme_protocol::{Direction, PacketTable, Phase};
+use pomme_registry::Registry;
+use pomme_registry::builtin::{DataComponentKind, ItemKind};
 
 use super::handler::send_ordered;
 use crate::net::NetworkEvent;
@@ -21,18 +21,13 @@ use crate::ui::toast::RecipeToastEntry;
 
 const MAX_COLLECTION: usize = 65_536;
 
-pub fn item_tags(tags: &TagMap) -> ItemTags {
-    let Some(items) = tags
-        .iter()
-        .find(|(registry, _)| registry.to_string() == "minecraft:item")
-        .map(|(_, tags)| tags)
-    else {
+pub fn item_tags(tags: &Tags) -> ItemTags {
+    let Some(items) = tags.get("minecraft:item") else {
         return ItemTags::default();
     };
 
-    ItemTags::from_entries(items.iter().map(|tag| {
-        let elements = tag
-            .elements
+    ItemTags::from_entries(items.iter().map(|(name, elements)| {
+        let elements = elements
             .iter()
             .filter_map(|id| {
                 let id = u32::try_from(*id).ok()?;
@@ -42,7 +37,7 @@ pub fn item_tags(tags: &TagMap) -> ItemTags {
                 }
             })
             .collect();
-        (tag.name.to_string(), elements)
+        (name.clone(), elements)
     }))
 }
 
@@ -73,8 +68,7 @@ fn packet_ids() -> RecipePacketIds {
     })
 }
 
-/// Handles the recipe packets whose pinned Azalea structs do not match the
-/// vanilla 26.2 wire format. The frame has already been translated into the
+/// Handles the recipe packets. The frame has already been translated into the
 /// native packet/static-registry id space by
 /// `Translation::translate_game_frame`.
 ///
@@ -271,7 +265,7 @@ fn parse_slot_display(cur: &mut Cursor<&[u8]>, depth: usize) -> Result<SlotDispl
         }),
         4 => Ok(SlotDisplay::Item(read_item_id(cur)?)),
         5 => Ok(SlotDisplay::ItemStack(parse_item_stack_template(cur)?)),
-        6 => Ok(SlotDisplay::Tag(read_identifier(cur)?)),
+        6 => Ok(SlotDisplay::Tag(parse_item_holder_set(cur)?)),
         7 => Ok(SlotDisplay::Dyed {
             dye: nested(cur)?,
             target: nested(cur)?,
@@ -297,7 +291,7 @@ fn parse_item_stack_template(cur: &mut Cursor<&[u8]>) -> Result<ItemStackTemplat
     Ok(ItemStackTemplate {
         item: template.item,
         count: template.count,
-        components: super::item_codec::azalea_patch(&template.patch),
+        components: pomme_item::ComponentPatch::from_wire(&template.patch),
     })
 }
 
@@ -314,25 +308,31 @@ fn parse_trim_pattern(cur: &mut Cursor<&[u8]>) -> Result<TrimPatternHolder, Stri
 }
 
 fn parse_ingredient(cur: &mut Cursor<&[u8]>) -> Result<Ingredient, String> {
+    let ingredient = parse_item_holder_set(cur)?;
+    if let Ingredient::Items(items) = &ingredient {
+        // Vanilla `Ingredient`'s constructor rejects both.
+        if items.is_empty() {
+            return Err("ingredient can't be empty".to_owned());
+        }
+        if items.contains(&ItemKind::Air.to_u32()) {
+            return Err("ingredient can't contain air".to_owned());
+        }
+    }
+    Ok(ingredient)
+}
+
+/// `ByteBufCodecs.holderSet(Registries.ITEM)`: 0 and a tag id, or the item
+/// count + 1 and that many item ids.
+fn parse_item_holder_set(cur: &mut Cursor<&[u8]>) -> Result<Ingredient, String> {
     let encoded = read_var_u32(cur)?;
     if encoded == 0 {
         return Ok(Ingredient::Tag(read_identifier(cur)?));
     }
-    let count = usize::try_from(encoded - 1).map_err(|_| "ingredient too large".to_owned())?;
+    let count = usize::try_from(encoded - 1).map_err(|_| "item set too large".to_owned())?;
     if count > MAX_COLLECTION {
-        return Err(format!(
-            "ingredient item count {count} exceeds {MAX_COLLECTION}"
-        ));
+        return Err(format!("item set count {count} exceeds {MAX_COLLECTION}"));
     }
-    let items = read_n(cur, count, read_item_id)?;
-    // Vanilla `Ingredient`'s constructor rejects both.
-    if items.is_empty() {
-        return Err("ingredient can't be empty".to_owned());
-    }
-    if items.contains(&ItemKind::Air.to_u32()) {
-        return Err("ingredient can't contain air".to_owned());
-    }
-    Ok(Ingredient::Items(items))
+    Ok(Ingredient::Items(read_n(cur, count, read_item_id)?))
 }
 
 fn toast_entry(display: &RecipeDisplay) -> RecipeToastEntry {
@@ -382,7 +382,7 @@ fn slot_first_item(slot: &SlotDisplay) -> Option<String> {
         SlotDisplay::WithRemainder { input, .. } => return slot_first_item(input),
         SlotDisplay::Composite(contents) => return contents.iter().find_map(slot_first_item),
     };
-    azalea_registry::builtin::ItemKind::from_u32(id).map(item_resource_name)
+    pomme_registry::builtin::ItemKind::from_u32(id).map(item_resource_name)
 }
 
 /// A length-prefixed list of `read` elements.
@@ -492,6 +492,7 @@ mod tests {
     use pomme_protocol::wire;
 
     use super::*;
+    use crate::chat_component::ComponentText;
 
     /// An inline trim pattern as vanilla encodes it (`CodecOracle`).
     #[test]

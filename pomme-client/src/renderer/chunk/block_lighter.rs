@@ -43,6 +43,12 @@ impl LightSource for WorldLight<'_> {
 /// and the GUI.
 pub(crate) const UNLIT_LANE: f32 = -1.0;
 
+/// Added to a light lane: lit by the lightmap but without the per-face
+/// shading, as vanilla's `NO_CARDINAL_LIGHTING` pipelines (`BREEZE_WIND`).
+/// Above every real lane; `lightmap.glsl` and the shader-pack prelude
+/// hold the same value.
+pub(crate) const NO_CARDINAL_LIGHTING: f32 = 65536.0;
+
 /// A block's sky and block light levels, packed `sky << 4 | block`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct LightLevels(pub u8);
@@ -141,7 +147,7 @@ pub(super) fn light_coords_of(
     world: &impl LightSource,
     at: [i32; 3],
 ) -> LightLevels {
-    if emissive_rendering(data) {
+    if data.render().emissive_rendering {
         return LightLevels::FULL_BRIGHT;
     }
     let levels = world.levels(at);
@@ -153,46 +159,9 @@ pub(super) fn light_coords_of(
     }
 }
 
-/// Vanilla `Properties.emissiveRendering` predicates (`Blocks`): magma blocks,
-/// and sculk sensors while active.
-pub(super) fn emissive_rendering(data: &BlockStateData) -> bool {
-    match data.id() {
-        "magma_block" => true,
-        "sculk_sensor" | "calibrated_sculk_sensor" => {
-            data.properties().get("sculk_sensor_phase") == Some("active")
-        }
-        _ => false,
-    }
-}
-
-/// Vanilla `getShadeBrightness`: 0.2 for a full collision cube, with the
-/// blocks that override it.
-pub(super) fn shade_brightness(data: &BlockStateData) -> f32 {
-    let id = data.id();
-    match id {
-        "barrier" | "light" | "structure_void" | "glass" | "tinted_glass" => 1.0,
-        _ if id.ends_with("stained_glass") || id.ends_with("copper_grate") => 1.0,
-        "mud" | "soul_sand" => 0.2,
-        "snow" => {
-            if data.properties().get("layers") == Some("8") {
-                0.2
-            } else {
-                1.0
-            }
-        }
-        _ if is_collision_shape_full_block(data) => 0.2,
-        _ => 1.0,
-    }
-}
-
-/// Vanilla `isSolidRender`: an occluding state whose shape fills the cell.
-pub(super) fn is_solid_render(data: &BlockStateData) -> bool {
-    data.light_props().can_occlude && data.outline_boxes().is_none()
-}
-
 /// Vanilla `isLightPermeable`.
 fn is_light_permeable(data: &BlockStateData) -> bool {
-    !is_solid_render(data) || data.light_props().dampening == 0
+    !data.is_solid_render() || data.light_props().dampening == 0
 }
 
 /// Vanilla `SizeInfo`'s indices into the face shape.
@@ -538,7 +507,7 @@ pub(super) fn ambient_occlusion(
     let sample = |at: [i32; 3]| {
         (
             light_coords(world, at),
-            shade_brightness(world.state_data(at)),
+            world.state_data(at).render().shade_brightness(),
         )
     };
     let edges = corner.map(|c| sample(offset(base, c)));
@@ -557,13 +526,13 @@ pub(super) fn ambient_occlusion(
     let c12 = diagonal(1, 2);
     let c13 = diagonal(1, 3);
 
-    let center = if shape.cubic || !is_solid_render(world.state_data(next)) {
+    let center = if shape.cubic || !world.state_data(next).is_solid_render() {
         next
     } else {
         pos
     };
     let light_center = light_coords(world, center);
-    let shade_center = shade_brightness(world.state_data(base));
+    let shade_center = world.state_data(base).render().shade_brightness();
 
     // Vanilla's vertices 0..3: edges (3, 0), (2, 0), (2, 1), (3, 1) and the
     // diagonal between each pair.
@@ -776,12 +745,18 @@ mod tests {
                 .table
                 .block_state_data(world.table.find_state(name, props))
         };
-        assert_eq!(shade_brightness(data("stone", &[])), 0.2);
-        assert_eq!(shade_brightness(data("glass", &[])), 1.0);
-        assert_eq!(shade_brightness(data("air", &[])), 1.0);
-        assert_eq!(shade_brightness(data("snow", &[("layers", "8")])), 0.2);
-        assert_eq!(shade_brightness(data("snow", &[("layers", "1")])), 1.0);
-        assert_eq!(shade_brightness(data("soul_sand", &[])), 0.2);
+        assert_eq!(data("stone", &[]).render().shade_brightness(), 0.2);
+        assert_eq!(data("glass", &[]).render().shade_brightness(), 1.0);
+        assert_eq!(data("air", &[]).render().shade_brightness(), 1.0);
+        assert_eq!(
+            data("snow", &[("layers", "8")]).render().shade_brightness(),
+            0.2
+        );
+        assert_eq!(
+            data("snow", &[("layers", "1")]).render().shade_brightness(),
+            1.0
+        );
+        assert_eq!(data("soul_sand", &[]).render().shade_brightness(), 0.2);
     }
 
     #[test]

@@ -4,13 +4,14 @@ use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
 
-use azalea_inventory::components::{MaxDamage, Rarity};
-use azalea_inventory::default_components::get_default_component;
-use azalea_registry::builtin::ItemKind;
+use pomme_item::ItemStackData;
+use pomme_item::components::{AttributeModifiers, MapId, MaxDamage, Rarity};
+use pomme_registry::Identifier;
+use pomme_registry::builtin::{DataComponentKind, ItemKind};
 use simdnbt::owned::{NbtCompound, NbtTag};
 
 use super::common;
-use super::common::LINE_HEIGHT;
+use super::confirm_screen::{CONFIRM_BUTTON_WIDTH, ConfirmScreen};
 use crate::app::input::KeyBindings;
 use crate::chat_component::{
     Argument, ClickEvent, Component, HoverEvent, ResolvedStyle, list_elements, normalize_identifier,
@@ -19,6 +20,7 @@ use crate::net::commands::{
     CommandParse, CommandTokenKind, CommandTokenRange, CommandTree, SyntaxError,
     UnattendedCommandCheck, UsageLine,
 };
+use crate::net::registry_holder::RegistryHolder;
 use crate::net::sender::ChatMark;
 use crate::renderer::pipelines::menu_overlay::{MenuElement, SpriteId, TooltipLine};
 use crate::ui::text::{
@@ -29,12 +31,19 @@ use crate::ui::text::{
 use crate::ui::text_edit::{
     SystemClipboard, TextFieldState, TextInputEvent, truncate_to_utf16, utf16_len,
 };
+use crate::world::block_entity::{
+    BANNER_PATTERN_REGISTRY, banner_layer_description, banner_pattern_entry_key,
+    banner_pattern_translation_key,
+};
+use crate::world::map_data::{MAX_SCALE, MapStore};
 
 const MAX_MESSAGES: usize = 100;
 const CHAT_X: f32 = 4.0;
 const BOTTOM_MARGIN: f32 = 40.0;
 const MESSAGE_LIFETIME_SECS: f32 = 10.0;
 const TAG_TOOLTIP_MAX_WIDTH: f32 = 210.0;
+/// `BannerPatternLayers.addToTooltip`'s cap.
+const BANNER_TOOLTIP_LAYERS: usize = 6;
 const INPUT_HEIGHT: f32 = 12.0;
 /// ChatScreen's EditBox x, in GUI units.
 const INPUT_X: f32 = 4.0;
@@ -1553,7 +1562,8 @@ impl ChatState {
                 normalized
             });
             if self.in_bed {
-                // `closeOnSubmit=false`: `setValue("")`, then `resetChatScroll`.
+                // `closeOnSubmit=false`: `setValue("")`, then
+                // `resetChatScroll`.
                 self.set_input_value("", inner_w, width_fn, tree);
                 self.reset_chat_scroll();
             } else {
@@ -2268,173 +2278,8 @@ const QUEUE_EXPAND_ID: &str = "minecraft:internal/expand_chat_queue";
 /// Vanilla `ChatComponent.GO_TO_RESTRICTIONS_SCREEN`.
 const GO_TO_RESTRICTIONS_SCREEN: &str = "minecraft:internal/go_to_restrictions_screen";
 
-/// `Button.DEFAULT_WIDTH`.
-const CONFIRM_BUTTON_WIDTH: i32 = 150;
 /// `ConfirmLinkScreen.BUTTON_WIDTH`.
 const CONFIRM_LINK_BUTTON_WIDTH: i32 = 100;
-/// `ConfirmScreen.addMessage`'s `setMaxRows`.
-const CONFIRM_MESSAGE_MAX_ROWS: usize = 15;
-
-/// Vanilla `ConfirmScreen`: title, wrapped message, optional extra line and a
-/// button row in a vertical `LinearLayout` centred on the screen.
-struct ConfirmScreen {
-    title: Component,
-    message: Component,
-    /// `ConfirmLinkScreen.addAdditionalText`'s warning.
-    warning: Option<Component>,
-    /// Lang key and gui-unit width of each button, left to right.
-    buttons: Vec<(&'static str, i32)>,
-}
-
-/// A text line's top-left in gui units.
-struct PlacedLine {
-    x: i32,
-    y: i32,
-    spans: Vec<TextSpan>,
-}
-
-/// [`ConfirmScreen`] positions in gui units; buttons as `[x, y, w, h]`.
-struct ConfirmLayout {
-    lines: Vec<PlacedLine>,
-    buttons: Vec<[i32; 4]>,
-}
-
-impl ConfirmScreen {
-    /// `ConfirmScreen.init` + `repositionElements` on a `width` x `height`
-    /// gui-unit screen. Vertical spacing 8, children centred; the button row
-    /// has spacing 4 and 16 padding above each button.
-    fn layout(
-        &self,
-        width: i32,
-        height: i32,
-        width0: &dyn Fn(&[TextSpan]) -> f32,
-    ) -> ConfirmLayout {
-        let text_width = |spans: &[TextSpan]| width0(spans).round() as i32;
-
-        let title = format_component_spans(&self.title, common::WHITE);
-        // MultiLineTextWidget(maxWidth = width - 50, maxRows = 15, centred);
-        // MultiLineLabel ends a cut-off last row with an ellipsis.
-        let max_width = (width - 50).max(1);
-        let mut message = wrap_spans(
-            &format_component_spans(&self.message, common::WHITE),
-            max_width as f32,
-            width0,
-        );
-        if message.len() > CONFIRM_MESSAGE_MAX_ROWS {
-            message.truncate(CONFIRM_MESSAGE_MAX_ROWS);
-            let last = message.last_mut().expect("15 rows");
-            *last = clip_spans(last, width0(last), width0);
-        }
-        let message_width = message
-            .iter()
-            .map(|line| text_width(line))
-            .max()
-            .unwrap_or(0)
-            .min(max_width);
-        let warning = self
-            .warning
-            .as_ref()
-            .map(|warning| format_component_spans(warning, common::WHITE));
-        let row_width =
-            self.buttons.iter().map(|(_, w)| w).sum::<i32>() + 4 * (self.buttons.len() as i32 - 1);
-
-        let title_width = text_width(&title);
-        let mut children = vec![
-            (title_width, LINE_HEIGHT),
-            (message_width, message.len() as i32 * LINE_HEIGHT),
-        ];
-        let warning_width = warning.as_deref().map(text_width);
-        if let Some(warning_width) = warning_width {
-            children.push((warning_width, LINE_HEIGHT));
-        }
-        children.push((row_width, 16 + 20));
-        let layout_width = children.iter().map(|&(w, _)| w).max().unwrap_or(0);
-        let layout_height =
-            children.iter().map(|&(_, h)| h).sum::<i32>() + 8 * (children.len() as i32 - 1);
-        // `FrameLayout.centerInRectangle` truncates the half offsets.
-        let left = (width - layout_width) / 2;
-        let centred = |child_width: i32| left + (layout_width - child_width) / 2;
-        let mut y = (height - layout_height) / 2;
-
-        let mut lines = vec![PlacedLine {
-            x: centred(title_width),
-            y,
-            spans: title,
-        }];
-        y += LINE_HEIGHT + 8;
-        let mid_x = centred(message_width) + message_width / 2;
-        for line in message {
-            lines.push(PlacedLine {
-                x: mid_x - text_width(&line) / 2,
-                y,
-                spans: line,
-            });
-            y += LINE_HEIGHT;
-        }
-        y += 8;
-        if let (Some(spans), Some(warning_width)) = (warning, warning_width) {
-            lines.push(PlacedLine {
-                x: centred(warning_width),
-                y,
-                spans,
-            });
-            y += LINE_HEIGHT + 8;
-        }
-        let mut x = centred(row_width);
-        let buttons = self
-            .buttons
-            .iter()
-            .map(|&(_, w)| {
-                let rect = [x, y + 16, w, 20];
-                x += w + 4;
-                rect
-            })
-            .collect();
-        ConfirmLayout { lines, buttons }
-    }
-
-    /// Draws the screen and returns its button rectangles in pixels.
-    fn push(
-        &self,
-        elements: &mut Vec<MenuElement>,
-        cursor: (f32, f32),
-        screen_w: f32,
-        screen_h: f32,
-        gs: f32,
-        width0: &dyn Fn(&[TextSpan]) -> f32,
-    ) -> Vec<[f32; 4]> {
-        // TODO: vanilla also blurs the world behind in-world screens
-        // (`Screen.extractBlurredBackground`).
-        common::push_menu_background(elements, screen_w, screen_h);
-        let layout = self.layout(
-            (screen_w / gs).ceil() as i32,
-            (screen_h / gs).ceil() as i32,
-            width0,
-        );
-        let fs = common::FONT_SIZE * gs;
-        for line in layout.lines {
-            elements.push(MenuElement::McText {
-                x: line.x as f32 * gs,
-                y: line.y as f32 * gs,
-                spans: line.spans,
-                scale: fs,
-                centered: false,
-                shadow: true,
-            });
-        }
-        layout
-            .buttons
-            .iter()
-            .zip(&self.buttons)
-            .map(|(rect, (key, _))| {
-                let [x, y, w, h] = rect.map(|v| v as f32 * gs);
-                let label = crate::lang::translate(key).unwrap_or(key);
-                common::push_button(elements, cursor, x, y, w, h, gs, fs, label, true);
-                [x, y, w, h]
-            })
-            .collect()
-    }
-}
 
 /// Vanilla `GuiGraphicsExtractor.componentHoverEffect`. `width0` measures
 /// styled runs in gui units, as for chat wrapping.
@@ -2458,9 +2303,15 @@ fn push_hover_tooltip(
         // TODO: a `show_item` hover keeps only its JSON shape
         // (`HoverEvent::Item`), so its components lose payload types and Java
         // number text; the dialog's item body passes its raw tag.
-        HoverEvent::Item(value) => {
-            item_tooltip_lines_with_bindings(value, None, advanced_item_tooltips, bindings)
-        }
+        HoverEvent::Item(value) => item_tooltip_lines_with_bindings(
+            value,
+            None,
+            None,
+            None,
+            Vec::new(),
+            advanced_item_tooltips,
+            bindings,
+        ),
         HoverEvent::Entity(value) if advanced_item_tooltips => {
             entity_tooltip_lines(value, bindings)
         }
@@ -2592,17 +2443,119 @@ fn entity_tooltip_lines(value: &serde_json::Value, bindings: &KeyBindings) -> Ve
 /// The stack's tooltip. `raw_components` is the item's `components` tag where
 /// the stack came as NBT, so its components keep the payloads and Java number
 /// text the JSON shape loses.
+// TODO: a filled map's `MapId.addToTooltip` lines, which read the client's
+// maps, in a hover event or a dialog's item.
 pub(crate) fn item_tooltip_lines(
     value: &serde_json::Value,
     raw_components: Option<&NbtCompound>,
     advanced: bool,
 ) -> Vec<TooltipLine> {
-    item_tooltip_lines_with_bindings(value, raw_components, advanced, &KeyBindings::default())
+    item_tooltip_lines_with_bindings(
+        value,
+        None,
+        raw_components,
+        None,
+        Vec::new(),
+        advanced,
+        &KeyBindings::default(),
+    )
 }
 
+/// A held stack's tooltip, vanilla `ItemStack.getTooltipLines`: what a
+/// container slot and the creative inventory show.
+pub(crate) fn stack_tooltip_lines(
+    data: &ItemStackData,
+    context: TooltipContext,
+    advanced: bool,
+) -> Vec<TooltipLine> {
+    item_tooltip_lines_with_bindings(
+        &crate::net::item_codec::stack_json(data, context.registries),
+        Some(context.registries),
+        None,
+        Some(data.component_kinds().len()),
+        map_id_tooltip_lines(data, context.maps, advanced),
+        advanced,
+        &KeyBindings::default(),
+    )
+}
+
+/// Vanilla `Item.TooltipContext`: what a stack's tooltip reads beyond the
+/// stack.
+#[derive(Clone, Copy)]
+pub struct TooltipContext<'a> {
+    registries: &'a RegistryHolder,
+    maps: &'a MapStore,
+}
+
+impl<'a> TooltipContext<'a> {
+    pub fn new(registries: &'a RegistryHolder, maps: &'a MapStore) -> Self {
+        Self { registries, maps }
+    }
+}
+
+/// `MapId.addToTooltip`.
+fn map_id_tooltip_lines(data: &ItemStackData, maps: &MapStore, advanced: bool) -> Vec<TooltipLine> {
+    let Some(MapId { id }) = data.component::<MapId>() else {
+        return Vec::new();
+    };
+    let gray = |key: &str, args: Vec<String>, fallback: String| {
+        if crate::lang::translate(key).is_none() {
+            return vec![TooltipLine::new(fallback, common::rgb(0xAAAAAA))];
+        }
+        let args = args.into_iter().map(Argument::Number).collect();
+        colored_tooltip_lines(
+            &Component::translate(key, args),
+            0xAAAAAA,
+            &KeyBindings::default(),
+        )
+    };
+    let Some(map) = maps.get(id) else {
+        return gray("filled_map.unknown", Vec::new(), "Unknown Map".to_owned());
+    };
+    // `MapPostProcessing.ID_MAP` reads anything but SCALE's id as LOCK.
+    let scaling = data
+        .component_bytes(DataComponentKind::MapPostProcessing)
+        .map(|post| post == [1]);
+    let mut lines = Vec::new();
+    if data
+        .component_bytes(DataComponentKind::CustomName)
+        .is_none()
+        && scaling.is_none()
+    {
+        lines.extend(gray(
+            "filled_map.id",
+            vec![id.to_string()],
+            format!("Id #{id}"),
+        ));
+    }
+    if map.locked || scaling == Some(false) {
+        lines.extend(gray("filled_map.locked", Vec::new(), "Locked".to_owned()));
+    }
+    if advanced {
+        let scale = (i32::from(map.scale) + i32::from(scaling == Some(true))).min(MAX_SCALE.into());
+        let ratio = 1i32.wrapping_shl(scale as u32);
+        lines.extend(gray(
+            "filled_map.scale",
+            vec![ratio.to_string()],
+            format!("Scaling at 1:{ratio}"),
+        ));
+        lines.extend(gray(
+            "filled_map.level",
+            vec![scale.to_string(), MAX_SCALE.to_string()],
+            format!("(Level {scale}/{MAX_SCALE})"),
+        ));
+    }
+    lines
+}
+
+/// `component_count` is the stack's components including its item's
+/// defaults; a hover's JSON carries only the ones it changes.
 fn item_tooltip_lines_with_bindings(
     value: &serde_json::Value,
+    registries: Option<&RegistryHolder>,
     raw_components: Option<&NbtCompound>,
+    component_count: Option<usize>,
+    map_id_lines: Vec<TooltipLine>,
     advanced: bool,
     bindings: &KeyBindings,
 ) -> Vec<TooltipLine> {
@@ -2631,7 +2584,7 @@ fn item_tooltip_lines_with_bindings(
     let rarity = component_value(components, "rarity")
         .and_then(serde_json::Value::as_str)
         .and_then(item_rarity_from_name)
-        .or_else(|| kind.and_then(get_default_component::<Rarity>))
+        .or_else(|| kind.and_then(pomme_item::defaults::component::<Rarity>))
         .unwrap_or(Rarity::Common);
     let rarity = if enchanted {
         match rarity {
@@ -2647,10 +2600,27 @@ fn item_tooltip_lines_with_bindings(
     let path = id.split(':').next_back().unwrap_or(id);
     let item_key = format!("item.minecraft.{path}");
     let block_key = format!("block.minecraft.{path}");
+    // A `profile` is a bare name, or `{name, id, properties}`.
+    let profile = component_value(components, "profile");
+    let profile_name = profile.and_then(|profile| {
+        profile
+            .as_str()
+            .or_else(|| profile.get("name").and_then(serde_json::Value::as_str))
+    });
     let default_name = crate::lang::translate(&item_key)
         .or_else(|| crate::lang::translate(&block_key))
         .map(str::to_owned)
         .unwrap_or_else(|| crate::lang::title_case_snake(path));
+    // `PlayerHeadItem.getName`: the head of the profile's name.
+    let default_name = match profile_name {
+        Some(name) if path == "player_head" => {
+            crate::lang::translate("block.minecraft.player_head.named").map_or_else(
+                || format!("{name}'s Head"),
+                |text| text.replacen("%s", name, 1),
+            )
+        }
+        _ => default_name,
+    };
 
     let custom_name = item_component(components, raw_components, "custom_name");
     let item_name = item_component(components, raw_components, "item_name");
@@ -2673,6 +2643,22 @@ fn item_tooltip_lines_with_bindings(
         vec![TooltipLine::new(default_name, common::rgb(rarity_rgb))]
     };
 
+    if tooltip_component_visible(tooltip_display, "map_id") {
+        lines.extend(map_id_lines);
+    }
+
+    if tooltip_component_visible(tooltip_display, "banner_patterns")
+        && let Some(layers) =
+            component_value(components, "banner_patterns").and_then(serde_json::Value::as_array)
+    {
+        lines.extend(
+            layers
+                .iter()
+                .take(BANNER_TOOLTIP_LAYERS)
+                .filter_map(|layer| banner_layer_tooltip_line(layer, registries)),
+        );
+    }
+
     for component_name in ["enchantments", "stored_enchantments"] {
         if !tooltip_component_visible(tooltip_display, component_name) {
             continue;
@@ -2689,6 +2675,27 @@ fn item_tooltip_lines_with_bindings(
                 }
                 lines.push(enchantment_tooltip_line(enchantment, level as i32));
             }
+        }
+    }
+
+    // `ResolvableProfile.Dynamic.addToTooltip`: a profile with a name or an
+    // id, not both, and no properties resolves when shown.
+    if tooltip_component_visible(tooltip_display, "profile")
+        && let Some(profile) = profile
+    {
+        let has = |field| profile.get(field).is_some();
+        let dynamic = profile.is_string()
+            || (has("name") != has("id")
+                && profile
+                    .get("properties")
+                    .is_none_or(|properties| properties.as_array().is_some_and(Vec::is_empty)));
+        if dynamic {
+            lines.push(TooltipLine::new(
+                crate::lang::translate("component.profile.dynamic")
+                    .unwrap_or("Dynamic")
+                    .to_owned(),
+                common::rgb(0xAAAAAA),
+            ));
         }
     }
 
@@ -2712,6 +2719,29 @@ fn item_tooltip_lines_with_bindings(
         }
     }
 
+    if tooltip_component_visible(tooltip_display, "attribute_modifiers") {
+        let defaults;
+        let modifiers = match component_value(components, "attribute_modifiers") {
+            Some(modifiers) => modifiers,
+            None => {
+                defaults = kind
+                    .and_then(pomme_item::defaults::component::<AttributeModifiers>)
+                    .and_then(|modifiers| {
+                        pomme_item::components::Component::value(
+                            &modifiers,
+                            &pomme_item::hash::Unnamed,
+                        )
+                    })
+                    .map(|modifiers| modifiers.to_json())
+                    .unwrap_or_default();
+                &defaults
+            }
+        };
+        if let Some(modifiers) = modifiers.as_array() {
+            lines.extend(attribute_tooltip_lines(modifiers, bindings));
+        }
+    }
+
     if tooltip_component_visible(tooltip_display, "unbreakable")
         && component_value(components, "unbreakable").is_some()
     {
@@ -2731,7 +2761,7 @@ fn item_tooltip_lines_with_bindings(
             .and_then(serde_json::Value::as_i64)
             .map(|value| value as i32)
             .or_else(|| {
-                kind.and_then(get_default_component::<MaxDamage>)
+                kind.and_then(pomme_item::defaults::component::<MaxDamage>)
                     .map(|value| value.amount)
             })
             .unwrap_or(0);
@@ -2754,20 +2784,15 @@ fn item_tooltip_lines_with_bindings(
             }
         }
         lines.push(TooltipLine::new(id.to_owned(), common::rgb(0x555555)));
-        let component_count = components.map_or(0, serde_json::Map::len);
+        let component_count =
+            component_count.unwrap_or_else(|| components.map_or(0, serde_json::Map::len));
         if component_count > 0 {
             if crate::lang::translate("item.components").is_some() {
                 let component = Component::translate(
                     "item.components",
                     vec![Argument::Number(component_count.to_string())],
                 );
-                let mut tooltip = component_tooltip_lines_with_bindings(&component, bindings);
-                for line in &mut tooltip {
-                    for span in &mut line.spans {
-                        span.color = common::rgb(0x555555);
-                    }
-                }
-                lines.extend(tooltip);
+                lines.extend(colored_tooltip_lines(&component, 0x555555, bindings));
             } else {
                 lines.push(TooltipLine::new(
                     format!("{component_count} component(s)"),
@@ -2778,6 +2803,168 @@ fn item_tooltip_lines_with_bindings(
     }
 
     lines
+}
+
+// TODO: a hovered chat item's server pattern, read here off its id.
+fn banner_layer_tooltip_line(
+    layer: &serde_json::Value,
+    registries: Option<&RegistryHolder>,
+) -> Option<TooltipLine> {
+    let pattern = layer.get("pattern")?;
+    let key = match pattern.as_str() {
+        Some(id) => registries
+            .and_then(|registries| registries.get(&BANNER_PATTERN_REGISTRY.into()))
+            .and_then(|registry| registry.map.get(&Identifier::new(id)))
+            .and_then(banner_pattern_entry_key)
+            .unwrap_or_else(|| banner_pattern_translation_key(&Identifier::new(id))),
+        None => pattern.get("translation_key")?.as_str()?.to_owned(),
+    };
+    let text = banner_layer_description(&key, layer.get("color")?.as_str()?);
+    Some(TooltipLine::new(text, common::rgb(0xAAAAAA)))
+}
+
+/// `ItemStack.addAttributeTooltips` over an `attribute_modifiers` list, each
+/// slot group's modifiers under its header, as the local player reads them
+/// (`ItemAttributeModifiers.Display.Default`).
+// TODO: the modifiers enchantments add (`EnchantmentHelper.forEachModifier`),
+// which come from the enchantment registry's effects; and the player's own
+// base attack damage and speed, where a server changed them.
+fn attribute_tooltip_lines(
+    modifiers: &[serde_json::Value],
+    bindings: &KeyBindings,
+) -> Vec<TooltipLine> {
+    use crate::attribute::AttributeKind;
+
+    let colored = |component: &Component, rgb| colored_tooltip_lines(component, rgb, bindings);
+    let path = |value: Option<&serde_json::Value>| {
+        let id = value
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        id.split(':').next_back().unwrap_or(id).to_owned()
+    };
+    let mut lines = Vec::new();
+    for group in pomme_item::components::EquipmentSlotGroup::ALL {
+        let group = group.name();
+        let mut first = true;
+        for entry in modifiers {
+            if entry
+                .get("slot")
+                .and_then(serde_json::Value::as_str)
+                .map_or("any", |slot| slot)
+                != group
+            {
+                continue;
+            }
+            // `Display.CODEC`: `{type, value}`, left out for the default.
+            let display = entry.get("display");
+            let display_type = display
+                .and_then(|display| display.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("default");
+            let override_text = display.and_then(|display| display.get("value"));
+            if display_type == "hidden" {
+                continue;
+            }
+            if first {
+                lines.push(TooltipLine::new(String::new(), common::WHITE));
+                lines.extend(colored(
+                    &Component::translate(format!("item.modifiers.{group}"), Vec::new()),
+                    0xAAAAAA,
+                ));
+                first = false;
+            }
+            if display_type == "override" {
+                if let Some(text) =
+                    override_text.and_then(|value| Component::from_value(value).ok())
+                {
+                    lines.extend(component_tooltip_lines_with_bindings(&text, bindings));
+                }
+                continue;
+            }
+            let attribute = path(entry.get("type"));
+            let modifier_id = path(entry.get("id"));
+            let operation = match entry.get("operation").and_then(serde_json::Value::as_str) {
+                Some("add_multiplied_base") => 1,
+                Some("add_multiplied_total") => 2,
+                _ => 0,
+            };
+            let mut amount = entry
+                .get("amount")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0);
+            let base = match modifier_id.as_str() {
+                "base_attack_damage" => AttributeKind::AttackDamage.player_base_value(),
+                "base_attack_speed" => AttributeKind::AttackSpeed.player_base_value(),
+                _ => None,
+            };
+            if let Some(base) = base {
+                amount += base;
+            }
+            let display_amount = if operation != 0 {
+                amount * 100.0
+            } else if attribute == "knockback_resistance" {
+                amount * 10.0
+            } else {
+                amount
+            };
+            let name = Argument::Component(Box::new(Component::translate(
+                format!("attribute.name.{attribute}"),
+                Vec::new(),
+            )));
+            let line = |kind: &str, value: f64| {
+                Component::translate(
+                    format!("attribute.modifier.{kind}.{operation}"),
+                    vec![Argument::String(modifier_amount(value)), name.clone()],
+                )
+            };
+            // `Attribute.Sentiment.getStyle`: the colours of an increase and
+            // a decrease.
+            let (increase, decrease) = match attribute.as_str() {
+                "burning_time" | "fall_damage_multiplier" => (0xFF5555, 0x5555FF),
+                "gravity" | "scale" | "waypoint_transmit_range" | "waypoint_receive_range" => {
+                    (0xAAAAAA, 0xAAAAAA)
+                }
+                _ => (0x5555FF, 0xFF5555),
+            };
+            if base.is_some() {
+                let mut spaced = colored(&line("equals", display_amount), 0x00AA00);
+                if let Some(first) = spaced.first_mut().and_then(|line| line.spans.first_mut()) {
+                    first.text.insert(0, ' ');
+                }
+                lines.extend(spaced);
+            } else if amount > 0.0 {
+                lines.extend(colored(&line("plus", display_amount), increase));
+            } else if amount < 0.0 {
+                lines.extend(colored(&line("take", -display_amount), decrease));
+            }
+        }
+    }
+    lines
+}
+
+/// `component`'s lines, all in one colour.
+fn colored_tooltip_lines(
+    component: &Component,
+    rgb: u32,
+    bindings: &KeyBindings,
+) -> Vec<TooltipLine> {
+    let mut lines = component_tooltip_lines_with_bindings(component, bindings);
+    for span in lines.iter_mut().flat_map(|line| &mut line.spans) {
+        span.color = common::rgb(rgb);
+    }
+    lines
+}
+
+/// `ItemAttributeModifiers.ATTRIBUTE_MODIFIER_FORMAT`: at most two decimals,
+/// without trailing zeros.
+fn modifier_amount(value: f64) -> String {
+    let text = format!("{value:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
 }
 
 /// A component of the stack that is itself a text component, read from the
@@ -3191,7 +3378,7 @@ pub(crate) fn wrap_spans(
 /// Vanilla `ComponentRenderUtils.clipText`: the longest prefix whose width
 /// fits `max_w` less the ellipsis (`Font.substrByWidth`), then an unstyled
 /// "...". Widths are gui units, measured by `width0` as in [`wrap_spans`].
-fn clip_spans(
+pub fn clip_spans(
     spans: &[TextSpan],
     max_w: f32,
     width0: &dyn Fn(&[TextSpan]) -> f32,
@@ -3233,11 +3420,10 @@ fn merge_chars(chars: &[(char, CharStyle)]) -> Vec<TextSpan> {
 
 #[cfg(test)]
 mod tests {
-    use azalea_protocol::packets::game::c_commands::{
-        BrigadierNodeStub, BrigadierParser, ClientboundCommands, EntityParser, NodeType,
-    };
+    use pomme_protocol::commands::{ArgumentType, CommandsPacket, EntityArgument};
 
     use super::*;
+    use crate::net::commands::tests::{argument, literal, root};
 
     fn span(text: &str, color: [f32; 4]) -> TextSpan {
         TextSpan::new(text.to_string(), color)
@@ -3867,7 +4053,7 @@ mod tests {
         let hovers = [
             HoverEvent::Text(Box::new(Component::from_value(&nested).unwrap())),
             HoverEvent::Item(serde_json::json!({
-                "id": "minecraft:diamond_sword",
+                "id": "minecraft:stick",
                 "components": {"minecraft:custom_name": nested, "minecraft:lore": [nested]}
             })),
             HoverEvent::Entity(serde_json::json!({"name": nested})),
@@ -4106,49 +4292,12 @@ mod tests {
         assert!(chat.suggestions.is_empty());
     }
 
-    fn node(node_type: NodeType, children: Vec<u32>, executable: bool) -> BrigadierNodeStub {
-        BrigadierNodeStub {
-            is_executable: executable,
-            children,
-            redirect_node: None,
-            node_type,
-            is_restricted: false,
-        }
-    }
-
-    fn literal(name: &str, children: Vec<u32>, executable: bool) -> BrigadierNodeStub {
-        node(
-            NodeType::Literal {
-                name: name.to_owned(),
-            },
-            children,
-            executable,
-        )
-    }
-
-    fn argument(
-        name: &str,
-        parser: BrigadierParser,
-        children: Vec<u32>,
-        executable: bool,
-    ) -> BrigadierNodeStub {
-        node(
-            NodeType::Argument {
-                name: name.to_owned(),
-                parser,
-                suggestions_type: None,
-            },
-            children,
-            executable,
-        )
-    }
-
     /// time set (day|night), msg <targets> <message>, gamemode <mode>,
     /// gamerule.
     fn test_tree() -> CommandTree {
-        CommandTree::from_packet(&ClientboundCommands {
-            entries: vec![
-                node(NodeType::Root, vec![1, 5, 8, 10], false),
+        CommandTree::from_packet(CommandsPacket {
+            nodes: vec![
+                root(vec![1, 5, 8, 10]),
                 literal("time", vec![2], false),
                 literal("set", vec![3, 4], false),
                 literal("day", vec![], true),
@@ -4156,16 +4305,16 @@ mod tests {
                 literal("msg", vec![6], false),
                 argument(
                     "targets",
-                    BrigadierParser::Entity(EntityParser {
+                    ArgumentType::Entity(EntityArgument {
                         single: false,
                         players_only: true,
                     }),
                     vec![7],
                     false,
                 ),
-                argument("message", BrigadierParser::Message, vec![], true),
+                argument("message", ArgumentType::Message, vec![], true),
                 literal("gamemode", vec![9], false),
-                argument("gamemode", BrigadierParser::Bool, vec![], true),
+                argument("gamemode", ArgumentType::Bool, vec![], true),
                 literal("gamerule", vec![], true),
             ],
             root_index: 0,
@@ -4762,6 +4911,107 @@ mod tests {
     }
 
     #[test]
+    fn a_sword_lists_its_default_attack_attributes() {
+        // Unit tests load no language, so lines read as their keys.
+        let text = |lines: &[TooltipLine]| {
+            lines
+                .iter()
+                .map(|line| line_text(&line.spans))
+                .collect::<Vec<_>>()
+        };
+        let lines = item_tooltip_lines(
+            &serde_json::json!({"id": "minecraft:diamond_sword"}),
+            None,
+            false,
+        );
+        assert_eq!(
+            text(&lines)[1..],
+            [
+                "",
+                "item.modifiers.mainhand",
+                " attribute.modifier.equals.0",
+                " attribute.modifier.equals.0"
+            ]
+        );
+        assert_eq!(lines[3].spans[0].color, common::rgb(0x00AA00));
+        let hidden = serde_json::json!({
+            "id": "minecraft:diamond_sword",
+            "components": {"minecraft:tooltip_display": {"hidden_components": ["minecraft:attribute_modifiers"]}}
+        });
+        assert_eq!(item_tooltip_lines(&hidden, None, false).len(), 1);
+        let custom = serde_json::json!({
+            "id": "minecraft:stick",
+            "components": {"minecraft:attribute_modifiers": [
+                {"type": "minecraft:movement_speed", "id": "minecraft:a", "amount": 0.125, "operation": "add_multiplied_base", "slot": "feet"},
+                {"type": "minecraft:fall_damage_multiplier", "id": "minecraft:b", "amount": 0.5, "operation": "add_value", "slot": "feet"},
+                {"type": "minecraft:armor", "id": "minecraft:c", "amount": 1.0, "slot": "feet", "display": {"type": "hidden"}}
+            ]}
+        });
+        let lines = item_tooltip_lines(&custom, None, false);
+        assert_eq!(
+            text(&lines)[1..],
+            [
+                "",
+                "item.modifiers.feet",
+                "attribute.modifier.plus.1",
+                "attribute.modifier.plus.0"
+            ]
+        );
+        assert_eq!(lines[3].spans[0].color, common::rgb(0x5555FF));
+        assert_eq!(lines[4].spans[0].color, common::rgb(0xFF5555));
+    }
+
+    #[test]
+    fn a_profiled_head_is_named_for_its_player_and_marks_a_lookup() {
+        let lines = |profile| {
+            item_tooltip_lines(
+                &serde_json::json!({
+                    "id": "minecraft:player_head",
+                    "components": {"minecraft:profile": profile}
+                }),
+                None,
+                false,
+            )
+            .iter()
+            .map(|line| line_text(&line.spans))
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lines(serde_json::json!("Notch")),
+            ["Notch's Head", "Dynamic"]
+        );
+        assert_eq!(
+            lines(serde_json::json!({"name": "Nobody", "id": [0, 0, 0, 1]})),
+            ["Nobody's Head"]
+        );
+    }
+
+    #[test]
+    fn a_modifiers_override_text_replaces_its_line() {
+        let lines = item_tooltip_lines(
+            &serde_json::json!({
+                "id": "minecraft:stick",
+                "components": {"minecraft:attribute_modifiers": [{
+                    "type": "minecraft:armor", "id": "minecraft:a", "amount": 1.0,
+                    "operation": "add_value", "slot": "chest",
+                    "display": {"type": "override", "value": "Sturdy"}
+                }]}
+            }),
+            None,
+            false,
+        );
+        assert_eq!(line_text(&lines.last().unwrap().spans), "Sturdy");
+    }
+
+    #[test]
+    fn modifier_amounts_keep_two_decimals_without_trailing_zeros() {
+        assert_eq!(modifier_amount(7.0), "7");
+        assert_eq!(modifier_amount(4.0 - 2.4), "1.6");
+        assert_eq!(modifier_amount(12.5), "12.5");
+        assert_eq!(modifier_amount(1.0 / 3.0), "0.33");
+    }
+
+    #[test]
     fn show_item_respects_tooltip_display_hide() {
         let value = serde_json::json!({
             "id": "minecraft:diamond_sword",
@@ -4800,6 +5050,29 @@ mod tests {
         assert!(text.iter().any(|line| line.contains("Unbreakable")));
         assert!(text.iter().any(|line| line.contains("1551")));
         assert!(text.iter().any(|line| line == "minecraft:diamond_sword"));
+    }
+
+    #[test]
+    fn filled_map_lines_follow_its_data_and_post_processing() {
+        use crate::world::map_data::fixtures::{blank_update, filled_map};
+
+        let mut maps = MapStore::default();
+        let map = |post| filled_map(1, post);
+        let lines = |data: &ItemStackData, maps: &MapStore, advanced| {
+            map_id_tooltip_lines(data, maps, advanced)
+                .iter()
+                .map(|line| line_text(&line.spans))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(lines(&map(None), &maps, false), ["Unknown Map"]);
+
+        maps.apply(blank_update(3, 1, false));
+        assert_eq!(lines(&map(None), &maps, false), ["Id #3"]);
+        assert_eq!(lines(&map(Some(0)), &maps, false), ["Locked"]);
+        assert_eq!(
+            lines(&map(Some(1)), &maps, true),
+            ["Scaling at 1:4", "(Level 2/4)"]
+        );
     }
 
     /// A stone stack's tooltip with `lore`, read through the JSON shape and
@@ -4852,6 +5125,24 @@ mod tests {
             assert!(lines.iter().any(|line| line == "plain"), "{lines:?}");
             assert!(lines.iter().any(|line| line == "styled"), "{lines:?}");
         }
+    }
+
+    #[test]
+    fn a_banner_tooltip_lists_its_first_six_layers() {
+        let layer = serde_json::json!({"pattern": "minecraft:creeper", "color": "red"});
+        let lines = item_tooltip_lines_with_bindings(
+            &serde_json::json!({
+                "id": "minecraft:white_banner",
+                "components": {"minecraft:banner_patterns": vec![layer; 7]},
+            }),
+            None,
+            None,
+            None,
+            Vec::new(),
+            false,
+            &KeyBindings::default(),
+        );
+        assert_eq!(lines.len(), 1 + BANNER_TOOLTIP_LAYERS);
     }
 
     #[test]

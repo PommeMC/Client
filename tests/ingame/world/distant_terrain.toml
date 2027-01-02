@@ -1,20 +1,15 @@
 # Distant Terrain keeps every chunk seen and draws them past the loaded
 # ones: a tower is kept as soon as its chunk is lit, still shows on the
 # horizon when left 200 blocks behind at Render Distance 2, comes back
-# after leaving the view, and goes with the option. Pomme-only (the vanilla
-# harness has no Distant Terrain), so it fails there by design.
+# after leaving the view, and goes with the option. Pomme-only.
+
+pomme_only = true
 
 [[step]]
 wait_ms = 2000
 
 [[step]]
 chat = "/gamemode creative"
-
-[[step]]
-chat = "/gamerule advance_time false"
-
-[[step]]
-chat = "/time set 6000"
 
 [[step]]
 chat = "/fill 0 -60 0 2 -20 2 minecraft:stone"
@@ -81,13 +76,6 @@ timeout_ms = 30000
 look_at = [1.5, -40.0, 1.5]
 
 [[step]]
-deterministic = true
-
-# Chat fades after 10 seconds.
-[[step]]
-wait_ms = 11000
-
-[[step]]
 screenshot = "on"
 
 [[step]]
@@ -98,6 +86,27 @@ wait_ms = 500
 
 [[step]]
 screenshot = "off"
+
+# Back on: its state was freed with the option, and comes back whole.
+[[step]]
+option = { distant_terrain = 32 }
+
+[[step]]
+look_at = [1.5, -40.0, 1.5]
+
+[[step]]
+expect = { distant_terrain = { at = [1, 1] } }
+timeout_ms = 20000
+
+[[step]]
+expect = { terrain = "settled" }
+timeout_ms = 30000
+
+[[step]]
+screenshot = "on_again"
+
+[[step]]
+option = { distant_terrain = 0 }
 
 [[step]]
 chat = "/tp @s 1.5 -50 8.5"
@@ -111,9 +120,3 @@ chat = "/fill 0 -60 0 2 -20 2 minecraft:air"
 
 [[step]]
 expect = { block = "air", at = [1, -20, 1] }
-
-[[step]]
-option = { render_distance = 12 }
-
-[[step]]
-chat = "/gamerule advance_time true"

@@ -95,7 +95,7 @@ pub(super) fn push_button(
     hovered
 }
 
-/// Renders a `TextFieldState` (vanilla EditBox port): border, background, the
+/// Renders a `TextFieldState` (vanilla EditBox port): the field sprite, the
 /// horizontally-scrolled display window, the selection highlight, and the caret
 /// (1px bar in insert mode, trailing `_` glyph otherwise), blinking per
 /// `render_info`.
@@ -112,27 +112,7 @@ pub(super) fn push_text_field(
     focused: bool,
     text_width_fn: &dyn Fn(&str, f32) -> f32,
 ) {
-    let border = if focused {
-        FIELD_BORDER_FOCUS
-    } else {
-        FIELD_BORDER
-    };
-    elements.push(MenuElement::Rect {
-        x: x - gs,
-        y: y - gs,
-        w: w + gs * 2.0,
-        h: h + gs * 2.0,
-        corner_radius: 0.0,
-        color: border,
-    });
-    elements.push(MenuElement::Rect {
-        x,
-        y,
-        w,
-        h,
-        corner_radius: 0.0,
-        color: FIELD_BG,
-    });
+    common::push_text_field_box(elements, [x, y, w, h], gs, focused);
 
     let pad = 4.0 * gs;
     let text_x = x + pad;
@@ -168,7 +148,7 @@ pub(crate) fn step_ring(cur: Option<usize>, n: usize, reverse: bool) -> usize {
 
 /// Feed a keyboard-focused but unmoused widget its own center as the cursor,
 /// so the hover sprite paints (vanilla treats focused == hovered).
-pub(super) fn focus_cursor(
+pub(crate) fn focus_cursor(
     focused: bool,
     hovered: bool,
     x: f32,
@@ -393,8 +373,7 @@ pub(super) fn push_server_status(
         }
         PingState::Success {
             motd,
-            online,
-            max,
+            players,
             latency_ms,
             version,
             compat,
@@ -433,7 +412,12 @@ pub(super) fn push_server_status(
             let status_text = if incompatible {
                 version.clone()
             } else {
-                format!("{online}/{max}")
+                // Vanilla `multiplayer.status.unknown` when the count is
+                // absent.
+                players.map_or_else(
+                    || "???".to_owned(),
+                    |(online, max)| format!("{online}/{max}"),
+                )
             };
             let status_color = if incompatible { COL_RED } else { COL_DARK_DIM };
             let pw = text_width_fn(&status_text, fs);
@@ -533,8 +517,7 @@ fn wrap_motd_spans(
             }
             current_w += part_w;
             if let Some(last) = current_line.last_mut()
-                && last.color == span.color
-                && last.bold == span.bold
+                && last.same_style(span)
             {
                 last.text.push_str(part);
                 continue;
@@ -663,7 +646,8 @@ impl DropdownStyle {
 
     /// Draws an open list with its bottom edge at `drop_bottom` and returns
     /// the row clicked this frame. Clears `open` on a row click or a click
-    /// away; `anchor` is the toggling icon, so clicking it doesn't count.
+    /// away, else records the list in `drawn`; `anchor` is the toggling icon,
+    /// so clicking it doesn't count.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn push_list(
         &self,
@@ -672,6 +656,7 @@ impl DropdownStyle {
         cursor: (f32, f32),
         clicked: bool,
         open: &mut bool,
+        drawn: &mut Option<[f32; 4]>,
         anchor: [f32; 4],
         drop_x: f32,
         drop_bottom: f32,
@@ -705,6 +690,8 @@ impl DropdownStyle {
         let outside = !common::hit_test(cursor, list) && !common::hit_test(cursor, anchor);
         if picked.is_some() || (clicked && outside) {
             *open = false;
+        } else {
+            *drawn = Some(list);
         }
         picked
     }
@@ -899,8 +886,28 @@ pub(super) fn push_screen_chrome(
     title: &str,
 ) -> ChromeLayout {
     let fs = common::FONT_SIZE * gs;
-    let cx = sw / 2.0;
-    let header_h = HEADER_FOOTER_H * gs;
+    let chrome = push_chrome_frame(elements, sw, sh, gs, HEADER_FOOTER_H);
+    elements.push(MenuElement::Text {
+        x: common::gui_half_width(sw, gs),
+        y: (chrome.header_h - fs) / 2.0,
+        text: title.into(),
+        scale: fs,
+        color: WHITE,
+        centered: true,
+    });
+    chrome
+}
+
+/// [`push_screen_chrome`]'s frame without the title, under a header
+/// `header_units` high (`HeaderAndFooterLayout`'s header height).
+pub(super) fn push_chrome_frame(
+    elements: &mut Vec<MenuElement>,
+    sw: f32,
+    sh: f32,
+    gs: f32,
+    header_units: f32,
+) -> ChromeLayout {
+    let header_h = header_units * gs;
     let footer_h = HEADER_FOOTER_H * gs;
     let sep_h = 2.0 * gs;
     let content_top = header_h;
@@ -914,14 +921,6 @@ pub(super) fn push_screen_chrome(
         content_bottom - content_top,
         gs,
     );
-    elements.push(MenuElement::Text {
-        x: cx,
-        y: (header_h - fs) / 2.0,
-        text: title.into(),
-        scale: fs,
-        color: WHITE,
-        centered: true,
-    });
     elements.push(MenuElement::Image {
         x: 0.0,
         y: content_top - sep_h,
@@ -1111,6 +1110,73 @@ pub(super) enum BedrockDownload {
 /// The Pomme link and theme dropdowns and the theme wipe, shared by both
 /// title screens.
 impl MainMenu {
+    /// A full-width list's wheel scroll, half a row per line, clamped to its
+    /// rows; returns the cursor and click its entries see, which only reach
+    /// them inside the list (`getEntryAtPosition`).
+    pub(super) fn scroll_list(
+        &mut self,
+        input: &MenuInput,
+        sw: f32,
+        list_y: f32,
+        list_h: f32,
+        total_h: f32,
+        row_h: f32,
+    ) -> ((f32, f32), bool) {
+        let in_list = common::hit_test(input.cursor, [0.0, list_y, sw, list_h]);
+        if in_list {
+            self.scroll_offset -= input.scroll_delta * row_h / 2.0;
+        }
+        self.scroll_offset = self.scroll_offset.clamp(0.0, (total_h - list_h).max(0.0));
+        let row_cursor = if in_list { input.cursor } else { (-1.0, -1.0) };
+        (row_cursor, in_list && input.clicked)
+    }
+
+    /// `AbstractScrollArea.updateScrolling` and `mouseDragged`: a click on
+    /// the scrollbar at `track_x` grabs it, and while the button is held the
+    /// cursor's movement scrolls the list, to either end once it leaves the
+    /// list. True when the cursor is over a scrollable bar, which takes the
+    /// pointer cursor (`extractScrollbar`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn drag_scrollbar(
+        &mut self,
+        input: &MenuInput,
+        track_x: f32,
+        top: f32,
+        h: f32,
+        total: f32,
+        gs: f32,
+        min_thumb: f32,
+    ) -> bool {
+        let max_scroll = (total - h).max(0.0);
+        #[cfg(feature = "test-harness")]
+        {
+            self.scroll_max = max_scroll;
+        }
+        let (x, y) = input.cursor;
+        let over = max_scroll > 0.0
+            && (track_x..=track_x + SCROLLBAR_W * gs).contains(&x)
+            && (top..top + h).contains(&y);
+        if input.clicked {
+            self.scrollbar_drag = over.then_some(y);
+        }
+        if !input.mouse_held {
+            self.scrollbar_drag = None;
+        }
+        if let Some(last_y) = self.scrollbar_drag {
+            self.scroll_offset = if y < top {
+                0.0
+            } else if y > top + h {
+                max_scroll
+            } else {
+                let thumb_h = scroller_height(h, total, gs, min_thumb);
+                let scale = (max_scroll.max(gs) / (h - thumb_h)).max(1.0);
+                (self.scroll_offset + (y - last_y) * scale).clamp(0.0, max_scroll)
+            };
+            self.scrollbar_drag = Some(y);
+        }
+        over
+    }
+
     /// Opening either dropdown closes the other.
     pub(super) fn toggle_links(&mut self) {
         self.links_open = !self.links_open;
@@ -1120,6 +1186,27 @@ impl MainMenu {
     pub(super) fn toggle_theme(&mut self) {
         self.theme_open = !self.theme_open;
         self.links_open = false;
+    }
+
+    /// The title screen's input for everything but its dropdowns: no cursor
+    /// or click over last frame's open list, so picking a row can't also
+    /// press the button beneath it. Pomme-only: vanilla's title screen has
+    /// no dropdowns.
+    pub(super) fn input_beneath_dropdown(&mut self, input: &MenuInput) -> MenuInput {
+        let covered = self
+            .dropdown_rect
+            .take()
+            .is_some_and(|rect| common::hit_test(input.cursor, rect));
+        MenuInput {
+            cursor: if covered {
+                (f32::NEG_INFINITY, f32::NEG_INFINITY)
+            } else {
+                input.cursor
+            },
+            clicked: input.clicked && !covered,
+            mouse_held: input.mouse_held && !covered,
+            ..Default::default()
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1148,6 +1235,7 @@ impl MainMenu {
             cursor,
             clicked,
             &mut self.links_open,
+            &mut self.dropdown_rect,
             anchor,
             drop_x,
             drop_bottom,
@@ -1158,8 +1246,8 @@ impl MainMenu {
         }
     }
 
-    /// Picking a different theme starts the wipe; the swap itself lands in
-    /// `drive_theme_transition` once the strips have closed. Bedrock's files
+    /// Picking a different theme starts the wipe; `drive_theme_transition`
+    /// requests activation once the strips have closed. Bedrock's files
     /// download first, the row showing how far along they are.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn push_theme_dropdown(
@@ -1201,6 +1289,7 @@ impl MainMenu {
             cursor,
             clicked,
             &mut self.theme_open,
+            &mut self.dropdown_rect,
             anchor,
             drop_x,
             drop_bottom,
@@ -1269,24 +1358,19 @@ impl MainMenu {
         }
     }
 
-    /// Advances the theme wipe, committing and persisting the new theme under
-    /// the closed strips. Returns the reload action on the frame it commits.
+    /// Advances the theme wipe, requesting activation under the closed strips.
     pub(super) fn drive_theme_transition(
         &mut self,
         elements: &mut Vec<MenuElement>,
         screen_w: f32,
         screen_h: f32,
-        key_bindings: &KeyBindings,
     ) -> Option<MenuAction> {
         self.finish_bedrock_download();
         let mut action = None;
-        let mut committed = false;
         if let Some(ref mut tr) = self.transition {
             let close_t = (tr.start.elapsed().as_secs_f32() / CLOSE_DURATION).min(1.0);
             if close_t >= 1.0 && !tr.reloaded {
                 tr.reloaded = true;
-                self.theme = tr.target;
-                committed = true;
                 action = Some(MenuAction::ChangeTheme(tr.target));
             }
             let open_t = tr
@@ -1297,9 +1381,6 @@ impl MainMenu {
             if open_t >= 1.0 {
                 self.transition = None;
             }
-        }
-        if committed {
-            self.save_settings(key_bindings);
         }
         action
     }
@@ -1394,7 +1475,7 @@ pub(crate) fn push_scrollbar(
         return;
     }
     let track_w = SCROLLBAR_W * gs;
-    let thumb_h = (h * h / total).clamp(min_thumb, (h - 8.0 * gs).max(min_thumb));
+    let thumb_h = scroller_height(h, total, gs, min_thumb);
     let thumb_y = top + (scroll / max_scroll) * (h - thumb_h);
     nine_slice(
         elements,
@@ -1414,6 +1495,11 @@ pub(crate) fn push_scrollbar(
         SpriteId::Scroller,
         gs,
     );
+}
+
+/// `AbstractScrollArea.scrollerHeight`.
+fn scroller_height(h: f32, total: f32, gs: f32, min_thumb: f32) -> f32 {
+    (h * h / total).clamp(min_thumb, (h - 8.0 * gs).max(min_thumb))
 }
 
 const CONFIRM_BTN_W: f32 = 150.0;
@@ -1445,10 +1531,13 @@ impl MainMenu {
         let row_pad = 16.0 * gs;
         let cursor = input.cursor;
         let clicked = input.clicked;
-        let cx = screen_w / 2.0;
+        let cx = common::gui_half_width(screen_w, gs);
+        // `ConfirmScreen` centres its layout with
+        // `FrameLayout.centerInRectangle`.
+        let row_x = common::gui_centered(screen_w, 2.0 * CONFIRM_BTN_W + BTN_GAP, gs);
 
         let column_h = (fs + spacing) * 2.0 + row_pad + btn_h;
-        let mut y = (screen_h - column_h) / 2.0;
+        let mut y = common::gui_centered(screen_h, column_h / gs, gs);
 
         let mut elements = vec![MenuElement::BlurBackground];
         let mut any_hovered = false;
@@ -1468,7 +1557,7 @@ impl MainMenu {
         self.focus_advance(input);
         let mut ctx = self.make_focus_ctx(input);
         let mut choice = None;
-        for (i, (label, x)) in [(yes, cx - btn_w - gap / 2.0), ("Cancel", cx + gap / 2.0)]
+        for (i, (label, x)) in [(yes, row_x), ("Cancel", row_x + btn_w + gap)]
             .into_iter()
             .enumerate()
         {
@@ -1508,5 +1597,50 @@ impl MainMenu {
             },
             choice,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn motd_text_joins_only_where_its_whole_style_matches() {
+        let plain = TextSpan::new("plain ".into(), [1.0; 4]);
+        let mut italic = plain.with_text("slanted ".into());
+        italic.italic = true;
+        let spans = [
+            italic.clone(),
+            plain.clone(),
+            plain.with_text("more".into()),
+        ];
+        let lines = wrap_motd_spans(&spans, f32::MAX, 8.0, &|text, _| text.len() as f32);
+        assert_eq!(lines, [vec![italic, plain.with_text("plain more".into())]]);
+    }
+
+    #[test]
+    fn a_text_field_draws_the_edit_box_sprite_for_its_focus() {
+        let sprite = |focused| {
+            let mut elements = Vec::new();
+            let field = TextFieldState::new(32);
+            push_text_field(
+                &mut elements,
+                0.0,
+                0.0,
+                200.0,
+                20.0,
+                8.0,
+                1.0,
+                &field,
+                focused,
+                &|text, _| text.len() as f32,
+            );
+            match elements.first() {
+                Some(MenuElement::NineSlice { sprite, .. }) => *sprite,
+                _ => panic!("expected the field sprite first"),
+            }
+        };
+        assert_eq!(sprite(false), SpriteId::WidgetTextField);
+        assert_eq!(sprite(true), SpriteId::WidgetTextFieldHighlighted);
     }
 }

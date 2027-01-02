@@ -1,6 +1,26 @@
 use super::*;
 
 impl MainMenu {
+    /// Vanilla `ServerList.get`, as quick play and Direct Connection join:
+    /// the saved server at `address`, or a fresh one.
+    // TODO: vanilla then saves a server it didn't find, hidden for a direct
+    // connection.
+    pub fn saved_server(&self, address: &str) -> JoinedServer {
+        joined_server(self.saved_entry(address), address)
+    }
+
+    fn saved_entry(&self, address: &str) -> Option<&ServerEntry> {
+        self.server_list
+            .servers
+            .iter()
+            .find(|entry| entry.address == address)
+    }
+
+    /// Vanilla `ServerList.saveSingleServer`.
+    pub fn save_pack_status(&mut self, server: &JoinedServer) {
+        self.server_list.save_pack_status(server);
+    }
+
     pub(super) fn build_server_list(
         &mut self,
         screen_w: f32,
@@ -45,7 +65,7 @@ impl MainMenu {
         }
 
         elements.push(MenuElement::Text {
-            x: screen_w / 2.0,
+            x: common::gui_half_width(screen_w, gs),
             y: (header_h - fs) / 2.0,
             text: "Play Multiplayer".into(),
             scale: fs,
@@ -67,8 +87,7 @@ impl MainMenu {
         }
         self.scroll_offset = self.scroll_offset.clamp(0.0, max_scroll);
 
-        let list_cx = screen_w / 2.0;
-        let list_left = list_cx - row_w / 2.0;
+        let list_left = common::gui_row_left(screen_w, ROW_W, gs);
         let ping_results = self.ping_results.read().clone();
 
         // Persist pinged protocols for joins before a ping completes.
@@ -93,8 +112,9 @@ impl MainMenu {
         });
 
         let mut pending_swap: Option<(usize, usize)> = None;
-        // Ping each entry the first frame its row is visible (absent = INITIAL),
-        // deferred past the loop to keep the `servers` borrow off `self.rt`.
+        // Ping each entry the first frame its row is visible (absent =
+        // INITIAL), deferred past the loop to keep the `servers` borrow off
+        // `self.rt`.
         let mut to_ping: Vec<ServerEntry> = Vec::new();
         for (i, server) in self.server_list.servers.iter().enumerate() {
             let ey = list_top + list_pad + i as f32 * entry_h - self.scroll_offset;
@@ -221,7 +241,7 @@ impl MainMenu {
             if clicked && hovered {
                 if on_icon && right_half {
                     action = MenuAction::Connect {
-                        server: server.address.clone(),
+                        server: JoinedServer::from_entry(server),
                         username: self.username.clone(),
                         protocol: join_protocol(&ping_results, &server.address, server.protocol),
                     };
@@ -236,7 +256,7 @@ impl MainMenu {
 
                     if is_double {
                         action = MenuAction::Connect {
-                            server: server.address.clone(),
+                            server: JoinedServer::from_entry(server),
                             username: self.username.clone(),
                             protocol: join_protocol(
                                 &ping_results,
@@ -269,7 +289,7 @@ impl MainMenu {
 
         if self.server_list.servers.is_empty() {
             elements.push(MenuElement::Text {
-                x: screen_w / 2.0,
+                x: common::gui_half_width(screen_w, gs),
                 y: list_top + 40.0 * gs,
                 text: "No servers added".into(),
                 scale: fs,
@@ -284,7 +304,7 @@ impl MainMenu {
             .unwrap_or_default()
             .as_millis();
         elements.push(MenuElement::Text {
-            x: screen_w / 2.0,
+            x: common::gui_half_width(screen_w, gs),
             y: lan_y,
             text: "Scanning for games on your local network".into(),
             scale: fs,
@@ -298,7 +318,7 @@ impl MainMenu {
             _ => "o O o",
         };
         elements.push(MenuElement::Text {
-            x: screen_w / 2.0,
+            x: common::gui_half_width(screen_w, gs),
             y: lan_y + fs * 1.5,
             text: loading_dots.into(),
             scale: fs,
@@ -340,7 +360,7 @@ impl MainMenu {
         let footer_y = list_bottom + footer_pad;
 
         let row1_w = top_w * 3.0 + gap * 2.0;
-        let row1_x = (screen_w - row1_w) / 2.0;
+        let row1_x = common::gui_centered(screen_w, row1_w / gs, gs);
 
         // Prefill geometry for the edit forms opened from these buttons.
         let form_inner = (FORM_W - FIELD_TEXT_PAD) * gs;
@@ -366,7 +386,7 @@ impl MainMenu {
             && let Some(server) = self.server_list.servers.get(idx)
         {
             action = MenuAction::Connect {
-                server: server.address.clone(),
+                server: JoinedServer::from_entry(server),
                 username: self.username.clone(),
                 protocol: join_protocol(&ping_results, &server.address, server.protocol),
             };
@@ -382,7 +402,7 @@ impl MainMenu {
             top_w,
             btn_h,
             gs,
-            "Direct Connect",
+            "Direct Connection",
             true,
         ) {
             self.edit_address
@@ -407,6 +427,7 @@ impl MainMenu {
         ) {
             self.edit_name.clear();
             self.edit_address.clear();
+            self.edit_pack_status = ServerPackStatus::default();
             self.set_screen(Screen::AddServer, key_bindings);
             self.focused_field = Some(0);
             self.edit_name.set_focused(true);
@@ -414,7 +435,7 @@ impl MainMenu {
 
         let row2_y = footer_y + btn_h + gap;
         let row2_w = bot_w * 4.0 + gap * 3.0;
-        let row2_x = (screen_w - row2_w) / 2.0;
+        let row2_x = common::gui_centered(screen_w, row2_w / gs, gs);
 
         if push_button_f(
             &mut elements,
@@ -435,6 +456,7 @@ impl MainMenu {
             self.edit_name.set_value(&server.name, form_inner, &wf);
             self.edit_address
                 .set_value(&server.address, form_inner, &wf);
+            self.edit_pack_status = ServerPackStatus::from_accept_textures(server.accept_textures);
             self.set_screen(Screen::EditServer(idx), key_bindings);
             self.focused_field = Some(0);
             self.edit_name.set_focused(true);
@@ -543,6 +565,13 @@ impl MainMenu {
         result
     }
 
+    /// Vanilla `DirectJoinServerScreen.removed`: the address is kept and saved
+    /// however the screen closes.
+    fn close_direct_connect(&mut self, key_bindings: &KeyBindings) {
+        self.last_mp_ip = self.edit_address.value().to_string();
+        self.save_settings(key_bindings);
+    }
+
     pub(super) fn build_direct_connect(
         &mut self,
         screen_w: f32,
@@ -555,12 +584,12 @@ impl MainMenu {
         let fs = common::FONT_SIZE * gs;
         let form_w = FORM_W * gs;
         let btn_h = common::BTN_H * gs;
-        let gap = BTN_GAP * gs;
         let field_h = FIELD_H * gs;
         let cursor = input.cursor;
         let clicked = input.clicked;
 
         if input.escape {
+            self.close_direct_connect(key_bindings);
             self.set_screen(Screen::ServerList, key_bindings);
             return empty_result();
         }
@@ -571,29 +600,27 @@ impl MainMenu {
         let mut action = MenuAction::None;
         let mut any_hovered = false;
 
-        let cx = screen_w / 2.0;
+        let cx = common::gui_half_width(screen_w, gs);
         let form_x = cx - form_w / 2.0;
-        let mut y = 20.0 * gs;
+        // `DirectJoinServerScreen.init` and `extractRenderState`.
+        let quarter = common::gui_quarter_height(screen_h, gs);
 
         elements.push(MenuElement::Text {
             x: cx,
-            y,
-            text: "Direct Connect".into(),
+            y: 20.0 * gs,
+            text: "Direct Connection".into(),
             scale: fs,
             color: WHITE,
             centered: true,
         });
-        y += fs + 40.0 * gs;
-
         elements.push(MenuElement::Text {
-            x: form_x,
-            y,
+            x: form_x + gs,
+            y: 100.0 * gs,
             text: "Server Address".into(),
             scale: fs,
-            color: COL_DIM,
+            color: common::LIGHT_GRAY,
             centered: false,
         });
-        y += fs + 4.0 * gs;
 
         self.text_field(
             &mut elements,
@@ -601,14 +628,13 @@ impl MainMenu {
             0,
             input,
             form_x,
-            y,
+            116.0 * gs,
             form_w,
             field_h,
             fs,
             gs,
             text_width_fn,
         );
-        y += field_h + 28.0 * gs;
 
         let address = self.edit_address.value().to_string();
         let valid = is_valid_address(&address);
@@ -619,7 +645,7 @@ impl MainMenu {
             &mut any_hovered,
             cursor,
             form_x,
-            y,
+            quarter + 108.0 * gs,
             form_w,
             btn_h,
             gs,
@@ -628,26 +654,24 @@ impl MainMenu {
         ) && clicked)
             || enter_submit
         {
-            self.last_mp_ip = address.clone();
-            let persisted = self
-                .server_list
-                .servers
-                .iter()
-                .find(|s| s.address == address)
-                .and_then(|s| s.protocol);
+            self.close_direct_connect(key_bindings);
+            let saved = self.saved_entry(&address);
             action = MenuAction::Connect {
-                server: address.clone(),
+                server: joined_server(saved, &address),
                 username: self.username.clone(),
-                protocol: join_protocol(&self.ping_results.read(), &address, persisted),
+                protocol: join_protocol(
+                    &self.ping_results.read(),
+                    &address,
+                    saved.and_then(|entry| entry.protocol),
+                ),
             };
         }
-        y += btn_h + gap;
         if push_button(
             &mut elements,
             &mut any_hovered,
             cursor,
             form_x,
-            y,
+            quarter + 132.0 * gs,
             form_w,
             btn_h,
             gs,
@@ -655,17 +679,10 @@ impl MainMenu {
             true,
         ) && clicked
         {
+            self.close_direct_connect(key_bindings);
             self.set_screen(Screen::ServerList, key_bindings);
         }
 
-        push_bottom_text(
-            &mut elements,
-            screen_w,
-            screen_h,
-            gs,
-            &self.version,
-            text_width_fn,
-        );
         MainMenuResult {
             elements,
             action,
@@ -686,7 +703,6 @@ impl MainMenu {
         let fs = common::FONT_SIZE * gs;
         let form_w = FORM_W * gs;
         let btn_h = common::BTN_H * gs;
-        let gap = BTN_GAP * gs;
         let field_h = FIELD_H * gs;
         let cursor = input.cursor;
         let clicked = input.clicked;
@@ -701,69 +717,81 @@ impl MainMenu {
         let mut elements = vec![MenuElement::BlurBackground];
         let mut any_hovered = false;
 
-        let cx = screen_w / 2.0;
+        // Vanilla `ManageServerScreen.init`, in gui units from the top.
+        let tr = |key: &'static str| crate::lang::translate(key).unwrap_or(key);
+        let cx = common::gui_half_width(screen_w, gs);
         let form_x = cx - form_w / 2.0;
-        let mut y = 17.0 * gs;
-
+        let quarter = common::gui_quarter_height(screen_h, gs);
+        let title = match self.screen {
+            Screen::EditServer(_) => "manageServer.edit.title",
+            _ => "manageServer.add.title",
+        };
         elements.push(MenuElement::Text {
             x: cx,
-            y,
-            text: "Edit Server Info".into(),
+            y: 17.0 * gs,
+            text: tr(title).into(),
             scale: fs,
             color: WHITE,
             centered: true,
         });
-        y += fs + 20.0 * gs;
+        for (key, y) in [
+            ("manageServer.enterName", 53.0),
+            ("manageServer.enterIp", 94.0),
+        ] {
+            elements.push(MenuElement::Text {
+                x: form_x + gs,
+                y: y * gs,
+                text: tr(key).into(),
+                scale: fs,
+                color: common::rgb(0xA0A0A0),
+                centered: false,
+            });
+        }
+        for (target, index, y) in [
+            (TextTarget::EditName, 0, 66.0),
+            (TextTarget::EditAddress, 1, 106.0),
+        ] {
+            self.text_field(
+                &mut elements,
+                target,
+                index,
+                input,
+                form_x,
+                y * gs,
+                form_w,
+                field_h,
+                fs,
+                gs,
+                text_width_fn,
+            );
+        }
 
-        elements.push(MenuElement::Text {
-            x: form_x,
-            y,
-            text: "Server Name".into(),
-            scale: fs,
-            color: COL_DIM,
-            centered: false,
-        });
-        y += fs + 4.0 * gs;
-
-        self.text_field(
-            &mut elements,
-            TextTarget::EditName,
-            0,
-            input,
-            form_x,
-            y,
-            form_w,
-            field_h,
-            fs,
-            gs,
-            text_width_fn,
+        let pack_label = format!(
+            "{}: {}",
+            tr("manageServer.resourcePack"),
+            tr(self.edit_pack_status.lang_key())
         );
-        y += field_h + 12.0 * gs;
-
-        elements.push(MenuElement::Text {
-            x: form_x,
-            y,
-            text: "Server Address".into(),
-            scale: fs,
-            color: COL_DIM,
-            centered: false,
-        });
-        y += fs + 4.0 * gs;
-
-        self.text_field(
+        let pack_hovered = push_button(
             &mut elements,
-            TextTarget::EditAddress,
-            1,
-            input,
+            &mut any_hovered,
+            cursor,
             form_x,
-            y,
+            quarter + 72.0 * gs,
             form_w,
-            field_h,
-            fs,
+            btn_h,
             gs,
-            text_width_fn,
+            &pack_label,
+            true,
         );
-        y += field_h + 28.0 * gs;
+        // `CycleButton`: shift-click and scrolling up cycle backwards.
+        if pack_hovered && (clicked || input.scroll_delta != 0.0) {
+            let forward = if clicked {
+                !input.shift
+            } else {
+                input.scroll_delta < 0.0
+            };
+            self.edit_pack_status = self.edit_pack_status.cycle(forward);
+        }
 
         let name_val = self.edit_name.value().to_string();
         let address = self.edit_address.value().to_string();
@@ -773,16 +801,16 @@ impl MainMenu {
             &mut any_hovered,
             cursor,
             form_x,
-            y,
+            quarter + (96.0 + 18.0) * gs,
             form_w,
             btn_h,
             gs,
-            "Done",
+            tr("gui.done"),
             valid,
         ) && clicked
         {
             let name = if name_val.is_empty() {
-                "Minecraft Server".to_string()
+                default_server_name().to_owned()
             } else {
                 name_val.clone()
             };
@@ -790,6 +818,7 @@ impl MainMenu {
                 name,
                 address: address.clone(),
                 protocol: None,
+                accept_textures: self.edit_pack_status.accept_textures(),
                 extra: Default::default(),
             };
             if let Screen::EditServer(idx) = self.screen {
@@ -804,20 +833,20 @@ impl MainMenu {
             } else {
                 self.server_list.add(entry);
             }
-            // Absent from the results map, so it pings on draw back on the list.
+            // Absent from the results map, so it pings on draw back on the
+            // list.
             self.set_screen(Screen::ServerList, key_bindings);
         }
-        y += btn_h + gap;
         if push_button(
             &mut elements,
             &mut any_hovered,
             cursor,
             form_x,
-            y,
+            quarter + (120.0 + 18.0) * gs,
             form_w,
             btn_h,
             gs,
-            "Cancel",
+            tr("gui.cancel"),
             true,
         ) && clicked
         {
@@ -845,6 +874,7 @@ impl MainMenu {
             TextTarget::EditName => &mut self.edit_name,
             TextTarget::EditAddress => &mut self.edit_address,
             TextTarget::PackSearch => &mut self.pack_search,
+            TextTarget::DebugSearch => &mut self.debug_search,
             TextTarget::AddFriend => &mut self.add_friend_name,
             TextTarget::WorldSearch => &mut self.world_search,
             TextTarget::WorldName => &mut self.world_name,
@@ -857,6 +887,7 @@ impl MainMenu {
             TextTarget::EditName => &self.edit_name,
             TextTarget::EditAddress => &self.edit_address,
             TextTarget::PackSearch => &self.pack_search,
+            TextTarget::DebugSearch => &self.debug_search,
             TextTarget::AddFriend => &self.add_friend_name,
             TextTarget::WorldSearch => &self.world_search,
             TextTarget::WorldName => &self.world_name,
@@ -871,6 +902,7 @@ impl MainMenu {
             (Screen::AddServer | Screen::EditServer(_), 1) => Some(TextTarget::EditAddress),
             (Screen::DirectConnect, 0) => Some(TextTarget::EditAddress),
             (Screen::OptionsResourcePacks, 0) => Some(TextTarget::PackSearch),
+            (Screen::DebugOptions, 0) => Some(TextTarget::DebugSearch),
             (Screen::Friends, 0) => Some(TextTarget::AddFriend),
             (Screen::WorldList, 0) => Some(TextTarget::WorldSearch),
             (Screen::CreateWorld, 0) => Some(self.create.field_target()?),
@@ -955,8 +987,11 @@ impl MainMenu {
             } else {
                 f.on_click(pos, input.shift, inner_w, &wf);
             }
-        } else if input.clicked && self.focused_field == Some(field_idx) {
-            // Vanilla clears widget focus on a click that lands elsewhere.
+        } else if cfg!(mobile) && input.clicked && self.focused_field == Some(field_idx) {
+            // Pomme-only: a tap off the field hides the soft keyboard. Vanilla
+            // keeps focus through a click on empty space.
+            // TODO: a clicked button takes focus in vanilla; Pomme's buttons
+            // can't hold it yet, so the field keeps it on desktop.
             self.unfocus_current_field();
             self.focused_field = None;
         } else if self.focused_field == Some(field_idx) && input.mouse_held && !input.clicked {
@@ -1033,9 +1068,6 @@ impl MainMenu {
     /// Vanilla `DisconnectedScreen`: a vertical layout centred on the screen,
     /// holding the title and the reason (wrapped to `width - 50`, centred),
     /// each padded 10, then the back button padded 2.
-    // TODO: vanilla titles it by cause (`connect.failed` "Failed to connect to
-    // the server", `disconnect.lost` "Connection Lost"), and its button is
-    // `gui.toMenu` "Back to Server List", returning to the screen it came from.
     pub(super) fn build_disconnected(
         &mut self,
         screen_w: f32,
@@ -1044,8 +1076,13 @@ impl MainMenu {
         text_width_fn: &dyn Fn(&str, f32) -> f32,
         key_bindings: &KeyBindings,
     ) -> MainMenuResult {
-        let reason = match &self.screen {
-            Screen::Disconnected(r) => r.clone(),
+        let Disconnection {
+            title,
+            reason,
+            button,
+            back,
+        } = match &self.screen {
+            Screen::Disconnected(disconnection) => disconnection.clone(),
             _ => return empty_result(),
         };
 
@@ -1056,15 +1093,14 @@ impl MainMenu {
         let btn_h = common::BTN_H * gs;
         let (text_pad, btn_pad) = (10.0 * gs, 2.0 * gs);
 
-        let max_w = ((screen_w / gs).floor() - 50.0) * gs;
+        let max_w = (common::gui_size(screen_w, gs) - 50.0) * gs;
         let lines = crate::ui::text::wrap_plain(&reason, max_w, |ch| {
             text_width_fn(ch.encode_utf8(&mut [0; 4]), fs)
         });
         let reason_h = lines.len() as f32 * line_h;
         let total_h = line_h + reason_h + btn_h + 4.0 * text_pad + 2.0 * btn_pad;
-        // `FrameLayout.centerInRectangle` truncates to whole gui units.
-        let top = ((screen_h - total_h) / 2.0 / gs).floor() * gs;
-        let cx = screen_w / 2.0;
+        let top = common::gui_centered(screen_h, total_h / gs, gs);
+        let cx = common::gui_half_width(screen_w, gs);
 
         let mut elements = vec![MenuElement::BlurBackground];
         let mut any_hovered = false;
@@ -1079,7 +1115,7 @@ impl MainMenu {
             })
         };
         let title_y = top + text_pad;
-        text("Disconnected".into(), title_y);
+        text(title.into(), title_y);
         let reason_y = title_y + line_h + 2.0 * text_pad;
         for (i, line) in lines.into_iter().enumerate() {
             text(line, reason_y + i as f32 * line_h);
@@ -1094,15 +1130,15 @@ impl MainMenu {
             &mut any_hovered,
             input.cursor,
             input.clicked,
-            cx - btn_w / 2.0,
+            common::gui_centered(screen_w, btn_w / gs, gs),
             btn_y,
             btn_w,
             btn_h,
             gs,
-            "Back to Menu",
+            button,
             true,
         ) {
-            self.set_screen(Screen::Main, key_bindings);
+            self.set_screen(back.screen(), key_bindings);
         }
         self.finish_focus(&ctx);
 
@@ -1122,6 +1158,7 @@ pub(super) enum TextTarget {
     EditName,
     EditAddress,
     PackSearch,
+    DebugSearch,
     AddFriend,
     WorldSearch,
     WorldName,
@@ -1137,6 +1174,14 @@ fn push_undo(stack: &mut Vec<(u8, String)>, field_idx: u8, prev: String) {
 
 pub(super) fn write_clipboard(text: &str) -> bool {
     crate::ui::common::set_clipboard(text)
+}
+
+/// `entry` as the server a join targets, or a fresh one at `address`.
+fn joined_server(entry: Option<&ServerEntry>, address: &str) -> JoinedServer {
+    entry.map_or_else(
+        || JoinedServer::unlisted(address.to_owned()),
+        JoinedServer::from_entry,
+    )
 }
 
 /// The protocol to join `address` with: the completed ping's, else the
@@ -1157,13 +1202,104 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_direct_connect_address_survives_escape_and_a_restart() {
+        let dir = std::env::temp_dir().join(format!("pomme-last-server-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu(dir.to_str().unwrap(), &mut key_bindings);
+        menu.set_screen(Screen::DirectConnect, &key_bindings);
+        menu.edit_address
+            .set_value("play.example.net", 1000.0, &|text| text.len() as f32);
+        let escape = MenuInput {
+            escape: true,
+            ..MenuInput::default()
+        };
+        menu.build(1280.0, 720.0, &escape, &mut key_bindings, |text, _| {
+            text.len() as f32
+        });
+
+        let reopened = test_menu(dir.to_str().unwrap(), &mut key_bindings);
+        assert_eq!(reopened.last_mp_ip, "play.example.net");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_disconnected_button_returns_where_its_cause_says() {
+        let mut key_bindings = KeyBindings::default();
+        let mut menu = test_menu("pomme-disconnect-back-test", &mut key_bindings);
+        let width = |text: &str, scale: f32| text.chars().count() as f32 * scale * 2.0;
+        let cases = [
+            (
+                Disconnection::lost("Server closed".into(), false),
+                "Connection Lost",
+                TO_SERVER_LIST,
+                DisconnectBack::ServerList,
+            ),
+            (
+                Disconnection::lost("Server closed".into(), true),
+                "Connection Lost",
+                TO_SERVER_LIST,
+                DisconnectBack::Title,
+            ),
+            (
+                Disconnection::connect_failed("Connection refused".into(), false),
+                "Failed to connect to the server",
+                TO_SERVER_LIST,
+                DisconnectBack::ServerList,
+            ),
+            (
+                Disconnection::world("No such world".into(), true),
+                "Failed to Quick Play",
+                "Back to World List",
+                DisconnectBack::WorldList,
+            ),
+            (
+                Disconnection::world("No such world".into(), false),
+                "Failed to access world",
+                "Back to World List",
+                DisconnectBack::WorldList,
+            ),
+        ];
+        for (disconnection, title, button, back) in cases {
+            menu.show_disconnect(disconnection, &key_bindings);
+            let texts = |menu: &mut MainMenu, key_bindings: &mut KeyBindings, input: &MenuInput| {
+                menu.build(1280.0, 720.0, input, key_bindings, width)
+                    .elements
+                    .into_iter()
+                    .filter_map(|e| match e {
+                        MenuElement::Text { text, x, y, .. } => Some((text, x, y)),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let shown = texts(&mut menu, &mut key_bindings, &MenuInput::default());
+            assert!(shown.iter().any(|(text, ..)| text == title), "{title}");
+            let (_, x, y) = shown
+                .iter()
+                .find(|(text, ..)| text == button)
+                .unwrap_or_else(|| panic!("no {button} button"));
+            let click = MenuInput {
+                cursor: (*x, *y),
+                clicked: true,
+                ..MenuInput::default()
+            };
+            texts(&mut menu, &mut key_bindings, &click);
+            assert_eq!(
+                std::mem::discriminant(&menu.screen),
+                std::mem::discriminant(&back.screen()),
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
     fn a_long_disconnect_reason_wraps_inside_the_screen() {
         const W: f32 = 1280.0;
         let mut key_bindings = KeyBindings::default();
         let mut menu = test_menu("pomme-disconnect-wrap-test", &mut key_bindings);
         let reason =
             "Connection failed: server requires authentication but no access token was available";
-        menu.show_disconnect(reason.into(), &key_bindings);
+        menu.show_disconnect(Disconnection::lost(reason.into(), false), &key_bindings);
         let width = |text: &str, scale: f32| text.chars().count() as f32 * scale * 2.0;
         let result = menu.build(W, 720.0, &MenuInput::default(), &mut key_bindings, width);
         let gs = menu.gui_scale(W, 720.0);
@@ -1172,7 +1308,7 @@ mod tests {
             .iter()
             .filter_map(|e| match e {
                 MenuElement::Text { text, .. }
-                    if text != "Disconnected" && text != "Back to Menu" =>
+                    if text != "Connection Lost" && text != TO_SERVER_LIST =>
                 {
                     Some(text.as_str())
                 }

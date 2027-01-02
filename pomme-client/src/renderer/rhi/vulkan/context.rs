@@ -31,6 +31,10 @@ pub enum ContextError {
 
     #[error("surface error: {0}")]
     HandleError(#[from] raw_window_handle::HandleError),
+
+    #[cfg(vulkan_loaded)]
+    #[error("{0}")]
+    Loader(#[from] pyronyx::LoadError),
 }
 
 const VK_APP_NAME: &CStr = c"Pomme";
@@ -76,6 +80,9 @@ pub struct Context {
 
 impl Context {
     pub fn new(window: &Window) -> Result<Self, ContextError> {
+        #[cfg(vulkan_loaded)]
+        pyronyx::load()?;
+
         #[cfg(target_os = "android")]
         let required = [
             khr::surface::NAME.as_ptr(),
@@ -229,7 +236,8 @@ impl Context {
         } else {
             &[]
         };
-        // Its struct chains on `vkGetPhysicalDeviceMemoryProperties2`, core in 1.1.
+        // Its struct chains on `vkGetPhysicalDeviceMemoryProperties2`, core in
+        // 1.1.
         let memory_budget = physical_device.get_properties().api_version >= vk::API_VERSION_1_1
             && supports_extensions(&physical_device, &[pyronyx::ext::memory_budget::NAME]);
         tracing::info!("VK_EXT_memory_budget: {memory_budget}");
@@ -257,7 +265,8 @@ impl Context {
             enabled_features: &enabled_features,
             ..Default::default()
         };
-        // Only a 1.2 device takes the struct, so it's chained only with the count.
+        // Only a 1.2 device takes the struct, so it's chained only with the
+        // count.
         if indirect_draw.count {
             device_info = device_info.next(&mut vk12_features);
         }

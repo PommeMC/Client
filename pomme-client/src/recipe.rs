@@ -52,7 +52,7 @@ pub enum RecipeDisplay {
 pub struct ItemStackTemplate {
     pub item: u32,
     pub count: i32,
-    pub components: azalea_inventory::DataComponentPatch,
+    pub components: pomme_item::ComponentPatch,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -81,7 +81,8 @@ pub enum SlotDisplay {
     },
     Item(u32),
     ItemStack(ItemStackTemplate),
-    Tag(String),
+    /// `TagSlotDisplay`'s `HolderSet<Item>`: a named tag or listed items.
+    Tag(Ingredient),
     Dyed {
         dye: Box<SlotDisplay>,
         target: Box<SlotDisplay>,
@@ -209,6 +210,15 @@ impl ItemTags {
 
     pub fn ordered(&self, tag: &str) -> Option<&[u32]> {
         self.ordered.get(tag).map(Vec::as_slice)
+    }
+
+    /// `kind` is in `#minecraft:<tag>` as the server synced it, or as the
+    /// game's own data pack has it on a server that doesn't sync the tag.
+    pub fn is_tagged(&self, tag: &str, kind: pomme_registry::builtin::ItemKind) -> bool {
+        match self.get(&format!("minecraft:{tag}")) {
+            Some(synced) => synced.contains(&(kind as u32)),
+            None => pomme_registry::tags::items::named(tag).is_some_and(|tag| tag.contains(&kind)),
+        }
     }
 }
 

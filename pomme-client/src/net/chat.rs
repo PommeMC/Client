@@ -1,6 +1,5 @@
-//! Pomme-owned game-chat encoding and decoding. Inbound frames arrive after
-//! version translation and before azalea's typed decode, whose 26.2 component
-//! decoder drops hover events.
+//! Game-chat encoding and decoding. Inbound frames arrive after version
+//! translation.
 
 use std::collections::{HashSet, VecDeque};
 use std::io::Cursor;
@@ -15,7 +14,7 @@ use uuid::Uuid;
 use super::NetworkEvent;
 use super::handler::send_ordered;
 use crate::chat_component::{
-    Argument, Component, HoverEvent, Style, nbt_to_value, normalize_identifier,
+    Argument, Component, ComponentText, HoverEvent, Style, nbt_to_value, normalize_identifier,
 };
 use crate::net::chat_security::{LastSeenUpdate, SignedChatBody};
 use crate::ui::chat::{ChatMessageSource, ChatMessageTag};
@@ -270,8 +269,7 @@ pub fn encode_outbound_custom_click_action(
 }
 
 /// Returns `None` when this is not a chat packet. Chat packets are always
-/// consumed, malformed ones included, so a bad payload never falls through to
-/// azalea's lossy component decoder.
+/// consumed, malformed ones included.
 pub fn handle_raw_chat_packet(
     raw: &[u8],
     event_tx: &Sender<NetworkEvent>,
@@ -416,7 +414,8 @@ fn parse_player_chat(
     let missing_profile = decorate(validation_error, &bound);
 
     // Keep the unfiltered trust inputs with and without unsigned content;
-    // text-dependent trust must use the same bindings as receipt-time rendering.
+    // text-dependent trust must use the same bindings as receipt-time
+    // rendering.
     let decorated = decorate(
         unsigned
             .clone()
@@ -653,13 +652,14 @@ fn read_filter_mask(raw: &[u8], pos: &mut usize) -> Result<FilterMask, String> {
     match read_varint_req(raw, pos, "player_chat.filter_mask.type")? {
         0 => Ok(FilterMask::PassThrough),
         1 => Ok(FilterMask::FullyFiltered),
+        // FilterMask.java: `ByteBufCodecs.BIT_SET`.
         2 => {
-            let count = read_varint_req(raw, pos, "player_chat.filter_mask.longs")?;
-            let mut longs = Vec::new();
-            for _ in 0..count {
-                longs.push(read_i64(raw, pos, "player_chat.filter_mask.long")? as u64);
-            }
-            Ok(FilterMask::Partial(longs))
+            let mut r = pomme_protocol::codec::Reader::new(&raw[*pos..]);
+            let bits = r
+                .bit_set()
+                .map_err(|e| format!("player_chat.filter_mask.bits: {e:?}"))?;
+            *pos += r.pos();
+            Ok(FilterMask::Partial(bits))
         }
         value => Err(format!("unknown player_chat filter mask type {value}")),
     }
@@ -839,7 +839,7 @@ mod tests {
     use pomme_protocol::version::{NATIVE, VERSIONS};
     use simdnbt::owned::{NbtCompound, NbtList};
 
-    use super::super::translate::{Translation, joinable};
+    use super::super::translate::{TranslationSession, joinable};
     use super::*;
     use crate::chat_component::ClickEvent;
     use crate::net::chat_security::LastSeenUpdate;
@@ -909,7 +909,7 @@ mod tests {
         if protocol == NATIVE.protocol {
             return frame.into_boxed_slice();
         }
-        Translation::for_protocol(protocol)
+        TranslationSession::for_protocol(protocol)
             .unwrap()
             .translate_game_frame(frame.into_boxed_slice())
             .unwrap_or_else(|| panic!("frame did not translate from protocol {protocol}"))
@@ -977,7 +977,7 @@ mod tests {
             let frames = if protocol == NATIVE.protocol {
                 vec![native]
             } else {
-                Translation::for_protocol(protocol)
+                TranslationSession::for_protocol(protocol)
                     .unwrap()
                     .translate_outbound_game_frame(native)
             };
@@ -1093,7 +1093,7 @@ mod tests {
     }
 
     #[test]
-    fn system_chat_decodes_hover_before_azalea() {
+    fn system_chat_decodes_hover() {
         let mut root = text_component("Click me");
         root.insert("hover_event", show_text_hover("Tooltip"));
         let mut raw = Vec::new();
@@ -1362,7 +1362,7 @@ mod tests {
         };
         let native = encode_outbound_message("old signed", 9, 3, Some(&[4; 256]), &update);
         for protocol in [763, 765, 766, 769] {
-            let frame = super::super::translate::Translation::for_protocol(protocol)
+            let frame = super::super::translate::TranslationSession::for_protocol(protocol)
                 .unwrap()
                 .translate_outbound_game_frame(native.clone())
                 .into_iter()
@@ -1411,11 +1411,11 @@ mod tests {
             &update,
         );
 
-        for protocol in [763, 765, 766, 769, 770, 776] {
+        for protocol in [763, 765, 766, 769, 770, 776, 777] {
             let frames = if protocol == pomme_protocol::version::NATIVE.protocol {
                 vec![native.clone()]
             } else {
-                super::super::translate::Translation::for_protocol(protocol)
+                super::super::translate::TranslationSession::for_protocol(protocol)
                     .unwrap()
                     .translate_outbound_game_frame(native.clone())
             };
@@ -1701,5 +1701,16 @@ mod tests {
         let decoded = simdnbt::owned::read_tag(&mut cursor).unwrap();
         assert_eq!(decoded, payload);
         assert_eq!(pos, frame.len());
+    }
+
+    /// A partial mask is a bit set's little-endian bytes behind their count.
+    #[test]
+    fn reads_a_partial_filter_mask_as_a_bit_set() {
+        let raw = [2, 2, 0b101, 0x80, 0xFF];
+        let mut pos = 0;
+        let Ok(FilterMask::Partial(bits)) = read_filter_mask(&raw, &mut pos) else {
+            panic!("a partial mask");
+        };
+        assert_eq!((bits, pos), (vec![0x8005], 4));
     }
 }

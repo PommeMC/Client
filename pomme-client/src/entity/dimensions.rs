@@ -1,10 +1,11 @@
 //! Entity hitbox sizes: vanilla `EntityType.Builder.sized` for every type
 //! registered in `EntityTypes.java`.
 
-use azalea_registry::builtin::EntityKind;
 use glam::DVec3;
+use pomme_registry::builtin::EntityKind;
 
 use crate::physics::aabb::Aabb;
+use crate::physics::movement::{DEG_TO_RAD, mth_cos, mth_sin};
 
 /// Vanilla `EntityDimensions`' width and height.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -14,6 +15,11 @@ pub struct EntityDimensions {
 }
 
 impl EntityDimensions {
+    /// `EntityDimensions.scalable`.
+    pub const fn scalable(width: f32, height: f32) -> Self {
+        Self { width, height }
+    }
+
     /// The type's standing size; types not in the table take
     /// `EntityType.Builder`'s default.
     pub fn of(kind: EntityKind) -> Self {
@@ -34,6 +40,53 @@ impl EntityDimensions {
             )
     }
 
+    /// Vanilla `EntityAttachments.getClamped(PASSENGER, seat, yRot)`: where
+    /// the `seat`th passenger rides (the last point serves any further
+    /// seats), turned by the vehicle's `y_rot`; a vehicle `height` tall
+    /// seats it on top where its kind declares no points.
+    // TODO: the attachments of babies and scaled entities scale with them.
+    pub fn passenger_attachment(kind: EntityKind, height: f32, seat: usize, y_rot: f32) -> DVec3 {
+        let point = PASSENGER_ATTACHMENTS
+            .binary_search_by(|(id, _)| id.cmp(&kind.to_str()))
+            .map_or([0.0, height, 0.0], |i| {
+                let points = PASSENGER_ATTACHMENTS[i].1;
+                points[seat.min(points.len() - 1)]
+            });
+        attachment_point(point, y_rot)
+    }
+
+    /// Vanilla `getVehicleAttachmentPoint`: the point of a rider of `kind`
+    /// that its seat holds, turned by the rider's `y_rot`.
+    pub fn vehicle_attachment(kind: EntityKind, y_rot: f32) -> DVec3 {
+        let point = VEHICLE_ATTACHMENTS
+            .binary_search_by(|(id, _)| id.cmp(&kind.to_str()))
+            .map_or([0.0; 3], |i| VEHICLE_ATTACHMENTS[i].1);
+        attachment_point(point, y_rot)
+    }
+
+    /// A baby's `getDefaultDimensions` from the adult's: its class's
+    /// `BABY_DIMENSIONS` where it has one, else the adult's scaled by
+    /// `getAgeScale`.
+    pub fn baby(self, kind: EntityKind) -> Self {
+        match baby_size(kind) {
+            BabySize::Sized { width, height, .. } => Self::scalable(width, height),
+            BabySize::Scaled { factor, .. } => {
+                Self::scalable(self.width * factor, self.height * factor)
+            }
+        }
+    }
+
+    /// A baby's standing eye height: its `BABY_DIMENSIONS`' own, else the
+    /// type's scaled with its size, as `EntityDimensions.scale` scales it.
+    pub fn baby_eye_height(kind: EntityKind) -> f32 {
+        match baby_size(kind) {
+            BabySize::Sized { eye_height, .. } => eye_height,
+            BabySize::Scaled { factor, eye_height } => {
+                eye_height.unwrap_or_else(|| Self::eye_height(kind) * factor)
+            }
+        }
+    }
+
     /// Vanilla `EntityDimensions.makeBoundingBox`: centred on `pos` in x and
     /// z, rising `height` from it.
     pub fn make_bounding_box(&self, pos: DVec3) -> Aabb {
@@ -49,8 +102,73 @@ impl EntityDimensions {
     }
 }
 
+/// Vanilla `EntityAttachments.transformPoint`: `point.yRot(-y_rot)`.
+pub fn attachment_point([x, y, z]: [f32; 3], y_rot: f32) -> DVec3 {
+    let angle = -y_rot * DEG_TO_RAD;
+    let (sin, cos) = (f64::from(mth_sin(angle)), f64::from(mth_cos(angle)));
+    let (x, z) = (f64::from(x), f64::from(z));
+    DVec3::new(x * cos + z * sin, f64::from(y), z * cos - x * sin)
+}
+
 /// `(registry id, width, height)`, sorted by id.
 #[rustfmt::skip]
+/// How a type sizes its babies.
+enum BabySize {
+    /// `EntityDimensions.scalable(width, height).withEyeHeight(eye_height)`.
+    Sized {
+        width: f32,
+        height: f32,
+        eye_height: f32,
+    },
+    /// The adult's scaled by `factor`, then any `withEyeHeight`.
+    Scaled {
+        factor: f32,
+        eye_height: Option<f32>,
+    },
+}
+
+/// Each class's `BABY_DIMENSIONS`, else `LivingEntity.getAgeScale`.
+fn baby_size(kind: EntityKind) -> BabySize {
+    use EntityKind::*;
+    let sized = |width, height, eye_height| BabySize::Sized {
+        width,
+        height,
+        eye_height,
+    };
+    let scaled = |factor, eye_height| BabySize::Scaled { factor, eye_height };
+    match kind {
+        Axolotl => sized(0.375, 0.21, 0.09375),
+        Chicken => sized(0.3, 0.4, 0.28125),
+        Cow | Mooshroom => sized(0.45, 0.7, 0.69),
+        Cat | Ocelot => sized(0.3, 0.35, 0.34375),
+        Goat => sized(0.45, 0.65, 0.59375),
+        Pig => sized(0.45, 0.45, 0.40625),
+        PolarBear => sized(0.7, 0.7, 0.34375),
+        Rabbit => sized(0.24, 0.4, 0.39),
+        Sheep => sized(0.45, 0.65, 0.65625),
+        Squid | GlowSquid => sized(0.5, 0.5, 0.37),
+        Wolf => sized(0.3, 0.425, 0.34375),
+        Hoglin | Zoglin => sized(0.75, 0.85, 0.625),
+        Strider => sized(0.45, 0.85, 0.4375),
+        Zombie | Drowned => sized(0.49, 0.98, 0.775),
+        Husk => sized(0.49, 0.98, 0.825),
+        ZombieVillager => sized(0.49, 0.98, 0.67),
+        Piglin | ZombifiedPiglin => sized(0.49, 0.98, 0.78),
+        Villager => sized(0.49, 0.98, 0.63),
+        Armadillo => scaled(0.6, Some(0.21875)),
+        Dolphin => scaled(0.65, Some(0.09375)),
+        Fox => scaled(0.6, Some(0.34375)),
+        HappyGhast => scaled(0.2375, Some(0.46875)),
+        Panda => scaled(0.5, Some(0.28125)),
+        ArmorStand => scaled(0.5, Some(0.9875)),
+        Horse | SkeletonHorse | ZombieHorse => scaled(0.7, None),
+        Turtle => scaled(0.3, None),
+        // `getAgeScale` alone.
+        Camel | CamelHusk => scaled(0.6, None),
+        _ => scaled(0.5, None),
+    }
+}
+
 const SIZES: &[(&str, f32, f32)] = &[
     ("minecraft:acacia_boat", 1.375, 0.5625),
     ("minecraft:acacia_chest_boat", 1.375, 0.5625),
@@ -85,6 +203,7 @@ const SIZES: &[(&str, f32, f32)] = &[
     ("minecraft:cow", 0.9, 1.4),
     ("minecraft:creaking", 0.9, 2.7),
     ("minecraft:creeper", 0.6, 1.7),
+    ("minecraft:cushion", 1.0, 0.25),
     ("minecraft:dark_oak_boat", 1.375, 0.5625),
     ("minecraft:dark_oak_chest_boat", 1.375, 0.5625),
     ("minecraft:dolphin", 0.9, 0.6),
@@ -160,6 +279,8 @@ const SIZES: &[(&str, f32, f32)] = &[
     ("minecraft:pillager", 0.6, 1.95),
     ("minecraft:player", 0.6, 1.8),
     ("minecraft:polar_bear", 1.4, 1.4),
+    ("minecraft:poplar_boat", 1.375, 0.5625),
+    ("minecraft:poplar_chest_boat", 1.375, 0.5625),
     ("minecraft:pufferfish", 0.7, 0.7),
     ("minecraft:rabbit", 0.49, 0.6),
     ("minecraft:ravager", 1.95, 2.2),
@@ -247,6 +368,7 @@ const EYE_HEIGHTS: &[(&str, f32)] = &[
     ("minecraft:copper_golem", 0.8125),
     ("minecraft:cow", 1.3),
     ("minecraft:creaking", 2.3),
+    ("minecraft:cushion", 0.2125),
     ("minecraft:dark_oak_boat", 0.5625),
     ("minecraft:dark_oak_chest_boat", 0.5625),
     ("minecraft:dolphin", 0.3),
@@ -326,9 +448,139 @@ const EYE_HEIGHTS: &[(&str, f32)] = &[
     ("minecraft:zombified_piglin", 1.79),
 ];
 
+/// `(registry id, points)` from `EntityTypes`' `passengerAttachments`, sorted
+/// by id; other types seat a passenger at their height.
+#[rustfmt::skip]
+const PASSENGER_ATTACHMENTS: &[(&str, &[[f32; 3]])] = &[
+    ("minecraft:cat", &[[0.0, 0.5125, 0.0]]),
+    ("minecraft:chest_minecart", &[[0.0, 0.1875, 0.0]]),
+    ("minecraft:chicken", &[[0.0, 0.7, -0.1]]),
+    ("minecraft:command_block_minecart", &[[0.0, 0.1875, 0.0]]),
+    ("minecraft:cow", &[[0.0, 1.36875, 0.0]]),
+    ("minecraft:donkey", &[[0.0, 1.1125, 0.0]]),
+    ("minecraft:drowned", &[[0.0, 2.0125, 0.0]]),
+    ("minecraft:elder_guardian", &[[0.0, 2.350625, 0.0]]),
+    ("minecraft:ender_dragon", &[[0.0, 3.0, 0.0]]),
+    ("minecraft:enderman", &[[0.0, 2.80625, 0.0]]),
+    ("minecraft:endermite", &[[0.0, 0.2375, 0.0]]),
+    ("minecraft:evoker", &[[0.0, 2.0, 0.0]]),
+    ("minecraft:fox", &[[0.0, 0.6375, -0.25]]),
+    ("minecraft:frog", &[[0.0, 0.375, -0.25]]),
+    ("minecraft:furnace_minecart", &[[0.0, 0.1875, 0.0]]),
+    ("minecraft:ghast", &[[0.0, 4.0625, 0.0]]),
+    ("minecraft:goat", &[[0.0, 1.1125, 0.0]]),
+    ("minecraft:guardian", &[[0.0, 0.975, 0.0]]),
+    ("minecraft:happy_ghast", &[[0.0, 4.0, 1.7], [-1.7, 4.0, 0.0], [0.0, 4.0, -1.7], [1.7, 4.0, 0.0]]),
+    ("minecraft:hoglin", &[[0.0, 1.49375, 0.0]]),
+    ("minecraft:hopper_minecart", &[[0.0, 0.1875, 0.0]]),
+    ("minecraft:horse", &[[0.0, 1.44375, 0.0]]),
+    ("minecraft:husk", &[[0.0, 2.075, 0.0]]),
+    ("minecraft:illusioner", &[[0.0, 2.0, 0.0]]),
+    ("minecraft:llama", &[[0.0, 1.37, -0.3]]),
+    ("minecraft:minecart", &[[0.0, 0.1875, 0.0]]),
+    ("minecraft:mooshroom", &[[0.0, 1.36875, 0.0]]),
+    ("minecraft:mule", &[[0.0, 1.2125, 0.0]]),
+    ("minecraft:nautilus", &[[0.0, 1.1375, 0.0]]),
+    ("minecraft:ocelot", &[[0.0, 0.6375, 0.0]]),
+    ("minecraft:parrot", &[[0.0, 0.4625, 0.0]]),
+    ("minecraft:phantom", &[[0.0, 0.3375, 0.0]]),
+    ("minecraft:pig", &[[0.0, 0.86875, 0.0]]),
+    ("minecraft:piglin", &[[0.0, 2.0125, 0.0]]),
+    ("minecraft:piglin_brute", &[[0.0, 2.0125, 0.0]]),
+    ("minecraft:pillager", &[[0.0, 2.0, 0.0]]),
+    ("minecraft:ravager", &[[0.0, 2.2625, -0.0625]]),
+    ("minecraft:sheep", &[[0.0, 1.2375, 0.0]]),
+    ("minecraft:silverfish", &[[0.0, 0.2375, 0.0]]),
+    ("minecraft:skeleton_horse", &[[0.0, 1.31875, 0.0]]),
+    ("minecraft:sniffer", &[[0.0, 2.09375, 0.0]]),
+    ("minecraft:spawner_minecart", &[[0.0, 0.1875, 0.0]]),
+    ("minecraft:spider", &[[0.0, 0.765, 0.0]]),
+    ("minecraft:tnt_minecart", &[[0.0, 0.1875, 0.0]]),
+    ("minecraft:trader_llama", &[[0.0, 1.37, -0.3]]),
+    ("minecraft:turtle", &[[0.0, 0.55625, -0.25]]),
+    ("minecraft:vex", &[[0.0, 0.7375, 0.0]]),
+    ("minecraft:vindicator", &[[0.0, 2.0, 0.0]]),
+    ("minecraft:warden", &[[0.0, 3.15, 0.0]]),
+    ("minecraft:witch", &[[0.0, 2.2625, 0.0]]),
+    ("minecraft:wolf", &[[0.0, 0.81875, -0.0625]]),
+    ("minecraft:zoglin", &[[0.0, 1.49375, 0.0]]),
+    ("minecraft:zombie", &[[0.0, 2.0125, 0.0]]),
+    ("minecraft:zombie_horse", &[[0.0, 1.31875, 0.0]]),
+    ("minecraft:zombie_nautilus", &[[0.0, 1.1375, 0.0]]),
+    ("minecraft:zombie_villager", &[[0.0, 2.125, 0.0]]),
+    ("minecraft:zombified_piglin", &[[0.0, 2.0, 0.0]]),
+];
+
+/// `(registry id, point)` from `EntityTypes`' `ridingOffset` (negated) and
+/// `vehicleAttachment`, sorted by id; other types are held at their feet.
+#[rustfmt::skip]
+const VEHICLE_ATTACHMENTS: &[(&str, [f32; 3])] = &[
+    ("minecraft:allay", [0.0, -0.04, 0.0]),
+    ("minecraft:bogged", [0.0, 0.7, 0.0]),
+    ("minecraft:drowned", [0.0, 0.7, 0.0]),
+    ("minecraft:evoker", [0.0, 0.6, 0.0]),
+    ("minecraft:ghast", [0.0, -0.5, 0.0]),
+    ("minecraft:giant", [0.0, 3.75, 0.0]),
+    ("minecraft:happy_ghast", [0.0, -0.5, 0.0]),
+    ("minecraft:husk", [0.0, 0.7, 0.0]),
+    ("minecraft:illusioner", [0.0, 0.6, 0.0]),
+    ("minecraft:mannequin", [0.0, 0.6, 0.0]),
+    ("minecraft:parched", [0.0, 0.7, 0.0]),
+    ("minecraft:phantom", [0.0, 0.125, 0.0]),
+    ("minecraft:piglin", [0.0, 0.7, 0.0]),
+    ("minecraft:piglin_brute", [0.0, 0.7, 0.0]),
+    ("minecraft:pillager", [0.0, 0.6, 0.0]),
+    ("minecraft:player", [0.0, 0.6, 0.0]),
+    ("minecraft:skeleton", [0.0, 0.7, 0.0]),
+    ("minecraft:stray", [0.0, 0.7, 0.0]),
+    ("minecraft:vex", [0.0, -0.04, 0.0]),
+    ("minecraft:vindicator", [0.0, 0.6, 0.0]),
+    ("minecraft:wither_skeleton", [0.0, 0.875, 0.0]),
+    ("minecraft:zombie", [0.0, 0.7, 0.0]),
+    ("minecraft:zombie_villager", [0.0, 0.7, 0.0]),
+    ("minecraft:zombified_piglin", [0.0, 0.7, 0.0]),
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn baby(kind: EntityKind) -> (f32, f32, f32) {
+        let size = EntityDimensions::of(kind).baby(kind);
+        (
+            size.width,
+            size.height,
+            EntityDimensions::baby_eye_height(kind),
+        )
+    }
+
+    #[test]
+    fn babies_take_their_classes_own_sizes() {
+        // `Zombie.BABY_DIMENSIONS`, not half the adult's 0.6 by 1.95.
+        assert_eq!(baby(EntityKind::Zombie), (0.49, 0.98, 0.775));
+        assert_eq!(baby(EntityKind::Pig), (0.45, 0.45, 0.40625));
+        assert_eq!(baby(EntityKind::Villager), (0.49, 0.98, 0.63));
+    }
+
+    #[test]
+    fn other_babies_scale_with_their_age_scale() {
+        let scaled = |kind: EntityKind, factor: f32| {
+            let adult = EntityDimensions::of(kind);
+            (
+                adult.width * factor,
+                adult.height * factor,
+                EntityDimensions::eye_height(kind) * factor,
+            )
+        };
+        // `Horse.BABY_DIMENSIONS` scales by 0.7, eye height with it.
+        assert_eq!(baby(EntityKind::Horse), scaled(EntityKind::Horse, 0.7));
+        // `Camel.getAgeScale` is 0.6; the rest halve, a bee's set eye height
+        // too.
+        assert_eq!(baby(EntityKind::Camel), scaled(EntityKind::Camel, 0.6));
+        assert_eq!(baby(EntityKind::Bee), scaled(EntityKind::Bee, 0.5));
+        // A scaled size with its own eye height.
+        assert_eq!(baby(EntityKind::Fox).2, 0.34375);
+    }
 
     #[test]
     fn sizes_are_sorted_for_lookup() {

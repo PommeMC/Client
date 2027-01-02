@@ -1,10 +1,8 @@
-use std::path::Path;
-
-use crate::assets::{AssetIndex, resolve_asset_path};
 use crate::renderer::camera::{Camera, CameraUniform, CloudMode, MIN_FAR};
 use crate::renderer::pipelines::sky::SkyState;
 use crate::renderer::rhi::{self, VertexFormat};
 use crate::renderer::{MAX_FRAMES_IN_FLIGHT, shader, util};
+use crate::resources::{ResourceManager, resource_id};
 
 /// Vertical thickness of the cloud layer in blocks.
 const CLOUD_THICKNESS: f32 = 4.0;
@@ -127,8 +125,7 @@ impl CloudPipeline {
     pub fn new(
         device: &rhi::backend::Device,
         targets: rhi::backend::PipelineTargets,
-        jar_assets_dir: &Path,
-        asset_index: &Option<AssetIndex>,
+        resources: &dyn ResourceManager,
     ) -> Self {
         let camera_layout =
             rhi::backend::create_bind_group_layout(device, util::VERTEX_FRAGMENT_UNIFORM);
@@ -157,7 +154,7 @@ impl CloudPipeline {
             "cloud_faces",
         );
 
-        let grid = load_cloud_grid(jar_assets_dir, asset_index);
+        let grid = load_cloud_grid(resources);
 
         Self {
             fancy_pipeline,
@@ -230,7 +227,8 @@ impl CloudPipeline {
 
         // Rebuild the cached mesh only when the camera crosses a cell, the mode
         // changes, or the camera moves above/below the layer (which face is
-        // visible changes); the smooth sub-cell scroll is applied via the offset.
+        // visible changes); the smooth sub-cell scroll is applied via the
+        // offset.
         if !self.have_mesh
             || cell_x != self.prev_cell_x
             || cell_z != self.prev_cell_z
@@ -305,8 +303,8 @@ impl CloudPipeline {
             }
         };
 
-        // Vanilla `CloudRenderer.buildMesh`: walk rings outward from the centre so
-        // nearer cells draw first (depth-write keeps the closest face).
+        // Vanilla `CloudRenderer.buildMesh`: walk rings outward from the centre
+        // so nearer cells draw first (depth-write keeps the closest face).
         for ring in 0..=(2 * RADIUS_CELLS) {
             for rcx in -ring..=ring {
                 let rcz = ring - rcx.abs();
@@ -403,10 +401,10 @@ fn build_extruded_cell(
 /// Loads and parses `clouds.png` into a cell grid. A texel is a cloud cell when
 /// its alpha is >= 10 (vanilla `isCellEmpty`). The texel colour is ignored —
 /// vanilla colours clouds purely from the uniform tint times the face shade.
-fn load_cloud_grid(jar_assets_dir: &Path, asset_index: &Option<AssetIndex>) -> Option<CloudGrid> {
-    let key = "minecraft/textures/environment/clouds.png";
-    let path = resolve_asset_path(jar_assets_dir, asset_index, key);
-    let (pixels, w, h) = util::load_png(&path)?;
+fn load_cloud_grid(resources: &dyn ResourceManager) -> Option<CloudGrid> {
+    let key = resource_id!("minecraft:textures/environment/clouds.png");
+    let (pixels, w, h) =
+        util::load_cpu_resource_png(&crate::assets::resource_content(resources, &key).ok()?)?;
     let width = w as usize;
     let height = h as usize;
 

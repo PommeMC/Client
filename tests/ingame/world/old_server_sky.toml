@@ -1,0 +1,62 @@
+# Before 1.21.11 servers send no sky attributes, and chains are still `chain`.
+# Short grass is `grass` before 1.20.3; each version rejects the name it lacks.
+max_version = "1.21.8"
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+chat = "/gamemode spectator"
+
+[[step]]
+chat = "/time set 6000"
+
+[[step]]
+timeout_ms = 30000
+chat = "/tp @s 1503.5 -59 1500.5 0 10"
+
+[[step]]
+wait_ms = 3000
+
+[[step]]
+chat = "/fill 1501 -60 1503 1505 -60 1504 minecraft:short_grass"
+
+[[step]]
+chat = "/fill 1501 -60 1503 1505 -60 1504 minecraft:grass"
+
+[[step]]
+chat = "/fill 1503 -60 1502 1503 -58 1502 minecraft:chain"
+
+[[step]]
+timeout_ms = 30000
+expect = { block = "short_grass", at = [1501, -60, 1503] }
+
+[[step]]
+expect = { block = "iron_chain", at = [1503, -60, 1502] }
+
+[[step]]
+expect = { terrain = "settled" }
+
+[[step]]
+expect = { player = { day_time = 6000 } }
+
+[[step]]
+wait_ms = 2000
+
+[[step]]
+screenshot = "noon"
+
+[[step]]
+chat = "/time set 18000"
+
+[[step]]
+expect = { player = { day_time = 18000 } }
+
+[[step]]
+wait_ticks = 60
+
+[[step]]
+screenshot = "midnight"
+
+[[step]]
+chat = "/fill 1501 -60 1502 1505 -58 1504 minecraft:air"
